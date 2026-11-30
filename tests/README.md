@@ -215,6 +215,14 @@ forwarded feature table preserves plaintext subagent routing and collaboration g
 `test_codex_statusline.py` and `test_codex_smart_routing_v2.py` cover this configuration
 boundary; they do not establish a live routed-child pass.
 
+An app-server launch whose launcher sets `UG_CODEX_FIRST_PROMPT_ROUTING_FILE` gets the first
+prompt's route command at that path. `test_codex_smart_routing_v2.py` checks that a first-prompt
+preset writes the command and the launch env it needs, a subagent-only preset writes nothing, and
+Codex never inherits the variable. `test_codex_first_prompt.py` runs `smart-router-route` through
+the CLI with mocked HTTP: the router's pick prints as Codex's model slug, while a router failure,
+a missing token, or a session whose routing was turned off prints nothing. Neither covers a live
+client applying the model.
+
 The Codex smart-routing floor is stable 0.171.0. `test_agent_codex.py` covers the
 stable boundary, prerelease rejection at the minimum, and slow-probe recovery.
 `test_codex_smart_routing_v2.py` and `test_cli.py` cover explicit/managed upgrade

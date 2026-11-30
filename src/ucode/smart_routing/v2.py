@@ -74,6 +74,7 @@ from ucode.skills import (
 from ucode.smart_routing import (
     claude_routing,
     claude_statusline,
+    codex_first_prompt,
     codex_routing,
     codex_savings,
     codex_statusline,
@@ -1597,6 +1598,7 @@ def launch_codex(
         if app_server_launch:
             # The caller owns this app-server's address, model and clients, so run its
             # command as is.
+            codex_first_prompt.write_routing_file(state, available_models)
             exec_or_spawn([binary, *config_args, *tool_args])
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()

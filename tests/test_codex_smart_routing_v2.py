@@ -14,7 +14,7 @@ import pytest
 from ucode import agents, codex_config, custom_oauth, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
-from ucode.smart_routing import codex_interposer, codex_routing, v2
+from ucode.smart_routing import codex_first_prompt, codex_interposer, codex_routing, v2
 
 WS = "https://example.databricks.com"
 
@@ -758,6 +758,70 @@ class TestLaunchCodex:
         }
         assert os.environ[v2.OAUTH_TOKEN_ENV_VAR] == "token"
         assert len(validations) == (platform_name == "nt")
+
+    @pytest.mark.parametrize(
+        ("config_version", "routes_first_prompt"),
+        [("first_prompt_and_subagent_orch_v0", True), ("subagent_orch_v0", False)],
+    )
+    def test_app_server_launch_writes_the_first_prompt_route_command_for_its_launcher(
+        self, tmp_path, monkeypatch, config_version, routes_first_prompt
+    ):
+        routing_file = tmp_path / "routing.json"
+        launched_env = []
+        monkeypatch.setenv(codex_first_prompt.ROUTING_FILE_ENV_VAR, str(routing_file))
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", config_version)
+        monkeypatch.setenv("SMART_ROUTER_NAME", "router-m8")
+        monkeypatch.setenv("UG_HEADERS", "X-Request-Tags: automation")
+        monkeypatch.setattr(codex, "ug_version", lambda: "0.1.0")
+        monkeypatch.setattr(codex, "agent_version", lambda binary: "0.148.0")
+        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kw: "token")
+
+        def hand_off(argv):
+            launched_env.append(dict(os.environ))
+            raise SystemExit(0)
+
+        monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
+        state = {"workspace": WS, "profile": "myprof", "codex_models": ["system.ai.gpt-5-6-sol"]}
+
+        with pytest.raises(SystemExit):
+            v2.launch_codex(
+                state,
+                ["-c", 'model="gpt-5-5"', "app-server", "--listen", "ws://127.0.0.1:4310"],
+                binary="codex",
+                start_model="gpt-start",
+                render_overlay=codex.render_overlay,
+            )
+
+        # Codex and the tools it runs never see the launcher's request.
+        assert codex_first_prompt.ROUTING_FILE_ENV_VAR not in launched_env[0]
+        if not routes_first_prompt:
+            assert not routing_file.exists()
+            return
+        routing = json.loads(routing_file.read_text())
+        assert routing["version"] == 1
+        assert routing["command"] == [
+            sys.executable,
+            "-m",
+            "ucode.cli",
+            "smart-router-route",
+            "--host",
+            WS,
+            "--profile",
+            "myprof",
+            "--model",
+            "system.ai.gpt-5-6-sol",
+        ]
+        assert routing["env"] == {
+            "ENABLE_SMART_ROUTING_V2": "1",
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
+            "ENABLE_SMART_ROUTER_ORCHESTRATOR": "1",
+            "ENABLE_SMART_ROUTING_SAVINGS": "0",
+            "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
+            "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1",
+            "SMART_ROUTER_NAME": "router-m8",
+            "UCODE_SESSION_ENV_FILE": launched_env[0]["UCODE_SESSION_ENV_FILE"],
+            "UG_HEADERS": "X-Request-Tags: automation",
+        }
 
     def _run_app_server_launch_case(
         self,

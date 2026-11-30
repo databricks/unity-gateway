@@ -786,7 +786,11 @@ the selected preset. A routed `ug codex app-server` instead runs that command wi
 routing settings. Of models, UG passes only the workspace's managed default, or the model
 a Model Provider Service or Unity Catalog location launch pins, and a model the caller
 passes with `-c` takes precedence. The caller connects its own clients, so
-subagents are routed but no interposer or first-prompt routing runs.
+subagents are routed but no interposer runs. To route the first prompt itself, the caller
+sets `UG_CODEX_FIRST_PROMPT_ROUTING_FILE` to a path. When the preset routes the first prompt,
+UG writes a JSON file there: `command` and `env`. The caller runs `command` with `env` added
+to its environment and the prompt on stdin, then switches the thread to the model it prints.
+No output means keep the current model.
 
 A program that runs `ug codex app-server` for its own clients can set
 `UG_CODEX_CALLER_OWNS_APP_SERVER=1` on that command. UG then treats any launch whose

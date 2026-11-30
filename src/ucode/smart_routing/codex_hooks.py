@@ -91,20 +91,26 @@ def _routing_hook_argv(
     ]
     if event != "route-subagent":
         return argv
-    argv += ["--host", workspace, *workspace_id_args(workspace)]
+    models = available_models if available_models is not None else routing_models(state)
+    return [*argv, *route_args(state, models)]
+
+
+def route_args(state: dict, models: list[str]) -> list[str]:
+    """The workspace, auth and model options of a command that routes a Codex prompt."""
+    workspace = str(state.get("workspace") or "")
+    args = ["--host", workspace, *workspace_id_args(workspace)]
     profile = state.get("profile")
     if isinstance(profile, str) and profile:
-        argv += ["--profile", profile]
+        args += ["--profile", profile]
     if state.get("use_pat"):
-        argv.append("--use-pat")
+        args.append("--use-pat")
     provider = state.get("_codex_launch_provider")
     if isinstance(provider, str) and provider:
-        argv += ["--provider", provider]
-    models = available_models if available_models is not None else routing_models(state)
+        args += ["--provider", provider]
     for model in models:
         if isinstance(model, str) and model:
-            argv += ["--model", model]
-    return argv
+            args += ["--model", model]
+    return args
 
 
 def _routing_command_hook(argv: list[str], *, status: str | None = None) -> dict:

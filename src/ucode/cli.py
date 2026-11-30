@@ -3801,6 +3801,34 @@ def smart_router_describe_cmd() -> None:
     sys.stdout.write(json.dumps(asdict(smart_routing_v2.describe_routing())) + "\n")
 
 
+@app.command("smart-router-route", hidden=True)
+def smart_router_route_cmd(
+    host: Annotated[str, typer.Option("--host")],
+    profile: Annotated[str | None, typer.Option("--profile")] = None,
+    use_pat: Annotated[bool, typer.Option("--use-pat")] = False,
+    model: Annotated[list[str] | None, typer.Option("--model")] = None,
+    provider: Annotated[str | None, typer.Option("--provider")] = None,
+    workspace_id: Annotated[str | None, typer.Option("--workspace-id")] = None,
+) -> None:
+    """Print the Codex model for the first prompt on stdin, or nothing to keep the current model.
+
+    A Codex app-server launch writes this command for its client; see `codex_first_prompt`.
+    """
+    if workspace_id:
+        pin(host, workspace_id)
+    from ucode.smart_routing import codex_first_prompt
+
+    routed = codex_first_prompt.route(
+        sys.stdin.buffer.read().decode("utf-8", errors="replace"),
+        workspace=host,
+        token=lambda: _router_hook_token(host, profile, use_pat),
+        available_models=model or [],
+        provider=provider,
+    )
+    if routed:
+        sys.stdout.write(routed + "\n")
+
+
 @app.command("smart-router-logs", hidden=True)
 def smart_router_logs_cmd(
     session: Annotated[str, typer.Option("--session")],
