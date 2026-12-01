@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import cast
 
 from ucode.config_io import APP_DIR, atomic_write_json, is_dry_run
@@ -115,9 +114,8 @@ def save_config_scope(scope: str) -> None:
     full = load_full_state()
     full[CONFIG_SCOPE_KEY] = scope
     try:
-        APP_DIR.mkdir(parents=True, exist_ok=True)
-        STATE_PATH.write_text(json.dumps(full, indent=2), encoding="utf-8")
-    except OSError as exc:
+        atomic_write_json(STATE_PATH, full)
+    except RuntimeError as exc:
         raise RuntimeError(f"Failed to write state file: {STATE_PATH}") from exc
 
 
@@ -134,9 +132,8 @@ def set_user_mcp_reconcile_pending(pending: bool) -> None:
     else:
         full.pop(PENDING_USER_MCP_RECONCILE_KEY, None)
     try:
-        APP_DIR.mkdir(parents=True, exist_ok=True)
-        STATE_PATH.write_text(json.dumps(full, indent=2), encoding="utf-8")
-    except OSError as exc:
+        atomic_write_json(STATE_PATH, full)
+    except RuntimeError as exc:
         raise RuntimeError(f"Failed to write state file: {STATE_PATH}") from exc
 
 
@@ -173,9 +170,8 @@ def save_state(state: dict) -> None:
         host = split_workspace_key(key)[0] if workspace_id else key
         activate_state({"workspace": host, "workspace_id": workspace_id})
     try:
-        APP_DIR.mkdir(parents=True, exist_ok=True)
-        STATE_PATH.write_text(json.dumps(full, indent=2), encoding="utf-8")
-    except OSError as exc:
+        atomic_write_json(STATE_PATH, full)
+    except RuntimeError as exc:
         raise RuntimeError(f"Failed to write state file: {STATE_PATH}") from exc
 
 
@@ -259,9 +255,8 @@ def set_current_workspace(workspace: str | None) -> None:
         else:
             full.pop(CURRENT_WORKSPACE_KEY, None)
     try:
-        APP_DIR.mkdir(parents=True, exist_ok=True)
-        STATE_PATH.write_text(json.dumps(full, indent=2), encoding="utf-8")
-    except OSError as exc:
+        atomic_write_json(STATE_PATH, full)
+    except RuntimeError as exc:
         raise RuntimeError(f"Failed to write state file: {STATE_PATH}") from exc
 
 
@@ -417,9 +412,8 @@ def clear_state() -> None:
         full["current_workspace"] = None
         full.pop(CURRENT_WORKSPACE_KEY, None)
     try:
-        APP_DIR.mkdir(parents=True, exist_ok=True)
-        STATE_PATH.write_text(json.dumps(full, indent=2), encoding="utf-8")
-    except OSError as exc:
+        atomic_write_json(STATE_PATH, full)
+    except RuntimeError as exc:
         raise RuntimeError(f"Failed to clear state file: {STATE_PATH}") from exc
 
 

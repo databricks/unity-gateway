@@ -217,6 +217,16 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     # Entry points default to the OS trust store; keep that out of the tests that follow.
     request.addfinalizer(_extract_truststore)
     monkeypatch.setattr(config_io_mod, "APP_DIR", state_dir)
+    copilot_dir = tmp_path / ".copilot"
+    for name, path in (
+        ("COPILOT_CONFIG_DIR", copilot_dir),
+        ("COPILOT_ENV_PATH", copilot_dir / "ucode.env"),
+        ("COPILOT_BACKUP_PATH", state_dir / "copilot-ucode-env.backup"),
+        ("COPILOT_PROXY_LOG_PATH", state_dir / "logs" / "copilot-proxy.log"),
+    ):
+        monkeypatch.setattr(copilot_mod, name, path)
+    monkeypatch.setitem(copilot_mod.SPEC, "config_path", copilot_dir / "ucode.env")
+    monkeypatch.setitem(copilot_mod.SPEC, "backup_path", state_dir / "copilot-ucode-env.backup")
     monkeypatch.setattr(config_io_mod, "_dry_run", False)
     monkeypatch.setattr(claude_mod, "_explicit_configure", False)
     monkeypatch.setattr(codex_mod, "_otel_service_path", lambda: state_dir / "otel.service")
