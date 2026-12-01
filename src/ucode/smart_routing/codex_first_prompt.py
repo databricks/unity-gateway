@@ -23,6 +23,7 @@ from pathlib import Path
 
 from ucode import config_io
 from ucode.constants import AGENT_CODEX, SMART_ROUTING_ENV_KEYS, UG_HEADERS_ENV_VAR
+from ucode.custom_oauth import CUSTOM_OAUTH_CLI_ENV_VAR
 from ucode.smart_routing import codex_routing
 from ucode.smart_routing.codex_hooks import route_args
 from ucode.smart_routing.config import resolve_environment
@@ -40,6 +41,7 @@ _ROUTE_ENV_KEYS = (
     ROUTER_NAME_ENV_VAR,
     SESSION_ENV_VAR,
     UG_HEADERS_ENV_VAR,
+    CUSTOM_OAUTH_CLI_ENV_VAR,
 )
 
 

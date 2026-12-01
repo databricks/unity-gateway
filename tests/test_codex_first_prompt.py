@@ -7,15 +7,20 @@ import urllib.error
 from unittest.mock import Mock
 
 import pytest
+from databricks.sdk import oauth
 from typer.testing import CliRunner
 
-from ucode import cli, config_io
+from ucode import cli, config_io, custom_oauth, state
 from ucode.constants import SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import codex_routing, session_env
+from ucode.smart_routing import codex_first_prompt, codex_routing, session_env
 
 WS = "https://example.databricks.com"
 PROMPT = "Fix the flaky scheduler test\n" + "x" * 5000
 MODELS = ["system.ai.gpt-5-6-luna", "system.ai.gpt-5-6-sol"]
+ROUTER_PICK = {
+    "route_selection": [{"route_option": {"model": "system.ai.gpt-5-6-sol", "harness": "codex"}}],
+    "rationale": "Needs the strongest coding model.",
+}
 
 
 class _Response:
@@ -55,14 +60,7 @@ def test_prints_the_routed_codex_model(session_controls, monkeypatch):
 
     def fake_urlopen(request, timeout):
         requests.append((json.loads(request.data), request.headers["Authorization"], timeout))
-        return _Response(
-            {
-                "route_selection": [
-                    {"route_option": {"model": "system.ai.gpt-5-6-sol", "harness": "codex"}}
-                ],
-                "rationale": "Needs the strongest coding model.",
-            }
-        )
+        return _Response(ROUTER_PICK)
 
     monkeypatch.setattr(cli, "_router_hook_token", lambda host, profile, use_pat: "token")
     monkeypatch.setattr(codex_routing.urllib.request, "urlopen", fake_urlopen)
@@ -79,6 +77,59 @@ def test_prints_the_routed_codex_model(session_controls, monkeypatch):
     assert timeout == codex_routing.REQUEST_TIMEOUT_S
     log = (config_io.APP_DIR / "codex-first-prompt-route.log").read_text()
     assert "[ROUTE] selected 'gpt-5.6-sol'" in log
+
+
+def test_signs_in_through_the_databricks_cli_like_its_launch(tmp_path, monkeypatch):
+    state.save_state(
+        {
+            "workspace": WS,
+            "custom_oauth": {
+                "client_id": "launcher-app",
+                "redirect_url": "http://localhost:8020",
+                "scopes": ["offline_access", "all-apis"],
+                "profile": "launcher-login",
+            },
+        }
+    )
+    routing_file = tmp_path / "routing.json"
+    launch_env = {
+        "ENABLE_SMART_ROUTING_V2": "1",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
+        custom_oauth.CUSTOM_OAUTH_CLI_ENV_VAR: "1",
+    }
+    monkeypatch.setenv(codex_first_prompt.ROUTING_FILE_ENV_VAR, str(routing_file))
+    for key, value in launch_env.items():
+        monkeypatch.setenv(key, value)
+    codex_first_prompt.write_routing_file({"workspace": WS}, MODELS)
+    routing = json.loads(routing_file.read_text())
+    # The client runs the command without the launch's environment or token.
+    for key in [*launch_env, "OAUTH_TOKEN", "DATABRICKS_BEARER"]:
+        monkeypatch.delenv(key, raising=False)
+    cli_logins = []
+    authorizations = []
+
+    def databricks_cli_token(workspace, profile, **_kwargs):
+        cli_logins.append(profile)
+        return "cli-token"
+
+    def fake_urlopen(request, timeout):
+        authorizations.append(request.headers["Authorization"])
+        return _Response(ROUTER_PICK)
+
+    monkeypatch.setattr(custom_oauth, "get_databricks_token", databricks_cli_token)
+    monkeypatch.setattr(
+        oauth,
+        "get_workspace_endpoints",
+        Mock(side_effect=AssertionError("the SDK sign-in waits on a browser")),
+    )
+    monkeypatch.setattr(codex_routing.urllib.request, "urlopen", fake_urlopen)
+
+    result = CliRunner().invoke(cli.app, routing["command"][3:], input=PROMPT, env=routing["env"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "gpt-5.6-sol\n"
+    assert cli_logins == ["launcher-login"]
+    assert authorizations == ["Bearer cli-token"]
 
 
 @pytest.mark.parametrize(

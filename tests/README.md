@@ -220,8 +220,10 @@ prompt's route command at that path. `test_codex_smart_routing_v2.py` checks tha
 preset writes the command and the launch env it needs, a subagent-only preset writes nothing, and
 Codex never inherits the variable. `test_codex_first_prompt.py` runs `smart-router-route` through
 the CLI with mocked HTTP: the router's pick prints as Codex's model slug, while a router failure,
-a missing token, or a session whose routing was turned off prints nothing. Neither covers a live
-client applying the model.
+a missing token, or a session whose routing was turned off prints nothing. It also runs the
+command a launch signed in through the Databricks CLI writes, in an environment without the
+launch's variables, and checks it signs in the same way. Neither covers a live client applying the
+model.
 
 The Codex smart-routing floor is stable 0.171.0. `test_agent_codex.py` covers the
 stable boundary, prerelease rejection at the minimum, and slow-probe recovery.
