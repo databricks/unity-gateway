@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 
 from ucode import cli, config_io, custom_oauth, state
 from ucode.constants import SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import codex_first_prompt, codex_routing, session_env
+from ucode.smart_routing import codex_first_prompt_util, codex_routing, session_env
 
 WS = "https://example.databricks.com"
 PROMPT = "Fix the flaky scheduler test\n" + "x" * 5000
@@ -99,10 +99,10 @@ def test_signs_in_through_the_databricks_cli_like_its_launch(tmp_path, monkeypat
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
         custom_oauth.CUSTOM_OAUTH_CLI_ENV_VAR: "1",
     }
-    monkeypatch.setenv(codex_first_prompt.ROUTING_FILE_ENV_VAR, str(routing_file))
+    monkeypatch.setenv(codex_first_prompt_util.ROUTING_FILE_ENV_VAR, str(routing_file))
     for key, value in launch_env.items():
         monkeypatch.setenv(key, value)
-    codex_first_prompt.write_routing_file({"workspace": WS}, MODELS)
+    codex_first_prompt_util.write_routing_file({"workspace": WS}, MODELS)
     routing = json.loads(routing_file.read_text())
     # The client runs the command without the launch's environment or token.
     for key in [*launch_env, "OAUTH_TOKEN", "DATABRICKS_BEARER"]:
@@ -185,13 +185,13 @@ def test_prints_nothing_without_a_workspace_token(session_controls, monkeypatch)
 
 def test_an_unwritable_routing_file_only_warns(tmp_path, monkeypatch):
     warnings = []
-    monkeypatch.setattr(codex_first_prompt, "print_warning_err", warnings.append)
+    monkeypatch.setattr(codex_first_prompt_util, "print_warning_err", warnings.append)
     # A directory, which the file can't replace.
-    monkeypatch.setenv(codex_first_prompt.ROUTING_FILE_ENV_VAR, str(tmp_path))
+    monkeypatch.setenv(codex_first_prompt_util.ROUTING_FILE_ENV_VAR, str(tmp_path))
     monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
 
-    codex_first_prompt.write_routing_file({"workspace": WS}, MODELS)
+    codex_first_prompt_util.write_routing_file({"workspace": WS}, MODELS)
 
     [warning] = warnings
     assert str(tmp_path) in warning
@@ -199,10 +199,10 @@ def test_an_unwritable_routing_file_only_warns(tmp_path, monkeypatch):
 
 def test_the_written_command_runs_in_its_own_process(tmp_path, monkeypatch):
     routing_file = tmp_path / "routing.json"
-    monkeypatch.setenv(codex_first_prompt.ROUTING_FILE_ENV_VAR, str(routing_file))
+    monkeypatch.setenv(codex_first_prompt_util.ROUTING_FILE_ENV_VAR, str(routing_file))
     monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
-    codex_first_prompt.write_routing_file({"workspace": WS}, MODELS)
+    codex_first_prompt_util.write_routing_file({"workspace": WS}, MODELS)
     routing = json.loads(routing_file.read_text())
     home = tmp_path / "home"
     (home / ".ucode").mkdir(parents=True)

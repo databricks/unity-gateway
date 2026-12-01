@@ -14,7 +14,7 @@ import pytest
 from ucode import agents, codex_config, custom_oauth, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
-from ucode.smart_routing import codex_first_prompt, codex_interposer, codex_routing, v2
+from ucode.smart_routing import codex_first_prompt_util, codex_interposer, codex_routing, v2
 
 WS = "https://example.databricks.com"
 
@@ -768,7 +768,7 @@ class TestLaunchCodex:
     ):
         routing_file = tmp_path / "routing.json"
         launched_env = []
-        monkeypatch.setenv(codex_first_prompt.ROUTING_FILE_ENV_VAR, str(routing_file))
+        monkeypatch.setenv(codex_first_prompt_util.ROUTING_FILE_ENV_VAR, str(routing_file))
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", config_version)
         monkeypatch.setenv("SMART_ROUTER_NAME", "router-m8")
         monkeypatch.setenv("UG_HEADERS", "X-Request-Tags: automation")
@@ -793,7 +793,7 @@ class TestLaunchCodex:
             )
 
         # Codex and the tools it runs never see the launcher's request.
-        assert codex_first_prompt.ROUTING_FILE_ENV_VAR not in launched_env[0]
+        assert codex_first_prompt_util.ROUTING_FILE_ENV_VAR not in launched_env[0]
         if not routes_first_prompt:
             assert not routing_file.exists()
             return

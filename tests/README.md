@@ -218,10 +218,10 @@ boundary; they do not establish a live routed-child pass.
 An app-server launch whose launcher sets `UG_CODEX_FIRST_PROMPT_ROUTING_FILE` gets the first
 prompt's route command at that path. `test_codex_smart_routing_v2.py` checks that a first-prompt
 preset writes the command and the launch env it needs, a subagent-only preset writes nothing, and
-Codex never inherits the variable. `test_codex_first_prompt.py` runs `smart-router-route` through
-the CLI with mocked HTTP: the router's pick prints as Codex's model slug, while a router failure,
-a missing token, or a session whose routing was turned off prints nothing. It also runs the
-command a launch signed in through the Databricks CLI writes, in an environment without the
+Codex never inherits the variable. `test_codex_first_prompt_util.py` runs `smart-router-route`
+through the CLI with mocked HTTP: the router's pick prints as Codex's model slug, while a router
+failure, a missing token, or a session whose routing was turned off prints nothing. It also runs
+the command a launch signed in through the Databricks CLI writes, in an environment without the
 launch's variables, and checks it signs in the same way without forcing a token refresh. It also
 checks that a routing file path ug can't write only warns, so the launch goes on, and that the
 written command, run in its own process through `ug`'s entry point, reaches the route. Neither
