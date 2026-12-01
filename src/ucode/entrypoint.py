@@ -71,6 +71,7 @@ def main() -> None:
         return
 
     from ucode import metrics, tls
+    from ucode.startup_timing import startup_mark, startup_phase
 
     # Before any import that could open a connection, so every client sees the same trust store.
     tls.apply()
@@ -78,12 +79,14 @@ def main() -> None:
     enabled = not any(arg in {"--help", "-h"} for arg in sys.argv[1:])
     if enabled:
         metrics.begin("mcp-proxy" if is_mcp_proxy else metrics.COMMAND_OPERATION, started)
+    startup_mark("entrypoint")
     try:
         import_started = time.perf_counter()
-        if is_mcp_proxy:
-            from ucode.mcp_proxy_runtime import main as command_main
-        else:
-            from ucode.cli import main as command_main
+        with startup_phase("cli_import"):
+            if is_mcp_proxy:
+                from ucode.mcp_proxy_runtime import main as command_main
+            else:
+                from ucode.cli import main as command_main
         metrics.record(
             metrics.CLI_IMPORT_DURATION_MS, (time.perf_counter() - import_started) * 1000
         )

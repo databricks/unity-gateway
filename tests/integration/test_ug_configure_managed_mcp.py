@@ -13,6 +13,7 @@ so it falls back to the user-scope registration, which the real /mcp view still 
 workspace to publish the `claude-code` OAuth client, which E2E_ADMIN_WORKSPACE does not.
 """
 
+import json
 import tomllib
 
 import pytest
@@ -53,7 +54,8 @@ def test_managed_fixture_codex_mcp_written_to_managed_file(live_session, workspa
     """Scenario: an interactive configure with a managed MCP server writes Codex's managed file.
 
     Expected: the server lands in the `[mcp_servers]` table of the OS-managed config with its
-    native HTTP URL and pinned Codex OAuth client, without a user-scope copy.
+    native HTTP URL and pinned Codex OAuth client, Codex itself reports the registration, and
+    there is no user-scope copy.
     """
     session = live_session
     use_managed_config_fixture(session, "codex_mcp")
@@ -71,6 +73,11 @@ def test_managed_fixture_codex_mcp_written_to_managed_file(live_session, workspa
         "oauth_resource": url,
         "oauth": {"client_id": "https://chatgpt.com/oauth/codex/client.json"},
     }, servers
+
+    result = session.run(
+        "mcp", "get", "system-ai-github", "--json", binary=session.which("codex"), timeout=30
+    )
+    assert json.loads(result.stdout)["name"] == "system-ai-github", result.stdout
 
     personal_path = session.home / ".codex" / "config.toml"
     personal = tomllib.loads(personal_path.read_text()) if personal_path.exists() else {}

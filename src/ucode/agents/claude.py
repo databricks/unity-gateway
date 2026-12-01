@@ -129,6 +129,7 @@ from ucode.smart_routing.claude_hooks import (
 )
 from ucode.smart_routing.config import auto_mode_enabled
 from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
+from ucode.startup_timing import startup_phase
 from ucode.state import (
     CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY,
     MANAGED_OVERLAY_KEY,
@@ -3349,7 +3350,8 @@ def _launch_relayed(
         server_side_web_search=server_side_web_search,
     ) as argv:
         metrics.agent_handoff()
-        proc = subprocess_cross_os.popen(argv)
+        with startup_phase("harness_handoff"):
+            proc = subprocess_cross_os.popen(argv)
         try:
             returncode = proc.wait()
         except KeyboardInterrupt:
@@ -3452,7 +3454,8 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     if isinstance(launch_default_model, str) and launch_default_model:
         os.environ["ANTHROPIC_DEFAULT_MODEL"] = launch_default_model
     # Smart routing also spawns Claude directly, so it needs the native executable.
-    binary = _resolve_launch_binary(binary)
+    with startup_phase("resolve_binary"):
+        binary = _resolve_launch_binary(binary)
     pinned_model = (
         maybe_add_gpt_1m_suffix(options.user_pinned_model) if options.user_pinned_model else None
     )
@@ -3543,7 +3546,8 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         else:
             return
     if workspace and not custom_oauth_cli_enabled(state.get("custom_oauth")):
-        os.environ["OAUTH_TOKEN"] = get_databricks_token(workspace, state.get("profile"))
+        with startup_phase("launch_authentication"):
+            os.environ["OAUTH_TOKEN"] = get_databricks_token(workspace, state.get("profile"))
     settings_override = None
     launch_args = list(tool_args)
     if start_model := pinned_model or session_model:

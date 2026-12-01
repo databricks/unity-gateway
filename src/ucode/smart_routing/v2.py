@@ -101,6 +101,7 @@ from ucode.smart_routing.session_env import (
     start_session,
     validation_result_path,
 )
+from ucode.startup_timing import startup_phase
 from ucode.ug_headers import ug_headers
 from ucode.ui import print_note, print_warning, print_warning_err
 
@@ -832,18 +833,20 @@ def launch_claude(
         raise RuntimeError(
             "Smart routing needs a configured workspace; run `ucode configure claude` first."
         )
-    token = launch_token(state, workspace)
+    with startup_phase("routing_authentication"):
+        token = launch_token(state, workspace)
     os.environ[OAUTH_TOKEN_ENV_VAR] = token
     # if modelPicker is defined, then skip model discovery.
-    picker_catalog = _model_picker_catalog(include_user=not relayed)
-    if picker_catalog is None:
-        os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
-        os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
-        catalog = list_anthropic_model_catalog(
-            workspace, token, provider=state.get("_claude_launch_provider")
-        )
-    else:
-        catalog = picker_catalog
+    with startup_phase("routing_model_picker"):
+        picker_catalog = _model_picker_catalog(include_user=not relayed)
+        if picker_catalog is None:
+            os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
+            os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
+            catalog = list_anthropic_model_catalog(
+                workspace, token, provider=state.get("_claude_launch_provider")
+            )
+        else:
+            catalog = picker_catalog
     if not catalog.model_ids:
         raise RuntimeError(
             catalog.error_msg or "Anthropic models endpoint returned no Claude models"
@@ -1023,54 +1026,60 @@ def launch_claude(
             plugin_dir = launch_dir / "plugin"
             if route_first_prompt:
                 env[FIRST_PROMPT_SOCKET_ENV] = str(socket_path)
-            session_path = _prepare_smart_router_session("claude")
-            if auto_picker:
-                # Initialization is not a user-requested disable. Start OFF until
-                # the native session resolves its model (including resume).
-                write_json_file(session_path, dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
-            if route_validation.is_route_validation_enabled(os.environ):
-                route_validation.start(
-                    workspace,
-                    token,
-                    _claude_route_options(model_ids),
-                    router_name=routing.configured_router_name(),
-                    session_controls=session_path,
-                    provider=state.get("_claude_launch_provider"),
+            with startup_phase("routing_configuration"):
+                session_path = _prepare_smart_router_session("claude")
+                if auto_picker:
+                    # Initialization is not a user-requested disable. Start OFF until
+                    # the native session resolves its model (including resume).
+                    write_json_file(session_path, dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
+                if route_validation.is_route_validation_enabled(os.environ):
+                    route_validation.start(
+                        workspace,
+                        token,
+                        _claude_route_options(model_ids),
+                        router_name=routing.configured_router_name(),
+                        session_controls=session_path,
+                        provider=state.get("_claude_launch_provider"),
+                    )
+                env[SESSION_ENV_VAR] = str(session_path)
+                env["UCODE_AGENT_LABELS_DIR"] = str(APP_DIR / "claude-agent-labels")
+                env[SESSION_PYTHON_ENV_VAR] = os.environ[SESSION_PYTHON_ENV_VAR]
+                route_command = routing_hook_argv(routing_state, ROUTE_SUBAGENT_MOD_EVENT)
+                launch_source = {**resolve_environment(agent=AGENT_CLAUDE), **env}
+                mod_options = {
+                    **_claude_mod_launch_options(launch_source, config_version=selected_version()),
+                    "routeCommand": route_command,
+                    "logsCommand": [route_command[0], "smart-router-logs"],
+                }
+                # The managed recipe mod, which alone writes the extra body, reads its recipe here:
+                # pluginConfigs are the user tier's options and need not reach a policy-tier mod.
+                env[routing.ROUTER_NAME_ENV_VAR] = (
+                    launch_source.get(routing.ROUTER_NAME_ENV_VAR, "").strip()
+                    or routing.ROUTER_NAME
                 )
-            env[SESSION_ENV_VAR] = str(session_path)
-            env["UCODE_AGENT_LABELS_DIR"] = str(APP_DIR / "claude-agent-labels")
-            env[SESSION_PYTHON_ENV_VAR] = os.environ[SESSION_PYTHON_ENV_VAR]
-            route_command = routing_hook_argv(routing_state, ROUTE_SUBAGENT_MOD_EVENT)
-            launch_source = {**resolve_environment(agent=AGENT_CLAUDE), **env}
-            mod_options = {
-                **_claude_mod_launch_options(launch_source, config_version=selected_version()),
-                "routeCommand": route_command,
-                "logsCommand": [route_command[0], "smart-router-logs"],
-            }
-            # The managed recipe mod, which alone writes the extra body, reads its recipe here:
-            # pluginConfigs are the user tier's options and need not reach a policy-tier mod.
-            env[routing.ROUTER_NAME_ENV_VAR] = (
-                launch_source.get(routing.ROUTER_NAME_ENV_VAR, "").strip() or routing.ROUTER_NAME
-            )
-            if route_validation.is_route_validation_enabled(os.environ):
-                mod_options["validateCommand"] = routing_hook_argv(
-                    routing_state, ROUTE_VALIDATION_MOD_EVENT
-                )
-            if auto_picker:
-                mod_options["autoPicker"] = json.dumps(auto_config)
-                # Settings env is reapplied when /model saves a native selection.
-                # Keep this pointer process-local, so it cannot revert to a shared default.
-                os.environ["ANTHROPIC_CUSTOM_MODEL_OPTION"] = auto_config["model"]
-                os.environ["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"] = "Auto"
-                os.environ["ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"] = auto_config["description"]
-            settings.setdefault("pluginConfigs", {}).setdefault(CLAUDE_ROUTING_PLUGIN_NAME, {})[
-                "options"
-            ] = mod_options
-            try:
-                write_json_file(settings_path, settings)
-                _write_routed_claude_plugin(plugin_dir)
-            except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
-                raise ClaudeRoutingSetupError("Failed to write Claude smart-routing files") from exc
+                if route_validation.is_route_validation_enabled(os.environ):
+                    mod_options["validateCommand"] = routing_hook_argv(
+                        routing_state, ROUTE_VALIDATION_MOD_EVENT
+                    )
+                if auto_picker:
+                    mod_options["autoPicker"] = json.dumps(auto_config)
+                    # Settings env is reapplied when /model saves a native selection.
+                    # Keep this pointer process-local, so it cannot revert to a shared default.
+                    os.environ["ANTHROPIC_CUSTOM_MODEL_OPTION"] = auto_config["model"]
+                    os.environ["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"] = "Auto"
+                    os.environ["ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"] = auto_config[
+                        "description"
+                    ]
+                settings.setdefault("pluginConfigs", {}).setdefault(CLAUDE_ROUTING_PLUGIN_NAME, {})[
+                    "options"
+                ] = mod_options
+                try:
+                    write_json_file(settings_path, settings)
+                    _write_routed_claude_plugin(plugin_dir)
+                except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
+                    raise ClaudeRoutingSetupError(
+                        "Failed to write Claude smart-routing files"
+                    ) from exc
             start_model = routed_model or launch_model
             native_args = remaining[: remaining.index("--")] if "--" in remaining else remaining
             resuming = any(
@@ -1114,9 +1123,10 @@ def launch_claude(
                 )
             else:
                 metrics.agent_handoff()
-                proc = subprocess_cross_os.popen(
-                    argv, stdin=subprocess.PIPE if stdin_prompt is not None else None
-                )
+                with startup_phase("harness_handoff"):
+                    proc = subprocess_cross_os.popen(
+                        argv, stdin=subprocess.PIPE if stdin_prompt is not None else None
+                    )
                 if stdin_prompt is not None and proc.stdin is not None:
                     # ug consumed stdin to route the prompt, so hand Claude the same bytes.
                     try:
