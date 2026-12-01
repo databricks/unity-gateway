@@ -6,7 +6,7 @@ leaves that client a command instead. When the launcher sets ``ROUTING_FILE_ENV_
 launch routes Codex's first prompt, ug writes this JSON to that path::
 
     {"version": 1,
-     "command": ["<ug's python>", "-m", "ucode.cli", "smart-router-route", "--host", ...],
+     "command": ["<ug's python>", "-m", "ucode.entrypoint", "smart-router-route", "--host", ...],
      "env": {"SMART_ROUTER_NAME": "...", "UCODE_SESSION_ENV_FILE": "...", ...}}
 
 The client runs ``command`` with ``env`` added to its own environment and the prompt on stdin.
@@ -59,11 +59,12 @@ def write_routing_file(state: dict, available_models: list[str]) -> None:
     environment = resolve_environment(agent=AGENT_CODEX)
     routing = {
         "version": ROUTING_FILE_VERSION,
-        # This interpreter, not `ug` on PATH, so the command runs the ug that launched Codex.
+        # This interpreter, not `ug` on PATH, so the command runs the ug that launched Codex,
+        # and `ug`'s own entry point, which starts its metrics.
         "command": [
             sys.executable,
             "-m",
-            "ucode.cli",
+            "ucode.entrypoint",
             ROUTE_COMMAND,
             *route_args(state, available_models),
         ],

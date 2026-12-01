@@ -802,7 +802,7 @@ class TestLaunchCodex:
         assert routing["command"] == [
             sys.executable,
             "-m",
-            "ucode.cli",
+            "ucode.entrypoint",
             "smart-router-route",
             "--host",
             WS,

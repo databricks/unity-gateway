@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import urllib.error
 from unittest.mock import Mock
 
@@ -193,3 +195,35 @@ def test_an_unwritable_routing_file_only_warns(tmp_path, monkeypatch):
 
     [warning] = warnings
     assert str(tmp_path) in warning
+
+
+def test_the_written_command_runs_in_its_own_process(tmp_path, monkeypatch):
+    routing_file = tmp_path / "routing.json"
+    monkeypatch.setenv(codex_first_prompt.ROUTING_FILE_ENV_VAR, str(routing_file))
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
+    codex_first_prompt.write_routing_file({"workspace": WS}, MODELS)
+    routing = json.loads(routing_file.read_text())
+    home = tmp_path / "home"
+    (home / ".ucode").mkdir(parents=True)
+
+    result = subprocess.run(
+        routing["command"],
+        input="",
+        env={
+            **os.environ,
+            **routing["env"],
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            # Keeps the test from starting a telemetry exporter.
+            "UG_ENABLE_METRICS_EXPORT": "0",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+    log = (home / ".ucode" / "codex-first-prompt-route.log").read_text()
+    assert "[ROUTE] first prompt had no text; keeping current model" in log
