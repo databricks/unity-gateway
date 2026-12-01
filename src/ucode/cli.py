@@ -3690,13 +3690,13 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | N
     token = os.environ.get("DATABRICKS_BEARER", "").strip()
     if token:
         return token
-    token = os.environ.get("OAUTH_TOKEN", "").strip()
-    if _oauth_token_is_fresh(token):
-        return token
+    oauth_token = os.environ.get("OAUTH_TOKEN", "").strip()
+    if _oauth_token_is_fresh(oauth_token):
+        return oauth_token
     # Refresh through the same client the launch used, including CLI-backed custom OAuth.
     state = {**load_full_state().get("workspaces", {}).get(host, {}), "profile": profile}
     try:
-        return custom_oauth.launch_token(state, host, force_refresh=True)
+        return custom_oauth.launch_token(state, host, force_refresh=bool(oauth_token))
     except RuntimeError:
         return None
 

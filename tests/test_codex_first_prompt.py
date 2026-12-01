@@ -108,8 +108,8 @@ def test_signs_in_through_the_databricks_cli_like_its_launch(tmp_path, monkeypat
     cli_logins = []
     authorizations = []
 
-    def databricks_cli_token(workspace, profile, **_kwargs):
-        cli_logins.append(profile)
+    def databricks_cli_token(workspace, profile, *, force_refresh):
+        cli_logins.append((profile, force_refresh))
         return "cli-token"
 
     def fake_urlopen(request, timeout):
@@ -128,7 +128,8 @@ def test_signs_in_through_the_databricks_cli_like_its_launch(tmp_path, monkeypat
 
     assert result.exit_code == 0, result.output
     assert result.stdout == "gpt-5.6-sol\n"
-    assert cli_logins == ["launcher-login"]
+    # No stale launch token to replace, so the CLI's cached token isn't skipped.
+    assert cli_logins == [("launcher-login", False)]
     assert authorizations == ["Bearer cli-token"]
 
 
