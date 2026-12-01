@@ -178,3 +178,17 @@ def test_prints_nothing_without_a_workspace_token(session_controls, monkeypatch)
 
     assert result.exit_code == 0, result.output
     assert result.stdout == ""
+
+
+def test_an_unwritable_routing_file_only_warns(tmp_path, monkeypatch):
+    warnings = []
+    monkeypatch.setattr(codex_first_prompt, "print_warning_err", warnings.append)
+    # A directory, which the file can't replace.
+    monkeypatch.setenv(codex_first_prompt.ROUTING_FILE_ENV_VAR, str(tmp_path))
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
+
+    codex_first_prompt.write_routing_file({"workspace": WS}, MODELS)
+
+    [warning] = warnings
+    assert str(tmp_path) in warning

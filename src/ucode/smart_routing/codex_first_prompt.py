@@ -71,7 +71,7 @@ def write_routing_file(state: dict, available_models: list[str]) -> None:
     }
     try:
         config_io.atomic_write_json(Path(path), routing)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         print_warning_err(f"Smart routing can't route this launch's first prompt: {exc}")
 
 
