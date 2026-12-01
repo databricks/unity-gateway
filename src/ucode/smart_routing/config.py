@@ -290,6 +290,17 @@ def resolve_environment(env: Mapping[str, str] | None = None, *, agent: str) -> 
     return resolved
 
 
+def first_prompt_routing_enabled(
+    env: MutableMapping[str, str] | None = None, *, agent: str
+) -> bool:
+    """Whether the first prompt is routed. Subagent-only wins over the full V2 flag."""
+    source = resolve_environment(env, agent=agent)
+    return (
+        source.get(ENABLE_SMART_ROUTING_ENV_VAR) == "1"
+        and source.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) != "1"
+    )
+
+
 def apply_config(
     env: MutableMapping[str, str] | None = None, *, agent: str
 ) -> dict[str, str | None]:

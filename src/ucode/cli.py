@@ -214,6 +214,7 @@ from ucode.skills_download import (
 )
 from ucode.skills_list import configured_skill_counts_by_agent, list_configured_skills_command
 from ucode.skills_state import records_for_scope
+from ucode.smart_routing import codex_first_prompt
 from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.claude_hooks import (
@@ -3816,8 +3817,6 @@ def smart_router_route_cmd(
     """
     if workspace_id:
         pin(host, workspace_id)
-    from ucode.smart_routing import codex_first_prompt
-
     routed = codex_first_prompt.route(
         sys.stdin.buffer.read().decode("utf-8", errors="replace"),
         workspace=host,

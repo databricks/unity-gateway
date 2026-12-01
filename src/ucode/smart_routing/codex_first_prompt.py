@@ -26,7 +26,7 @@ from ucode.constants import AGENT_CODEX, SMART_ROUTING_ENV_KEYS, UG_HEADERS_ENV_
 from ucode.custom_oauth import CUSTOM_OAUTH_CLI_ENV_VAR
 from ucode.smart_routing import codex_routing
 from ucode.smart_routing.codex_hooks import route_args
-from ucode.smart_routing.config import resolve_environment
+from ucode.smart_routing.config import first_prompt_routing_enabled, resolve_environment
 from ucode.smart_routing.routing import ROUTER_NAME_ENV_VAR
 from ucode.smart_routing.session_env import SESSION_ENV_VAR, effective_environment
 from ucode.ui import print_warning_err
@@ -51,9 +51,6 @@ def write_routing_file(state: dict, available_models: list[str]) -> None:
     The variable is consumed, so Codex and the tools it runs never see it.
     """
     path = os.environ.pop(ROUTING_FILE_ENV_VAR, "").strip()
-    # v2 imports this module to write the file.
-    from ucode.smart_routing.v2 import first_prompt_routing_enabled
-
     if not path or not first_prompt_routing_enabled(agent=AGENT_CODEX):
         return
     environment = resolve_environment(agent=AGENT_CODEX)
@@ -88,8 +85,6 @@ def route(
 
     Session controls apply, so a session whose routing was turned off keeps its model.
     """
-    from ucode.smart_routing.v2 import first_prompt_routing_enabled
-
     session = effective_environment(agent=AGENT_CODEX)
     if not first_prompt_routing_enabled(session, agent=AGENT_CODEX):
         _log("[ROUTE] first prompt routing is off for this session; keeping current model")
