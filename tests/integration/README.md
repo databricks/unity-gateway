@@ -2145,6 +2145,11 @@ workspace, for example
 shows its exact selection and environment. The harness-latest workflow still selects
 opted-in advisory cases on its own schedule.
 
+Fork PRs: `/integration-test` runs only the blocking suite, and dispatching
+`integration-advisory.yml` tests a branch in this repository (it takes no `ref` input), so
+the advisory lanes cannot run on demand against a fork PR's head. To check a fork change on
+them, push the reviewed commit to a branch here and dispatch against that branch.
+
 ### Soft-fail tests
 
 Use `@pytest.mark.soft_fail` to move a flaky integration test out of required CI without
