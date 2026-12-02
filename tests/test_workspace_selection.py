@@ -231,6 +231,32 @@ class TestHttpChokepoints:
 
 
 class TestHelperArgv:
+    def test_shared_foundation_listing_follows_each_workspace_selection(
+        self, selected, monkeypatch
+    ):
+        url = f"{SHARED}/api/2.0/serving-endpoints:foundation-models"
+        sent = []
+
+        def urlopen(request, timeout):
+            sent.append(request)
+            return _Response(b'{"endpoints": []}', url, request.get_header("X-databricks-org-id"))
+
+        monkeypatch.setattr(db_mod, "_http_open", urlopen)
+        db_mod.discover_gemini_and_codex_models(SHARED, "first-token")
+        activate(SHARED, "222")
+        db_mod.discover_gemini_and_codex_models(SHARED, "second-token")
+
+        assert len(sent) == 2
+        assert [request.get_header("X-databricks-org-id") for request in sent] == [WSID, "222"]
+        assert [request.get_header("X-databricks-workspace-id") for request in sent] == [
+            WSID,
+            "222",
+        ]
+        assert [request.get_header("Authorization") for request in sent] == [
+            "Bearer first-token",
+            "Bearer second-token",
+        ]
+
     def test_model_service_metadata_lookup(self, selected):
         url = f"{SHARED}/api/2.1/unity-catalog/model-services/main.team.opaque"
         with patch.object(
