@@ -2212,6 +2212,15 @@ class TestSubcommandRouting:
         mock_token.assert_called_once_with("https://example.com", "my-profile", force_refresh=True)
         assert mock_route.call_args.kwargs["token"] == "fresh-token"
 
+    def test_codex_subagent_hook_takes_the_cached_token_without_a_launch_token(self, monkeypatch):
+        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+        monkeypatch.delenv("OAUTH_TOKEN", raising=False)
+
+        mock_token, mock_route = self._invoke_codex_subagent_hook({})
+
+        mock_token.assert_called_once_with("https://example.com", "my-profile", force_refresh=False)
+        assert mock_route.call_args.kwargs["token"] == "fresh-token"
+
     def test_codex_subagent_hook_reuses_bearer(self):
         mock_token, mock_route = self._invoke_codex_subagent_hook(
             {"DATABRICKS_BEARER": "pat-token", "OAUTH_TOKEN": "opaque-token"}
