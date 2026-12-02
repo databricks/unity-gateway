@@ -10,12 +10,14 @@ import io
 import json
 import subprocess
 import sys
+import urllib.error
 from email.message import Message
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
+from typer.testing import CliRunner
 
 import ucode.databricks as db_mod
 import ucode.workspace as workspace_mod
@@ -25,8 +27,9 @@ from tests.endpoint_rates_transport import (
     WORKSPACE,
     EndpointRatesTransport,
 )
-from ucode import gateway_proxy, mcp, mcp_connection_login, skills_usage
+from ucode import cli, gateway_proxy, mcp, mcp_connection_login, skills_usage
 from ucode.agents import claude, codex, copilot, gemini, kilo, opencode, pi, vscode
+from ucode.smart_routing import codex_first_prompt_util, codex_routing
 from ucode.smart_routing.codex_hooks import _routing_hook_argv
 from ucode.state import build_agent_state
 from ucode.workspace import (
@@ -294,6 +297,30 @@ class TestHelperArgv:
         assert "--provider" not in _routing_hook_argv(state, "session-start")
         del state["_codex_launch_provider"]
         assert "--provider" not in _routing_hook_argv(state, "route-subagent")
+
+    def test_codex_first_prompt_route_command(self, selected, tmp_path, monkeypatch):
+        routing_file = tmp_path / "routing.json"
+        monkeypatch.setenv(codex_first_prompt_util.ROUTING_FILE_ENV_VAR, str(routing_file))
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
+        codex_first_prompt_util.write_routing_file({"workspace": SHARED}, ["system.ai.gpt-5-6-sol"])
+        argv = json.loads(routing_file.read_text())["command"]
+        assert argv[argv.index("--workspace-id") + 1] == WSID
+
+        # The client runs the command in a fresh process, which only its pin selects.
+        activate(None, None)
+        selections = []
+
+        def urlopen(request, timeout):
+            selections.append(request.get_header("X-databricks-workspace-id"))
+            raise urllib.error.URLError("stop")
+
+        monkeypatch.setattr(cli, "_router_hook_token", lambda *_args: "tok")
+        monkeypatch.setattr(codex_routing.urllib.request, "urlopen", urlopen)
+        result = CliRunner().invoke(cli.app, argv[3:], input="Fix the flaky test")
+
+        assert result.exit_code == 0, result.output
+        assert selections and set(selections) == {WSID}
 
     def test_cowork_hook(self, selected):
         from ucode.agents.desktop import cowork

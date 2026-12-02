@@ -3802,14 +3802,14 @@ def smart_router_describe_cmd() -> None:
     sys.stdout.write(json.dumps(asdict(smart_routing_v2.describe_routing())) + "\n")
 
 
-@app.command("smart-router-route", hidden=True)
+@app.command(codex_first_prompt_util.ROUTE_COMMAND, hidden=True)
 def smart_router_route_cmd(
     host: Annotated[str, typer.Option("--host")],
     profile: Annotated[str | None, typer.Option("--profile")] = None,
     use_pat: Annotated[bool, typer.Option("--use-pat")] = False,
     model: Annotated[list[str] | None, typer.Option("--model")] = None,
     provider: Annotated[str | None, typer.Option("--provider")] = None,
-    workspace_id: Annotated[str | None, typer.Option("--workspace-id")] = None,
+    workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
 ) -> None:
     """Print the Codex model for the first prompt on stdin, or nothing to keep the current model.
 

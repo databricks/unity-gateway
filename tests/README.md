@@ -224,8 +224,10 @@ failure, a missing token, or a session whose routing was turned off prints nothi
 the command a launch signed in through the Databricks CLI writes, in an environment without the
 launch's variables, and checks it signs in the same way without forcing a token refresh. It also
 checks that a routing file path ug can't write only warns, so the launch goes on, and that the
-written command, run in its own process through `ug`'s entry point, reaches the route. Neither
-covers a live client applying the model.
+written command, run in its own process through `ug`'s entry point, reaches the route.
+`test_workspace_selection.py::TestHelperArgv` checks that on a host serving several workspaces the
+written command carries `--workspace-id` and its `routes:select` request carries that workspace.
+None of these cover a live client applying the model.
 
 The Codex smart-routing floor is stable 0.171.0. `test_agent_codex.py` covers the
 stable boundary, prerelease rejection at the minimum, and slow-probe recovery.
