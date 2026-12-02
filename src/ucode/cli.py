@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import json
 import logging
@@ -104,6 +105,7 @@ from ucode.databricks import (
     fetch_databricks_token_untimed,
     find_profile_name_for_host,
     find_profile_name_for_workspace,
+    finish_model_discovery,
     get_databricks_token,
     install_databricks_cli,
     is_model_provider_feature_unavailable,
@@ -111,6 +113,7 @@ from ucode.databricks import (
     list_profile_entries,
     looks_like_definitive_auth_failure,
     map_claude_family_models,
+    model_discovery_session,
     normalize_workspace_url,
     probe_unity_gateway_capabilities,
     profile_choices,
@@ -4298,8 +4301,10 @@ class _SpeculativePickerCatalog:
             token = fetch_databricks_token_untimed(workspace, profile)
             return list_anthropic_model_catalog(workspace, token, **catalog_kwargs)
 
+        # Run in a copy of the launch's context so the thread shares its model-discovery session
+        # cache; a plain thread would start with an empty context and re-read the catalog.
         return cls(
-            _start_in_background(fetch),
+            _start_in_background(contextvars.copy_context().run, fetch),
             workspace,
             state.get("workspace_id"),
             profile,
@@ -4366,6 +4371,7 @@ def _picker_catalog(
 
 
 @smart_routing_config.version_scope()
+@model_discovery_session()
 def _launch_tool(
     tool_name: str,
     ctx: typer.Context,
@@ -4983,6 +4989,7 @@ def _launch_tool(
             # session_model is set for claude only.
             launch_model=managed_model if tool == "copilot" else session_model,
         )
+        finish_model_discovery()
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
         with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
             launch_agent(tool, state, ctx.args, options=launch_options)
