@@ -791,10 +791,10 @@ def _http_send_json(
     except urllib_error.URLError as exc:
         _debug(f"{method} {url}", f"URLError: {exc.reason}")
         return None, _network_error_reason(exc.reason)
-    except OSError as exc:
-        # See `_http_get_json`: a bare socket timeout is an OSError, not a
-        # URLError, and would otherwise escape the caller's error handling.
-        _debug(f"{method} {url}", f"OSError: {exc}")
+    except (OSError, HTTPException) as exc:
+        # Socket timeouts and truncated HTTP responses can escape urllib unwrapped. A failed
+        # response read does not establish whether the write committed.
+        _debug(f"{method} {url}", f"{type(exc).__name__}: {exc}")
         return None, f"network error: {exc}"
     finally:
         metrics.record(
