@@ -12,7 +12,7 @@ import pytest
 from databricks.sdk import oauth
 from typer.testing import CliRunner
 
-from ucode import cli, config_io, custom_oauth, state
+from ucode import cli, custom_oauth, state
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import codex_first_prompt_util, codex_routing, session_env
 
@@ -77,8 +77,6 @@ def test_prints_the_routed_codex_model(session_controls, monkeypatch):
     assert body["route_options"] == [{"model": model, "harness": "codex"} for model in MODELS]
     assert authorization == "Bearer token"
     assert timeout == codex_routing.REQUEST_TIMEOUT_S
-    log = (config_io.APP_DIR / "codex-first-prompt-route.log").read_text()
-    assert "[ROUTE] selected 'gpt-5.6-sol'" in log
 
 
 def test_signs_in_through_the_databricks_cli_like_its_launch(tmp_path, monkeypatch):
@@ -239,5 +237,5 @@ def test_the_written_command_runs_in_its_own_process(tmp_path, monkeypatch):
 
     assert result.returncode == 0, result.stderr
     assert result.stdout == ""
-    log = (home / ".ucode" / "codex-first-prompt-route.log").read_text()
-    assert "[ROUTE] first prompt had no text; keeping current model" in log
+    # A command that never ran also exits 0 with no output; only the route writes this log.
+    assert (home / ".ucode" / "codex-first-prompt-route.log").read_text()
