@@ -69,7 +69,11 @@ from ucode.databricks import (
 )
 from ucode.env import env_bool
 from ucode.launcher import exec_or_spawn
-from ucode.managed_config import refresh_managed_config
+from ucode.managed_config import (
+    load_managed_state,
+    managed_launch_workspace,
+    refresh_managed_config,
+)
 from ucode.managed_files import (
     OS,
     ManagedFileSnapshots,
@@ -143,6 +147,7 @@ from ucode.ui import print_note, print_success, print_warning
 from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     WORKSPACE_ID_ENV_VAR,
+    state_workspace_key,
     workspace_headers,
     workspace_id_args,
 )
@@ -1805,6 +1810,7 @@ def write_tool_config(
     parent_schema: str | None = None,
     picker_catalog: AnthropicModelCatalog | None = None,
     derive_managed_model_inputs: bool = False,
+    managed_config_present: bool | None = None,
 ) -> dict:
     """Write Claude's config.
 
@@ -1825,16 +1831,22 @@ def write_tool_config(
     if not is_tool_managed(state, "claude"):
         backup_existing_file(CLAUDE_SETTINGS_PATH, CLAUDE_BACKUP_PATH)
     # A managed config makes ug authoritative over the whole custom-header value, so it is
-    # overwritten wholesale; without one, preserve the developer's own pre-existing headers. Reuses
-    # the managed config `ug configure` saved (no network round trip unless none is saved yet).
-    managed_manifest = refresh_managed_config(state).manifest
-    managed_config_present = managed_manifest is not None
-    if derive_managed_model_inputs and not (provider or parent_schema):
-        # `ug configure` supplies no model inputs; derive the ones a plain launch passes explicitly.
-        derived = managed_model_inputs(state, managed_manifest)
-        coding_agent_config_defaults = derived.coding_agent_config_defaults
-        route_root_model = derived.route_root_model
-        picker_catalog = derived.picker_catalog
+    # overwritten wholesale; without one, preserve the developer's own pre-existing headers.
+    # Launch already resolved presence, including failures that the disk cache does not retain, so
+    # a launch never reads the policy again here: a present policy is replayed from its saved copy.
+    managed_manifest = None
+    if managed_config_present is None or derive_managed_model_inputs:
+        managed_manifest = refresh_managed_config(state).manifest
+        if managed_config_present is None:
+            managed_config_present = managed_manifest is not None
+        if derive_managed_model_inputs and not (provider or parent_schema):
+            # `ug configure` supplies no model inputs; derive the ones a plain launch passes explicitly.
+            derived = managed_model_inputs(state, managed_manifest)
+            coding_agent_config_defaults = derived.coding_agent_config_defaults
+            route_root_model = derived.route_root_model
+            picker_catalog = derived.picker_catalog
+    elif managed_config_present:
+        managed_manifest = load_managed_state(managed_launch_workspace(state_workspace_key(state)))
     previous_keys = ((state.get("managed_configs") or {}).get("claude") or {}).get("keys", [])
     web_search_model = _resolve_web_search_model(state)
     if web_search_model is not None and machine_wide_only():
