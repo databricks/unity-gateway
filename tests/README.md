@@ -229,7 +229,7 @@ Direct Anthropic MPS coverage uses
 `main.ucode.dont_delete_ci_company_anthropic_mps` in staging workspace
 `4168069418041172` (`dbc-1bb9e8f5-bf3a`). Integration's `anthropic-mps`
 matrix runs Claude and Copilot on Linux and Windows. Claude runs are required;
-Copilot runs remain advisory. The workflow defines the workspace URL and `ug-ci-sp`
+Copilot runs remain advisory and run only on demand. The workflow defines the workspace URL and `ug-ci-sp`
 client ID as constants and authenticates with the
 `UG_ANTHROPIC_MPS_CLIENT_SECRET` GitHub secret. CI never receives the Anthropic key.
 The service allows only `claude-haiku-4-5-20251001`.
@@ -1885,9 +1885,10 @@ The native MCP approval is answered with Allow once only when the dialog names w
 the expected server with the exact hidden query. Offline checks reject other tools, servers,
 queries and ambiguous approval controls.
 The `All integration tests` check requires every blocking integration job to pass, including
-all managed-config lanes. Advisory lanes run separately after the blocking integration call;
-the required `e2e` check does not wait for them. Full coverage does not depend on a label or
-a manual request.
+all managed-config lanes. Advisory lanes (`integration-advisory.yml`) do not run in CI; dispatch
+that workflow, or Integration, to run them (see
+[the integration guide](integration/README.md#advisory-lanes-run-on-demand)). Full coverage of
+the blocking lanes does not depend on a label or a manual request.
 
 CUJ8's one journey (`tests/e2e_cuj/test_cuj8_second_managed_settings_writer.py`, shard
 `E2E CUJs · CUJ 8 · Second managed-settings writer`) reproduces a launcher's workflow so ug

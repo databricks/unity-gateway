@@ -1473,10 +1473,7 @@ def test_fork_integration_runs_only_authorized_pr_heads():
     workflow = _workflow("fork-integration.yml")
     authorize = workflow.split("\n  authorize:\n", 1)[1].split("\n  reject:\n", 1)[0]
     reject = workflow.split("\n  reject:\n", 1)[1].split("\n  integration:\n", 1)[0]
-    integration = workflow.split("\n  integration:\n", 1)[1].split(
-        "\n  integration-advisory:\n", 1
-    )[0]
-    advisory = workflow.split("\n  integration-advisory:\n", 1)[1].split("\n  report:\n", 1)[0]
+    integration = workflow.split("\n  integration:\n", 1)[1].split("\n  report:\n", 1)[0]
     gate = workflow.split("\n  security-gate:\n", 1)[1].split("\n  integration:\n", 1)[0]
     report = workflow.split("\n  report:\n", 1)[1]
 
@@ -1503,17 +1500,9 @@ def test_fork_integration_runs_only_authorized_pr_heads():
     assert "group: fork-integration-${{ github.event.issue.number }}" in integration
     assert "uses: ./.github/workflows/integration.yml" in integration
     assert "ref: ${{ needs.authorize.outputs.sha }}" in integration
-    # The fork call runs both halves, like it did as one mode=all call: the advisory
-    # lanes start after the blocking ones and never gate the reported result.
-    assert "uses: ./.github/workflows/integration-advisory.yml" in advisory
-    assert "ref: ${{ needs.authorize.outputs.sha }}" in advisory
-    assert "needs: [authorize, security-gate, integration]" in advisory
-    assert (
-        "!cancelled() && needs.security-gate.result == 'success' && "
-        "needs.integration.result != 'cancelled'"
-    ) in advisory
-    assert "group: fork-integration-${{ github.event.issue.number }}" in advisory
-    assert "secrets: inherit" in advisory
+    # Advisory lanes never gated the reported result, so a fork request runs only
+    # the blocking suite; dispatch Integration advisory to run them on demand.
+    assert "integration-advisory" not in workflow
     assert "needs.authorize.result == 'success'" in report
     assert "needs: [authorize, security-gate, integration]" in report
     # Only the blocking call gates the status, and its own result (cancelled or
@@ -3998,19 +3987,18 @@ def test_desktop_and_basic_lanes_run_independently():
     assert "      max-parallel: 1\n" not in jobs["managed"]
 
 
-def test_ci_splits_blocking_and_advisory_integration_after_security_gate():
+def test_ci_runs_blocking_integration_after_security_gate_and_no_advisory_lanes():
     workflow = _workflow("ci.yml")
     jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", workflow))
     required = jobs["integration"]
-    advisory = jobs["integration-advisory"]
-    for job in (required, advisory):
-        assert "needs.security-gate.result == 'success'" in job
-        assert "github.event_name != 'merge_group'" in job
-        assert "secrets: inherit" in job
+    assert "needs.security-gate.result == 'success'" in required
+    assert "github.event_name != 'merge_group'" in required
+    assert "secrets: inherit" in required
     assert "uses: ./.github/workflows/integration.yml" in required
     assert "needs: security-gate" in required
-    assert "uses: ./.github/workflows/integration-advisory.yml" in advisory
-    assert "needs: [security-gate, integration]" in advisory
+    # Advisory lanes never gate `test` or `e2e`, so CI doesn't spend time on them;
+    # they stay runnable by dispatching Integration advisory or Integration.
+    assert "uses: ./.github/workflows/integration-advisory.yml" not in workflow
     assert "needs: [security-gate, e2e, integration]" in jobs["required-e2e"]
 
 

@@ -2116,10 +2116,34 @@ all full rows, and all **Managed config** rows to pass for full/live runs. Each 
 journey is included in its agent's Full lane. The managed lanes do not use `continue-on-error`:
 a failure, cancellation, or unexpected skip fails the aggregate check. Manual smoke, TUI,
 and installation subsets do not select managed tests and do not require them.
-The required `e2e` context waits for the blocking integration jobs. Advisory jobs run in a
-separate gated workflow call after the blocking call, so their checks remain visible without
-holding up `e2e`. Manual and authorized fork runs retain both sets in one call. Full coverage
-on PRs needs no label or opt-in.
+The required `e2e` context waits for the blocking integration jobs. Full coverage of the
+blocking jobs on PRs needs no label or opt-in.
+
+### Advisory lanes run on demand
+
+The advisory (non-blocking) lanes live in `integration-advisory.yml`: Soft-fail journeys,
+Full journeys for OpenCode, Copilot and VS Code Copilot Chat, Managed OpenCode self-managed,
+and the Copilot legs of Anthropic MPS. They never gated `test` or `e2e`, so CI no longer
+runs them on PRs, pushes to `main`, its hourly schedule, or fork `/integration-test`
+requests; together they cost about 60 runner-minutes and 30 minutes of wall time per run.
+The tests themselves are unchanged. Run them on demand:
+
+```bash
+# Advisory lanes only, against a branch
+gh workflow run integration-advisory.yml -R databricks/unity-gateway --ref YOUR_BRANCH \
+  -f ug_version=checkout
+# Blocking and advisory lanes together (manual-advisory starts after the blocking lanes)
+gh workflow run integration.yml -R databricks/unity-gateway --ref YOUR_BRANCH \
+  -f ug_version=checkout
+```
+
+Locally, select a lane's cases with its marker expression against your own authorized
+workspace, for example
+`UCODE_TEST_WORKSPACE=<db_workspace_url> uv run pytest tests/integration -m "live and copilot and not anthropic_mps"`,
+`-m "live and opencode"`, `-m "live and vscode"`, `-m "managed_fixture and opencode"`, or
+`-m "live and claude and soft_fail"`; each lane's `run:` step in `integration-advisory.yml`
+shows its exact selection and environment. The harness-latest workflow still selects
+opted-in advisory cases on its own schedule.
 
 ### Soft-fail tests
 
@@ -2139,7 +2163,8 @@ Only the three Claude Smart Router toggle tests (`test_smart_router_routes_claud
 each, plus the launch test's `subagent_only_v0-glm` case. The **Soft-fail journeys · claude · Linux/Windows (non-blocking)** jobs run those cases
 unchanged, with the pinned Claude version and existing e2e workspace/bearer. They run after
 Full and Managed config finish, one OS at a time, to avoid adding concurrent inference load.
-They use `continue-on-error`, stay outside `All integration tests`, and upload separate
+They run only on demand (see [Advisory lanes run on demand](#advisory-lanes-run-on-demand)),
+use `continue-on-error`, stay outside `All integration tests`, and upload separate
 `integration-soft-fail-claude-<os>` artifacts even when tests fail.
 No skip, xfail, task retry, weaker assertion, or production routing change is involved.
 The separate advisory harness-latest workflow still selects these cases too.

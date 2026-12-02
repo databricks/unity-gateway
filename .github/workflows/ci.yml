@@ -722,16 +722,10 @@ jobs:
     uses: ./.github/workflows/integration.yml
     secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
 
-  # The advisory (non-blocking) integration lanes run in their own reusable
-  # workflow, so each caller instantiates only the jobs that actually run and no
-  # mode-skipped twin rows appear on PRs. Like before (#1829), they start only
-  # after the blocking suite finishes and never gate `e2e`.
-  integration-advisory:
-    name: Integration advisory
-    needs: [security-gate, integration]
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.security-gate.result == 'success' }}
-    uses: ./.github/workflows/integration-advisory.yml
-    secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
+  # The advisory (non-blocking) integration lanes in integration-advisory.yml no
+  # longer run from CI: they never gated `test` or `e2e` and added about 30 minutes
+  # and 60 runner-minutes to every run. Dispatch Integration advisory (or Integration,
+  # which runs both suites) to run them on demand.
 
   # Preserve the exact contexts required by the repository's branch rules.
   # Keep these aliases until the rules and all active branches migrate together.

@@ -1,15 +1,15 @@
 name: Integration advisory
 
 # The advisory half of the integration suite: non-blocking lanes that never gate
-# `e2e`. Callers run it behind the same security gate as integration.yml and start
-# it only after the blocking suite finishes, so lanes sharing a model quota never
-# overlap.
+# `e2e`. It runs only on demand, never automatically from CI: dispatch it directly,
+# or dispatch Integration, whose manual-advisory job calls it after the blocking
+# suite finishes so lanes sharing a model quota never overlap.
 
 on:
   workflow_call:
     inputs:
       ref:
-        description: Commit to test; fork-integration.yml passes the PR head pinned by /integration-test
+        description: Commit to test; defaults to the triggering commit
         type: string
         default: ''
       dependency:
