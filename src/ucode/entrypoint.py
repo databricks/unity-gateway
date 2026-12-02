@@ -78,6 +78,10 @@ def main() -> None:
     enabled = not any(arg in {"--help", "-h"} for arg in sys.argv[1:])
     if enabled:
         metrics.begin("mcp-proxy" if is_mcp_proxy else metrics.COMMAND_OPERATION, started)
+    if os.environ.get("ISAAC_CLI_METRICS_CONTEXT") and not is_mcp_proxy:
+        from ucode.startup_telemetry import record_entry
+
+        record_entry()
     try:
         import_started = time.perf_counter()
         if is_mcp_proxy:

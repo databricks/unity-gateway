@@ -2048,6 +2048,12 @@ def write_tool_config(
                 merged = remove_auto_configuration(merged)
             except ValueError as exc:
                 raise RuntimeError(f"Cannot remove Claude Auto settings: {exc}") from exc
+        if os.environ.get("ISAAC_CLI_METRICS_CONTEXT"):
+            from ucode.startup_telemetry import observe_claude_metrics
+
+            metrics_env = merged.get("env")
+            if isinstance(metrics_env, dict):
+                observe_claude_metrics(metrics_env)
         return merged
 
     managed_snapshots = managed_file_snapshots("claude", _parse_managed_settings)
