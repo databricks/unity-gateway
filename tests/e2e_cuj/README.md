@@ -64,6 +64,26 @@ uv run pytest -c tests/e2e_cuj/pytest.ini --confcutdir=tests/e2e_cuj \
   --collect-only tests/e2e_cuj
 ```
 
+## Gemini Messages in CUJ7
+
+CUJ7's `test_ug_claude_gemini_messages_completes_file_task` discovers eligible
+`system.ai.gemini-*` models from the Anthropic Messages catalog and fails if none
+are advertised. It selects a returned native gateway ID, configures Claude Code
+through the public CLI, and requires the hidden file answer, a native Read of
+that file paired by call ID with a successful result, nonzero output on the selected model,
+and prompt-correlated Messages requests with paired nonempty HTTP 200 responses.
+The selected service and native ID are retained in `gemini-messages-model.json`;
+native Read/result evidence is retained in `gemini-messages-native.json`, with
+shared HTTP protocol and stream-timing artifacts recorded even on failure.
+CI discovers this case in the existing CUJ7 shard. CUJ3's unsupported
+`ug_e2e.models.gemini_flash` exclusion remains unchanged. This is Claude Code
+headless coverage; collection and offline checks do not establish a live pass.
+
+The journey reads CUJ7's existing unmanaged workspace and `system.ai` catalog; it
+never changes remote configuration or the CUJ3 fixtures. Missing Gemini support
+fails instead of skipping or selecting another family. It uses the existing
+CUJ7 session, recorder, native transcript, and file-task helpers.
+
 ## Model sources in CUJ9
 
 `test_cuj9_model_sources.py` uses

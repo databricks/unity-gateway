@@ -741,6 +741,19 @@ missing tool results, and a follow-up set with no real resume or with more than 
 resumed child. Run it with
 Claude 2.1.314+; description-only component checks do not prove continuation.
 
+CUJ7's `test_ug_claude_gemini_messages_completes_file_task` discovers eligible
+`system.ai.gemini-*` models from the Anthropic Messages catalog and fails if none
+are advertised. It selects a returned native gateway ID, configures Claude Code
+through the public CLI, and requires the hidden file answer, a native Read of
+that file paired by call ID with a successful result, nonzero output on the selected model,
+and prompt-correlated Messages requests with paired nonempty HTTP 200 responses.
+The selected service and native ID are retained in `gemini-messages-model.json`;
+native Read/result evidence is retained in `gemini-messages-native.json`, with
+shared HTTP protocol and stream-timing artifacts recorded even on failure.
+CI discovers this case in the existing CUJ7 shard. CUJ3's unsupported
+`ug_e2e.models.gemini_flash` exclusion remains unchanged. This is Claude Code
+headless coverage; collection and offline checks do not establish a live pass.
+
 CUJ3 expects GPT Luna in both agents' catalogs and pickers, including Claude's gateway alias,
 and covers an explicit Claude headless task on that model.
 Its Claude decoy catalog includes both Claude and Codex decoys; neither belongs in the scoped picker.

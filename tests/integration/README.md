@@ -630,6 +630,19 @@ offline cases reject any other prompt changes and retain exact Codex matching.
 Offline CUJ cases also cover Codex delegated-turn completion and task-request matching;
 see `../e2e_cuj/README.md` for the evidence requirements.
 
+CUJ7's `test_ug_claude_gemini_messages_completes_file_task` discovers eligible
+`system.ai.gemini-*` models from the Anthropic Messages catalog and fails if none
+are advertised. It selects a returned native gateway ID, configures Claude Code
+through the public CLI, and requires the hidden file answer, a native Read of
+that file paired by call ID with a successful result, nonzero output on the selected model,
+and prompt-correlated Messages requests with paired nonempty HTTP 200 responses.
+The selected service and native ID are retained in `gemini-messages-model.json`;
+native Read/result evidence is retained in `gemini-messages-native.json`, with
+shared HTTP protocol and stream-timing artifacts recorded even on failure.
+CI discovers this case in the existing CUJ7 shard. CUJ3's unsupported
+`ug_e2e.models.gemini_flash` exclusion remains unchanged. This is Claude Code
+headless coverage; collection and offline checks do not establish a live pass.
+
 The [catalog discovery journey](../e2e_cuj/README.md) uses the CUJ3 workspace to check
 agent-compatible pickers (including GPT Luna for both agents), schema exclusions, configured
 defaults, and real inference, including an explicit Claude headless task on GPT Luna.
