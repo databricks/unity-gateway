@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """CLI entry point for ``ug``."""
 
-from __future__ import annotations
+# Keep annotations evaluated: Typer reads each callback twice while building the
+# command tree. Postponed annotations would re-evaluate every Option declaration.
 
 import copy
 import json
@@ -4284,7 +4285,7 @@ class _SpeculativePickerCatalog:
     @classmethod
     def start(
         cls, state: dict, profile: str | None, **catalog_kwargs: str | None
-    ) -> _SpeculativePickerCatalog:
+    ) -> "_SpeculativePickerCatalog":
         workspace = state["workspace"]
 
         def fetch() -> AnthropicModelCatalog:
