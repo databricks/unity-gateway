@@ -331,6 +331,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.setattr(claude_mod, "_managed_settings_path", lambda: None)
     # Launch seeds Claude's feature cache in `.claude.json`; never touch the developer's copy.
     monkeypatch.setattr(claude_mod, "CLAUDE_CODE_CONFIG_PATH", tmp_path / ".claude.json")
+    monkeypatch.setattr(claude_mod, "CLAUDE_CONFIG_DIR", tmp_path / ".claude")
     monkeypatch.setattr(
         claude_mod, "CLAUDE_SETTINGS_PATH", tmp_path / ".claude" / "ucode-settings.json"
     )
