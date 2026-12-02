@@ -155,14 +155,21 @@ def test_prints_nothing_when_the_router_fails(session_controls, monkeypatch, fai
     assert result.stdout == ""
 
 
-def test_keeps_the_model_of_a_session_whose_routing_was_turned_off(session_controls, monkeypatch):
-    session_controls.write_text(json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
-    token = Mock(side_effect=AssertionError("routing is off, so no token is needed"))
+@pytest.mark.parametrize(
+    "controls",
+    [json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")), "{not json"],
+    ids=["turned-off", "unreadable"],
+)
+def test_keeps_the_model_unless_the_session_controls_allow_routing(
+    session_controls, monkeypatch, controls
+):
+    session_controls.write_text(controls)
+    token = Mock(side_effect=AssertionError("routing may be off, so no token is needed"))
     monkeypatch.setattr(cli, "_router_hook_token", token)
     monkeypatch.setattr(
         codex_routing.urllib.request,
         "urlopen",
-        Mock(side_effect=AssertionError("routing is off, so the router isn't asked")),
+        Mock(side_effect=AssertionError("routing may be off, so the router isn't asked")),
     )
 
     result = _route()

@@ -85,9 +85,14 @@ def route(
 ) -> str | None:
     """The Codex model for ``prompt``, or None to keep the thread's model.
 
-    Session controls apply, so a session whose routing was turned off keeps its model.
+    Session controls apply, so a session whose routing was turned off, or whose controls can't be
+    read, keeps its model.
     """
-    session = effective_environment(agent=AGENT_CODEX)
+    try:
+        session = effective_environment(agent=AGENT_CODEX, strict=True)
+    except (OSError, UnicodeError, ValueError):
+        _log("[ROUTE] could not read this session's controls; keeping current model")
+        return None
     if not first_prompt_routing_enabled(session, agent=AGENT_CODEX):
         _log("[ROUTE] first prompt routing is off for this session; keeping current model")
         return None
