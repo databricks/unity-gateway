@@ -801,6 +801,7 @@ class TestLaunchCodex:
         assert routing["version"] == 1
         assert routing["command"] == [
             sys.executable,
+            "-P",
             "-m",
             "ucode.entrypoint",
             "smart-router-route",

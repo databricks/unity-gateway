@@ -317,7 +317,8 @@ class TestHelperArgv:
 
         monkeypatch.setattr(cli, "_router_hook_token", lambda *_args: "tok")
         monkeypatch.setattr(codex_routing.urllib.request, "urlopen", urlopen)
-        result = CliRunner().invoke(cli.app, argv[3:], input="Fix the flaky test")
+        args = argv[argv.index(codex_first_prompt_util.ROUTE_COMMAND) :]
+        result = CliRunner().invoke(cli.app, args, input="Fix the flaky test")
 
         assert result.exit_code == 0, result.output
         assert selections and set(selections) == {WSID}

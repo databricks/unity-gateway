@@ -126,7 +126,9 @@ def test_signs_in_through_the_databricks_cli_like_its_launch(tmp_path, monkeypat
     )
     monkeypatch.setattr(codex_routing.urllib.request, "urlopen", fake_urlopen)
 
-    result = CliRunner().invoke(cli.app, routing["command"][3:], input=PROMPT, env=routing["env"])
+    command = routing["command"]
+    args = command[command.index(codex_first_prompt_util.ROUTE_COMMAND) :]
+    result = CliRunner().invoke(cli.app, args, input=PROMPT, env=routing["env"])
 
     assert result.exit_code == 0, result.output
     assert result.stdout == "gpt-5.6-sol\n"
@@ -206,10 +208,15 @@ def test_the_written_command_runs_in_its_own_process(tmp_path, monkeypatch):
     routing = json.loads(routing_file.read_text())
     home = tmp_path / "home"
     (home / ".ucode").mkdir(parents=True)
+    # A client may run it from a checkout that holds another `ucode` package.
+    checkout = tmp_path / "checkout"
+    (checkout / "ucode").mkdir(parents=True)
+    (checkout / "ucode" / "__init__.py").write_text("raise SystemExit('checkout ucode ran')\n")
 
     result = subprocess.run(
         routing["command"],
         input="",
+        cwd=checkout,
         env={
             **os.environ,
             **routing["env"],
