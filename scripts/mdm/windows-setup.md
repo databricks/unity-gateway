@@ -86,17 +86,16 @@ In the [Intune admin center](https://intune.microsoft.com):
 ## 5. Set the Program fields
 
 Choose **Command line** as the installer type if the selector appears. In **Install command**,
-replace `<workspace-url>`, `<client-id>`, and `<client-secret>`. Keep the quoted `-UgRef` argument:
+replace `<workspace-url>`, `<client-id>`, and `<client-secret>`:
 
 ```text
 C:\Windows\Sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\windows-provision.ps1" -Workspace "<workspace-url>" -ClientId "<client-id>" -ClientSecret "<client-secret>" -UgRef "main"
 ```
 
 The workspace URL is the complete `https://` origin without a trailing path. Enter the populated
-command only in Intune. Keep `-UgRef`: the installer's default is an older revision. The example
-installs Unity Gateway from `main`, which can change between packaging and installation. To pin a
-specific version, pass a commit SHA or tag to `-UgRef` and download the script from that same ref;
-the ref must include `windows-provision.ps1`.
+command only in Intune. This command installs Unity Gateway from `main`. To pin a version instead,
+pass a commit SHA or tag to `-UgRef` and package the script from that ref; the ref must include
+`windows-provision.ps1`.
 
 For **Uninstall command**, use:
 
