@@ -370,7 +370,7 @@ Relayed launches send it too.
 
 The baseline comes from native plugin options and survives `/clear`, `/compact`, and
 plugin reloads. Toggles affect future requests and newly spawned hooks; already running
-child processes retain their inherited environment. No toggle writes settings or snapshots.
+child processes retain their inherited environment. No toggle rewrites settings.
 
 An explicit `/smart-router on|off` also replaces the session controls that routing hooks
 apply over the environment, so an "off" saved earlier by the CLI or the skill cannot
@@ -380,6 +380,13 @@ structured transition result. Both use the shared control writer, which locks th
 read/compare/replace operation across processes. Session start restores only the launch
 baseline, so an override saved before `/clear` still survives it. Native component tests
 exercise the real writer; module tests replace the process boundary.
+
+Outside Auto, successful native OFF commands also save the choice in Claude's plugin
+store by native conversation ID. Relaunching that conversation restores OFF into the new
+controls file and process environment without collecting feedback again. Native ON removes
+the saved OFF choice, including when validation temporarily keeps routing off. New
+conversations use their launch default; Auto uses its restored model selection. CLI/skill-only
+toggles still affect the current process's controls.
 
 The [routing-off feedback rules](../README.md#routing-off-feedback) define collection
 controls, prompt exemptions and Omni handling for both native agents.

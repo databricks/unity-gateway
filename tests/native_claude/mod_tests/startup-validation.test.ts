@@ -27,6 +27,10 @@ const abovePrompt = {
 // and a validation result that stays pending until the test publishes it.
 function engine(on: On) {
   const clock = mock.clock(on);
+  const store: Record<string, unknown> = {};
+  on('store.get', (_, e) => ({value: store[e.key]}));
+  on('store.set', (_, e) => { store[e.key] = e.value; return {value: undefined}; });
+  on('store.delete', (_, e) => { delete store[e.key]; return {value: undefined}; });
   const env: Record<string, string | undefined> = {
     ...ROUTED,
     CLAUDE_CODE_EXTRA_BODY: '{}',
@@ -313,6 +317,7 @@ for (const { name, options, stdout, routed, warning, recorded } of toggleCases) 
     });
     const ui = await $.ui.mount(abovePrompt);
     await $.session.start(start);
+    expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe(SMART_ROUTER_OFF_REPLY);
     expect((await $.command.run({ command: 'smart-router', args: 'on' })).text).toBe(routed ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY);
     await new Promise((resolve) => setTimeout(resolve, 0));
     const shown = JSON.stringify(await ui.drawn());
@@ -326,5 +331,10 @@ for (const { name, options, stdout, routed, warning, recorded } of toggleCases) 
     expect(shown.includes(LOGS_DETAILS_HINT)).toBe(warning !== undefined);
     expect(records.map(({ argv, stdin }) => [argv.slice(-2), stdin])).toEqual(recorded ? [[['--record-route-validation', '-'], stdout]] : []);
     await ui.unmount();
+
+    // Even a rejected ON removes the earlier explicit OFF preference.
+    Object.assign(env, ROUTED);
+    await $.session.start(start);
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   });
 }

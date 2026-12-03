@@ -16,9 +16,16 @@ const ROUTED = {
 };
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 
-function setup(on: On, { launched = true } = {}) {
+function setup(on: On, { launched = true, failStoreRead = false } = {}) {
   on('session.id', () => ({ value: 'session-1' }));
   on('fs.exists', () => ({ value: false }));
+  const store: Record<string, unknown> = {};
+  on('store.get', (_, e) => {
+    if (failStoreRead) return {deny: 'store unavailable'};
+    return {value: store[e.key]};
+  });
+  on('store.set', (_, e) => { store[e.key] = e.value; return {value: undefined}; });
+  on('store.delete', (_, e) => { delete store[e.key]; return {value: undefined}; });
 
   // A routed launch puts its flags in the environment; session.start reads them back
   // so a reload keeps the toggle the session last applied.
@@ -80,6 +87,19 @@ test('an Auto flag without a launch picker leaves model and effort commands nati
   expect((await $.command.run({ command: 'effort', args: 'high' })).text).toBe('native effort high');
   expect(commands).toEqual([{ command: 'model', args: 'sonnet' }, { command: 'effort', args: 'high' }]);
   expect(registered).not.toContain('auto');
+});
+
+test('an unavailable saved choice preserves startup normalization and warns', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on, {failStoreRead: true});
+  env.ENABLE_SMART_ROUTING_V2 = '1';
+  const logs: string[] = [];
+  on('ui.log', (_, e) => { logs.push(e.text); return {value: undefined}; });
+  on('session.start', () => ({cwd: '/resolved-work'}));
+
+  expect(await $.session.start(start)).toEqual({cwd: '/resolved-work'});
+  expect(env.ENABLE_SMART_ROUTING_V2).toBe('0');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+  expect(logs.some(text => text.includes('saved Smart Router choice'))).toBe(true);
 });
 
 test('a toggle moves the flags and never the protected body', { options: { ...ROUTED, ENABLE_SMART_ROUTING_EFFORT: '1' } }, async ($, on) => {

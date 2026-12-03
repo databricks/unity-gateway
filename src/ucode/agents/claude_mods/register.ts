@@ -544,6 +544,16 @@ async function writeNativeOffControls($: EngineInterface): Promise<RoutingContro
   return { kind: 'unconfirmed' };
 }
 
+async function rememberRoutingChoice($: EngineInterface, enabled: boolean): Promise<void> {
+  try {
+    const key = `smart-router-off:${await $.session.id()}`;
+    if (enabled) await $.store.delete(key);
+    else await $.store.set(key, true);
+  } catch {
+    $.ui.log('Smart Router changed for this session, but could not save the choice for resume.');
+  }
+}
+
 async function setRouting(
   $: EngineInterface,
   options: PluginOptions,
@@ -912,8 +922,23 @@ export function register(on: On, options: PluginOptions): void {
         await syncAutoRouting($, options, auto, routingSync);
       }
       if (launchedEnabled) {
-        const current = await readEnvironment($);
-        await setRouting($, options, isRoutingEnabled(current), false);
+        // Auto restores routing from its selected model. Only native on/off commands
+        // in ordinary routing mode keep a separate conversation preference.
+        let savedOff = false;
+        if (!auto) {
+          try {
+            savedOff = await $.store.get(`smart-router-off:${await $.session.id()}`) === true;
+          } catch {
+            $.ui.log("Could not read the saved Smart Router choice; keeping this launch's routing setting.");
+          }
+        }
+        if (savedOff) {
+          // Resuming an accepted OFF choice is not another user disable or feedback submission.
+          await setRouting($, options, false, 'automatic');
+        } else {
+          const current = await readEnvironment($);
+          await setRouting($, options, isRoutingEnabled(current), false);
+        }
       }
     } finally {
       // After the launch write, so a disabling result cannot be overwritten by it.
@@ -1698,22 +1723,29 @@ export function register(on: On, options: PluginOptions): void {
       };
       feedback.disableRouting = async () => {
         const result = await setNativeRoutingOff($, options);
+        await rememberRoutingChoice($, false);
         showStatusBand();
         $.ui.invalidate('ui.render');
         return result;
       };
     }
-    return next(e);
+    const result = await next(e);
+    // An already-OFF reply can bypass the form without invoking disableRouting.
+    if (command.action === 'off' && result.text === SMART_ROUTER_OFF_REPLY) await rememberRoutingChoice($, false);
+    return result;
   });
   registerIsaacFeedback(on, feedback, options.isaacExecutable as string, options.isaacFeedbackDirectory as string);
   // Explicit off is handled above; this handler enables routing after validation.
   on('command.run', {command: 'smart-router'}, async ($, e) => {
     const validateCommand = options.validateCommand as string[] | undefined;
-    let enabled = parseSmartRouterCommand(e.args)?.action === 'on';
+    const action = parseSmartRouterCommand(e.args)?.action;
+    let enabled = action === 'on';
     try {
       const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
       if (verdict?.disabled) enabled = false;
       await setRouting($, options, enabled, 'manual');
+      // A rejected ON validation is temporary; never save it as the user's OFF choice.
+      if (action === 'on') await rememberRoutingChoice($, true);
       if (enabled && options.orchestratorInstructions) scheduleRootPublication($, auto, rootPublication);
       showStatusBand();
       if (verdict?.disabled) {

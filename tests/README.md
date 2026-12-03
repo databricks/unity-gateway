@@ -3068,6 +3068,12 @@ unknown selectors, and absent versus empty flags. These checks do not establish 
 The real session-control process call is covered by the live skill-toggle journeys;
 native component tests stub the subagent routing process protocol. No component
 check asserts that the launch paths withdraw the skills.
+`native_claude/test_routing_resume.py` runs native commands and the real controls CLI
+across separate Claude processes sharing one config directory. It checks OFF on the
+same resumed conversation, no second feedback requirement, ON removing the saved OFF
+choice, a fresh conversation retaining its launch default, and Auto ignoring the saved
+ordinary-mode choice. These commands make no model requests and do not establish live
+routed-child or terminal UI acceptance.
 The TypeScript launch test also checks event/result forwarding. Separate cases cover
 denied-write rollback, invalid request bodies, disabled launches, and body-merge validation;
 no simulated subprocess success is used to claim toggle coverage.

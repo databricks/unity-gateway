@@ -18,6 +18,8 @@ const options = {
 
 test('a denied savings read preserves orchestration, startup and model requests', { options }, async ($, on) => {
   const env: Record<string, string | undefined> = { ...options } as any;
+  on('session.id', () => ({value: 'session'}));
+  on('store.get', () => ({value: undefined}));
   on('env.get', (_, e) => {
     if (e.name === 'ENABLE_SMART_ROUTING_SAVINGS') return { deny: 'savings read denied' };
     return { value: env[e.name] };
@@ -191,11 +193,13 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     return state.denyNativeUsage ? { deny: 'native usage unavailable' }
       : { value: { startedAt: state.nativeStartedAt, context: fixture.nativeContext ?? { window: 200000, tokens: 0 } } as any };
   });
+  const store: Record<string, unknown> = {};
+  on('store.get', (_, e) => ({ value: store[e.key] }));
+  on('store.set', (_, e) => { store[e.key] = e.value; return { value: undefined }; });
+  on('store.delete', (_, e) => { delete store[e.key]; return {value: undefined}; });
   if (fixture.launchOptions?.autoPicker) {
     const auto = JSON.parse(String(fixture.launchOptions.autoPicker));
-    const store: Record<string, unknown> = { [auto.storeKey]: fixture.savedMainModel };
-    on('store.get', (_, e) => ({ value: store[e.key] }));
-    on('store.set', (_, e) => { store[e.key] = e.value; return { value: undefined }; });
+    store[auto.storeKey] = fixture.savedMainModel;
     on('command.register', () => ({ value: undefined }));
     on('command.run', (_, e) => {
       if (e.command === 'model' && e.args) state.selectedModel = e.args;
