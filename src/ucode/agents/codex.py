@@ -78,6 +78,8 @@ from ucode.managed_files import (
     CODEX_REQUIREMENTS_FILE,
     OS,
     ManagedFileWriteUnavailable,
+    SettingsPassthrough,
+    apply_settings_passthrough,
     current_os,
     explicit_managed_writes,
     machine_wide_only,
@@ -85,15 +87,18 @@ from ucode.managed_files import (
     managed_file_conflicts,
     managed_file_is_verified,
     managed_file_scope,
+    managed_file_snapshots,
     managed_file_status,
     managed_files_supported,
     managed_settings_skipped,
+    managed_write_session,
     managed_writes_allowed,
     mark_managed_file_verified,
     published_agent_config_used,
     read_managed_file,
     reconcile_managed_file,
     reconcile_privileged_files,
+    record_settings_passthrough,
     revert_managed_file,
     warn_managed_write_skipped,
 )
@@ -479,7 +484,10 @@ def revert_legacy_shared_config() -> bool:
     for path in CODEX_MODEL_CATALOG_PATH.parent.glob(f"{CODEX_MODEL_CATALOG_PATH.stem}-*.json"):
         path.unlink(missing_ok=True)
     desktop_changed = _sync_desktop_tracing(None) | _sync_desktop_relay({}, None, None)
-    return legacy_changed or app_catalog_changed or desktop_changed
+    from ucode.published_agent_config import revert_codex_windows_user_config
+
+    windows_user_changed = revert_codex_windows_user_config()
+    return legacy_changed or app_catalog_changed or desktop_changed or windows_user_changed
 
 
 def configured_paths(state: dict) -> list[str]:
@@ -670,12 +678,41 @@ def write_tool_config(
             base.pop("model_catalog_json")
         return base
 
-    _reconcile_managed_config(
-        state,
-        compose_managed,
-        relayed=relayed,
-        catalog=catalog if managed_catalog_path is not None else None,
-    )
+    tracing = bool(state.get("codex_otel_tracing"))
+    include_provider = not relayed
+    requirements_passthrough: SettingsPassthrough | None = None
+    managed_path = codex_managed_config_path()
+    if (
+        _explicit_configure
+        and not managed_settings_skipped()
+        and managed_path is not None
+        and managed_path.name == CODEX_REQUIREMENTS_FILE
+    ):
+        from ucode.published_agent_config import codex_windows_requirements_passthrough
+
+        requirements_passthrough = codex_windows_requirements_passthrough(state)
+
+    with managed_write_session():
+        managed_wrote = _reconcile_managed_config(
+            state,
+            compose_managed,
+            relayed=relayed,
+            catalog=catalog if managed_catalog_path is not None else None,
+            requirements_passthrough=requirements_passthrough,
+            include_provider=include_provider,
+        )
+        if _explicit_configure:
+            from ucode.published_agent_config import reconcile_codex_native_config
+
+            reconcile_codex_native_config(
+                state, announce=not managed_wrote, include_provider=include_provider
+            )
+        elif not relayed and not managed_settings_skipped():
+            _warn_stale_requirements_provider(overlay)
+    if _explicit_configure:
+        from ucode.published_agent_config import reconcile_codex_windows_user_config
+
+        reconcile_codex_windows_user_config(state)
     # Persisted so launch() wires the relay proxy and ChatGPT login; cleared on a non-relayed run.
     if relayed:
         state["codex_relayed"] = True
@@ -684,7 +721,6 @@ def write_tool_config(
     state = mark_tool_managed(state, "codex", MANAGED_KEYS)
     save_state(state)
     # The desktop proxy reads authentication from the saved workspace.
-    tracing = bool(state.get("codex_otel_tracing"))
     if machine_wide_only():
         # The Codex app settings in ~/.codex/config.toml are per-user.
         return state
@@ -765,6 +801,18 @@ def revert_managed_config() -> str:
     )
     if result == "unchanged":
         _remove_managed_catalog()
+    from ucode.published_agent_config import CODEX_NATIVE_FILE_TOOLS
+
+    for tool in CODEX_NATIVE_FILE_TOOLS:
+        native_result = revert_managed_file(
+            tool, display="Codex", parser=_parse_managed_config, dumper=tomlkit.dumps
+        )
+        if native_result == "unchanged":
+            continue
+        if result == "unchanged" or (
+            native_result == "ucode entries removed; external changes preserved"
+        ):
+            result = native_result
     return result
 
 
@@ -1181,14 +1229,21 @@ def _reconcile_managed_config(
     compose: Callable[[dict], dict],
     relayed: bool = False,
     catalog: dict | None = None,
-) -> None:
-    """Reconcile Codex's highest-precedence config while preserving unrelated policy."""
+    requirements_passthrough: SettingsPassthrough | None = None,
+    include_provider: bool = True,
+    announce: bool = True,
+) -> bool:
+    """Reconcile Codex's highest-precedence config while preserving unrelated policy.
+
+    Returns True when the managed file was created or updated.
+    """
     path = codex_managed_config_path()
-    if path is not None and path.name == CODEX_REQUIREMENTS_FILE:
+    is_requirements_file = path is not None and path.name == CODEX_REQUIREMENTS_FILE
+    if is_requirements_file:
         compose = _as_requirements(compose)
     if managed_settings_skipped():
         # Opted out: trust whatever OS-managed file exists and leave it untouched.
-        return
+        return False
     if path is None and machine_wide_only():
         raise RuntimeError(
             "`ug configure --global` can't configure Codex here: this platform has no "
@@ -1199,24 +1254,45 @@ def _reconcile_managed_config(
             "Machine-wide Codex settings aren't supported on this platform; skipped the managed "
             "config."
         )
-        return
+        return False
     if path.is_symlink():
         raise RuntimeError(
             f"Refusing to use Codex managed settings through symlink {path}. Replace it with a "
             "regular file or contact your administrator."
         )
+    snapshots = None
+    previous_leaves: list = []
+    if requirements_passthrough is not None:
+        snapshots = managed_file_snapshots("codex", _parse_managed_config)
+        previous_leaves = snapshots.settings_passthrough or []
+        if not requirements_passthrough.leaves and not previous_leaves:
+            requirements_passthrough = None
     if relayed:
-        # The relay's loopback proxy only runs during `ug codex`, so skip the machine-wide file.
-        conflicts = _managed_relayed_conflicts(path)
-        if conflicts:
-            raise RuntimeError(
-                "Codex ChatGPT relay cannot start because enterprise managed settings define "
-                f"{', '.join(conflicts)} at {path}. Ask your administrator to remove those "
-                "entries or use standard Databricks authentication. If ucode previously created "
-                "them, run `ug revert` first."
-            )
-        mark_managed_file_verified(state, "codex", path, scope="relay-compatible")
-        return
+        # The relay's loopback proxy only runs during `ug codex`, so skip the machine-wide provider.
+        check_paths = [path]
+        if current_os() in (OS.LINUX, OS.MACOS):
+            from ucode import managed_files as _managed_files
+
+            req_path = _managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
+            if req_path != path:
+                check_paths.append(req_path)
+        for check_path in check_paths:
+            if check_path.is_symlink():
+                raise RuntimeError(
+                    f"Refusing to use Codex managed settings through symlink {check_path}. "
+                    "Replace it with a regular file or contact your administrator."
+                )
+            conflicts = _managed_relayed_conflicts(check_path)
+            if conflicts:
+                raise RuntimeError(
+                    "Codex ChatGPT relay cannot start because enterprise managed settings define "
+                    f"{', '.join(conflicts)} at {check_path}. Ask your administrator to remove "
+                    "those entries or use standard Databricks authentication. If ucode previously "
+                    "created them, run `ug revert` first."
+                )
+        if not (is_requirements_file and requirements_passthrough is not None):
+            mark_managed_file_verified(state, "codex", path, scope="relay-compatible")
+            return False
     current_text = read_managed_file(path)
     try:
         existing = _parse_managed_config(current_text) if current_text is not None else {}
@@ -1226,8 +1302,44 @@ def _reconcile_managed_config(
             "the file. Repair it or contact your administrator."
         ) from exc
     managed_before = copy.deepcopy(existing)
-    desired_doc = compose(existing)
-    conflicts = managed_file_conflicts(managed_before, desired_doc, MANAGED_KEYS)
+    omit_provider = is_requirements_file and not include_provider
+    desired_doc = copy.deepcopy(existing) if omit_provider else compose(existing)
+    if requirements_passthrough is not None and snapshots is not None:
+        desired_doc = apply_settings_passthrough(
+            desired_doc,
+            requirements_passthrough,
+            previous_leaves=previous_leaves,
+            snapshots=snapshots,
+            restore_baseline=False,
+        )
+    if omit_provider:
+        if not desired_doc and current_text is None:
+            if relayed:
+                mark_managed_file_verified(state, "codex", path, scope="relay-compatible")
+            return False
+        if (
+            not desired_doc
+            and not is_dry_run()
+            and snapshots is not None
+            and snapshots.original_before_ug is None
+            and snapshots.last_applied_by_ug is not None
+        ):
+            revert_managed_file(
+                "codex",
+                display="Codex",
+                parser=_parse_managed_config,
+                dumper=tomlkit.dumps,
+            )
+            if relayed:
+                mark_managed_file_verified(state, "codex", path, scope="relay-compatible")
+            return False
+    conflict_paths: list[list[str]] = [] if omit_provider else [*MANAGED_KEYS]
+    if requirements_passthrough is not None:
+        conflict_paths.extend(requirements_passthrough.paths)
+        conflict_paths.extend(
+            leaf_path for leaf_path, _ in previous_leaves if isinstance(leaf_path, list)
+        )
+    conflicts = managed_file_conflicts(managed_before, desired_doc, conflict_paths)
     named = _named_managed_catalog(managed_before)
     # ug's enforced list outranks the local one, so a dropped or changed list must be written.
     if named and (
@@ -1236,8 +1348,13 @@ def _reconcile_managed_config(
         conflicts.append("model_catalog_json")
     if not managed_writes_allowed() and not conflicts:
         warn_managed_write_skipped(path, managed_before, desired_doc)
-        mark_managed_file_verified(state, "codex", path, scope="local-compatible")
-        return
+        mark_managed_file_verified(
+            state, "codex", path, scope="relay-compatible" if relayed else "local-compatible"
+        )
+        return False
+    owned_paths: list[list[str]] = [] if omit_provider else [*MANAGED_KEYS, ["model_catalog_json"]]
+    if requirements_passthrough is not None:
+        owned_paths.extend(requirements_passthrough.paths)
     try:
         companion = None
         if (catalog_path := _managed_catalog_path()) is not None and (catalog is not None or named):
@@ -1246,13 +1363,14 @@ def _reconcile_managed_config(
                 json.dumps(catalog, indent=2) + "\n" if catalog is not None else None,
             )
         with managed_companion_file("codex", path, companion, display="Codex"):
-            reconcile_managed_file(
+            outcome = reconcile_managed_file(
                 path,
                 tomlkit.dumps(desired_doc),
                 tool="codex",
                 display="Codex",
-                owned_paths=[*MANAGED_KEYS, ["model_catalog_json"]],
+                owned_paths=owned_paths,
                 parser=_parse_managed_config,
+                quiet=not announce,
             )
     except ManagedFileWriteUnavailable:
         # `ug configure` must leave the machine-wide file correct, so it never degrades silently.
@@ -1262,11 +1380,18 @@ def _reconcile_managed_config(
             f"Codex OS-managed settings could not be updated at {path}; continuing with local "
             f"settings at {CODEX_CONFIG_PATH}."
         )
-        mark_managed_file_verified(state, "codex", path, scope="local-compatible")
-        return
+        mark_managed_file_verified(
+            state, "codex", path, scope="relay-compatible" if relayed else "local-compatible"
+        )
+        return False
+    if requirements_passthrough is not None:
+        record_settings_passthrough("codex", requirements_passthrough.record())
     if catalog is None:
         _remove_managed_catalog()
-    mark_managed_file_verified(state, "codex", path)
+    mark_managed_file_verified(
+        state, "codex", path, scope="relay-compatible" if relayed else "managed"
+    )
+    return outcome in ("created", "written")
 
 
 def _managed_catalog_path() -> Path | None:
@@ -1660,15 +1785,71 @@ def _render_launch_overlay(*args, **kwargs) -> dict:
 _warned_published_agent_config_headers = False
 
 
+def _requirements_locks_provider() -> bool:
+    """True when Codex's ``requirements.toml`` locks ``model_provider`` or Databricks."""
+    candidates: list[Path] = []
+    if current_os() in (OS.LINUX, OS.MACOS):
+        from ucode import managed_files as _managed_files
+
+        candidates.append(_managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH)
+    elif (managed_path := codex_managed_config_path()) is not None and (
+        managed_path.name == CODEX_REQUIREMENTS_FILE
+    ):
+        candidates.append(managed_path)
+    for req_path in candidates:
+        text = read_managed_file(req_path)
+        if text is None:
+            continue
+        try:
+            doc = _parse_managed_config(text)
+        except RuntimeError:
+            continue
+        providers = doc.get("model_providers")
+        if "model_provider" in doc or (
+            isinstance(providers, dict) and CODEX_MODEL_PROVIDER_NAME in providers
+        ):
+            return True
+    return False
+
+
+def _warn_stale_requirements_provider(overlay: dict) -> None:
+    """Warn when a Linux/macOS ``requirements.toml`` locks Databricks to a different gateway/auth."""
+    if current_os() not in (OS.LINUX, OS.MACOS):
+        return
+    from ucode import managed_files as _managed_files
+
+    req_path = _managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
+    text = read_managed_file(req_path)
+    if text is None:
+        return
+    try:
+        doc = _parse_managed_config(text)
+    except RuntimeError:
+        return
+    providers = doc.get("model_providers")
+    locked = providers.get(CODEX_MODEL_PROVIDER_NAME) if isinstance(providers, dict) else None
+    desired = (overlay.get("model_providers") or {}).get(CODEX_MODEL_PROVIDER_NAME)
+    if not isinstance(locked, dict) or not isinstance(desired, dict):
+        return
+    if locked.get("base_url") != desired.get("base_url") or locked.get("auth") != desired.get(
+        "auth"
+    ):
+        print_warning_err(
+            f"Codex requirements at {req_path} lock {CODEX_MODEL_PROVIDER_NAME} to a different "
+            "gateway or authentication setup; run `ug configure --agents codex` to update it."
+        )
+
+
 def _add_launch_headers(config: dict) -> None:
     """Add this launch's ``ug --header`` / ``UG_HEADERS`` to the provider's ``-c`` headers.
 
     A header ug or the admin already sends keeps its value. The headers reach only this launch's
-    ``-c`` flags, never a config file. On a machine with a managed run, ``requirements.toml`` locks
-    the provider, so Codex ignores them; the launch says so instead."""
+    ``-c`` flags, never a config file. When ``requirements.toml`` locks the provider (from a
+    managed run or ordinary configure with native Codex settings), Codex ignores ``-c`` headers;
+    the launch says so instead."""
     global _warned_published_agent_config_headers
     headers = ug_headers()
-    if headers and published_agent_config_used():
+    if headers and (published_agent_config_used() or _requirements_locks_provider()):
         if not _warned_published_agent_config_headers:
             _warned_published_agent_config_headers = True
             print_warning_err(published_agent_config_headers_warning("Codex"))

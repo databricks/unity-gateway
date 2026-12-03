@@ -145,6 +145,27 @@ class TestSettingsPassthrough:
         managed = {"enabled_agents": {tool: {"agent_native_settings": {"a": 1}}}}
         assert f"{tool}_settings_passthrough" not in managed_state_overrides(managed, tool)
 
+    def test_new_claude_settings_replace_legacy_without_mutating_input(self):
+        import copy
+
+        entry = {
+            "agent_native_settings": {"permissions": {"deny": ["legacy"]}, "legacy_only": True},
+            "claude_code": {"managed_settings": {"permissions": {"deny": ["new"]}}},
+        }
+        original = copy.deepcopy(entry)
+        managed = {"enabled_agents": {"claude": entry}}
+        settings = managed_state_overrides(managed, "claude")["claude_settings_passthrough"]
+        assert settings == {"permissions": {"deny": ["new"]}}
+        assert entry == original
+
+    def test_codex_native_manifest_is_an_ephemeral_override(self):
+        managed = {
+            "enabled_agents": {"codex": {"codex": {"config": {"tui": {"animations": False}}}}}
+        }
+        resolved = resolve_state(managed, _state(), "codex")
+        assert resolved["codex_native_config_manifest"] == managed
+        assert resolved[MANAGED_OVERLAY_KEY]["codex_native_config_manifest"] is None
+
     def test_resolve_state_keeps_settings_out_of_persisted_state(self):
         managed = {"enabled_agents": {"claude": {"agent_native_settings": {"a": 1}}}}
         resolved = resolve_state(managed, _state(), "claude")

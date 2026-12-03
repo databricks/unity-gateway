@@ -79,6 +79,24 @@ MINIMUM_AGY_VERSION_TEXT = "1.2.15"
 # State key for the provider-service target a provider launch pins (see `persisted_provider_model`).
 PROVIDER_MODEL_STATE_KEY = "antigravity_provider_model"
 GEMINI_GATEWAY_PATH = "/ai-gateway/gemini/"
+# Antigravity abandons and retries a request that gets no response headers within 60 s, and a
+# long-thinking Gemini turn can take longer. If the gateway's headers lag past this many seconds,
+# the proxy answers the stream itself (200 + SSE keepalives). 0 turns it off.
+EARLY_HEADERS_ENV = "UG_ANTIGRAVITY_EARLY_HEADERS_AFTER_S"
+DEFAULT_EARLY_HEADERS_AFTER_S = 30.0
+EARLY_KEEPALIVE_S = 15.0
+
+
+def early_headers_after_s() -> float:
+    """Seconds to wait for gateway headers before answering early; 0 disables."""
+    raw = os.environ.get(EARLY_HEADERS_ENV, "").strip()
+    if not raw:
+        return DEFAULT_EARLY_HEADERS_AFTER_S
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return DEFAULT_EARLY_HEADERS_AFTER_S
+
 
 SPEC: ToolSpec = {
     "binary": AGY_BINARY,
@@ -521,6 +539,8 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
         allowed_path_prefixes=(GEMINI_GATEWAY_PATH,),
         path_rewriter=lambda path: rewrite_model_path(path, catalog),
         body_rewriter=rewrite_request_body,
+        early_headers_after_s=early_headers_after_s(),
+        early_keepalive_s=EARLY_KEEPALIVE_S,
     )
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:

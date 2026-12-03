@@ -38,11 +38,6 @@ _CLAUDE_FAMILY_SLOTS = {
 # Agents whose writers support the per-agent managed OTLP tracing flag.
 OTEL_TRACING_TOOLS = ("claude", "codex", "copilot")
 
-# Agents that receive the config's harness-native `agent_native_settings`. Claude only, matching the
-# server: Codex's MCP lockdown is the requirements.toml [mcp_servers] allowlist, which ug doesn't
-# write yet.
-SETTINGS_PASSTHROUGH_TOOLS = ("claude",)
-
 
 def _as_dict(value: object) -> dict[str, object]:
     """Return ``value`` as a ``dict[str, object]`` when it is a dict, else an empty dict."""
@@ -77,6 +72,28 @@ def _agent_http_headers(managed: dict, tool: str) -> dict[str, str]:
 def managed_otel_tracing_enabled(managed: dict, tool: str) -> bool:
     """Whether managed config enables OTLP trace export for ``tool``."""
     return _agent_entry(managed, tool).get("otel_tracing_enabled") is True
+
+
+def native_config_section(entry: dict, variant: str, field: str) -> dict | None:
+    native = _as_dict(entry.get(variant))
+    value = native.get(field)
+    return value if isinstance(value, dict) else None
+
+
+def claude_native_settings(entry: dict) -> dict | None:
+    """Use ``agent_native_config.claude_code.managed_settings`` when set, else ``agent_native_settings``."""
+    current = native_config_section(entry, "claude_code", "managed_settings")
+    if current is not None:
+        return current
+    legacy = entry.get("agent_native_settings")
+    return legacy if isinstance(legacy, dict) else None
+
+
+def claude_legacy_settings_ignored(entry: dict) -> bool:
+    """True when ``agent_native_config.claude_code.managed_settings`` supersedes non-empty legacy ``agent_native_settings``."""
+    current = native_config_section(entry, "claude_code", "managed_settings")
+    legacy = entry.get("agent_native_settings")
+    return current is not None and isinstance(legacy, dict) and bool(legacy)
 
 
 def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
@@ -114,9 +131,15 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
         overrides[f"{tool}_otel_tracing"] = True
     if tool == "copilot" and _agent_entry(managed, tool).get("vscode_integration_enabled") is False:
         overrides["copilot_vscode_integration"] = False
-    settings = _as_dict(_agent_entry(managed, tool).get("agent_native_settings"))
-    if tool in SETTINGS_PASSTHROUGH_TOOLS and settings:
-        overrides[f"{tool}_settings_passthrough"] = settings
+    if tool == "claude":
+        claude_entry = _agent_entry(managed, tool)
+        if settings := claude_native_settings(claude_entry):
+            overrides["claude_settings_passthrough"] = settings
+        if claude_legacy_settings_ignored(claude_entry):
+            overrides["claude_legacy_native_settings_ignored"] = True
+    if tool == "codex":
+        if isinstance(_agent_entry(managed, tool).get("codex"), dict):
+            overrides["codex_native_config_manifest"] = managed
     return overrides
 
 

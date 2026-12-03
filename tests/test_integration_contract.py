@@ -1,6 +1,7 @@
 """Keep the black-box suite independent of application internals and test doubles."""
 
 import ast
+import functools
 import http.client
 import importlib.util
 import io
@@ -20,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.run_integration import select_marker
 from tests.integration.utils.harness import UserSession, clean_environment
 from tests.integration.utils.managed import assert_no_managed_config
 
@@ -481,7 +483,7 @@ def test_opencode_dependency_caches_save_only_from_trusted_main(caller):
     source = {
         "launch": _workflow("ci.yml"),
         "live": LIVE_STEPS.read_text(),
-        "managed": _workflow("integration-advisory.yml").split("\n  managed-opencode:\n", 1)[1],
+        "managed": _workflow("integration.yml").split("\n  managed-opencode:\n", 1)[1],
     }[caller]
     save = source.split("name: Save public OpenCode npm downloads\n", 1)[1]
     condition = save.split("if: ", 1)[1].splitlines()[0]
@@ -581,7 +583,6 @@ def test_integration_ci_pins_a_skills_capable_databricks_cli():
     setup_blocks = []
     for path, step_indent, field_indent in (
         (WORKFLOW, "      ", "        "),
-        (ADVISORY_WORKFLOW, "      ", "        "),
         # The shared live steps install the CLI one indent shallower.
         (LIVE_STEPS, "    ", "      "),
     ):
@@ -660,7 +661,7 @@ def test_managed_integration_ci_is_blocking():
     routing = _collect_integration_cases(_ci_marker_expression(smart, "codex"))
     assert not baseline & routing
     assert baseline | routing == _collect_integration_cases(
-        "(managed_fixture or workspace_switch) and codex and not soft_fail"
+        "(managed_fixture or workspace_switch) and codex and not advisory"
     )
     equals_model_case = (
         "test_ug_codex_v2_routing.py::"
@@ -718,7 +719,8 @@ ADVISORY_WORKFLOW = Path(__file__).parent.parent / ".github/workflows/integratio
 LIVE_STEPS = Path(__file__).parent.parent / ".github/actions/live-steps/action.yml"
 # The text every live lane uses to run the shared steps, loaded from the workflow revision.
 LIVE_STEPS_USE = "- uses: ./.ug-ci-trusted/.github/actions/live-steps"
-# The quarantined Claude Smart Router toggle journey, split into one test per toggle state.
+# The Claude Smart Router toggle journeys that keep the advisory marker: their
+# first-attempt pass rates sit below the required lanes' standard.
 CLAUDE_TOGGLE_TESTS = (
     "test_smart_router_routes_claude_subagent_at_launch",
     "test_smart_router_skill_turns_claude_subagent_routing_off",
@@ -726,10 +728,32 @@ CLAUDE_TOGGLE_TESTS = (
 )
 
 
-def _advisory_jobs():
-    workflow = ADVISORY_WORKFLOW.read_text()
-    body = workflow.split("\njobs:\n", 1)[1]
+def _jobs(path):
+    """Every job id and body of one workflow file."""
+    source = (Path(__file__).parent.parent / ".github/workflows" / path).read_text()
+    body = source.split("\njobs:\n", 1)[1]
     return dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", body))
+
+
+def _integration_jobs():
+    return _jobs("integration.yml")
+
+
+def _advisory_jobs():
+    return _jobs("integration-advisory.yml")
+
+
+def _job_key(job, key):
+    """A job-level field like `needs` or `if`, or None when the job omits it."""
+    match = re.search(rf"(?m)^    {key}: (.+)$", job)
+    return match.group(1) if match else None
+
+
+def _cujs_needs():
+    """The lane ids the "All integration tests" aggregator waits on."""
+    needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", _integration_jobs()["cujs"])
+    assert needs is not None
+    return {name.strip() for name in needs.group(1).split(",")}
 
 
 def _job_text(name):
@@ -748,7 +772,7 @@ def _workflow_job(name, next_name):
 def _ci_marker_expression(job, agent, *, smart_routing=False):
     marker = re.search(r"(?m)^      TEST_MARKER: (.+)$", job) or re.search(r'-- -m "([^"]+)"', job)
     assert marker is not None
-    return (
+    expression = (
         marker.group(1)
         .replace("${{ matrix.agent }}", agent)
         .replace("$AGENT", agent)
@@ -757,6 +781,9 @@ def _ci_marker_expression(job, agent, *, smart_routing=False):
             "codex_smart_routing" if smart_routing else "not codex_smart_routing",
         )
     )
+    # Derive the effective marker from the runner's own rule, so the collection
+    # cannot drift from the runtime composition.
+    return select_marker(expression)
 
 
 def test_codex_desktop_macos_ci_is_blocking_and_installs_a_pinned_app():
@@ -818,46 +845,56 @@ def test_latest_harness_runs_the_newest_signed_chatgpt_app():
     }
 
 
-def test_soft_fail_ci_is_non_blocking_on_both_platforms():
-    # The soft-fail lane lives in the advisory workflow, like every non-blocking lane.
-    jobs = _integration_jobs()
-    job = _advisory_jobs()["soft-fail"]
-    assert "continue-on-error: true" in job
-    assert "os: [ubuntu-22.04, windows-latest]" in job
-    assert "runs-on: ${{ matrix.os }}" in job
-    assert "needs: workspace" in job
-    assert "!cancelled() && needs.workspace.result == 'success'" in job
-    assert "fail-fast: false" in job
-    assert "max-parallel: 1" in job
-    assert "agent: [claude]" in job
-    assert "AGENT: ${{ matrix.agent }}" in job
-    assert "ARTIFACT_NAME: integration-soft-fail-${{ matrix.agent }}-${{ matrix.os }}" in job
-    assert LIVE_STEPS_USE in job and "- *budget-check" in job
-    needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
-    assert needs is not None
-    assert "soft-fail" not in {name.strip() for name in needs.group(1).split(",")}
+def test_advisory_cases_stay_in_the_scheduled_advisory_workflow():
+    # The Claude Smart Router toggle journeys still fail too often to gate merges,
+    # so they keep the advisory marker: the required workflow deselects the
+    # marker in one place, and only the six-hourly advisory workflow selects it.
+    marked = []
+    for path in (Path(__file__).parent / "integration").glob("test_*.py"):
+        for node in ast.parse(path.read_text()).body:
+            if isinstance(node, ast.FunctionDef) and "advisory" in _markers(node.decorator_list):
+                marked.append((path.name, node.name))
+    assert marked == [("test_ug_smart_routing_hooks.py", name) for name in CLAUDE_TOGGLE_TESTS]
+    ini = (Path(__file__).parent / "integration/pytest.ini").read_text()
+    assert "advisory" in ini
+    # One central exclusion with no flag to set: the runner composes
+    # "and not advisory" into every -m expression that does not name the marker
+    # (tests/test_integration_runner.py proves the composition); no required
+    # selector names it (test_no_pr_triggered_workflow_selects_the_flaky_tail
+    # scans every PR-reachable workflow for exactly that).
+    # Every lane that selects cases with -m goes through the runner, so none can
+    # bypass the exclusion; the only direct pytest invocation runs CUJ files by
+    # path, which never carry the marker.
+    for name, job in _integration_jobs().items():
+        if "-- -m" not in job:
+            continue
+        assert "run_integration.py" in job or LIVE_STEPS_USE in job, name
+    lane = _advisory_jobs()["claude-smart-router-toggles"]
+    assert "TEST_MARKER: live and claude and advisory" in lane
+    assert "os: [ubuntu-22.04, windows-latest]" in lane
+    assert "needs: workspace" in lane
+    # The lane selects exactly the quarantined cases; nothing else selects them.
+    assert _collect_integration_cases(_ci_marker_expression(lane, "claude")) == {
+        f"test_ug_smart_routing_hooks.py::{toggle}[{variant}]"
+        for toggle in CLAUDE_TOGGLE_TESTS
+        for variant in ("subagent_orch_v0", "managed-default")
+    }
+
+    # The required lanes stay blocking.
     diagnostic_steps = {
         "Record staging model usage",
         "Inspect staging provider rate limits",
         "Record staging Desktop model usage",
     }
+    jobs = _integration_jobs()
     for name in ("smoke", "full", "managed"):
         assert not re.search(r"(?m)^    continue-on-error:", jobs[name])
         for step in re.split(r"(?m)^      - ", jobs[name])[1:]:
             if "continue-on-error:" in step:
                 assert step.splitlines()[0].removeprefix("name: ") in diagnostic_steps
-        assert "and not soft_fail" in jobs[name]
 
 
-def test_soft_fail_marks_only_the_affected_claude_journey():
-    marked = []
-    for path in (Path(__file__).parent / "integration").glob("test_*.py"):
-        for node in ast.parse(path.read_text()).body:
-            if isinstance(node, ast.FunctionDef) and "soft_fail" in _markers(node.decorator_list):
-                marked.append((path.name, node.name))
-    assert marked == [("test_ug_smart_routing_hooks.py", name) for name in CLAUDE_TOGGLE_TESTS]
-
-
+@functools.cache
 def _collect_integration_cases(expression):
     result = subprocess.run(
         [
@@ -879,7 +916,7 @@ def _collect_integration_cases(expression):
     assert result.returncode == 0, result.stdout + result.stderr
     cases = {line for line in result.stdout.splitlines() if line.startswith("test_")}
     assert cases, result.stdout
-    return cases
+    return frozenset(cases)
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -949,7 +986,7 @@ def test_live_ci_lanes_together_cover_every_blocking_live_case(agent):
         )
         assert not selected & staging
         selected |= staging
-    assert selected == _collect_integration_cases(f"live and {agent} and not soft_fail")
+    assert selected == _collect_integration_cases(f"live and {agent} and not advisory")
 
 
 def test_codex_relay_ci_uses_allowlisted_runner_and_blocks_gate():
@@ -971,11 +1008,11 @@ def test_codex_relay_ci_uses_allowlisted_runner_and_blocks_gate():
 def test_anthropic_mps_ci_uses_staging_service_principal_and_preserves_coverage(monkeypatch):
     monkeypatch.setenv("UG_INTEGRATION_AGENTS", "claude,codex,copilot")
     jobs = _integration_jobs()
-    # The blocking Claude legs live in integration.yml; the advisory Copilot legs in
-    # integration-advisory.yml, so neither caller instantiates skipped twins.
+    # The Claude legs and the Copilot legs are separate jobs, so neither
+    # instantiates the other agent's skipped twins.
     job = jobs["anthropic-mps"]
-    advisory = _advisory_jobs()["anthropic-mps"]
-    for lane in (job, advisory):
+    copilot = jobs["anthropic-mps-copilot"]
+    for lane in (job, copilot):
         assert not re.search(r"(?m)^    needs:", lane)
         assert (
             "UCODE_TEST_WORKSPACE: https://dbc-1bb9e8f5-bf3a.staging.cloud.databricks.com" in lane
@@ -992,20 +1029,20 @@ def test_anthropic_mps_ci_uses_staging_service_principal_and_preserves_coverage(
         assert "PACKAGE_INDEX: https://pypi-proxy.cloud.databricks.com/simple" in lane
         assert "NPM_REGISTRY: https://npm-proxy.cloud.databricks.com" in lane
         assert LIVE_STEPS_USE in lane and "- *budget-check" in lane
-    # Claude shards remain blocking; Copilot stays in the advisory workflow.
-    assert not re.search(r"(?m)^    continue-on-error:", job)
+        assert not re.search(r"(?m)^    continue-on-error:", lane)
+    # Claude shards balance across three Windows runners; Copilot runs one leg per OS.
     assert "timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || 40 }}" in job
     assert 'shard: "1/3"' in job and 'shard: "3/3"' in job
     assert "Install Claude Desktop" not in job
-    assert "continue-on-error: true" in advisory
-    assert "os: [ubuntu-22.04, windows-latest]" in advisory
-    assert "TEST_MARKER: anthropic_mps and copilot" in advisory
+    assert "timeout-minutes: 30" in copilot
+    assert "os: [ubuntu-22.04, windows-latest]" in copilot
+    assert "TEST_MARKER: anthropic_mps and copilot" in copilot
     selected = set()
-    for lane, agent in ((job, "claude"), (advisory, "copilot")):
+    for lane, agent in ((job, "claude"), (copilot, "copilot")):
         cases = _collect_integration_cases(_ci_marker_expression(lane, agent))
         assert not selected & cases
         selected |= cases
-    assert selected == _collect_integration_cases("anthropic_mps")
+    assert selected == _collect_integration_cases("anthropic_mps and not advisory")
     assert LIVE_STEPS_USE in jobs["smoke"]
     assert '--npm-registry "$NPM_REGISTRY"' in LIVE_STEPS.read_text()
     for job_name, agent in (
@@ -1016,10 +1053,7 @@ def test_anthropic_mps_ci_uses_staging_service_principal_and_preserves_coverage(
         assert not selected & _collect_integration_cases(
             _ci_marker_expression(_job_text(job_name), agent)
         )
-    needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
-    assert needs is not None
-    required = {name.strip() for name in needs.group(1).split(",")}
-    assert "anthropic-mps" in required
+    assert {"anthropic-mps", "anthropic-mps-copilot"} <= _cujs_needs()
 
 
 def test_staging_usage_and_provider_quota_are_collected_without_inference():
@@ -1027,7 +1061,7 @@ def test_staging_usage_and_provider_quota_are_collected_without_inference():
     staging = jobs["anthropic-mps"]
     assert "UG_MODEL_LEDGER: staging" in staging
     assert LIVE_STEPS_USE in staging
-    assert "UG_MODEL_LEDGER:" not in _advisory_jobs()["anthropic-mps"]
+    assert "UG_MODEL_LEDGER:" not in _integration_jobs()["anthropic-mps-copilot"]
     steps = LIVE_STEPS.read_text()
     assert "name: Record staging model usage" in steps
     assert "--lane staging" in steps
@@ -1048,7 +1082,7 @@ def test_staging_windows_node_toolcache_is_restored_before_setup():
     assert (
         "UG_CACHE_PINNED_NODE: ${{ inputs.ref == '' && matrix.os == 'windows-latest' }}" in staging
     )
-    assert "UG_CACHE_PINNED_NODE:" not in _advisory_jobs()["anthropic-mps"]
+    assert "UG_CACHE_PINNED_NODE:" not in _integration_jobs()["anthropic-mps-copilot"]
     assert LIVE_STEPS_USE in staging
     live_steps = LIVE_STEPS.read_text()
     restore = live_steps.index("name: Restore pinned Node toolcache")
@@ -1145,23 +1179,16 @@ def test_full_claude_lane_includes_both_desktop_journeys():
             True,
             "test_smart_router_skill_turns_codex_subagent_routing_back_on",
         ),
-        ("soft-fail", "claude", False, None),
     ],
 )
-def test_soft_fail_ci_selectors_preserve_coverage(job_name, agent, smart_routing, retained_test):
+def test_required_lane_selectors_preserve_coverage(job_name, agent, smart_routing, retained_test):
     job = _job_text(job_name)
+    # Required lanes get the runner's central advisory exclusion.
     cases = _collect_integration_cases(
         _ci_marker_expression(job, agent, smart_routing=smart_routing)
     )
-    if retained_test is not None:
-        assert any(f"::{retained_test}" in case for case in cases), cases
-        assert not any(f"::{toggle}[" in case for case in cases for toggle in CLAUDE_TOGGLE_TESTS)
-        return
-    assert cases == {
-        f"test_ug_smart_routing_hooks.py::{toggle}[{variant}]"
-        for toggle in CLAUDE_TOGGLE_TESTS
-        for variant in ("subagent_orch_v0", "managed-default")
-    }
+    assert any(f"::{retained_test}" in case for case in cases), cases
+    assert not any(f"::{toggle}[" in case for case in cases for toggle in CLAUDE_TOGGLE_TESTS)
 
 
 def _discover_cujs(root, output):
@@ -1209,8 +1236,10 @@ def test_latest_harness_is_scheduled_and_opt_in():
     for package in ("@anthropic-ai/claude-code", "@openai/codex"):
         assert f"npm view {package}@latest version" in workflow
     assert "-m harness_latest" in workflow
-    assert "harness_latest and managed_fixture" in workflow
     assert "harness_latest and not managed_fixture" in workflow
+    # The managed suite names `advisory` so the quarantined Smart Router toggles
+    # stay in the latest-agent run.
+    assert "harness_latest and (managed_fixture or advisory)" in workflow
     assert '-m "$TEST_MARKER"' in workflow
     assert "-k " not in workflow
     assert "continue-on-error:" not in workflow
@@ -1381,8 +1410,8 @@ FORK_GUARD = (
 # A job whose whole condition requires a manual dispatch never runs on a PR.
 DISPATCH_ONLY = "github.event_name == 'workflow_dispatch' &&"
 SKIPPED_ON_FORK_PRS = {
-    "manual-advisory",
     "anthropic-mps",
+    "anthropic-mps-copilot",
     "codex-relay",
     "cowork-inference-windows",
     "cowork-inference-macos",
@@ -1392,7 +1421,6 @@ SKIPPED_ON_FORK_PRS = {
     "headless-windows",
     "full",
     "full-codex-windows",
-    "soft-fail",
     "opencode",
     "copilot",
     "antigravity",
@@ -1407,12 +1435,6 @@ SKIPPED_ON_FORK_PRS = {
     "live-shard-times",
     "cujs",
 }
-
-
-def _integration_jobs():
-    workflow = (Path(__file__).parent.parent / ".github/workflows/integration.yml").read_text()
-    body = workflow.split("\njobs:\n", 1)[1]
-    return dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", body))
 
 
 def _skips_fork_prs(jobs, name):
@@ -1434,22 +1456,18 @@ def _skips_fork_prs(jobs, name):
 
 
 def test_integration_jobs_that_run_on_fork_pull_requests_need_no_credentials():
-    # Both halves of the integration suite must keep the fork guards: neither
-    # workflow may gain a job that runs fork PR code with credentials.
-    suites = (_integration_jobs(), _advisory_jobs())
-    # Per workflow: a guarded job in one file must not cover its namesake in the other.
-    for jobs in suites:
-        skipped = {name for name in jobs if _skips_fork_prs(jobs, name)}
-        assert skipped <= SKIPPED_ON_FORK_PRS
-        for name in set(jobs) - skipped:
-            assert (
-                "secrets." not in jobs[name]
-                and "secrets: inherit" not in jobs[name]
-                and "id-token: write" not in jobs[name]
-            ), f"{name} runs on fork PRs, which get no secrets or OIDC token"
-    assert {
-        name for jobs in suites for name in jobs if _skips_fork_prs(jobs, name)
-    } == SKIPPED_ON_FORK_PRS
+    # The integration suite must keep the fork guards: the workflow may not gain
+    # a job that runs fork PR code with credentials.
+    jobs = _integration_jobs()
+    skipped = {name for name in jobs if _skips_fork_prs(jobs, name)}
+    assert skipped <= SKIPPED_ON_FORK_PRS
+    for name in set(jobs) - skipped:
+        assert (
+            "secrets." not in jobs[name]
+            and "secrets: inherit" not in jobs[name]
+            and "id-token: write" not in jobs[name]
+        ), f"{name} runs on fork PRs, which get no secrets or OIDC token"
+    assert skipped == SKIPPED_ON_FORK_PRS
 
 
 MEMBER_ONLY = 'contains(fromJSON(\'["MEMBER", "OWNER"]\'), github.event.comment.author_association)'
@@ -1463,10 +1481,7 @@ def test_fork_integration_runs_only_authorized_pr_heads():
     workflow = _workflow("fork-integration.yml")
     authorize = workflow.split("\n  authorize:\n", 1)[1].split("\n  reject:\n", 1)[0]
     reject = workflow.split("\n  reject:\n", 1)[1].split("\n  integration:\n", 1)[0]
-    integration = workflow.split("\n  integration:\n", 1)[1].split(
-        "\n  integration-advisory:\n", 1
-    )[0]
-    advisory = workflow.split("\n  integration-advisory:\n", 1)[1].split("\n  report:\n", 1)[0]
+    integration = workflow.split("\n  integration:\n", 1)[1].split("\n  report:\n", 1)[0]
     gate = workflow.split("\n  security-gate:\n", 1)[1].split("\n  integration:\n", 1)[0]
     report = workflow.split("\n  report:\n", 1)[1]
 
@@ -1493,21 +1508,10 @@ def test_fork_integration_runs_only_authorized_pr_heads():
     assert "group: fork-integration-${{ github.event.issue.number }}" in integration
     assert "uses: ./.github/workflows/integration.yml" in integration
     assert "ref: ${{ needs.authorize.outputs.sha }}" in integration
-    # The fork call runs both halves, like it did as one mode=all call: the advisory
-    # lanes start after the blocking ones and never gate the reported result.
-    assert "uses: ./.github/workflows/integration-advisory.yml" in advisory
-    assert "ref: ${{ needs.authorize.outputs.sha }}" in advisory
-    assert "needs: [authorize, security-gate, integration]" in advisory
-    assert (
-        "!cancelled() && needs.security-gate.result == 'success' && "
-        "needs.integration.result != 'cancelled'"
-    ) in advisory
-    assert "group: fork-integration-${{ github.event.issue.number }}" in advisory
-    assert "secrets: inherit" in advisory
+    # The one integration call runs every lane, so its own result (cancelled or
+    # skipped included) is the whole reported status.
     assert "needs.authorize.result == 'success'" in report
     assert "needs: [authorize, security-gate, integration]" in report
-    # Only the blocking call gates the status, and its own result (cancelled or
-    # skipped included) is posted as is.
     assert "RESULT: ${{ needs.integration.result }}" in report
     assert "SCAN_RESULT: ${{ needs.security-gate.result }}" in report
     assert "repos/$GITHUB_REPOSITORY/statuses/$SHA" in report
@@ -2530,13 +2534,12 @@ def test_ug_review_accepts_member_comments_and_in_repo_labels_with_trusted_check
 
 
 def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
-    # Both workflows and the shared live-steps action must pin the ref, keep
+    # The workflow and the shared live-steps action must pin the ref, keep
     # checkout credentials out of PR hands, and skip the cache for pinned refs.
     checkouts = []
     caches = []
     for source, step_indent, field_indent in (
         (WORKFLOW.read_text(), "      ", "        "),
-        (ADVISORY_WORKFLOW.read_text(), "      ", "        "),
         (LIVE_STEPS.read_text(), "    ", "      "),
     ):
         checkouts += re.findall(
@@ -2563,9 +2566,6 @@ def test_windows_integration_ci_uses_shared_claude_version():
     contents = WORKFLOW.read_text()
 
     assert "  CLAUDE_VERSION: ${{ inputs.claude_version || '2.1.290' }}" in contents
-    assert "  CLAUDE_VERSION: ${{ inputs.claude_version || '2.1.290' }}" in (
-        ADVISORY_WORKFLOW.read_text()
-    )
     assert contents.count('"--claude-version", $env:CLAUDE_VERSION,') == 2
 
 
@@ -2582,8 +2582,13 @@ def test_windows_integration_ci_uses_shared_claude_version():
         "full",
         "full-codex-windows",
         "codex-relay",
+        "anthropic-mps-copilot",
         "antigravity",
+        "opencode",
+        "copilot",
+        "vscode",
         "managed",
+        "managed-opencode",
         "codex-desktop-macos",
         "codex-desktop-windows",
         "dedicated-cuj-plan",
@@ -2610,8 +2615,13 @@ def test_integration_ci_gate_requires_every_job(failed_job, job_result):
             "full",
             "full-codex-windows",
             "codex-relay",
+            "anthropic-mps-copilot",
             "antigravity",
+            "opencode",
+            "copilot",
+            "vscode",
             "managed",
+            "managed-opencode",
             "codex-desktop-macos",
             "codex-desktop-windows",
             "dedicated-cuj-plan",
@@ -2911,7 +2921,6 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
 
 def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners():
     jobs = _integration_jobs()
-    advisory_jobs = _advisory_jobs()
     job = jobs["cowork-inference-staging"]
     assert "UCODE_TEST_WORKSPACE: https://dbc-1bb9e8f5-bf3a.staging.cloud.databricks.com" in job
     assert "DATABRICKS_CLIENT_ID: 39206fba-a07b-4954-b8f9-4a1c9c069bba" in job
@@ -2984,8 +2993,6 @@ def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners
         "cowork-inference-staging",
         "cowork-inference-windows",
     ]
-    opted_in = [name for name, body in advisory_jobs.items() if "\n      UG_COWORK_MCP:" in body]
-    assert opted_in == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="required-e2e runs on Linux")
@@ -3026,21 +3033,21 @@ def test_required_e2e_enforces_integration_result(
     assert (result.returncode == 0) is (passes and gate_result == "success"), result.stderr
 
 
-def test_vscode_lane_pins_vscode_and_copilot_and_is_non_blocking():
-    # The VS Code lane lives in the advisory workflow; its runner setup and the
-    # version plumbing it shares with every live lane moved to the action.
-    workflow = ADVISORY_WORKFLOW.read_text()
+def test_vscode_lane_pins_vscode_and_copilot_and_blocks_the_gate():
+    # The VS Code lane's runner setup and the version plumbing it shares with
+    # every live lane live in the action.
+    workflow = WORKFLOW.read_text()
     action = LIVE_STEPS.read_text()
     jobs = _integration_jobs()
-    job = _advisory_jobs()["vscode"]
+    job = jobs["vscode"]
     assert "  VSCODE_VERSION: ${{ inputs.vscode_version || '1.147.0' }}" in workflow
     assert (
         'vscode) args=(--copilot-version "$COPILOT_VERSION" --vscode-version "$VSCODE_VERSION") ;;'
         in action
     )
-    assert "runs-on: ${{ matrix.os }}" in job
-    assert "os: [ubuntu-22.04, windows-latest]" in job
-    assert "continue-on-error: true" in job
+    # The Windows leg's pass rate keeps it in the advisory workflow, not here.
+    assert "runs-on: ubuntu-22.04" in job
+    assert "matrix" not in job
     assert "AGENT: vscode" in job
     assert "TEST_MARKER: live and vscode" in job
     assert (
@@ -3049,8 +3056,12 @@ def test_vscode_lane_pins_vscode_and_copilot_and_is_non_blocking():
         "      shell: bash\n"
         "      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb"
     ) in action
-    gate_needs = re.search(r"(?m)^    needs: \[(.*)\]$", jobs["cujs"]).group(1)
-    assert "vscode" not in [need.strip() for need in gate_needs.split(",")]
+    assert "vscode" in _cujs_needs()
+    windows = _advisory_jobs()["vscode-windows"]
+    assert "runs-on: windows-latest" in windows
+    assert "AGENT: vscode" in windows
+    assert "TEST_MARKER: live and vscode" in windows
+    assert "needs: workspace" in windows
 
 
 def test_latest_harness_drives_the_newest_vscode_and_copilot():
@@ -3988,43 +3999,43 @@ def test_desktop_and_basic_lanes_run_independently():
     assert "      max-parallel: 1\n" not in jobs["managed"]
 
 
-def test_ci_splits_blocking_and_advisory_integration_after_security_gate():
+def test_ci_runs_every_integration_lane_after_security_gate():
     workflow = _workflow("ci.yml")
     jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", workflow))
     required = jobs["integration"]
-    advisory = jobs["integration-advisory"]
-    for job in (required, advisory):
-        assert "needs.security-gate.result == 'success'" in job
-        assert "github.event_name != 'merge_group'" in job
-        assert "secrets: inherit" in job
+    assert "needs.security-gate.result == 'success'" in required
+    assert "github.event_name != 'merge_group'" in required
+    assert "secrets: inherit" in required
     assert "uses: ./.github/workflows/integration.yml" in required
     assert "needs: security-gate" in required
-    assert "uses: ./.github/workflows/integration-advisory.yml" in advisory
-    assert "needs: [security-gate, integration]" in advisory
     assert "needs: [security-gate, e2e, integration]" in jobs["required-e2e"]
 
 
-def test_integration_suites_hold_exactly_their_own_lanes():
-    """Every lane runs in exactly the caller that wants it.
-
-    Each reusable workflow holds only the jobs that run in it, so a PR run
-    instantiates no mode-skipped twin rows, and `e2e` never waits on the
-    advisory lanes (#1829's contract).
+def test_integration_suite_holds_exactly_its_lanes():
+    """Every lane runs in the one reusable workflow, so a PR run instantiates no
+    mode-skipped twin rows and `e2e` waits on all of them.
     """
-    blocking = {
+    expected = {
         "installation",
         "installation-windows",
         "cowork-inference-windows",
         "cowork-inference-macos",
         "cowork-inference-staging",
+        "workspace",
         "smoke",
         "headless-windows",
         "full",
         "full-codex-windows",
         "codex-relay",
+        "anthropic-mps",
+        "anthropic-mps-copilot",
         "antigravity",
+        "opencode",
+        "copilot",
+        "vscode",
         "managed",
         "managed-smart",
+        "managed-opencode",
         "dedicated-cuj-plan",
         "dedicated-cuj",
         "live-shard-times",
@@ -4032,75 +4043,166 @@ def test_integration_suites_hold_exactly_their_own_lanes():
         "codex-desktop-macos",
         "codex-desktop-windows",
     }
-    # workspace and anthropic-mps ran in both callers before the split and keep
-    # doing so; every other lane belongs to exactly one workflow.
-    shared = {"workspace", "anthropic-mps"}
-    advisory = {"soft-fail", "opencode", "copilot", "vscode", "managed-opencode"}
     integration = _integration_jobs()
-    advisory_jobs = _advisory_jobs()
-    assert set(integration) == blocking | shared | {"manual-advisory"}
-    assert set(advisory_jobs) == advisory | shared
-    # Nothing is mode-gated anymore: no job can appear as a skipped twin.
-    for path in (WORKFLOW, ADVISORY_WORKFLOW):
-        assert "inputs.mode" not in path.read_text()
-    # Both halves stay dispatchable, so every lane remains manually runnable.
-    for path in (WORKFLOW, ADVISORY_WORKFLOW):
-        assert "workflow_dispatch:" in path.read_text()
-    # The shared live steps are the one definition both workflows reference.
-    for jobs in (integration, advisory_jobs):
-        live = [name for name, job in jobs.items() if LIVE_STEPS_USE in job]
-        assert live and LIVE_STEPS.is_file()
-    # Fork guards keep their parenthesized form in both workflows.
-    for jobs in (integration, advisory_jobs):
-        for name, job in jobs.items():
-            condition = re.search(r"(?m)^    if: (.*)$", job)
-            if condition and FORK_GUARD in condition.group(1):
-                assert condition.group(1) == f"${{{{ {FORK_GUARD} }}}}" or (
-                    f"({FORK_GUARD})" in condition.group(1)
-                ), name
-    cujs_needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", integration["cujs"])
-    assert cujs_needs is not None
-    assert {name.strip() for name in cujs_needs.group(1).split(",")} == {
-        "installation",
-        "installation-windows",
-        "headless-windows",
-        "cowork-inference-windows",
-        "cowork-inference-macos",
-        "cowork-inference-staging",
-        "workspace",
-        "smoke",
-        "full",
-        "full-codex-windows",
-        "codex-relay",
-        "anthropic-mps",
-        "antigravity",
-        "managed",
-        "managed-smart",
-        "codex-desktop-macos",
-        "codex-desktop-windows",
-        "dedicated-cuj-plan",
-        "dedicated-cuj",
-        "live-shard-times",
+    assert set(integration) == expected
+    # Nothing is mode-gated: no job can appear as a skipped twin.
+    assert "inputs.mode" not in WORKFLOW.read_text()
+    # The suite stays dispatchable, so every lane remains manually runnable.
+    assert "workflow_dispatch:" in WORKFLOW.read_text()
+    # The shared live steps are the one definition the workflow references.
+    live = [name for name, job in integration.items() if LIVE_STEPS_USE in job]
+    assert live and LIVE_STEPS.is_file()
+    # Fork guards keep their parenthesized form.
+    for name, job in integration.items():
+        condition = re.search(r"(?m)^    if: (.*)$", job)
+        if condition and FORK_GUARD in condition.group(1):
+            assert condition.group(1) == f"${{{{ {FORK_GUARD} }}}}" or (
+                f"({FORK_GUARD})" in condition.group(1)
+            ), name
+    assert _cujs_needs() == expected - {"cujs"}
+
+
+def test_promoted_lanes_start_alongside_their_required_siblings():
+    """The lanes promoted from the advisory workflow start in the same parallel
+    wave as their established siblings, not serially after them.
+
+    Each promoted lane's `needs` and `if` must equal its sibling's, with no
+    max-parallel or per-lane concurrency to hold it back.
+    """
+    jobs = _integration_jobs()
+    siblings = {
+        "anthropic-mps-copilot": "anthropic-mps",
+        "opencode": "full",
+        "copilot": "full",
+        "vscode": "full",
+        "managed-opencode": "managed",
     }
+    for promoted, sibling in siblings.items():
+        lane, model = jobs[promoted], jobs[sibling]
+        assert _job_key(lane, "needs") == _job_key(model, "needs"), promoted
+        assert _job_key(lane, "if") == _job_key(model, "if"), promoted
+        assert "max-parallel:" not in lane, promoted
+        assert "concurrency:" not in lane, promoted
+
+
+def test_advisory_workflow_runs_the_flaky_tail_every_six_hours():
+    """The two flakiest lanes live outside the required suite entirely.
+
+    The advisory workflow runs the quarantined Claude Smart Router toggle
+    journeys and the VS Code Windows leg on the default branch every six hours,
+    never on PRs, and no required workflow calls or needs it: a red advisory run
+    costs nothing on a PR while the failures stay visible on the schedule.
+    """
+    source = ADVISORY_WORKFLOW.read_text()
+    trigger = source.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+    assert "cron: '0 */6 * * *'" in trigger
+    assert "workflow_dispatch:" in trigger
+    assert "pull_request" not in trigger and "push:" not in trigger
+    advisory = _advisory_jobs()
+    assert set(advisory) == {"workspace", "claude-smart-router-toggles", "vscode-windows"}
+    for name, job in advisory.items():
+        assert LIVE_STEPS_USE in job or name == "workspace", name
+        assert not re.search(r"(?m)^    continue-on-error:", job), name
+
+
+def test_no_pr_triggered_workflow_selects_the_flaky_tail():
+    """The flaky tail never runs on PRs.
+
+    Every workflow with a pull_request, pull_request_target, merge_group or
+    issue_comment trigger, and everything those reach through local reusable
+    calls, must deselect advisory-marked cases and run no Windows VS Code leg:
+    only the scheduled advisory workflow selects them.
+    """
+    workflows = {}
+    for path in (Path(__file__).parent.parent / ".github/workflows").glob("*.yml"):
+        source = path.read_text()
+        if "\non:\n" not in source:
+            # security-scan.yml reacts to finished CI runs; it runs no PR code.
+            continue
+        header = source.split("\njobs:\n", 1)[0]
+        trigger = header.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        workflows[path.name] = {
+            "pr": any(
+                event in trigger
+                for event in ("pull_request", "pull_request_target", "merge_group", "issue_comment")
+            ),
+            "calls": set(
+                re.findall(r"(?m)^    uses: \./\.github/workflows/([a-z0-9-]+\.yml)", source)
+            ),
+            "source": source,
+        }
+    assert workflows
+
+    # Forward closure: everything a PR-triggered workflow reaches through local
+    # reusable calls also runs on those PR events.
+    pr_reaching = {name for name, entry in workflows.items() if entry["pr"]}
+    queue = list(pr_reaching)
+    while queue:
+        for call in workflows[queue.pop()]["calls"]:
+            if call in workflows and call not in pr_reaching:
+                pr_reaching.add(call)
+                queue.append(call)
+    # The PR callers and everything they reach, including the integration suite.
+    assert {"ci.yml", "fork-integration.yml", "integration.yml"} <= pr_reaching
+    # The advisory workflow has no PR-ish trigger and no caller; main's ci.yml
+    # once called it, so its reusable call must not come back.
+    assert workflows["integration-advisory.yml"]["pr"] is False
+    assert "integration-advisory.yml" not in pr_reaching
+    for caller in ("ci.yml", "fork-integration.yml", "integration.yml"):
+        assert caller in workflows, caller
+        assert (
+            "uses: ./.github/workflows/integration-advisory.yml" not in workflows[caller]["source"]
+        ), caller
+    # The advisory exclusion is central, not per-selector: the runner applies it
+    # to every -m expression that does not name the marker, so no PR-reaching
+    # workflow may select the quarantined cases by naming it (test_advisory_cases_
+    # stay_in_the_scheduled_advisory_workflow proves the composition).
+    for name in sorted(pr_reaching):
+        source = workflows[name]["source"]
+        for marker in re.findall(r"(?m)^      TEST_MARKER: (.+)$", source) + re.findall(
+            r"-- -m \"([^\"]+)\"", source
+        ):
+            assert not re.search(r"\badvisory\b", marker), (name, marker)
+    for name in sorted(pr_reaching):
+        for job_id, job in _jobs(name).items():
+            if "AGENT: vscode" not in job and "live and vscode" not in job:
+                continue
+            # The name template may still compare against windows-latest; only a
+            # Windows runner or matrix entry would actually run the leg.
+            assert not re.search(r"(?m)^        os: .*windows-latest", job), (name, job_id)
+            assert not re.search(r"(?m)^    runs-on: windows-latest", job), (name, job_id)
 
 
 def test_live_composite_action_is_checked_out_after_budget_clock_starts():
-    for jobs in (_integration_jobs(), _advisory_jobs()):
-        for name, job in jobs.items():
-            if LIVE_STEPS_USE not in job:
-                continue
-            assert (
-                job.index("- *budget-start")
-                < job.index("- uses: actions/checkout@")
-                < job.index(LIVE_STEPS_USE)
-            ), name
-            assert "ref: ${{ inputs.ref || github.sha }}" in job
-            assert "persist-credentials: false" in job
-            assert "fetch-depth: 0" in job
-            # A pinned fork ref must not supply the step definitions: the action is
-            # checked out from the workflow revision right before it runs.
-            before = job[: job.index(LIVE_STEPS_USE)].rstrip().rsplit("\n      - ", 1)[1]
-            assert before.startswith(("&live-steps-checkout", "*live-steps-checkout")), name
+    for name, job in _integration_jobs().items():
+        if LIVE_STEPS_USE not in job:
+            continue
+        assert (
+            job.index("- *budget-start")
+            < job.index("- uses: actions/checkout@")
+            < job.index(LIVE_STEPS_USE)
+        ), name
+        assert "ref: ${{ inputs.ref || github.sha }}" in job, name
+        assert "persist-credentials: false" in job
+        assert "fetch-depth: 0" in job
+        # A pinned fork ref must not supply the step definitions: the action is
+        # checked out from the workflow revision right before it runs.
+        before = job[: job.index(LIVE_STEPS_USE)].rstrip().rsplit("\n      - ", 1)[1]
+        assert before.startswith(("&live-steps-checkout", "*live-steps-checkout")), name
+    # The scheduled advisory lanes carry no budget clock; they still check the
+    # revision out twice before running the shared steps.
+    for name, job in _advisory_jobs().items():
+        if LIVE_STEPS_USE not in job:
+            continue
+        # The first lane defines the trusted-checkout anchor; later ones alias it.
+        trusted = re.search(r"(?m)^      - [&*]live-steps-checkout$", job)
+        assert trusted is not None, name
+        assert (
+            job.index("- uses: actions/checkout@") < trusted.start() < job.index(LIVE_STEPS_USE)
+        ), name
+        assert "ref: ${{ github.sha }}" in job
+        assert "persist-credentials: false" in job
+        assert "fetch-depth: 0" in job
     for path in (WORKFLOW, ADVISORY_WORKFLOW):
         checkout = path.read_text().split("- &live-steps-checkout\n", 1)[1]
         checkout = checkout.split("\n      - ", 1)[0]
@@ -4111,36 +4213,46 @@ def test_live_composite_action_is_checked_out_after_budget_clock_starts():
         assert "persist-credentials: false" in checkout
 
 
-def test_integration_halves_pin_the_same_tool_versions():
-    # Both workflows carry their own input defaults and env fallbacks; a version bump
-    # must land in every copy or the advisory lanes silently test an old release.
+def test_integration_dispatch_pins_every_tool_version():
+    # The workflow's input defaults and env fallbacks must agree; a version bump
+    # must land in both or a lane silently tests an old release.
     pins = {}
-    for path in (WORKFLOW, ADVISORY_WORKFLOW):
-        source = path.read_text()
-        triggers, rest = source.split("\npermissions:\n", 1)
-        env = rest.split("\nenv:\n", 1)[1].split("\njobs:\n", 1)[0]
-        for name, default in re.findall(
-            r"(?m)^      ([a-z_]+):\n(?:        .*\n)*?        default: (.*)$", triggers
-        ):
-            pins.setdefault(name, set()).add(default.strip("'"))
-        for name, default in re.findall(r"inputs\.([a-z_]+) \|\| '([^']*)' }}", env):
-            pins.setdefault(name, set()).add(default)
+    source = WORKFLOW.read_text()
+    triggers, rest = source.split("\npermissions:\n", 1)
+    env = rest.split("\nenv:\n", 1)[1].split("\njobs:\n", 1)[0]
+    for name, default in re.findall(
+        r"(?m)^      ([a-z_]+):\n(?:        .*\n)*?        default: (.*)$", triggers
+    ):
+        pins.setdefault(name, set()).add(default.strip("'"))
+    for name, default in re.findall(r"inputs\.([a-z_]+) \|\| '([^']*)' }}", env):
+        pins.setdefault(name, set()).add(default)
     assert {"claude_version", "codex_version", "copilot_version", "opencode_version"} <= set(pins)
     assert {name: values for name, values in pins.items() if len(values) > 1} == {}
+    # The scheduled advisory workflow pins the same versions the dispatch
+    # defaults select, so a lane never silently tests an old release.
+    advisory_env = ADVISORY_WORKFLOW.read_text().split("\nenv:\n", 1)[1].split("\njobs:\n", 1)[0]
+    advisory_pins = {}
+    for name, raw in re.findall(r"(?m)^  ([A-Z_]+): (.+)$", advisory_env):
+        quoted = re.fullmatch(r"'([^']*)'", raw)
+        advisory_pins[name] = quoted.group(1) if quoted else raw
+    for env_name, input_name in (
+        ("CLAUDE_VERSION", "claude_version"),
+        ("COPILOT_VERSION", "copilot_version"),
+        ("VSCODE_VERSION", "vscode_version"),
+        ("ENTRY_POINT", "entry_point"),
+        ("UG_VERSION", "ug_version"),
+        ("PACKAGE_INDEX", "default_index"),
+    ):
+        assert advisory_pins[env_name] in pins[input_name], (env_name, pins[input_name])
+    for env_name in ("NPM_REGISTRY", "EXPECTED_WORKSPACE"):
+        match = re.search(rf"(?m)^  {env_name}: (.+)$", env)
+        assert match is not None
+        assert advisory_pins[env_name] == match.group(1), env_name
 
 
-def test_manual_integration_dispatch_keeps_both_suites_and_inputs():
+def test_manual_integration_dispatch_keeps_every_lane_input():
     workflow = WORKFLOW.read_text()
-    job = _integration_jobs()["manual-advisory"]
-    assert "needs: [full, full-codex-windows, managed]" in job
-    # Tied to the workflow's own name, so a rename cannot silently stop the lanes.
-    workflow_name = re.search(r"(?m)^name: (.+)$", workflow).group(1)
-    assert (
-        "if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && "
-        f"github.workflow == '{workflow_name}' }}}}" in job
-    )
-    assert "uses: ./.github/workflows/integration-advisory.yml" in job
-    assert "secrets: inherit" in job
+    # One dispatch runs every lane.
     for name in (
         "ug_version",
         "entry_point",
@@ -4152,7 +4264,6 @@ def test_manual_integration_dispatch_keeps_both_suites_and_inputs():
         "dependency",
         "default_index",
     ):
-        assert f"{name}: ${{{{ inputs.{name} }}}}" in job
         assert (
             f"      {name}:\n"
             in workflow.split("  workflow_dispatch:\n", 1)[1].split("\npermissions:", 1)[0]

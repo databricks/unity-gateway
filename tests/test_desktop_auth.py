@@ -174,6 +174,50 @@ def test_network_failure_does_not_trigger_login_or_browser(cli, monkeypatch):
     run.assert_called_once()
 
 
+@pytest.mark.parametrize("context", ["interactive", "mid-session-refresh"])
+@pytest.mark.parametrize("metadata_warning", [False, True])
+def test_long_dns_failure_does_not_trigger_login(
+    cli, monkeypatch, tmp_path, context, metadata_warning
+):
+    host = "https://dbc-12345678-abcd.cloud.databricks.com"
+    hostname = host.removeprefix("https://")
+    diagnostic = (
+        "Error: token refresh: fetching OAuth endpoints: failed to get OAuth endpoints: "
+        f'Get "{host}/oidc/.well-known/oauth-authorization-server": '
+        f"dial tcp: lookup {hostname}: no such host. "
+        f"Try logging in again with `databricks auth login --host {host}` before retrying."
+    )
+    if metadata_warning:
+        diagnostic = (
+            f"Warn: [hostmetadata] failed to fetch host metadata for {host}, "
+            f"will skip for 1m0s\n{diagnostic}"
+        )
+    monkeypatch.setenv(desktop_auth.CLAUDE_HELPER_CONTEXT_ENV, context)
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
+    run = Mock(return_value=_result(1, stderr=diagnostic))
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    with pytest.raises(desktop_auth.ClaudeDesktopAuthError, match="Check your network") as raised:
+        desktop_auth.get_claude_desktop_databricks_token(host, PROFILE)
+
+    assert raised.value.kind == "network"
+    run.assert_called_once()
+    assert run.call_args.args[0][1:3] == ["auth", "token"]
+
+
+def test_network_marker_in_credential_does_not_change_auth_failure(cli, monkeypatch):
+    diagnostic = "Authentication failed. " * 20 + "access_token: fake-network-token"
+    run = Mock(return_value=_result(1, stderr=diagnostic))
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    with pytest.raises(desktop_auth.ClaudeDesktopAuthError) as raised:
+        desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE)
+
+    assert raised.value.kind == "auth"
+    assert "fake-network-token" not in str(raised.value)
+    run.assert_called_once()
+
+
 @pytest.mark.parametrize("interactive", [False, True])
 def test_absent_cli_fails_before_starting_a_process(monkeypatch, interactive):
     monkeypatch.setattr(databricks, "_iter_databricks_executables", lambda: [])

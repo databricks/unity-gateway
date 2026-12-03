@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import hmac
 import json
 import os
@@ -76,6 +77,8 @@ HOP_BY_HOP_HEADERS = frozenset(
 # over a single response and Anthropic emits SSE pings, so inter-chunk gaps stay
 # small; `connect`/`pool` fail fast when the gateway is unreachable.
 UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=600.0, write=600.0, pool=10.0)
+# Default SSE comment sent while a Gemini stream waits for upstream headers: SSE parsers ignore it.
+EARLY_STREAM_KEEPALIVE = b": keepalive\n\n"
 # Refresh once the token has less than this many seconds of life left. Databricks
 # access tokens live ~1h; a 10-min buffer leaves ample headroom for a retry.
 _REFRESH_BUFFER_S = 600
@@ -292,6 +295,22 @@ def _request_model(body: bytes | None) -> str | None:
     return model if isinstance(model, str) else None
 
 
+def _grpc_status(http_status: int) -> str:
+    """The Google API `status` string for an HTTP status, as Gemini error payloads carry it."""
+    return {
+        400: "INVALID_ARGUMENT",
+        401: "UNAUTHENTICATED",
+        403: "PERMISSION_DENIED",
+        404: "NOT_FOUND",
+        429: "RESOURCE_EXHAUSTED",
+        499: "CANCELLED",
+        500: "INTERNAL",
+        502: "UNAVAILABLE",
+        503: "UNAVAILABLE",
+        504: "DEADLINE_EXCEEDED",
+    }.get(http_status, "UNKNOWN")
+
+
 class _ProxyHandler(BaseHTTPRequestHandler):
     # Set by the server factory.
     cache: TokenCache
@@ -301,6 +320,11 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     workspace_selector: Mapping[str, str] = {}
     metrics_workspace = ""
     metrics_proxy_mode = "gateway_auth"
+    # Seconds to wait for upstream headers before answering an eligible SSE stream with a
+    # synthetic 200; 0 disables. Only the gateway-auth handler implements it.
+    early_headers_after_s: float = 0.0
+    early_keepalive_s: float = 15.0
+    _early_headers_sent = False
 
     def log_message(self, format: str, *args: object) -> None:
         return
@@ -308,6 +332,10 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     def _safe_send_error(self, code: int, message: str) -> None:
         # The client (Claude Code) may already have disconnected, in which case
         # reporting the error writes to a dead socket and raises again; swallow it.
+        if self._early_headers_sent:
+            # The 200 is already out, so the failure has to travel inside the stream.
+            self._write_stream_error(code, message)
+            return
         try:
             self.send_error(code, message)
         except OSError:
@@ -393,6 +421,28 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         )
         return elapsed_ms
 
+    def _open_upstream(
+        self,
+        url: str,
+        headers: dict[str, str],
+        body: bytes | None,
+        extensions: dict[str, Any] | None,
+    ):
+        """Context manager yielding the upstream response once its headers arrive."""
+        return self.client.stream(
+            self.command, url, headers=headers, content=body, extensions=extensions
+        )
+
+    def _write_stream_error(self, status: int, message: str) -> None:
+        """Report a failure inside an SSE stream whose 200 headers already went out."""
+        payload = {"error": {"code": status, "message": message, "status": _grpc_status(status)}}
+        try:
+            self.wfile.write(b"\n\ndata: " + json.dumps(payload).encode() + b"\n\n")
+            self.wfile.flush()
+        except OSError as exc:
+            if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+                self._metric_disconnected = True
+
     def _forward(self) -> None:
         diagnostic_id = uuid.uuid4().hex[:12]
         started = time.monotonic()
@@ -449,9 +499,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 attempt=attempt,
                 elapsed_ms=round((time.monotonic() - started) * 1000),
             )
-            with self.client.stream(
-                self.command, url, headers=headers, content=body, extensions=extensions
-            ) as resp:
+            with self._open_upstream(url, headers, body, extensions) as resp:
                 self._metric_headers(resp.status_code, 1, started)
                 log_proxy_diagnostic(
                     "upstream_headers",
@@ -503,9 +551,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 workspace=self.metrics_workspace,
                 **{k: v for k, v in self._metric_labels.items() if k != "http_status_code"},
             )
-            with self.client.stream(
-                self.command, url, headers=headers, content=body, extensions=extensions
-            ) as resp:
+            with self._open_upstream(url, headers, body, extensions) as resp:
                 self._metric_headers(resp.status_code, 2, started)
                 log_proxy_diagnostic(
                     "upstream_headers",
@@ -558,11 +604,12 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         bytes_relayed = 0
         first_byte_ms: int | None = None
         try:
-            self.send_response(resp.status_code)
-            for key, value in resp.headers.items():
-                if key.lower() not in HOP_BY_HOP_HEADERS:
-                    self.send_header(key, value)
-            self.end_headers()
+            if not self._early_headers_sent:
+                self.send_response(resp.status_code)
+                for key, value in resp.headers.items():
+                    if key.lower() not in HOP_BY_HOP_HEADERS:
+                        self.send_header(key, value)
+                self.end_headers()
             # Do not pass a fixed chunk size here. httpx accumulates bytes until
             # that size is reached, which can hide small SSE heartbeat frames
             # from Claude Code for minutes during a slow artifact/tool call.
@@ -606,6 +653,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             # Upstream dropped mid-stream. Headers (and status) may already be
             # sent, so we can't reliably signal a fresh error — stop and let the
             # client see a truncated stream rather than corrupt the framing.
+            # (Once synthetic SSE headers went out, the error is reported in-stream.)
+            if self._early_headers_sent:
+                self._write_stream_error(502, "gateway proxy upstream error")
             log_proxy_diagnostic(
                 "upstream_stream_error",
                 request_id=diagnostic_id,
@@ -692,7 +742,133 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
     request_headers_adder: Callable[[Message, bytes | None], Mapping[str, str]] | None = None
     discarded_paths: frozenset[str] = frozenset()
 
+    def _early_headers_eligible(self) -> bool:
+        path, _, query = self.path.partition("?")
+        return (
+            self.early_headers_after_s > 0
+            and self.command == "POST"
+            and path.endswith(":streamGenerateContent")
+            and "alt=sse" in query.split("&")
+        )
+
+    def _send_early_headers(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.flush()
+        self._early_headers_sent = True
+        self._metric_labels["http_status_code"] = 200
+
+    @contextlib.contextmanager
+    def _open_upstream(
+        self,
+        url: str,
+        headers: dict[str, str],
+        body: bytes | None,
+        extensions: dict[str, Any] | None,
+    ):
+        """Open the upstream stream; if its headers lag, give the client a 200 and keepalives.
+
+        Thinking models can take longer than a client's header timeout to produce the first
+        byte, and the client then retries the whole request. The upstream status is not known
+        yet, so a later failure is reported as an in-stream error event.
+        """
+        if not self._early_headers_eligible():
+            with super()._open_upstream(url, headers, body, extensions) as resp:
+                yield resp
+            return
+        ready = threading.Event()
+        lock = threading.Lock()
+        state: dict[str, Any] = {"abandoned": False}
+
+        def open_stream() -> None:
+            stream = super(_GatewayAuthProxyHandler, self)._open_upstream(
+                url, headers, body, extensions
+            )
+            try:
+                state["resp"] = stream.__enter__()
+            except BaseException as exc:
+                state["error"] = exc
+                ready.set()
+                return
+            with lock:
+                state["stream"] = stream
+                abandoned = state["abandoned"]
+            if abandoned:
+                stream.__exit__(None, None, None)
+            ready.set()
+
+        threading.Thread(target=open_stream, daemon=True).start()
+        try:
+            wait_s = (
+                self.early_keepalive_s if self._early_headers_sent else self.early_headers_after_s
+            )
+            keepalives = 0
+            while not ready.wait(wait_s):
+                if not self._early_headers_sent:
+                    self._send_early_headers()
+                    log_proxy_diagnostic(
+                        "early_stream_headers_sent", after_s=self.early_headers_after_s
+                    )
+                else:
+                    self.wfile.write(EARLY_STREAM_KEEPALIVE)
+                    self.wfile.flush()
+                    keepalives += 1
+                    log_proxy_diagnostic("early_stream_keepalive_sent", count=keepalives)
+                wait_s = self.early_keepalive_s
+        except BaseException:
+            # The client went away while waiting; release the upstream when it opens.
+            with lock:
+                state["abandoned"] = True
+                stream = state.pop("stream", None)
+            if stream is not None:
+                stream.__exit__(None, None, None)
+            raise
+        if "error" in state:
+            raise state["error"]
+        try:
+            yield state["resp"]
+        finally:
+            state["stream"].__exit__(None, None, None)
+
+    def _relay_early(self, resp: httpx.Response, **kwargs: Any) -> None:
+        """Relay a response whose 200 SSE headers were already sent to the client."""
+        if resp.status_code < 400:
+            return super()._relay_response(resp, **kwargs)
+        self._metric_error = f"HTTP {resp.status_code}"
+        self._metric_labels["http_status_code"] = resp.status_code
+        body = resp.read()
+        if self.bad_request_rewriter is not None and resp.status_code == 400:
+            body = self.bad_request_rewriter(body) or body
+        try:
+            error = json.loads(body).get("error")
+        except (ValueError, AttributeError):
+            error = None
+        if isinstance(error, dict):
+            event = json.dumps({"error": error}).encode()
+        else:
+            message = body.decode("utf-8", "replace")[:500] or f"HTTP {resp.status_code}"
+            event = json.dumps(
+                {
+                    "error": {
+                        "code": resp.status_code,
+                        "message": message,
+                        "status": _grpc_status(resp.status_code),
+                    }
+                }
+            ).encode()
+        try:
+            self.wfile.write(b"\n\ndata: " + event + b"\n\n")
+            self.wfile.flush()
+            self._metric_bytes = len(event)
+        except OSError as exc:
+            if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+                self._metric_disconnected = True
+
     def _relay_response(self, resp: httpx.Response, **kwargs: Any) -> None:
+        if self._early_headers_sent:
+            return self._relay_early(resp, **kwargs)
         # `read` decodes only these encodings, so the body goes out without Content-Encoding.
         encoding = resp.headers.get("content-encoding", "identity").strip().lower()
         if (
@@ -758,6 +934,9 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
         self._send_json_error(status, message)
 
     def _send_json_error(self, status: int, message: str) -> None:
+        if self._early_headers_sent:
+            self._write_stream_error(status, message)
+            return
         # Shaped like the upstream dialect so the agent shows the message instead of
         # a generic transport failure.
         if self.path.startswith(_ANTHROPIC_PATH_PREFIX):
@@ -1023,6 +1202,8 @@ def start_gateway_auth_proxy(
     bad_request_rewriter: Callable[[bytes], bytes | None] | None = None,
     request_headers_adder: Callable[[Message, bytes | None], Mapping[str, str]] | None = None,
     discarded_paths: Iterable[str] = (),
+    early_headers_after_s: float = 0.0,
+    early_keepalive_s: float = 15.0,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start a per-session proxy for agents that only hold a static credential.
 
@@ -1034,7 +1215,10 @@ def start_gateway_auth_proxy(
     body for the gateway. ``bad_request_rewriter(body)`` may replace the body of a gateway 400
     (returning None relays it as it is). ``request_headers_adder(headers, body)`` gives more
     headers for one request, which win over ``added_headers``. ``discarded_paths`` are answered
-    with an empty 200 and never forwarded. Binds an OS-assigned port, read from ``server.server_address[1]``.
+    with an empty 200 and never forwarded. With ``early_headers_after_s`` > 0, a Gemini
+    ``:streamGenerateContent?alt=sse`` request whose upstream headers take longer than that gets
+    a synthetic ``200 text/event-stream`` plus an SSE comment every ``early_keepalive_s``, and a
+    later upstream failure is sent as an in-stream error event. Binds an OS-assigned port, read from ``server.server_address[1]``.
     """
     return _start_proxy(
         workspace,
@@ -1061,6 +1245,8 @@ def start_gateway_auth_proxy(
                 staticmethod(request_headers_adder) if request_headers_adder else None
             ),
             "discarded_paths": frozenset(discarded_paths),
+            "early_headers_after_s": early_headers_after_s,
+            "early_keepalive_s": early_keepalive_s,
         },
         on_refresh_failure=on_refresh_failure,
     )

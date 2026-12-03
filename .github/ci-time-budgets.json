@@ -58,9 +58,9 @@
         "total": 325
       },
       "Agent launch tests · Gemini · Linux": {
-        "setup": 40,
-        "run": 50,
-        "total": 70
+        "setup": 70,
+        "run": 250,
+        "total": 290
       },
       "Agent launch tests · Gemini · Windows": {
         "setup": 225,
@@ -596,13 +596,15 @@
         "setup": 230,
         "run": 1130,
         "total": 1320
-      },
-      "Anthropic MPS - Staging workspace · Copilot · Linux (non-blocking)": {
+      }
+    },
+    "anthropic-mps-copilot": {
+      "Anthropic MPS - Staging workspace · Copilot · Linux": {
         "setup": 45,
         "run": 95,
         "total": 135
       },
-      "Anthropic MPS - Staging workspace · Copilot · Windows (non-blocking)": {
+      "Anthropic MPS - Staging workspace · Copilot · Windows": {
         "setup": 235,
         "run": 220,
         "total": 400
@@ -637,12 +639,12 @@
       }
     },
     "copilot": {
-      "Full journeys · Copilot · Linux (non-blocking)": {
+      "Full journeys · Copilot · Linux": {
         "setup": 30,
         "run": 915,
         "total": 940
       },
-      "Full journeys · Copilot · Windows (non-blocking)": {
+      "Full journeys · Copilot · Windows": {
         "setup": 65,
         "run": 1170,
         "total": 1220
@@ -835,19 +837,19 @@
       }
     },
     "managed-opencode": {
-      "Managed OpenCode self-managed (non-blocking)": {
+      "Managed OpenCode self-managed": {
         "setup": 35,
         "run": 120,
         "total": 150
       }
     },
     "opencode": {
-      "Full journeys · OpenCode · Linux (non-blocking)": {
+      "Full journeys · OpenCode · Linux": {
         "setup": 35,
         "run": 90,
         "total": 115
       },
-      "Full journeys · OpenCode · Windows (non-blocking)": {
+      "Full journeys · OpenCode · Windows": {
         "setup": 65,
         "run": 140,
         "total": 195
@@ -875,28 +877,11 @@
         "total": 240
       }
     },
-    "soft-fail": {
-      "Soft-fail journeys · claude · Linux (non-blocking)": {
-        "setup": 30,
-        "run": 1330,
-        "total": 1350
-      },
-      "Soft-fail journeys · claude · Windows (non-blocking)": {
-        "setup": 70,
-        "run": 2620,
-        "total": 2690
-      }
-    },
     "vscode": {
-      "Full journeys · VS Code Copilot Chat · Linux (non-blocking)": {
+      "Full journeys · VS Code Copilot Chat · Linux": {
         "setup": 60,
         "run": 400,
         "total": 450
-      },
-      "Full journeys · VS Code Copilot Chat · Windows (non-blocking)": {
-        "setup": 65,
-        "run": 430,
-        "total": 490
       }
     },
     "workspace": {
@@ -1319,30 +1304,17 @@
         "total_only": 0
       },
       "ci/e2e-shards/Agent launch tests · Gemini · Linux": {
-        "samples": 110,
-        "distinct_runs": 107,
-        "source_set": "C3",
-        "p50": {
-          "setup": 16.0,
-          "run": 9.0,
-          "total": 25.0
-        },
-        "p95": {
-          "setup": 20.0,
-          "run": 13.0,
-          "total": 31.0
-        },
-        "p99": {
-          "setup": 25.0,
-          "run": 17.0,
-          "total": 36.0
-        },
-        "observed_max": {
-          "setup": 25.0,
-          "run": 43.0,
-          "total": 59.0
-        },
-        "limited_sample": false,
+        "samples": 5,
+        "distinct_runs": 5,
+        "source_set": "C52",
+        "run_ids": [47156617378, 47156592146, 47156492494, 47155703813, 47155602977],
+        "excluded_run_ids": [47156658255],
+        "excluded_reason": "Calibrated only on runs after #2022 pinned the Gemini CLI below 0.45, when the per-model Gemini tests began running instead of skipping; earlier samples measured skipped tests. Run 47156658255 failed its test step (209s) and is excluded as a failed run. Setup is job start to Mark setup done and run is the test step plus shard check, from step timestamps; push runs skip the budget steps, so their setup is approximate. Recalibrate after about a day of runs",
+        "p50": { "setup": 26, "run": 56, "total": 87 },
+        "p95": { "setup": 35, "run": 124, "total": 144 },
+        "p99": { "setup": 35, "run": 124, "total": 144 },
+        "observed_max": { "setup": 35, "run": 124, "total": 144 },
+        "limited_sample": true,
         "total_only": 0
       },
       "ci/e2e-shards/Agent launch tests · Gemini · Windows": {
@@ -1782,7 +1754,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/anthropic-mps/Anthropic MPS - Staging workspace · Copilot · Linux (non-blocking)": {
+      "integration/anthropic-mps-copilot/Anthropic MPS - Staging workspace · Copilot · Linux": {
         "samples": 94,
         "distinct_runs": 91,
         "source_set": "C15",
@@ -1809,7 +1781,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/anthropic-mps/Anthropic MPS - Staging workspace · Copilot · Windows (non-blocking)": {
+      "integration/anthropic-mps-copilot/Anthropic MPS - Staging workspace · Copilot · Windows": {
         "samples": 95,
         "distinct_runs": 92,
         "source_set": "C16",
@@ -1944,7 +1916,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/copilot/Full journeys · Copilot · Linux (non-blocking)": {
+      "integration/copilot/Full journeys · Copilot · Linux": {
         "samples": 89,
         "distinct_runs": 86,
         "source_set": "C19",
@@ -1971,7 +1943,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/copilot/Full journeys · Copilot · Windows (non-blocking)": {
+      "integration/copilot/Full journeys · Copilot · Windows": {
         "samples": 86,
         "distinct_runs": 83,
         "source_set": "C20",
@@ -2830,7 +2802,7 @@
         "limited_sample": true,
         "total_only": 0
       },
-      "integration/managed-opencode/Managed OpenCode self-managed (non-blocking)": {
+      "integration/managed-opencode/Managed OpenCode self-managed": {
         "samples": 97,
         "distinct_runs": 94,
         "source_set": "C37",
@@ -2938,7 +2910,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/opencode/Full journeys · OpenCode · Linux (non-blocking)": {
+      "integration/opencode/Full journeys · OpenCode · Linux": {
         "samples": 96,
         "distinct_runs": 94,
         "source_set": "C37",
@@ -2965,7 +2937,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/opencode/Full journeys · OpenCode · Windows (non-blocking)": {
+      "integration/opencode/Full journeys · OpenCode · Windows": {
         "samples": 96,
         "distinct_runs": 93,
         "source_set": "C40",
@@ -3100,61 +3072,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/soft-fail/Soft-fail journeys · claude · Linux (non-blocking)": {
-        "samples": 64,
-        "distinct_runs": 64,
-        "source_set": "C42",
-        "p50": {
-          "setup": 11.0,
-          "run": 594.0,
-          "total": 604.0
-        },
-        "p95": {
-          "setup": 14.0,
-          "run": 663.0,
-          "total": 675.0
-        },
-        "p99": {
-          "setup": 18.0,
-          "run": 816.0,
-          "total": 828.0
-        },
-        "observed_max": {
-          "setup": 18.0,
-          "run": 816.0,
-          "total": 828.0
-        },
-        "limited_sample": false,
-        "total_only": 0
-      },
-      "integration/soft-fail/Soft-fail journeys · claude · Windows (non-blocking)": {
-        "samples": 55,
-        "distinct_runs": 55,
-        "source_set": "C43",
-        "p50": {
-          "setup": 25.0,
-          "run": 1207.0,
-          "total": 1233.0
-        },
-        "p95": {
-          "setup": 33.0,
-          "run": 1309.0,
-          "total": 1344.0
-        },
-        "p99": {
-          "setup": 37.0,
-          "run": 1328.0,
-          "total": 1353.0
-        },
-        "observed_max": {
-          "setup": 37.0,
-          "run": 1328.0,
-          "total": 1353.0
-        },
-        "limited_sample": false,
-        "total_only": 0
-      },
-      "integration/vscode/Full journeys · VS Code Copilot Chat · Linux (non-blocking)": {
+      "integration/vscode/Full journeys · VS Code Copilot Chat · Linux": {
         "samples": 93,
         "distinct_runs": 91,
         "source_set": "C44",
@@ -3177,33 +3095,6 @@
           "setup": 33.0,
           "run": 205.0,
           "total": 231.0
-        },
-        "limited_sample": false,
-        "total_only": 0
-      },
-      "integration/vscode/Full journeys · VS Code Copilot Chat · Windows (non-blocking)": {
-        "samples": 94,
-        "distinct_runs": 91,
-        "source_set": "C44",
-        "p50": {
-          "setup": 26.0,
-          "run": 196.0,
-          "total": 221.0
-        },
-        "p95": {
-          "setup": 32.0,
-          "run": 215.0,
-          "total": 244.0
-        },
-        "p99": {
-          "setup": 40.0,
-          "run": 226.0,
-          "total": 251.0
-        },
-        "observed_max": {
-          "setup": 40.0,
-          "run": 226.0,
-          "total": 251.0
         },
         "limited_sample": false,
         "total_only": 0

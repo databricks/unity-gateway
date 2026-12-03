@@ -1010,6 +1010,7 @@ def reconcile_managed_file(
     display: str,
     owned_paths: list[list[str]],
     parser: ManagedParser,
+    quiet: bool = False,
 ) -> str:
     """Back up, atomically write, and verify one OS-managed settings file.
 
@@ -1110,7 +1111,7 @@ def reconcile_managed_file(
             "the newer policy; run the command again or contact your administrator."
         )
     _record_last_applied(tool, path, desired_text, owned_paths)
-    if not _managed_write_batch:
+    if not _managed_write_batch and not quiet:
         print_success(f"Settings configured for {display}")
     return "created" if created else "written"
 
@@ -1395,8 +1396,8 @@ def _set_path_value(doc: dict, path: list[str], value: object) -> None:
     for key in path[:-1]:
         child = node.get(key)
         if not isinstance(child, dict):
-            child = {}
-            node[key] = child
+            node[key] = {}
+            child = node[key]
         node = child
     node[path[-1]] = deepcopy(value)
 
@@ -1538,6 +1539,7 @@ def apply_settings_passthrough(
     previous_leaves: list,
     snapshots: ManagedFileSnapshots,
     is_shared_list: Callable[[list[str]], bool] = lambda path: False,
+    restore_baseline: bool = True,
 ) -> dict:
     """Write ``passthrough``'s leaves into ``doc`` and withdraw ones the admin has since dropped.
 
@@ -1547,9 +1549,8 @@ def apply_settings_passthrough(
     entries survive.
 
     ``previous_leaves`` is the ``[path, value]`` list :meth:`SettingsPassthrough.record` saved last
-    time. A previously delivered scalar path the admin has dropped is withdrawn by the same three-way
-    rule ``ucode revert`` uses: only when the live value is still what ucode last wrote, restoring the
-    pre-ucode value if there was one, so a value someone edited by hand stays.
+    time. When ``restore_baseline`` is True, a dropped scalar path is withdrawn by the three-way
+    rule ``ucode revert`` uses; when False, dropped paths are deleted directly.
     """
     previous = _recorded_leaves(previous_leaves)
     applied = passthrough.paths
@@ -1561,6 +1562,16 @@ def apply_settings_passthrough(
         for path, value in previous
         if path not in shared_paths and _is_shared(path, value, is_shared_list)
     ]
+    stale = [path for path, _ in previous if path not in applied and path not in shared_paths]
+    if stale:
+        if restore_baseline:
+            if snapshots.last_applied_by_ug is not None:
+                doc = _three_way_revert(
+                    doc, snapshots.original_before_ug or {}, snapshots.last_applied_by_ug, stale
+                )
+        else:
+            for path in stale:
+                _delete_path_value(doc, path)
     for path, value in passthrough.leaves:
         if path not in shared_paths:
             _set_path_value(doc, path, value)
@@ -1570,12 +1581,6 @@ def apply_settings_passthrough(
             path,
             passthrough.items_at(path),
             withdrawn=withdrawn_list_items(path, passthrough, previous_leaves),
-        )
-
-    stale = [path for path, _ in previous if path not in applied and path not in shared_paths]
-    if stale and snapshots.last_applied_by_ug is not None:
-        doc = _three_way_revert(
-            doc, snapshots.original_before_ug or {}, snapshots.last_applied_by_ug, stale
         )
     return doc
 

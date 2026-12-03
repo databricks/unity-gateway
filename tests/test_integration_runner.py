@@ -232,6 +232,46 @@ def test_headless_only_selects_exact_nodes_for_requested_agents(tmp_path):
     ]
 
 
+def test_runner_excludes_advisory_cases_unless_selected():
+    base = ["--claude-version", "2.1.290"]
+    plain = {
+        "UCODE_TEST_WORKSPACE": "https://example.invalid",
+        "DATABRICKS_BEARER": "bearer",
+    }
+    # Lane markers and the -m-less default gain the exclusion; no env is involved.
+    args = runner.arguments(base + ["--", "-m", "live and claude"], environment=plain)
+    assert args.pytest_args == ["-m", "live and claude and not advisory"]
+    args = runner.arguments(base, environment=plain)
+    assert args.pytest_args == ["-m", "live and not advisory"]
+    # The installation composition keeps its grouping.
+    args = runner.arguments(
+        base + ["--installation-only", "--", "-m", "installation"], environment=plain
+    )
+    assert args.pytest_args == ["-m", "installation and (installation) and not advisory"]
+    # An expression that names the marker — whole words only — selects as-is.
+    args = runner.arguments(base + ["--", "-m", "live and claude and advisory"], environment=plain)
+    assert args.pytest_args == ["-m", "live and claude and advisory"]
+    args = runner.arguments(base + ["--", "-m", "advisory"], environment=plain)
+    assert args.pytest_args == ["-m", "advisory"]
+    args = runner.arguments(
+        base + ["--", "-m", "live and claude and not advisory"], environment=plain
+    )
+    assert args.pytest_args == ["-m", "live and claude and not advisory"]
+    # Marker-like names do not count as selecting it.
+    args = runner.arguments(
+        base + ["--", "-m", "live and claude and advisory_x"], environment=plain
+    )
+    assert args.pytest_args == ["-m", "live and claude and advisory_x and not advisory"]
+    # A top-level `or` is grouped so the exclusion covers the whole expression.
+    args = runner.arguments(base + ["--", "-m", "live or smoke"], environment=plain)
+    assert args.pytest_args == ["-m", "(live or smoke) and not advisory"]
+    # harness-latest names the marker to keep the quarantined toggles.
+    args = runner.arguments(
+        base + ["--", "-m", "harness_latest and (managed_fixture or advisory)"], environment=plain
+    )
+    assert args.pytest_args == ["-m", "harness_latest and (managed_fixture or advisory)"]
+
+
 def test_copilot_headless_target_and_exact_version(tmp_path):
     assert runner.integration_test_targets(
         tmp_path,
@@ -635,7 +675,7 @@ def test_headless_only_is_allowed_on_windows_with_live_workspace_and_auth():
 
     assert args.headless_only is True
     assert args.installation_only is False
-    assert args.pytest_args == ["-m", "live"]
+    assert args.pytest_args == ["-m", "live and not advisory"]
 
 
 def test_windows_policy_paths_match_pinned_agent_locations():

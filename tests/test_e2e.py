@@ -87,9 +87,9 @@ def _set_launch_case_tag(monkeypatch) -> str:
 
 @pytest.fixture(autouse=True)
 def _launch_case_tag(request, monkeypatch):
-    if (
-        request.node.originalname not in _PER_MODEL_CASES
-        and request.node.cls is not TestOpencodeLaunch
+    if request.node.originalname not in _PER_MODEL_CASES and request.node.cls not in (
+        TestOpencodeLaunch,
+        TestGeminiAuthRecovery,
     ):
         return
     return _set_launch_case_tag(monkeypatch)
@@ -152,14 +152,20 @@ def _run_gemini_gateway_smoke(workspace: str, model: str, token: str) -> str:
             {"role": "user", "parts": [{"text": "say hi in 5 words or less"}]},
         ],
     }
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    tags = request_tags_header_value(os.environ)
+    if tags:
+        headers[AI_GATEWAY_REQUEST_TAGS_HEADER] = tags
+    case_id = json.loads(tags or "{}").get("ug_ci_case", "unavailable")
+    context = f"model={model} ug_ci_case={case_id}"
     req = urllib_request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
+        headers=headers,
         method="POST",
     )
     timeout_seconds = 30
@@ -168,14 +174,16 @@ def _run_gemini_gateway_smoke(workspace: str, model: str, token: str) -> str:
             body = response.read().decode("utf-8")
     except urllib_error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
-        raise AssertionError(f"Gemini gateway smoke failed: HTTP {exc.code}: {body[:500]}") from exc
+        raise AssertionError(
+            f"Gemini gateway smoke failed: {context} HTTP {exc.code}: {body[:500]}"
+        ) from exc
     except (TimeoutError, urllib_error.URLError) as exc:
         if isinstance(exc, urllib_error.URLError) and not isinstance(exc.reason, TimeoutError):
             raise
         # Matches the e2e shards' `--only-rerun 'timed out after [0-9]+s'`, so a slow live
         # model gets the same single rerun as the CLI launch tests.
         raise AssertionError(
-            f"Gemini gateway smoke for model={model} timed out after {timeout_seconds}s"
+            f"Gemini gateway smoke for {context} timed out after {timeout_seconds}s"
         ) from exc
 
     data = json.loads(body)

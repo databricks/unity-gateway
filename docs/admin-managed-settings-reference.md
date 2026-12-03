@@ -8,6 +8,15 @@ and keys that Unity Gateway owns. For why it works this way, see
 
 The supported agents are Claude Code and Codex.
 
+`ug configure` (without `--global`) also applies agent native settings pass-through
+(`agent_native_config`), requesting sudo on Linux/macOS or administrator rights on Windows when
+updating machine-wide files. It merges into existing settings, tracks the values it owns for
+removal and `ug revert`, and on Windows delivers Codex's `config` defaults into
+`~/.codex/config.toml` while preserving user-configured keys. For Claude Code,
+`agent_native_config.claude_code.managed_settings` takes over completely when set and ignores
+legacy `agent_native_settings`. `--global` continues to rebuild the complete managed files and
+leaves a marker that makes subsequent runs without `--global` leave those files unchanged.
+
 ## Files
 
 | Agent | File | Developers can override |
@@ -73,9 +82,9 @@ the agent, such as `claude_code` or `codex`. This page shortens the paths, for e
 ```
 
 The server doesn't check what the native fields contain: `ug` decides what is written, from the
-ownership tables below. A Claude Code entry may set both `agent_native_settings` and
-`agent_native_config.claude_code.managed_settings`. `ug` merges them, and
-`claude_code.managed_settings` wins on a key both set.
+ownership tables below. When a Claude Code entry sets
+`agent_native_config.claude_code.managed_settings`, it takes over completely and legacy
+`agent_native_settings` is ignored.
 
 Each field is a JSON object. Codex fields have the same structure as the TOML file. Values are
 written as given, including `null` for Claude Code. Codex drops `null` values, because TOML has no

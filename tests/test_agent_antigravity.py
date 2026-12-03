@@ -642,3 +642,19 @@ class TestLaunch:
     def test_no_gemini_models_is_actionable(self):
         with pytest.raises(RuntimeError, match="No Gemini model is available"):
             antigravity.launch({"workspace": WS}, [], options=LaunchOptions())
+
+
+class TestEarlyHeadersSetting:
+    def test_defaults_to_thirty_seconds(self, monkeypatch):
+        monkeypatch.delenv(antigravity.EARLY_HEADERS_ENV, raising=False)
+        assert antigravity.early_headers_after_s() == 30.0
+
+    def test_env_overrides_and_zero_disables(self, monkeypatch):
+        monkeypatch.setenv(antigravity.EARLY_HEADERS_ENV, "12.5")
+        assert antigravity.early_headers_after_s() == 12.5
+        monkeypatch.setenv(antigravity.EARLY_HEADERS_ENV, "0")
+        assert antigravity.early_headers_after_s() == 0
+
+    def test_garbage_falls_back_to_default(self, monkeypatch):
+        monkeypatch.setenv(antigravity.EARLY_HEADERS_ENV, "soon")
+        assert antigravity.early_headers_after_s() == 30.0

@@ -572,17 +572,32 @@ def refuse_user_scope_over_managed_files(tools: list[str]) -> None:
         return
     for tool in tools:
         if tool == AGENT_CLAUDE:
-            display, path = "Claude Code", claude.managed_settings_path()
+            display = "Claude Code"
+            managed_paths = [claude.managed_settings_path()]
         elif tool == AGENT_CODEX:
-            display, path = "Codex", codex.codex_managed_config_path()
+            display = "Codex"
+            primary = codex.codex_managed_config_path()
+            managed_paths = [primary]
+            if primary is not None:
+                from ucode import managed_files as _managed_files
+
+                if (
+                    _managed_files.current_os()
+                    in (_managed_files.OS.LINUX, _managed_files.OS.MACOS)
+                    and _managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH != primary
+                    and codex._requirements_locks_provider()
+                ):
+                    managed_paths.append(_managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH)
         else:
             continue
-        if path is not None and path.exists():
-            raise RuntimeError(
-                f"`ug configure --user` can't be used while {display} managed settings exist at "
-                f"{path}; they take precedence over user settings. Run `ug configure` without "
-                "--user, run `ug revert` if ug wrote them, or ask your administrator to remove them."
-            )
+        for path in managed_paths:
+            if path is not None and path.exists():
+                raise RuntimeError(
+                    f"`ug configure --user` can't be used while {display} managed settings exist "
+                    f"at {path}; they take precedence over user settings. Run `ug configure` "
+                    "without --user, run `ug revert` if ug wrote them, or ask your administrator "
+                    "to remove them."
+                )
 
 
 def refuse_user_scope_over_managed_config(workspace: str | None, managed: dict | None) -> None:

@@ -1132,3 +1132,157 @@ class TestProxyMetrics:
             )
             == 1
         )
+
+
+class _SlowUpstream:
+    """A loopback gateway that waits `delay_s` before answering with `status`/`body`."""
+
+    def __init__(self, delay_s: float, status: int = 200, body: bytes = b'data: {"ok": 1}\n\n'):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        outer = self
+        self.requests = 0
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                return
+
+            def do_POST(self):
+                outer.requests += 1
+                self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+                time.sleep(delay_s)
+                self.send_response(status)
+                self.send_header(
+                    "Content-Type", "text/event-stream" if status == 200 else "application/json"
+                )
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _proxy_to(upstream: _SlowUpstream, **kwargs):
+    server, cache, client = gateway_proxy.start_gateway_auth_proxy(
+        upstream.url,
+        lambda _force: "tok",
+        session_secret="secret",
+        added_headers={},
+        sign_in_hint="sign in",
+        allowed_path_prefixes=("/ai-gateway/gemini/",),
+        **kwargs,
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, cache, client
+
+
+_STREAM_PATH = "/ai-gateway/gemini/v1beta/models/m:streamGenerateContent?alt=sse"
+
+
+def _post(server, path=_STREAM_PATH):
+    conn = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10)
+    body = b"{}"
+    conn.sendall(
+        f"POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer secret\r\n"
+        f"Content-Length: {len(body)}\r\n\r\n".encode()
+        + body
+    )
+    started = time.monotonic()
+    first = conn.recv(65536)
+    headers_after = time.monotonic() - started
+    rest = bytearray(first)
+    while chunk := conn.recv(65536):
+        rest += chunk
+    conn.close()
+    return headers_after, bytes(rest)
+
+
+class TestEarlyStreamHeaders:
+    def _run(self, upstream, **kwargs):
+        server, cache, client = _proxy_to(upstream, **kwargs)
+        try:
+            return _post(server)
+        finally:
+            server.shutdown()
+            server.server_close()
+            cache.stop()
+            client.close()
+            upstream.close()
+
+    def test_slow_upstream_gets_early_200_and_keepalives_then_the_stream(self):
+        upstream = _SlowUpstream(delay_s=1.2)
+        headers_after, raw = self._run(upstream, early_headers_after_s=0.3, early_keepalive_s=0.2)
+        assert headers_after < 0.9
+        assert raw.startswith(b"HTTP/1.")
+        assert b" 200 " in raw.split(b"\r\n", 1)[0]
+        assert b"text/event-stream" in raw
+        assert b": keepalive" in raw
+        assert raw.endswith(b'data: {"ok": 1}\n\n')
+        assert upstream.requests == 1
+
+    def test_early_path_is_visible_in_proxy_diagnostics(self, monkeypatch, capsys):
+        monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
+        monkeypatch.delenv("UCODE_RELAYED_PROXY_DIAGNOSTICS_FILE", raising=False)
+        upstream = _SlowUpstream(delay_s=1.0)
+        self._run(upstream, early_headers_after_s=0.2, early_keepalive_s=0.2)
+        events = [
+            json.loads(line.removeprefix("[ucode-relay] "))
+            for line in capsys.readouterr().err.splitlines()
+            if line.startswith("[ucode-relay] ")
+        ]
+        names = [event["event"] for event in events]
+        assert names.count("early_stream_headers_sent") == 1
+        keepalives = [e["count"] for e in events if e["event"] == "early_stream_keepalive_sent"]
+        assert keepalives and keepalives == list(range(1, len(keepalives) + 1))
+
+    def test_fast_upstream_logs_no_early_event(self, monkeypatch, capsys):
+        monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
+        upstream = _SlowUpstream(delay_s=0)
+        self._run(upstream, early_headers_after_s=5.0)
+        assert "early_stream" not in capsys.readouterr().err
+
+    def test_upstream_error_after_early_headers_is_an_in_stream_error(self):
+        body = json.dumps(
+            {"error": {"code": 429, "message": "slow down", "status": "RESOURCE_EXHAUSTED"}}
+        ).encode()
+        upstream = _SlowUpstream(delay_s=1.0, status=429, body=body)
+        _, raw = self._run(upstream, early_headers_after_s=0.3, early_keepalive_s=0.2)
+        assert b" 200 " in raw.split(b"\r\n", 1)[0]
+        assert b'data: {"error": {"code": 429, "message": "slow down"' in raw
+
+    def test_fast_upstream_keeps_its_real_status(self):
+        body = b'{"error": {"code": 429, "message": "slow down"}}'
+        upstream = _SlowUpstream(delay_s=0, status=429, body=body)
+        _, raw = self._run(upstream, early_headers_after_s=5.0)
+        assert b" 429 " in raw.split(b"\r\n", 1)[0]
+        assert b": keepalive" not in raw
+
+    def test_disabled_by_default_waits_for_upstream_headers(self):
+        upstream = _SlowUpstream(delay_s=0.8)
+        headers_after, raw = self._run(upstream)
+        assert headers_after >= 0.7
+        assert b": keepalive" not in raw
+
+    def test_only_sse_stream_requests_are_eligible(self):
+        upstream = _SlowUpstream(delay_s=0.8)
+        server, cache, client = _proxy_to(
+            upstream, early_headers_after_s=0.2, early_keepalive_s=0.2
+        )
+        try:
+            headers_after, raw = _post(
+                server, "/ai-gateway/gemini/v1beta/models/m:streamGenerateContent"
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            cache.stop()
+            client.close()
+            upstream.close()
+        assert headers_after >= 0.7
+        assert b": keepalive" not in raw

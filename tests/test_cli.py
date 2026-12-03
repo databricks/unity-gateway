@@ -65,19 +65,46 @@ def _jwt(expires_at: float) -> str:
 
 
 @pytest.fixture(autouse=True)
-def no_state_writes():
+def no_state_writes(monkeypatch):
     """Prevent any test from writing to the real state file on disk."""
-    with (
-        patch("ucode.state.save_state"),
-        patch("ucode.cli.save_state"),
-        patch("ucode.agents.__init__.save_state"),
-        patch("ucode.agents.codex.save_state"),
-        patch("ucode.agents.claude.save_state"),
-        patch("ucode.agents.claude._managed_settings_path", return_value=None),
-        patch("ucode.agents.gemini.save_state"),
-        patch("ucode.agents.opencode.save_state"),
+    for target in (
+        "ucode.state.save_state",
+        "ucode.cli.save_state",
+        "ucode.agents.save_state",
+        "ucode.agents.codex.save_state",
+        "ucode.agents.claude.save_state",
+        "ucode.agents.gemini.save_state",
+        "ucode.agents.opencode.save_state",
     ):
-        yield
+        monkeypatch.setattr(target, MagicMock())
+    monkeypatch.setattr("ucode.agents.claude._managed_settings_path", MagicMock(return_value=None))
+
+
+def test_state_write_mock_does_not_leak_to_cowork_controls():
+    env = dict(os.environ)
+    for name in ("UG_TEST_SHARD", "UG_TEST_SHARD_REPORT", "PYTEST_ADDOPTS"):
+        env.pop(name, None)
+    tests_dir = Path(__file__).resolve().parent
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-n",
+            "0",
+            "-q",
+            f"{__file__}::TestAntigravityAllowAllProviderModel::"
+            "test_asks_for_a_start_model_when_the_service_declares_none",
+            f"{tests_dir / 'test_cowork_routing.py'}::"
+            "test_cli_controls_without_workspace_skills_or_connectors[single-model]",
+        ],
+        cwd=tests_dir.parent,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.fixture(autouse=True)

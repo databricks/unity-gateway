@@ -111,7 +111,7 @@ def _is_network_detail(value: object) -> bool:
             "bearer",
         }:
             words[index + 1] = "<redacted>"
-    detail = " ".join(words)[:240].lower()
+    detail = " ".join(words).lower()
     return any(marker in detail for marker in _NETWORK_MARKERS)
 
 

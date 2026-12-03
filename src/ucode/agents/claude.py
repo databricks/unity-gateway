@@ -2081,6 +2081,11 @@ def write_tool_config(
     warn_skipped_settings_passthrough(
         state, SETTINGS_PASSTHROUGH_IGNORED_STATE_KEY, passthrough, "Claude Code", print_warning
     )
+    if state.get("claude_legacy_native_settings_ignored") and explicit_managed_writes():
+        print_warning(
+            "Ignoring legacy agent_native_settings for Claude Code because "
+            "agent_native_config.claude_code.managed_settings is set."
+        )
     previous_leaves = (managed_snapshots.settings_passthrough if managed_snapshots else None) or []
     _warn_if_settings_disable_smart_routing(passthrough, previous_leaves)
     # Only an explicit configure removes a deny already in the managed file. A relayed session

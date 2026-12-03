@@ -568,6 +568,28 @@ def exact_npm_version(value: str) -> str:
     return value
 
 
+def select_marker(marker: str) -> str:
+    """Compose the -m marker a run passes to pytest.
+
+    Advisory-marked cases are excluded unless the expression selects them by
+    name, so required CI's lanes never run the quarantined cases while a lane
+    that names the marker (the scheduled advisory workflow, harness-latest)
+    selects them.
+    """
+    if re.search(r"\badvisory\b", marker):
+        return marker
+    # Group a top-level `or` so the exclusion covers the whole expression.
+    depth = 0
+    for index, char in enumerate(marker):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif depth == 0 and marker[index : index + 4] == " or ":
+            return f"({marker}) and not advisory"
+    return f"{marker} and not advisory"
+
+
 def arguments(
     argv: list[str] | None = None,
     *,
@@ -839,6 +861,7 @@ def arguments(
     marker = selected.m or "live"
     if args.installation_only:
         marker = f"installation and ({selected.m})" if selected.m else "installation"
+    marker = select_marker(marker)
     args.pytest_args = []
     for flag, value in (("-k", selected.k), ("-m", marker), ("--maxfail", selected.maxfail)):
         if value is not None:

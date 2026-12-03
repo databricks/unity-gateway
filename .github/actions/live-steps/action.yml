@@ -1,11 +1,11 @@
 # The live-lane step list shared by .github/workflows/integration.yml and
-# .github/workflows/integration-advisory.yml: toolchain,
-# the live run, and the evidence upload. YAML anchors cannot cross files, so the
-# two workflows share this action. It deliberately stops before the Cowork
+# .github/workflows/integration-advisory.yml: toolchain, the live run, and the evidence
+# upload. YAML anchors cannot cross files, and both workflows need this step
+# list, so they share this action. It deliberately stops before the Cowork
 # Desktop steps (their step-level timeouts are not valid in composite steps) and
 # before the budget check, which every live job ends with as its own step.
 name: Live integration steps
-description: Shared steps for the live integration lanes (both the blocking and advisory callers)
+description: Shared steps for the live integration lanes
 
 inputs:
   ref:

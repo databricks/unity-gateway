@@ -327,8 +327,20 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
         "PUBLISHED_AGENT_CONFIG_MARKER_PATH",
         tmp_path / "etc" / "agents-state.json",
     )
+    monkeypatch.setattr(
+        managed_files_mod,
+        "CODEX_SYSTEM_REQUIREMENTS_PATH",
+        tmp_path / "etc" / "codex" / "requirements.toml",
+    )
+    monkeypatch.setattr(
+        managed_files_mod,
+        "CODEX_SYSTEM_CONFIG_PATH",
+        tmp_path / "etc" / "codex" / "config.toml",
+    )
 
     monkeypatch.setattr(codex_mod, "codex_managed_config_path", lambda: None)
+    monkeypatch.setattr(codex_mod, "_explicit_configure", False)
+    monkeypatch.setattr(codex_mod, "_warned_published_agent_config_headers", False)
     monkeypatch.setattr(claude_mod, "_managed_settings_path", lambda: None)
     # Launch seeds Claude's feature cache in `.claude.json`; never touch the developer's copy.
     monkeypatch.setattr(claude_mod, "CLAUDE_CODE_CONFIG_PATH", tmp_path / ".claude.json")

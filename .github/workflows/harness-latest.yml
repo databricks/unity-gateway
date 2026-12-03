@@ -64,7 +64,9 @@ jobs:
           - suite: managed
             runner: ubuntu-22.04
             managed: true
-            marker: harness_latest and managed_fixture
+            # Names `advisory` so the runner's central exclusion keeps the
+            # quarantined Smart Router toggles in this suite.
+            marker: harness_latest and (managed_fixture or advisory)
           # The newest VS Code and its bundled Copilot Chat, ahead of the pin in integration.yml.
           - suite: vscode
             runner: ubuntu-22.04

@@ -112,26 +112,8 @@ jobs:
       ref: ${{ needs.authorize.outputs.sha }}
     secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
 
-  integration-advisory:
-    name: Integration advisory
-    # After the blocking call, like the PR callers, so lanes that share a model
-    # quota never overlap. A blocking call cancelled by a newer /integration-test
-    # must not start stale advisory lanes beside the new run's blocking ones.
-    needs: [authorize, security-gate, integration]
-    if: ${{ !cancelled() && needs.security-gate.result == 'success' && needs.integration.result != 'cancelled' }}
-    # Shares the blocking call's group: a newer run's blocking call cancels these
-    # lanes as soon as it starts, so the two never overlap on the shared quota.
-    concurrency:
-      group: fork-integration-${{ github.event.issue.number }}
-      cancel-in-progress: true
-    uses: ./.github/workflows/integration-advisory.yml
-    with:
-      ref: ${{ needs.authorize.outputs.sha }}
-    secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
-
   report:
     name: Report fork integration
-    # Advisory lanes never gate the status, so it posts without waiting for them.
     needs: [authorize, security-gate, integration]
     if: ${{ always() && needs.authorize.result == 'success' }}
     runs-on:
@@ -147,8 +129,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.issue.number }}
           SHA: ${{ needs.authorize.outputs.sha }}
-          # Advisory lanes never gated this status (they are continue-on-error), so
-          # only the blocking call's own result is reported, cancelled/skipped included.
+          # The integration call runs every lane, so its own result is the
+          # whole status, cancelled/skipped included.
           RESULT: ${{ needs.integration.result }}
           SCAN_RESULT: ${{ needs.security-gate.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
