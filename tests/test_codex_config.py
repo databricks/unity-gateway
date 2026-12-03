@@ -7,6 +7,7 @@ from ucode.agents import codex
 from ucode.codex_config import (
     CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR,
     codex_config_args,
+    config_entry_value,
     is_codex_app_server_launch,
     is_codex_interactive_launch,
     strip_hook_trust_state,
@@ -200,3 +201,32 @@ class TestStripHookTrustState:
         doc = {"model_provider": "Databricks"}
 
         assert strip_hook_trust_state(doc) is False
+
+
+class TestConfigEntryValue:
+    # A `--config` value decodes as TOML, keeping the raw string when that fails: codex-cli
+    # 0.172.0 keeps a bare string and a trailing comment whole, and trims the raw fallback's
+    # whitespace and surrounding quotes.
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ('"quoted"', "quoted"),
+            ('"esc\\"ped"', 'esc"ped'),
+            ('"cmt" # trailing', "cmt"),
+            ("bare", "bare"),
+            ("bare # trailing", "bare # trailing"),
+            (" spaced", "spaced"),
+            ("spaced ", "spaced"),
+            ('"gpt-5', "gpt-5"),
+            ("'gpt-5", "gpt-5"),
+            ('""gpt-5""', "gpt-5"),
+            ('g"p', 'g"p'),
+            ("", ""),
+        ],
+    )
+    def test_decodes_like_codex(self, text, expected):
+        assert config_entry_value(text) == expected
+
+    def test_a_non_string_value_cannot_name_a_model(self):
+        assert config_entry_value("123") is None
+        assert config_entry_value("true") is None

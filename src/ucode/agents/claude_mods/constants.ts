@@ -1,4 +1,7 @@
 export const RECIPE_FIELD = 'smart_router_recipe_name';
+// Root request field carrying the session's launch model; the recipe mod sends it only when
+// `UG_CLAUDE_SEND_DEFAULT_MODEL` is set, since older gateways reject it.
+export const DEFAULT_MODEL_FIELD = 'default_model';
 export const DISABLED_RECIPE = 'DISABLED';
 // Matches `routing.ROUTER_NAME` in Python: the recipe when a launch carried none of its own.
 export const DEFAULT_RECIPE = 'stable';
@@ -23,6 +26,12 @@ export const TRUE_ENV_VALUES: readonly string[] = ['1', 'true', 'yes', 'on'];
 
 export function envBool(value: string | undefined): boolean {
   return TRUE_ENV_VALUES.includes((value ?? '').trim().toLowerCase());
+}
+
+// Matches `is_auto_model` in Python (claude_auto.py): UG's synthetic Auto picker aliases, which
+// stand for a main model rather than naming one.
+export function isAutoModel(model: string): boolean {
+  return model === 'ug-auto' || model.startsWith('ug-auto-');
 }
 
 export const MODEL_SET_PREFIX = '<local-command-stdout>Set model to ';

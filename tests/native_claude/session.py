@@ -44,6 +44,7 @@ class Session:
         model="claude-sonnet-4-6",
         managed_settings=None,
         extra_body='{"caller_field":"keep"}',
+        extra_process_env=None,
         plugin_root=None,
     ):
         assert not {"env", "pluginConfigs"}.intersection(launch_settings or {}), (
@@ -129,6 +130,7 @@ class Session:
             "CLAUDE_CODE_MAX_RETRIES": "0",
             "CLAUDE_CODE_ELEGANT_MEADOW": "1",
             "DISABLE_AUTOUPDATER": "1",
+            **(extra_process_env or {}),
         }
         nonessential = env.get(
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1" if managed_settings is None else ""

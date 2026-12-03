@@ -215,6 +215,21 @@ A failed write attempts to restore prior values and reports failure; the native 
 The launch and explicit toggles replace any existing `smart_router_recipe_name` body field.
 The gateway must support body-recipe parsing.
 
+A launch with `UG_CLAUDE_SEND_DEFAULT_MODEL=1` in its environment — a nested `ug claude`
+inherits the variable from its parent — gets its session's launch model merged into the body
+as `default_model`, routed or not, so the gateway can compare spend with the model the session
+would have used. The mod reads it once, at session start; Auto sessions report their main
+model, which the launch resolves from the alias Claude selects. A static-Auto launch that
+pins no model starts on the saved main model, which only the routing mod holds, so it omits
+the field rather than guess. ug owns the field like the recipe, so any launch the mod manages
+without the opt-in drops it, inherited or not, and a session ug did not launch is left
+untouched. A resumed session is the same session: it keeps the model it first launched with,
+even when the resume passes a different `--model`; the reload and resume guarantee covers the
+8 most recent gated sessions.
+The field stays off by default: a gateway that predates `default_model` rejects the request with
+HTTP 400 (`default_model: Extra inputs are not permitted`), so enable it only once every gateway
+accepts it. The managed mod files changed, so run `ug configure` once after upgrading.
+
 The baseline comes from native plugin options and survives `/clear`, `/compact`, and
 plugin reloads. Toggles affect future requests and newly spawned hooks; already running
 child processes retain their inherited environment. No toggle writes settings or snapshots.

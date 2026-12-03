@@ -1403,6 +1403,9 @@ class TestV2Launch:
         else:
             refresh_prices.assert_not_called()
         assert captured["argv"][3:5] == ["--model", "opus"]
+        # The recipe mod resolves Auto's alias with this marker; a plain launch reports
+        # its start model unchanged.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == "opus"
         assert captured["argv"][-1] == "--debug"
         assert captured["routed_model"] == claude_pty.FirstPromptRoute(
             model="system.ai.claude-sonnet-5[1m]",
@@ -1687,6 +1690,59 @@ class TestV2Launch:
         # The model-setting guard is a first-prompt concern; user settings stay untouched.
         assert json.loads(user_settings.read_text()) == {"model": "opus"}
 
+    def test_print_mode_reports_the_model_before_routing(self, tmp_path, monkeypatch):
+        """Print-mode first-prompt routing picks the launched model; the launch-model marker
+        still names the model the session would have used without the router."""
+        user_settings = tmp_path / "settings.json"
+        user_settings.write_text(json.dumps({}))
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+        monkeypatch.delenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, raising=False)
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
+        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["/bin/ug"])
+        monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
+        monkeypatch.setattr(
+            v2,
+            "list_anthropic_model_catalog",
+            lambda *_args, provider=None: AnthropicModelCatalog(
+                model_ids=["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"],
+                model_id_to_display_name={},
+            ),
+        )
+        monkeypatch.setattr(
+            v2,
+            "_route_claude_prompt",
+            lambda *_args: v2.routing.RoutingDecision(
+                model="system.ai.claude-sonnet-5", rationale="routed for this prompt."
+            ),
+        )
+        captured = {}
+
+        def fake_popen(argv, **_kwargs):
+            captured["argv"] = argv
+            return Mock(wait=lambda: 0)
+
+        monkeypatch.setattr(v2.subprocess, "Popen", fake_popen)
+        with pytest.raises(SystemExit):
+            v2.launch_claude(
+                {"workspace": "https://example.com"},
+                ["-p", "fix the parser"],
+                binary="claude",
+                user_settings_path=user_settings,
+                launch_model=None,
+                default_model="system.ai.claude-opus-4-8",
+                compose_settings=lambda args: ({}, args),
+                launch_model_args=claude._launch_model_args,
+                model_name=claude._maybe_add_1m_suffix,
+            )
+
+        assert (
+            captured["argv"][captured["argv"].index("--model") + 1]
+            == "system.ai.claude-sonnet-5[1m]"
+        )
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == "system.ai.claude-opus-4-8"
+
     @pytest.mark.parametrize(
         ("replace", "managed_policy", "auto_enabled"),
         [
@@ -1761,6 +1817,8 @@ class TestV2Launch:
         assert {k: v for k, v in captured["modelOverrides"].items() if is_auto_model(k)} == {
             auto_variant(rows[0]): models[0]
         }
+        # The session starts on the alias; the launch model it reports is the main model.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == models[0]
 
     def test_auto_launch_serves_configured_static_catalog_row(self, tmp_path, monkeypatch):
         """A managed static Auto catalog drives the mod without a custom-model slot.
@@ -1837,6 +1895,9 @@ class TestV2Launch:
         assert auto["staticModel"] == auto_variant(rows[0])
         assert auto["preferSaved"] is True
         assert captured["argv"][captured["argv"].index("--model") + 1] == auto_variant(rows[0])
+        # Static Auto without a launch model starts on the saved main model, which only
+        # the routing mod holds: no launch model is reported for the alias.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == ""
         assert [row["model"] for row in auto["models"]] == models
         assert {row["autoModel"] for row in auto["models"]} == set(aliases)
         # The managed aliases stay in the managed file; launch settings carry no copies.

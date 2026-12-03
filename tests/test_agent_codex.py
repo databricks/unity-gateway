@@ -1179,6 +1179,33 @@ class TestCodexLaunch:
         assert os.environ["OAUTH_TOKEN"] == "fresh-token"
         assert launches[0][-1] == "--search"
 
+    @pytest.mark.parametrize(
+        ("profile_model", "tool_args", "expected"),
+        [
+            ('model = "gpt-profile"', ["exec", "hi"], "gpt-profile"),
+            (None, ["--search", "--model", "gpt-flag"], "gpt-flag"),
+            (None, ["--search", "-c", "model=gpt-config"], "gpt-config"),
+            (None, ["--search"], None),
+        ],
+        ids=["profile-model-exec", "caller-model", "caller-config", "no-model"],
+    )
+    def test_launch_reports_the_model_codex_starts_on(
+        self, tmp_path, monkeypatch, profile_model, tool_args, expected
+    ):
+        """A non-routed launch carries the same launch-model metadata the routed one does."""
+        launches = self._patch(tmp_path, monkeypatch)
+        if profile_model:
+            path = codex.CODEX_CONFIG_PATH
+            path.write_text(f"{profile_model}\n" + path.read_text(), encoding="utf-8")
+        codex.launch({"workspace": WS}, tool_args, options=LaunchOptions())
+
+        metadata = [
+            arg for arg in launches[0] if arg.startswith("responses_api_metadata.default_model=")
+        ]
+        assert metadata == (
+            [f'responses_api_metadata.default_model="{expected}"'] if expected else []
+        )
+
     @pytest.mark.parametrize("custom_catalog", [None, "/user/isaac-app-model-catalog.json"])
     def test_native_update_detaches_catalog_without_discovery(
         self, tmp_path, monkeypatch, custom_catalog

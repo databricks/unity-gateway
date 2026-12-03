@@ -3953,6 +3953,11 @@ class TestClaudeLaunch:
             f"tok:{WS}:test:False",
         )
         argv = next(call[1] for call in calls if call[0] == "popen")
+        # The relay forwards to the gateway, so the relayed launch carries the marker like
+        # any other: the model it launches with, empty when it pins none.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == (
+            options.user_pinned_model or options.launch_model or ""
+        )
         model_flags = [arg for arg in argv if arg == "--model"]
         assert len(model_flags) == (1 if model_args or "--model" in tool_args else 0)
         if model_args:
@@ -3996,6 +4001,8 @@ class TestClaudeLaunch:
 
         assert os.environ["OAUTH_TOKEN"] == "token"
         assert "ANTHROPIC_DEFAULT_MODEL" not in os.environ
+        # The recipe mod marks ug launches with this; one that pins no model reports empty.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == ""
         assert calls == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "--debug"]]
 
     def test_windows_launch_preserves_prompt_as_literal_argv(self, monkeypatch, tmp_path):
@@ -4068,6 +4075,7 @@ class TestClaudeLaunch:
         )
 
         assert os.environ["ANTHROPIC_MODEL"] == custom_model
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == custom_model
         assert calls[0][0:2] == ["claude", "--settings"]
         settings = json.loads(calls[0][2])
         assert settings["model"] == saved_model

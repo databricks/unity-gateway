@@ -183,6 +183,37 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
     assert "│ line without making the routing box wider.                                │" in lines
 
 
+@pytest.mark.parametrize(
+    ("overlay_model", "tool_args", "expected"),
+    [
+        ("start", [], "start"),
+        ("start", ["--model", "flag"], "flag"),
+        ("start", ["-m", "short"], "short"),
+        ("start", ["--model=equals"], "equals"),
+        ("start", ["-c", 'model="config"'], "config"),
+        ("start", ["--config", "model=bare"], "bare"),
+        ("start", ["--config=model=inline"], "inline"),
+        # Every attached short form Codex accepts carries the entry too.
+        ("start", ["-cmodel=attached"], "attached"),
+        ("start", ["-c=model=attached-eq"], "attached-eq"),
+        # Spaces around the `=` are trimmed, as Codex does.
+        ("start", ["-c", "model = spaced"], "spaced"),
+        # An explicit model outranks every `-c model=` layer, whatever the order.
+        ("start", ["--model", "flag", "-c", "model=later"], "flag"),
+        ("start", ["-c", "model=early", "-c", "model=again"], "again"),
+        ("start", ["-c", "model=early", "--model", "flag"], "flag"),
+        ("start", ["--model", "flag", "--config=model=later"], "flag"),
+        ("start", ["-c", "model_provider=other"], "start"),
+        ("start", ["exec", "--", "-m", "after-separator"], "start"),
+        ("start", ["exec", "--", "-c", "model=after-separator"], "start"),
+        (None, [], None),
+        (None, ["app-server"], None),
+    ],
+)
+def test_codex_launch_model_prefers_the_callers_override(overlay_model, tool_args, expected):
+    assert v2._codex_launch_model({"model": overlay_model}, tool_args) == expected
+
+
 class TestLaunchCodex:
     @pytest.mark.parametrize(
         ("installed_version", "accept_upgrade", "upgraded_version", "auto_upgrade"),
@@ -319,7 +350,17 @@ class TestLaunchCodex:
             options=LaunchOptions(),
         )
 
-        assert launches == [["codex", "--config", 'model_provider="ucode-databricks"', *tool_args]]
+        # A launch that names its model reports it in the gateway metadata.
+        metadata = (
+            ["--config", 'responses_api_metadata.default_model="gpt-5.6-sol"']
+            if any(
+                arg == "--model" or arg.startswith("--model=") or arg == "-m" for arg in tool_args
+            )
+            else []
+        )
+        assert launches == [
+            ["codex", "--config", 'model_provider="ucode-databricks"', *metadata, *tool_args]
+        ]
 
     @pytest.mark.parametrize(
         ("installed_version", "routed"), [("0.170.0", False), ("0.171.0", True)]
@@ -432,17 +473,9 @@ class TestLaunchCodex:
                 assert path.read_text() == content
         assert codex._smart_routing_config_model({"codex_default_model": "admin"}) == "admin"
 
-    @pytest.mark.parametrize("omnigent", [False, True], ids=["cli", "omnigent"])
-    @pytest.mark.parametrize("platform_name", ["posix", "nt"])
-    @pytest.mark.parametrize("first_prompt", [False, True])
-    @pytest.mark.parametrize(
-        "model_args",
-        [[], ["--model", "gpt-start"], ["--model=gpt-start"], ["-m", "gpt-start"]],
-        ids=["default-model", "split-model", "equals-model", "short-model"],
-    )
-    def test_owns_app_server_interposer_and_tui_lifecycle(
-        self, tmp_path, monkeypatch, platform_name, first_prompt, model_args, omnigent
-    ):
+    def _tui_launch_harness(self, monkeypatch, tmp_path, *, platform_name, first_prompt, omnigent):
+        """The lifecycle test's monkeypatched launch: fake processes, an interposer stub, and
+        the token, validation and config records its assertions read."""
         processes = []
         interposer_args = {}
         stopped = []
@@ -523,19 +556,64 @@ class TestLaunchCodex:
             overlay["mcp_servers"] = {"other-server": {"command": "other-helper"}}
             return overlay
 
+        state = {
+            "workspace": WS,
+            "profile": "myprof",
+            "codex_models": ["system.ai.gpt-5-6-sol"],
+            "oss_models": ["system.ai.glm-5-2"],
+            "_codex_launch_provider": "provider-a",
+        }
+        return SimpleNamespace(
+            interposer_args=interposer_args,
+            processes=processes,
+            render_overlay=render_overlay,
+            saved_config=saved_config,
+            startup_check_sent=startup_check_sent,
+            state=state,
+            stopped=stopped,
+            token_calls=token_calls,
+            user_config=user_config,
+            validation_requests=validation_requests,
+            validation_starts=validation_starts,
+        )
+
+    @pytest.mark.parametrize("omnigent", [False, True], ids=["cli", "omnigent"])
+    @pytest.mark.parametrize("platform_name", ["posix", "nt"])
+    @pytest.mark.parametrize("first_prompt", [False, True])
+    @pytest.mark.parametrize(
+        "model_args",
+        [[], ["--model", "gpt-caller"], ["--model=gpt-caller"], ["-m", "gpt-caller"]],
+        ids=["default-model", "split-model", "equals-model", "short-model"],
+    )
+    def test_owns_app_server_interposer_and_tui_lifecycle(
+        self, tmp_path, monkeypatch, platform_name, first_prompt, model_args, omnigent
+    ):
+        # The caller-`-c model=` case has its own focused test below; this matrix covers only
+        # the explicit-model forms, since each variant costs a full fake launch.
+        fx = self._tui_launch_harness(
+            monkeypatch,
+            tmp_path,
+            platform_name=platform_name,
+            first_prompt=first_prompt,
+            omnigent=omnigent,
+        )
+        processes = fx.processes
+        interposer_args = fx.interposer_args
+        stopped = fx.stopped
+        token_calls = fx.token_calls
+        validation_requests = fx.validation_requests
+        validation_starts = fx.validation_starts
+        startup_check_sent = fx.startup_check_sent
+        user_config = fx.user_config
+        saved_config = fx.saved_config
+
         with pytest.raises(SystemExit) as exc:
             v2.launch_codex(
-                {
-                    "workspace": WS,
-                    "profile": "myprof",
-                    "codex_models": ["system.ai.gpt-5-6-sol"],
-                    "oss_models": ["system.ai.glm-5-2"],
-                    "_codex_launch_provider": "provider-a",
-                },
+                fx.state,
                 ["--search", *model_args],
                 binary="codex",
                 start_model="gpt-start",
-                render_overlay=render_overlay,
+                render_overlay=fx.render_overlay,
             )
 
         assert exc.value.code == 7
@@ -580,6 +658,11 @@ class TestLaunchCodex:
         assert config["mcp_servers"]["other-server"] == {"command": "other-helper"}
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
             v2.routing.configured_router_name()
+        )
+        # The caller's model when given, else ug's injected `--model`; the caller picks a
+        # model distinct from start_model, so always reporting the fallback would fail.
+        assert config["responses_api_metadata"]["default_model"] == (
+            "gpt-caller" if model_args else "gpt-start"
         )
         native_overrides = config["features"]["multi_agent_v2"]
         assert native_overrides["non_code_mode_only"] is False
@@ -693,10 +776,42 @@ class TestLaunchCodex:
         assert stopped == [True]
         assert processes[0].terminated is True
 
+    def test_tui_launch_outranks_a_caller_config_model(self, tmp_path, monkeypatch):
+        """A caller's `-c model=` does not name the session's model: ug launches the TUI with
+        its own `--model`, which Codex resolves over every `-c` layer, so `default_model`
+        reports the model the session starts on."""
+        fx = self._tui_launch_harness(
+            monkeypatch, tmp_path, platform_name="posix", first_prompt=False, omnigent=False
+        )
+        with pytest.raises(SystemExit):
+            v2.launch_codex(
+                fx.state,
+                ["-c", "model=gpt-override"],
+                binary="codex",
+                start_model="gpt-start",
+                render_overlay=fx.render_overlay,
+            )
+        assert fx.processes[1].argv[-4:] == [
+            "--model",
+            "gpt-start",
+            "-c",
+            "model=gpt-override",
+        ]
+        config = tomllib.loads("\n".join(fx.processes[0].argv[3:-2:2]))
+        assert config["responses_api_metadata"]["default_model"] == "gpt-start"
+
     @pytest.mark.parametrize("platform_name", ["posix", "nt"])
     @pytest.mark.parametrize("managed_model", [None, "admin-model"])
+    @pytest.mark.parametrize(
+        ("app_server_args", "caller_model"),
+        [
+            (["-c", 'model="gpt-5-5"', "app-server", "--listen", "ws://127.0.0.1:4310"], True),
+            (["app-server", "--listen", "ws://127.0.0.1:4310"], False),
+        ],
+        ids=["caller-model", "no-caller-model"],
+    )
     def test_app_server_launch_runs_the_given_command_with_routing_settings(
-        self, monkeypatch, managed_model, platform_name
+        self, monkeypatch, managed_model, platform_name, app_server_args, caller_model
     ):
         launches = []
         validations = []
@@ -717,13 +832,6 @@ class TestLaunchCodex:
             raise SystemExit(0)
 
         monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
-        app_server_args = [
-            "-c",
-            'model="gpt-5-5"',
-            "app-server",
-            "--listen",
-            "ws://127.0.0.1:4310",
-        ]
         state = {"workspace": WS, "profile": "myprof", "codex_models": ["system.ai.gpt-5-6-sol"]}
         if managed_model:
             state["codex_default_model"] = managed_model
@@ -752,6 +860,15 @@ class TestLaunchCodex:
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
             v2.routing.configured_router_name()
         )
+        if caller_model:
+            # The caller's later `-c model` is what the app server starts on.
+            assert config["responses_api_metadata"]["default_model"] == "gpt-5-5"
+        elif managed_model:
+            # With no caller model, the app server starts on the managed default.
+            assert config["responses_api_metadata"]["default_model"] == managed_model
+        else:
+            # No model at all: there is nothing for the gateway to compare against.
+            assert "default_model" not in config["responses_api_metadata"]
         assert config["shell_environment_policy"]["set"] == {
             "UCODE_SESSION_ENV_FILE": os.environ["UCODE_SESSION_ENV_FILE"],
             "UCODE_SMART_ROUTER_PYTHON": os.environ["UCODE_SMART_ROUTER_PYTHON"],

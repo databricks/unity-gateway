@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from ucode.agents import claude_auto
 from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import config, route_validation, routing, v2
 
@@ -65,6 +66,22 @@ def test_the_mods_timeout_reason_matches_route_validation():
     ).read_text(encoding="utf-8")
     match = re.search(r'export const VALIDATION_TIMED_OUT_REASON = "([^"]+)"', constants)
     assert match and match.group(1) == route_validation.TIMED_OUT_FAILURE_REASON
+
+
+def test_the_mods_auto_alias_matches_claude_auto():
+    """The recipe mod skips UG's Auto picker aliases; the prefix must not drift from
+    ``claude_auto``."""
+    constants = (
+        Path(v2.__file__).parents[1] / "agents" / "claude_mods" / "constants.ts"
+    ).read_text(encoding="utf-8")
+    match = re.search(
+        r"export function isAutoModel\(model: string\): boolean \{\n"
+        r"  return model === '([^']+)' \|\| model\.startsWith\('([^']+)'\);",
+        constants,
+    )
+    assert match
+    assert match.group(1) == claude_auto.AUTO_MODEL
+    assert match.group(2) == claude_auto.AUTO_PREFIX
 
 
 def test_native_subagent_statusline_command(tmp_path):
