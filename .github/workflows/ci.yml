@@ -326,7 +326,7 @@ jobs:
 
   # Checks every shard's slice added up to the whole collected suite and records per-file timings.
   # It runs wherever the shards do, and `test` requires it, so every run proves each unit test
-  # ran exactly once. Commit main's artifact to tests/unit_test_times.json when shards drift.
+  # ran exactly once. Refresh tests/unit_test_times.json from the artifact when case counts drift.
 
   unit-test-times:
     name: Unit test times
@@ -352,6 +352,7 @@ jobs:
           fi
           python3 scripts/unit_test_times.py "$RUNNER_TEMP/shards" "$RUNNER_TEMP/unit_test_times.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: ${{ !cancelled() }}
         with:
           name: unit-test-times
           path: ${{ runner.temp }}/unit_test_times.json

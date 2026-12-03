@@ -655,6 +655,10 @@ def _launch_policy_patches(
             "ucode.cli.list_anthropic_model_catalog", return_value=picker_catalog
         ) as list_catalog,
         patch("ucode.cli.configure_tool", return_value=launch_state) as configure,
+        # The auto-configure path reconfigures through the agents' configure_single_tool,
+        # which the launch patch above does not cover; without this, copilot launch tests
+        # write the real ~/.copilot/ucode.env and race other xdist workers on it.
+        patch("ucode.cli.configure_single_tool", return_value=launch_state),
         patch("ucode.cli.launch_agent") as launch,
     ):
         yield {
