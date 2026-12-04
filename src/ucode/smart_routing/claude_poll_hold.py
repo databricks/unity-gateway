@@ -185,10 +185,13 @@ def _bash_poll_path(command: object) -> Path | None:
 
 
 def match_poll(tool_name: object, tool_input: object) -> tuple[str, Path | None] | None:
-    """Identify a poll of a background task: its task id, and output path if known.
+    """Identify a poll of a background task: its state key, and output path if known.
 
-    Task-id polls (``TaskOutput``/``BashOutput``) carry no path; the caller
-    resolves one from the session's recorded paths or fails open.
+    The key names the exact read — the read window for ``Read``, the command for
+    ``Bash`` — so paging through one task's output is a series of first reads,
+    each allowed at once, while repeating the same read is the poll the hold
+    waits on. Task-id polls (``TaskOutput``/``BashOutput``) carry no path; the
+    caller resolves one from the session's recorded paths or fails open.
     """
     if not isinstance(tool_name, str) or not isinstance(tool_input, dict):
         return None
@@ -200,21 +203,30 @@ def match_poll(tool_name: object, tool_input: object) -> tuple[str, Path | None]
         return (str(task_id), None) if isinstance(task_id, str) and task_id else None
     if name == "read":
         path = _task_output_path(tool_input.get("file_path"))
-        return (path.stem, path) if path else None
+        if path is None:
+            return None
+        offset = tool_input.get("offset")
+        limit = tool_input.get("limit")
+        view = f"{offset if type(offset) is int else ''}-{limit if type(limit) is int else ''}"
+        return (f"{path.stem}#{view}", path)
     if name == "bash":
-        path = _bash_poll_path(tool_input.get("command"))
-        return (path.stem, path) if path else None
+        command = tool_input.get("command")
+        path = _bash_poll_path(command)
+        if path is None:
+            return None
+        return (f"{path.stem}#{command}", path)
     return None
 
 
 def _resolve_task_output_path(state: dict, session_id: str, task_id: str) -> Path | None:
-    """Resolve a task-id poll's output file from the session's recorded paths."""
-    suffix = f"/{task_id}"
+    """Resolve a task-id poll's output file from this session's recorded paths."""
+    prefix = f"{session_id}/"
     for key, entry in state.get("tasks", {}).items():
-        if isinstance(entry, dict) and key.endswith(suffix):
-            path = Path(str(entry.get("path")))
-            if path.is_file():
-                return path
+        if not isinstance(entry, dict) or not key.startswith(prefix):
+            continue
+        path = Path(str(entry.get("path")))
+        if path.stem == task_id and path.is_file():
+            return path
     task_dir = state.get("task_dirs", {}).get(session_id)
     if isinstance(task_dir, str):
         candidate = Path(task_dir) / f"{task_id}.output"
@@ -285,8 +297,18 @@ def _decide(
     poll = match_poll(payload.get("tool_name"), payload.get("tool_input"))
     if poll is None:
         return None
-    task_id, path = poll
+    poll_key, path = poll
     state = _load_state(_state_path(state_path))
+    if path is None:
+        # A task-id poll's file is resolved from this session's recorded paths;
+        # an unresolvable one cannot be watched and only the backstop caps it.
+        path = _resolve_task_output_path(state, session_id, poll_key)
+    if path is not None and not path.is_file():
+        return None
+    if path is not None and _task_done(path):
+        # A finished task's output is real information, not a poll of a running
+        # one: it is never held, and the backstop never denies reading it.
+        return None
     agent = state.get("agents", {}).get(_agent_key(session_id, agent_id), {})
     if not isinstance(agent, dict):
         agent = {}
@@ -296,15 +318,8 @@ def _decide(
     ):
         return deny_output()
     if path is None:
-        path = _resolve_task_output_path(state, session_id, task_id)
-        if path is None:
-            return None
-    if not path.is_file():
         return None
-    if _task_done(path):
-        # A finished task's output is real information, not a poll of a running one.
-        return None
-    key = _task_key(session_id, agent_id, task_id)
+    key = _task_key(session_id, agent_id, poll_key)
     prior = state.get("tasks", {}).get(key)
     # The hold never holds the state lock: sibling subagents keep their own polls.
     _hold(prior if isinstance(prior, dict) else None, path, now=now, sleep=sleep)
@@ -378,7 +393,7 @@ def record(payload: object, *, state_path: Path | None = None) -> None:
 def _result_digest(tool_response: object) -> str | None:
     """A digest of a poll result with wall-clock text stripped, or None if unusable."""
     try:
-        canonical = json.dumps(tool_response, sort_keys=True, separators=(",", ":"), default=str)
+        canonical = json.dumps(tool_response, sort_keys=True, separators=(",", ":"))
     except (TypeError, ValueError):
         return None
     canonical = _TIMESTAMP_TEXT.sub("", canonical)

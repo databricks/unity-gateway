@@ -57,23 +57,24 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
     subagent_argv = routing_hook_argv(state, "record-subagent")
     hold_argv = routing_hook_argv(state, claude_poll_hold.HOLD_EVENT)
     poll_record_argv = routing_hook_argv(state, claude_poll_hold.RECORD_EVENT)
+    recorder = _routing_command_hook(poll_record_argv)
+    # The recorder only writes state, so it runs in the background: a tool call
+    # never waits on it. The hold hook must block, and exits fast for any call
+    # that is not a subagent's poll of a running task.
+    recorder["async"] = True
     return {
         "PreToolUse": [
             {
                 "matcher": claude_poll_hold.POLL_TOOL_MATCHER,
                 "hooks": [
-                    _routing_command_hook(
-                        hold_argv,
-                        timeout=claude_poll_hold.HOOK_TIMEOUT_SECONDS,
-                        status="Holding a background-task poll until its output changes",
-                    )
+                    _routing_command_hook(hold_argv, timeout=claude_poll_hold.HOOK_TIMEOUT_SECONDS)
                 ],
             }
         ],
         "PostToolUse": [
             {
                 "matcher": claude_poll_hold.POLL_TOOL_MATCHER,
-                "hooks": [_routing_command_hook(poll_record_argv)],
+                "hooks": [recorder],
             }
         ],
         "SessionStart": [

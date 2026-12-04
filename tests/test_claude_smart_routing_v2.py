@@ -15,7 +15,7 @@ from unittest.mock import ANY, Mock, patch
 
 import pytest
 
-from tests.conftest import metric_observations
+from tests.conftest import assert_poll_hold_hook, metric_observations
 from ucode import custom_oauth, databricks, gateway_proxy, metrics, workspace
 from ucode.agents import LaunchOptions, claude
 from ucode.constants import (
@@ -1434,10 +1434,7 @@ class TestV2Launch:
         # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
         pretooluse = captured["settings"]["hooks"]["PreToolUse"]
         assert len(pretooluse) == 1
-        assert pretooluse[0]["matcher"] == claude_poll_hold.POLL_TOOL_MATCHER
-        hold = pretooluse[0]["hooks"][0]
-        assert hold["command"].endswith(f"claude-router-hook {claude_poll_hold.HOLD_EVENT}")
-        assert hold["timeout"] == claude_poll_hold.HOOK_TIMEOUT_SECONDS
+        assert_poll_hold_hook(pretooluse[0])
         for key in (v2.SESSION_ENV_VAR, v2.SESSION_PYTHON_ENV_VAR):
             assert captured["settings"]["env"][key] == os.environ[key]
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV in captured["settings"]["env"]
@@ -1702,10 +1699,7 @@ class TestV2Launch:
         # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
         pretooluse = settings["hooks"]["PreToolUse"]
         assert len(pretooluse) == 1
-        assert pretooluse[0]["matcher"] == claude_poll_hold.POLL_TOOL_MATCHER
-        hold = pretooluse[0]["hooks"][0]
-        assert hold["command"].endswith(f"claude-router-hook {claude_poll_hold.HOLD_EVENT}")
-        assert hold["timeout"] == claude_poll_hold.HOOK_TIMEOUT_SECONDS
+        assert_poll_hold_hook(pretooluse[0])
         expected_overrides = {"claude-opus-4-8": "system.ai.claude-opus-4-8"}
         if auto_picker:
             expected_overrides[auto["model"]] = "system.ai.claude-opus-4-8"
