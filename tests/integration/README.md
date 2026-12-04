@@ -342,8 +342,10 @@ fail-closed process inspection without changing a failed probe into a pass.
 
 The native Windows Cowork job runs inference, a selected-folder file read, and local
 plugin skill execution sequentially. After successful inference, its skill case runs
-even if the file case fails. The native macOS job runs three parallel legs per model
-source: inference followed by exactly one of file, skill, or MCP web search. Inference
+even if the file case fails. The native macOS job runs three parallel legs for each Claude
+source (Databricks Hosted and Anthropic relay MPS): inference followed by exactly one of
+file, skill, or MCP web search. It also runs file-only checks for hosted GPT and OSS models.
+Inference
 completes first-launch onboarding on each runner and creates the account directory
 needed by the skill task. Each leg keeps signed Desktop verification, isolated evidence,
 PAT revocation, and the existing blocking source budget. Workflow contracts are local

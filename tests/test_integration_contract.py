@@ -2921,7 +2921,7 @@ def test_cowork_ci_permissions_and_required_gate(job_name):
 
 
 @pytest.mark.parametrize("job_name", ["cowork-inference-windows", "cowork-inference-macos"])
-def test_cowork_ci_covers_each_claude_model_source(job_name):
+def test_cowork_ci_uses_hosted_and_relay_sources_without_legacy_direct_mps(job_name):
     job = _integration_jobs()[job_name]
     assert "      fail-fast: false\n" in job
     hosted = (
@@ -2932,14 +2932,10 @@ def test_cowork_ci_covers_each_claude_model_source(job_name):
         "            provider: main.ucode.ci_e2e_anthropic_relay_mps\n"
         "            model: claude-haiku-4-5-20251001\n            relay: true\n"
     )
-    legacy_anthropic = (
-        "            provider: main.ucode.ci_e2e_anthropic_nonrelay_mps\n"
-        "            model: claude-haiku-4-5-20251001\n            relay: false\n"
-    )
     assert hosted in job
     assert relay in job
-    # Windows runs the non-relay service in the staging anthropic-mps lane instead.
-    assert (legacy_anthropic in job) is job_name.endswith("macos")
+    # The company-backed direct MPS lane runs on protected Windows staging runners.
+    assert "main.ucode.ci_e2e_anthropic_nonrelay_mps" not in job
     for variable in ("PROVIDER", "MODEL", "RELAY"):
         assert f"      UG_COWORK_{variable}: ${{{{ matrix.source.{variable.lower()} }}}}\n" in job
     # Only the relay source receives the subscription token.

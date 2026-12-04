@@ -50,14 +50,16 @@ UG allows 30 seconds for the Windows package query and distinguishes a missing
 installation from a query timeout, PowerShell launch failure, or package-query error.
 Detection failures still fail the test; the inference assertion is unchanged.
 
-Every step below runs once per Claude model source on each OS:
+Cowork model-source coverage:
 
 | Source | `ug configure` | Target model | Windows lane | macOS lane |
 |--------|----------------|--------------|--------------|------------|
 | Databricks Hosted | no `--provider` | `system.ai.claude-haiku-4-5` | `cowork-inference-windows` | `cowork-inference-macos` |
 | Anthropic MPS | `--provider main.ucode.dont_delete_ci_company_anthropic_mps` (staging) | `claude-haiku-4-5-20251001` | `cowork-inference-staging` | — |
-| Anthropic MPS (legacy) | `--provider main.ucode.ci_e2e_anthropic_nonrelay_mps` | `claude-haiku-4-5-20251001` | — | `cowork-inference-macos` |
 | Anthropic relay MPS | `--provider main.ucode.ci_e2e_anthropic_relay_mps` | `claude-haiku-4-5-20251001` | `cowork-inference-windows` | `cowork-inference-macos` |
+
+On macOS, each Claude source (Databricks Hosted and relay MPS) runs file, skill, and MCP
+checks. The job adds file-only checks for hosted GPT and OSS models.
 
 The non-relay service lives in the staging workspace that the CLI `anthropic-mps` tests use.
 Staging rejects GitHub-hosted runners, so the Windows Desktop tasks run in their own
@@ -77,9 +79,10 @@ runs like the other Desktop lanes. The protected runner reaches packages only th
 internal PyPI and npm proxies; the Claude installer still downloads directly. Desktop's
 credential helper authenticates with the lane's `ug-ci-sp` service principal through
 `DATABRICKS_BEARER_COMMAND`, which reruns `bearer-token.py` to mint a fresh M2M token on each
-fetch, so long tasks don't outlive the one-hour token. No protected macOS runner exists, so
-macOS keeps the legacy non-relay service in the e2e workspace. The configuration check
-requires the profile's `Databricks-Model-Provider-Service` header to equal the selected
+fetch, so long tasks don't outlive the one-hour token. In this workflow, direct Anthropic
+MPS Cowork coverage runs on the protected Windows staging runner; macOS covers Databricks
+Hosted and relay MPS. The configuration check requires the profile's
+`Databricks-Model-Provider-Service` header to equal the selected
 service (absent for Databricks Hosted), and requires the credential helper's `--relay` and
 `--claude-binary` arguments exactly when the source is a relay.
 
