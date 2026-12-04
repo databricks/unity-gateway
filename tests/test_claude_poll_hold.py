@@ -235,6 +235,12 @@ def test_changed_output_releases_at_min_hold(tmp_path):
             {"command": "sleep 2 && sleep 4 && cat /tmp/harness/tasks/bench1.output"},
             "bench1",
         ),
+        (
+            "Bash",
+            # Windows harness paths arrive with backslashes, which shlex eats as escapes.
+            {"command": "sleep 3 && tail -n 20 C:\\harness\\tasks\\bench1.output"},
+            "bench1",
+        ),
     ],
 )
 def test_poll_matcher_recognises_every_shape(tool_name, tool_input, expected_task_id):

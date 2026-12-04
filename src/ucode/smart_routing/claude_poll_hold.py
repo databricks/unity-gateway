@@ -161,6 +161,10 @@ def _bash_poll_path(command: object) -> Path | None:
     """The polled task path in a Bash command built only from sleeps and task reads."""
     if not isinstance(command, str) or not command.strip():
         return None
+    # Windows task paths arrive with backslashes, which shlex would eat as
+    # escapes; normalize to forward slashes before tokenizing. POSIX task paths
+    # never contain a backslash, so this cannot manufacture a match there.
+    command = command.replace("\\", "/")
     path: Path | None = None
     for segment in _SEGMENT_SPLIT.split(command):
         if not segment.strip():
