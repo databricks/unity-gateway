@@ -3,7 +3,8 @@
 A terminal launch routes the first prompt in ug's interposer, between the Codex TUI and its
 app-server. An app-server launch hands Codex to a client ug doesn't sit in front of, so ug
 leaves that client a command instead. When the launcher sets ``ROUTING_FILE_ENV_VAR`` and the
-launch routes Codex's first prompt, ug writes this JSON to that path::
+launch routes Codex's first prompt, ug writes this JSON to that path, as a file only its owner can
+read or write (mode 0600), so a client can refuse to run any other::
 
     {"version": 1,
      "command": ["<ug's python>", "-P", "-m", "ucode.entrypoint", "smart-router-route", ...],

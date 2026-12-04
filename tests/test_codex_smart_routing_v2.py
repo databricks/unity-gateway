@@ -798,6 +798,8 @@ class TestLaunchCodex:
             assert not routing_file.exists()
             return
         routing = json.loads(routing_file.read_text())
+        if os.name != "nt":
+            assert routing_file.stat().st_mode & 0o777 == 0o600
         assert routing["version"] == 1
         assert routing["command"] == [
             sys.executable,
