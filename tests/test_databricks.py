@@ -25,6 +25,8 @@ from tests.conftest import (
     _reset_pooled_client,
     _stub_tls_apply,
     metric_observations,
+    write_fake_databricks_cli,
+    write_fake_executable,
 )
 from ucode import metrics
 from ucode.databricks import (
@@ -83,20 +85,6 @@ class _FakeResponse:
 
     def read(self):
         return self._body
-
-
-def _write_fake_executable(directory: Path, name: str, python_body: str) -> str:
-    """Write a python-backed fake CLI (a `.cmd` shim on Windows) and return the path to invoke."""
-    script = directory / f"{name}.py"
-    script.write_text("import json, os, sys\nfrom pathlib import Path\n" + python_body)
-    if os.name == "nt":
-        shim = directory / f"{name}.cmd"
-        shim.write_text(f'@"{sys.executable}" "{script}" %*\r\n')
-        return str(shim)
-    wrapper = directory / name
-    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
-    wrapper.chmod(0o755)
-    return str(wrapper)
 
 
 class TestFetchCodexMpsModelCatalog:
@@ -3043,18 +3031,11 @@ class TestGetDatabricksToken:
         yield
         clear_databricks_cli_cache()
 
-    def _fake_databricks(self, tmp_path, script: str) -> dict:
-        # CLI discovery probes `--version` first; answer it so the scripts' call counts stay intact.
-        body = (
-            'if sys.argv[1:] == ["--version"]:\n'
-            '    print("Databricks CLI v1.20.0")\n'
-            "    sys.exit(0)\n"
-            f"{script}\n"
-        )
-        _write_fake_executable(tmp_path, "databricks", body)
+    def _fake_databricks(self, tmp_path, script: str, *, argv_log: Path | None = None) -> dict:
         # PATH holds only the fake script, not the developer's real PATH: with
         # both on PATH, discovery would find the real `databricks` too and may
         # prefer whichever is newer, defeating the fake.
+        write_fake_databricks_cli(tmp_path, f"{script}\n", argv_log=argv_log)
         env = {**os.environ, "PATH": str(tmp_path)}
         # Inert on POSIX; guarantees the `.cmd` shim is discoverable on win32.
         env.setdefault("PATHEXT", ".COM;.EXE;.BAT;.CMD")
@@ -3063,13 +3044,7 @@ class TestGetDatabricksToken:
     def _logging_fake(self, tmp_path, script: str) -> tuple[dict, Path]:
         """Fake CLI that appends each invocation's argv (one line) to a log."""
         log = tmp_path / "argv.log"
-        env = self._fake_databricks(
-            tmp_path,
-            f"with Path({str(log)!r}).open('a') as fh:\n"
-            "    fh.write(' '.join(sys.argv[1:]) + '\\n')\n"
-            f"{script}",
-        )
-        return env, log
+        return self._fake_databricks(tmp_path, script, argv_log=log), log
 
     # `auth login --help` of CLI v1.17-v1.19: no --no-browser.
     _HELP_WITHOUT_NO_BROWSER = (
@@ -5558,7 +5533,7 @@ class TestEnsureDatabricksCliVersion:
         clear_databricks_cli_cache()
 
     def _fake_databricks(self, tmp_path, version_output: str) -> dict:
-        _write_fake_executable(tmp_path, "databricks", f"print({version_output!r})\n")
+        write_fake_executable(tmp_path, "databricks", f"print({version_output!r})\n")
         # Only the fake script is on PATH — with the developer's real PATH also
         # present, discovery would find the real `databricks` too and might
         # prefer it over the fake, depending on which is newer.
@@ -6809,7 +6784,7 @@ class TestBearerCommand:
         is absent is asserting the OAuth path was never reached.
         """
         marker = tmp_path / "cli-calls"
-        _write_fake_executable(
+        write_fake_executable(
             tmp_path,
             "databricks",
             f"with Path({str(marker)!r}).open('a') as fh:\n"
@@ -6829,7 +6804,7 @@ class TestBearerCommand:
     def _broker(self, tmp_path, body: str) -> str:
         """A bearer-minting command; returns the DATABRICKS_BEARER_COMMAND string."""
         # cmd.exe mangles a quoted program paired with quoted args, so quote only when needed.
-        path = _write_fake_executable(tmp_path, "broker", body)
+        path = write_fake_executable(tmp_path, "broker", body)
         return f'"{path}"' if " " in path else path
 
     def test_serves_the_command_output_without_touching_the_cli(

@@ -51,6 +51,7 @@ from ucode.custom_oauth import (
     CustomOAuthConfig,
     build_custom_auth_shell_command,
     custom_oauth_cli_enabled,
+    state_cli_profile,
 )
 from ucode.databricks import (
     ANTHROPIC_FAMILIES,
@@ -1771,7 +1772,7 @@ def _saved_relay_backed_services(state: dict, candidates: list[str]) -> list[str
 
 def _detect_relay_backed_services(state: dict, candidates: list[str]) -> list[str]:
     try:
-        token = get_databricks_token(state["workspace"], state.get("profile"))
+        token = get_databricks_token(state["workspace"], state_cli_profile(state))
     except RuntimeError:  # the configure/launch path reports auth itself
         return []
     lookups = {
@@ -2166,12 +2167,7 @@ def write_tool_config(
         ),
     )
 
-    custom_oauth = state.get("custom_oauth")
-    web_search_profile = (
-        custom_oauth.get("profile")
-        if isinstance(custom_oauth, dict) and custom_oauth.get("profile")
-        else state.get("profile")
-    )
+    web_search_profile = state_cli_profile(state)
     # Ownership describes the installed registration, even when no search model is available.
     if web_search_model and not external_search:
         web_search_entry = _web_search_mcp_entry(
@@ -3329,7 +3325,7 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
     if not isinstance(port, int):
         raise RuntimeError("Relayed proxy port was not configured; re-run `ug claude`.")
 
-    profile = state.get("profile")
+    profile = state_cli_profile(state)
 
     def token_provider(force_refresh: bool) -> str:
         return get_databricks_token(workspace, profile, force_refresh=force_refresh)
@@ -3579,7 +3575,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         else:
             return
     if workspace and not custom_oauth_cli_enabled(state.get("custom_oauth")):
-        os.environ["OAUTH_TOKEN"] = get_databricks_token(workspace, state.get("profile"))
+        os.environ["OAUTH_TOKEN"] = get_databricks_token(workspace, state_cli_profile(state))
     settings_override = None
     launch_args = list(tool_args)
     if start_model := pinned_model or session_model:

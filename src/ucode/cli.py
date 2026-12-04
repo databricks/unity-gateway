@@ -81,6 +81,7 @@ from ucode.custom_oauth import (
     CUSTOM_OAUTH_CLI_ENV_VAR,
     custom_oauth_cli_enabled,
     ensure_custom_oauth_cli_token,
+    state_cli_profile,
 )
 from ucode.databricks import (
     SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION,
@@ -1295,7 +1296,7 @@ def _expand_managed_model_sources(
         managed,
         tool,
         state["workspace"],
-        lambda: get_databricks_token(state["workspace"], _get_catalog_profile(state)),
+        lambda: get_databricks_token(state["workspace"], state_cli_profile(state)),
         fallbacks=fallbacks,
     )
 
@@ -2516,7 +2517,7 @@ def agents_add(
         workspace = state.get("workspace")
         if not workspace:
             raise RuntimeError("No workspace configured. Run `ug configure` first.")
-        managed, _ = _fetch_managed_config(state)
+        managed, _ = _fetch_managed_config(state, allow_reauth=True)
         management = _agent_management(managed, state, tool)
         if management is AgentManagement.ADMIN:
             print_note(
@@ -2552,7 +2553,7 @@ def agents_remove(
         state = load_state()
         if not state.get("workspace"):
             raise RuntimeError("No workspace configured. Run `ug configure` first.")
-        managed, _ = _fetch_managed_config(state)
+        managed, _ = _fetch_managed_config(state, allow_reauth=True)
         management = _agent_management(managed, state, tool)
         if management is AgentManagement.ADMIN:
             raise RuntimeError(
@@ -2583,7 +2584,7 @@ def agents_list_cmd() -> None:
         state = load_state()
         if not state.get("workspace"):
             raise RuntimeError("No workspace configured. Run `ug configure` first.")
-        managed, _ = _fetch_managed_config(state)
+        managed, _ = _fetch_managed_config(state, allow_reauth=True)
 
         print_section("Agents")
         print_kv("Workspace", state["workspace"])
@@ -4398,14 +4399,16 @@ def _reject_managed_launch_source_options(
         )
 
 
-def _fetch_managed_config(state: dict) -> ManagedConfigResult:
+def _fetch_managed_config(state: dict, *, allow_reauth: bool = False) -> ManagedConfigResult:
     """The workspace's managed config for this launch, plus whether the feature is disabled.
 
     ``ManagedConfigResult(None, True)`` when the workspace has the feature disabled server-side;
     ``ManagedConfigResult(None, False)`` when the feature is on but no config is published.
+    Commands that decide what the workspace governs (``ug agents``) pass ``allow_reauth=True`` so
+    an expired session recovers instead of looking like a workspace without a policy.
     """
     with spinner("Loading..."):
-        return refresh_managed_config(state)
+        return refresh_managed_config(state, allow_reauth=allow_reauth)
 
 
 def _note_recommended_agent(recommendation: dict | None, tool: str) -> None:
@@ -4443,7 +4446,7 @@ def _fetch_budget_recommendation(state: dict, managed: dict | None) -> dict | No
         try:
             recommendation, reason = get_model_recommendation(
                 state["workspace"],
-                get_databricks_token(state["workspace"], state.get("profile")),
+                get_databricks_token(state["workspace"], state_cli_profile(state)),
             )
         except (RuntimeError, OSError) as exc:
             # A token that lapsed since the config refresh — or a Databricks CLI that isn't
@@ -4670,21 +4673,6 @@ def _skip_model_discovery(
         or managed_supplies_models(managed, tool)
         or family_defaults is not None
     )
-
-
-def _get_catalog_profile(state: dict) -> str | None:
-    """The Databricks CLI profile used to fetch the Claude model catalog.
-
-    Custom OAuth CLI setup (e.g. Isaac) authenticates a separate CLI profile and saves it in
-    ``state["custom_oauth"]["profile"]``. Use that profile when it exists; otherwise use the
-    workspace profile.
-    """
-    custom_oauth_config = state.get("custom_oauth")
-    if isinstance(custom_oauth_config, dict):
-        custom_profile = custom_oauth_config.get("profile")
-        if custom_profile:
-            return custom_profile
-    return state.get("profile")
 
 
 @dataclass
@@ -5044,7 +5032,7 @@ def _launch_tool(
             picker_catalog_scope = {}
         if unmanaged_picker_catalog or scoped_picker_catalog:
             picker_catalog_speculation = _SpeculativePickerCatalog.start(
-                state, _get_catalog_profile(state), **picker_catalog_scope
+                state, state_cli_profile(state), **picker_catalog_scope
             )
 
         state = configure_shared_state(
@@ -5113,7 +5101,7 @@ def _launch_tool(
         # lookup via resolve_gemini_provider_model (below), and uses no family model map.
         provider_models = None
         picker_catalog = None
-        catalog_profile = _get_catalog_profile(state)
+        catalog_profile = state_cli_profile(state)
         relayed = False
         coding_agent_config_defaults = (
             managed_claude_family_models(managed) or {}
@@ -5594,7 +5582,9 @@ def _launch_managed_default(
         managed = load_managed_state(state_workspace_key(state))
     else:
         with spinner("Loading..."):
-            managed, coding_agent_config_feature_disabled = refresh_managed_config(state)
+            managed, coding_agent_config_feature_disabled = refresh_managed_config(
+                state, allow_reauth=True
+            )
     if coding_agent_config_feature_disabled:
         print_note(
             "Run `ug configure` to set up your coding agents, then launch one with "

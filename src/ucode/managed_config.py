@@ -38,7 +38,9 @@ from typing import Literal, NamedTuple, cast
 
 import ucode.config_io as config_io
 from ucode.constants import MDM_OS_ENV, MDM_OS_NONE
+from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
+    fetch_databricks_token_without_reauth,
     fetch_managed_coding_agent_configs,
     fetch_model_recommendation,
     get_databricks_token,
@@ -1058,6 +1060,14 @@ def _record_refresh(
         print_warning(f"Could not save the workspace policy refresh record: {exc}")
 
 
+def _policy_read_token(host: str, state: dict, *, allow_reauth: bool) -> str:
+    """Re-auth only when ``allow_reauth`` is set; otherwise fail fast to the saved policy."""
+    profile = state_cli_profile(state)
+    if allow_reauth:
+        return get_databricks_token(host, profile)
+    return fetch_databricks_token_without_reauth(host, profile)
+
+
 def _managed_policy_source(workspace: str) -> Literal["published", "user", "machine"]:
     """Choose the same persisted policy source for launch and absence checks."""
     if published_agent_config_used() and not machine_wide_only():
@@ -1068,14 +1078,19 @@ def _managed_policy_source(workspace: str) -> Literal["published", "user", "mach
 
 
 def refresh_managed_config(
-    state: dict, *, force_refresh: bool = False, fail_on_incompatible_spec: bool = False
+    state: dict,
+    *,
+    force_refresh: bool = False,
+    fail_on_incompatible_spec: bool = False,
+    allow_reauth: bool = False,
 ) -> ManagedConfigResult:
     """Read the workspace policy; a launch replays what ``ug configure`` saved.
 
     A launch reads the control plane only when nothing is saved for the workspace yet; it never
     refreshes on a timer, so an admin's edit reaches a machine with the next ``ug configure``.
-    ``force_refresh`` (explicit configuration) always reads fresh. The installed policy changes
-    only when the workspace or configuration changes; unchanged reads update only refresh metadata.
+    ``force_refresh`` (explicit configuration) always reads fresh, and ``allow_reauth`` (bare
+    ``ug``) lets an unsaved read re-authenticate. The installed policy changes only when the
+    workspace or configuration changes; unchanged reads update only refresh metadata.
     Only explicit configuration writes the machine policy. Launches are read-only regardless of
     privilege, terminal attachment, or cached sudo access.
 
@@ -1104,12 +1119,14 @@ def refresh_managed_config(
             )
         return ManagedConfigResult(saved, False)
     host = split_workspace_key(workspace)[0]
+    may_reauth = allow_reauth or force_refresh or fail_on_incompatible_spec
     if source == "user":
         return _refresh_user_cache(
             state,
             workspace,
             force_refresh=force_refresh,
             fail_on_incompatible_spec=fail_on_incompatible_spec,
+            allow_reauth=may_reauth,
         )
     if config_io.is_dry_run() and not force_refresh:
         return ManagedConfigResult(load_managed_state(workspace), False)
@@ -1117,10 +1134,10 @@ def refresh_managed_config(
         cached = _saved_result(workspace)
         if cached is not None:
             if fail_on_incompatible_spec:
-                _reject_incompatible_spec_on_cached_read(host, state.get("profile"))
+                _reject_incompatible_spec_on_cached_read(host, state_cli_profile(state))
             return cached
     try:
-        token = get_databricks_token(host, state.get("profile"))
+        token = _policy_read_token(host, state, allow_reauth=may_reauth)
     except RuntimeError as exc:
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)
@@ -1228,7 +1245,9 @@ def _can_install_policy(explicit_configure: bool) -> bool:
 
 
 def _reject_incompatible_spec_on_cached_read(host: str, profile: str | None) -> None:
-    """Check a cached explicit configure against the current spec without installing policy."""
+    """Check a cached explicit configure against the current spec without installing policy.
+
+    Only explicit configure reaches this check, so it keeps the full fetch with re-auth."""
     try:
         token = get_databricks_token(host, profile)
     except RuntimeError:
@@ -1239,7 +1258,12 @@ def _reject_incompatible_spec_on_cached_read(host: str, profile: str | None) -> 
 
 
 def _refresh_user_cache(
-    state: dict, workspace: str, *, force_refresh: bool, fail_on_incompatible_spec: bool = False
+    state: dict,
+    workspace: str,
+    *,
+    force_refresh: bool,
+    fail_on_incompatible_spec: bool = False,
+    allow_reauth: bool,
 ) -> ManagedConfigResult:
     """Cache policy per user when machine installation is unavailable.
 
@@ -1252,10 +1276,10 @@ def _refresh_user_cache(
         cached = _saved_user_result(workspace)
         if cached is not None:
             if fail_on_incompatible_spec:
-                _reject_incompatible_spec_on_cached_read(host, state.get("profile"))
+                _reject_incompatible_spec_on_cached_read(host, state_cli_profile(state))
             return cached
     try:
-        token = get_databricks_token(host, state.get("profile"))
+        token = _policy_read_token(host, state, allow_reauth=allow_reauth)
     except RuntimeError as exc:
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)

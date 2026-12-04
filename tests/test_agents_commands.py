@@ -8,6 +8,11 @@ import pytest
 from typer.testing import CliRunner
 
 import ucode.cli as cli_mod
+from tests.conftest import (
+    CLAUDE_ONLY_CODING_AGENT_CONFIG,
+    install_reauth_recovery_cli,
+    loopback_json_server,
+)
 from ucode.cli import app
 from ucode.state import (
     SELF_MANAGED_AGENTS_KEY,
@@ -304,6 +309,56 @@ class TestAgentsList:
     def test_no_workspace_exits_1(self):
         result = self._run(state={})
         assert result.exit_code == 1
+
+
+# ---------------------------------------------------------------------------
+# `ug agents` policy reads
+# ---------------------------------------------------------------------------
+
+
+class TestAgentsPolicyReadReauthenticates:
+    """The subcommands decide what the workspace governs, so their policy read recovers an
+    expired session like bare `ug` instead of reporting a workspace with no policy."""
+
+    @pytest.mark.parametrize(
+        ("argv", "self_managed"),
+        [
+            (["agents", "add", "opencode"], False),
+            (["agents", "remove", "opencode"], True),
+            (["agents", "list"], True),
+        ],
+        ids=["add", "remove", "list"],
+    )
+    def test_the_read_re_signs_in_an_expired_session(
+        self, tmp_path, monkeypatch, argv, self_managed
+    ):
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        _, signed_in = install_reauth_recovery_cli(monkeypatch, tmp_path)
+        with loopback_json_server(
+            monkeypatch, {"coding_agent_configs": [CLAUDE_ONLY_CODING_AGENT_CONFIG]}
+        ) as (workspace, requests):
+            state = {
+                **BASE_STATE,
+                "workspace": workspace,
+                "custom_oauth": {
+                    "client_id": "isaac",
+                    "redirect_url": "http://localhost:8020",
+                    "scopes": ["offline_access", "all-apis"],
+                    "profile": "ug-oauth-isaac",
+                },
+            }
+            if self_managed:
+                state[SELF_MANAGED_AGENTS_KEY] = ["opencode"]
+            with (
+                patch("ucode.cli.load_state", return_value=state),
+                patch("ucode.cli.managed_write_session"),
+                patch("ucode.cli._setup_single_agent"),
+            ):
+                result = runner.invoke(app, argv)
+
+        assert result.exit_code == 0, result.output
+        assert signed_in.exists()
+        assert [authorization for _, authorization in requests] == ["Bearer reauthorized-token"]
 
 
 # ---------------------------------------------------------------------------

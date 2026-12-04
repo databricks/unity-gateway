@@ -61,6 +61,7 @@ from ucode.custom_oauth import (
     CustomOAuthConfig,
     build_custom_auth_token_argv,
     launch_token,
+    state_cli_profile,
 )
 from ucode.databricks import (
     CodexCatalogSource,
@@ -1720,7 +1721,7 @@ def _bedrock_runtime_web_search_overlay(
     url = build_mcp_service_url(workspace, WEB_SEARCH_MCP_SERVICE)
     if not _web_search_mcp_configured(state, url):
         argv = build_mcp_proxy_argv(
-            url, workspace, state.get("profile"), use_pat=bool(state.get("use_pat"))
+            url, workspace, state_cli_profile(state), use_pat=bool(state.get("use_pat"))
         )
         overlay[MANAGED_MCP_CONFIG_KEY] = {WEB_SEARCH_MCP_NAME: managed_mcp_entry(argv)}
     return overlay
