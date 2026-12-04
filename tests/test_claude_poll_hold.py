@@ -8,6 +8,7 @@ replay of synthetic subagent transcripts.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -273,6 +274,32 @@ def test_poll_matcher_recognises_every_shape(tool_name, tool_input, expected_tas
 )
 def test_poll_matcher_ignores_calls_that_do_other_work(tool_name, tool_input):
     assert hold.match_poll(tool_name, tool_input) is None
+
+
+def test_windows_style_backslash_paths_still_hold(tmp_path):
+    """A Bash poll naming the task file with backslashes (a Windows harness path)."""
+    path = _task_file(tmp_path)
+    state_path = tmp_path / "env.poll-holds.json"
+    backslash_command = f"tail -n 5 {str(path).replace(os.sep, chr(92))}"
+
+    def poll() -> dict:
+        return {
+            "session_id": SESSION_ID,
+            "agent_id": AGENT_ID,
+            "tool_name": "Bash",
+            "tool_input": {"command": backslash_command},
+        }
+
+    clock = FakeClock()
+    first = hold.decide(poll(), now=clock.now, sleep=clock.sleep, state_path=state_path)
+    assert first is None
+    assert clock.slept == 0
+    entry = _read_state(state_path)["tasks"][f"{SESSION_ID}/{AGENT_ID}/bench1"]
+    assert entry["path"] == str(path)
+
+    second = hold.decide(poll(), now=clock.now, sleep=clock.sleep, state_path=state_path)
+    assert second is None
+    assert clock.slept >= hold.MAX_HOLD_SECONDS
 
 
 def test_task_id_poll_holds_once_the_session_learned_the_task_dir(tmp_path):
