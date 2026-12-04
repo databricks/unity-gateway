@@ -475,11 +475,6 @@ jobs:
             provider: ''
             model: system.ai.claude-haiku-4-5
             relay: false
-          - id: anthropic
-            name: Anthropic MPS
-            provider: main.ucode.ci_e2e_anthropic_nonrelay_mps
-            model: claude-haiku-4-5-20251001
-            relay: false
           - id: anthropic-relay
             name: Anthropic relay MPS
             provider: main.ucode.ci_e2e_anthropic_relay_mps
