@@ -594,3 +594,19 @@ def metrics_recorder(monkeypatch):
     runtime.wake.set()
     if runtime.thread:
         runtime.thread.join(timeout=2)
+
+
+def assert_poll_hold_hook(group: dict) -> None:
+    """The one ucode PreToolUse settings hook: the subagent poll hold.
+
+    Routing itself stays in the native mod, so this is the only ucode entry a
+    routed launch adds to ``PreToolUse``, and its timeout must cover the hold
+    ceiling without ever gating the call on a timeout.
+    """
+    from ucode.smart_routing import claude_poll_hold
+
+    assert group["matcher"] == claude_poll_hold.POLL_TOOL_MATCHER
+    handler = group["hooks"][0]
+    assert handler["command"].endswith(f"claude-router-hook {claude_poll_hold.HOLD_EVENT}")
+    assert handler["timeout"] == claude_poll_hold.HOOK_TIMEOUT_SECONDS
+    assert claude_poll_hold.MAX_HOLD_SECONDS < handler["timeout"]

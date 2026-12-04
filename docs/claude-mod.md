@@ -198,17 +198,21 @@ response and plain-text notice.
 
 Routed launches install two managed settings hooks alongside that mod under the same
 `claude-router-hook` marker: a `PreToolUse` hold for `TaskOutput|BashOutput|Read|Bash`
-and a matching `PostToolUse` recorder. Inside a subagent, a poll of a *running*
-background task — a task-id poll, a read of the harness's `…/tasks/<id>.output` file, or
-a Bash command built only from sleeps and `cat`/`tail`/`head`/`wc` of that path — is held
-in the hook process until the task exits, the file changes past `min_hold` (60 s), or a
-540 s ceiling, and then continues with its input unchanged; the first poll of a task is
-never held, and a finished task's output passes at once. The recorder counts consecutive
-byte-identical poll results (timestamps and durations stripped) and total poll turns per
-subagent; past 20 identical or 300 turns the next poll is denied with a reason pointing
-at the completion notification. Both hooks fail open on any error, unknown shape, or
-root-session call, and the hold ceiling stays below the hooks' 600 s timeout, so a
-stalled hook can never gate a tool call.
+and a matching `PostToolUse` recorder that runs in the background (`async: true`), so
+only the hold hook can add latency. Inside a subagent, a poll of a *running* background
+task — a task-id poll, a read of the harness's `…/tasks/<id>.output` file, or a Bash
+command built only from sleeps and `cat`/`tail`/`head`/`wc` of that path — is held in
+the hook process until the task exits, the file changes past `min_hold` (60 s), or a
+540 s ceiling, and then continues with its input unchanged. The first poll of a task is
+never held, a finished task's output passes at once even past the backstop below, and
+the poll key carries the read window or command, so paging through a running task's
+output is never held — only re-reading the same slice is. The recorder counts
+consecutive byte-identical poll results (timestamps and durations stripped) and total
+poll turns per subagent; after 20 identical results or 300 poll turns the next poll of
+a running task is denied with a reason pointing at the completion notification. Both
+hooks fail open on any error, unknown shape, or root-session call; a session that turns
+smart routing off through its controls stops holding immediately; and the hold ceiling
+stays below the hold hook's 600 s timeout, so a stalled hook can never gate a tool call.
 
 `constants.ts` holds the values the mod shares with UG's CLI and the gateway: the recipe
 body field, the disabled recipe, the CLI module, agent, and routing flags, and the

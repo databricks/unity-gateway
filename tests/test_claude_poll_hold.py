@@ -96,6 +96,11 @@ def _read_state(state_path: Path) -> dict:
     return json.loads(state_path.read_text(encoding="utf-8"))
 
 
+def _single_task_entry(state_path: Path) -> dict:
+    (entry,) = _read_state(state_path)["tasks"].values()
+    return entry
+
+
 # --- Hook decision -----------------------------------------------------------
 
 
@@ -161,7 +166,7 @@ def test_unchanged_running_task_poll_held_to_max_hold(tmp_path):
     assert (
         hold.MAX_HOLD_SECONDS <= clock.slept <= hold.MAX_HOLD_SECONDS + hold.CHECK_INTERVAL_SECONDS
     )
-    entry = _read_state(state_path)["tasks"][f"{SESSION_ID}/{AGENT_ID}/bench1"]
+    entry = _single_task_entry(state_path)
     assert entry["last_size"] == path.stat().st_size
     assert entry["last_release"] == clock.now()
 
@@ -218,37 +223,66 @@ def test_changed_output_releases_at_min_hold(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("tool_name", "tool_input", "expected_task_id"),
+    ("tool_name", "tool_input", "expected_key"),
     [
         ("TaskOutput", {"task_id": "bench1"}, "bench1"),
         ("BashOutput", {"task_id": "bench1"}, "bench1"),
         ("BashOutput", {"bash_id": "bash-9"}, "bash-9"),
         ("BashOutput", {"shell_id": "shell-9"}, "shell-9"),
-        ("Read", {"file_path": "/tmp/harness/tasks/bench1.output"}, "bench1"),
-        ("Bash", {"command": "cat /tmp/harness/tasks/bench1.output"}, "bench1"),
-        ("Bash", {"command": "tail -n 5 /tmp/harness/tasks/bench1.output"}, "bench1"),
-        ("Bash", {"command": "head /tmp/harness/tasks/bench1.output"}, "bench1"),
-        ("Bash", {"command": "wc -l /tmp/harness/tasks/bench1.output"}, "bench1"),
-        ("Bash", {"command": "sleep 3 && tail -n 20 /tmp/harness/tasks/bench1.output"}, "bench1"),
-        ("Bash", {"command": "sleep 3; cat /tmp/harness/tasks/bench1.output"}, "bench1"),
+        ("Read", {"file_path": "/tmp/harness/tasks/bench1.output"}, "bench1#-"),
+        (
+            "Read",
+            {"file_path": "/tmp/harness/tasks/bench1.output", "offset": 0, "limit": 500},
+            "bench1#0-500",
+        ),
+        (
+            "Bash",
+            {"command": "cat /tmp/harness/tasks/bench1.output"},
+            "bench1#cat /tmp/harness/tasks/bench1.output",
+        ),
+        (
+            "Bash",
+            {"command": "tail -n 5 /tmp/harness/tasks/bench1.output"},
+            "bench1#tail -n 5 /tmp/harness/tasks/bench1.output",
+        ),
+        (
+            "Bash",
+            {"command": "head /tmp/harness/tasks/bench1.output"},
+            "bench1#head /tmp/harness/tasks/bench1.output",
+        ),
+        (
+            "Bash",
+            {"command": "wc -l /tmp/harness/tasks/bench1.output"},
+            "bench1#wc -l /tmp/harness/tasks/bench1.output",
+        ),
+        (
+            "Bash",
+            {"command": "sleep 3 && tail -n 20 /tmp/harness/tasks/bench1.output"},
+            "bench1#sleep 3 && tail -n 20 /tmp/harness/tasks/bench1.output",
+        ),
+        (
+            "Bash",
+            {"command": "sleep 3; cat /tmp/harness/tasks/bench1.output"},
+            "bench1#sleep 3; cat /tmp/harness/tasks/bench1.output",
+        ),
         (
             "Bash",
             {"command": "sleep 2 && sleep 4 && cat /tmp/harness/tasks/bench1.output"},
-            "bench1",
+            "bench1#sleep 2 && sleep 4 && cat /tmp/harness/tasks/bench1.output",
         ),
         (
             "Bash",
             # Windows harness paths arrive with backslashes, which shlex eats as escapes.
             {"command": "sleep 3 && tail -n 20 C:\\harness\\tasks\\bench1.output"},
-            "bench1",
+            "bench1#sleep 3 && tail -n 20 C:\\harness\\tasks\\bench1.output",
         ),
     ],
 )
-def test_poll_matcher_recognises_every_shape(tool_name, tool_input, expected_task_id):
+def test_poll_matcher_recognises_every_shape(tool_name, tool_input, expected_key):
     poll = hold.match_poll(tool_name, tool_input)
 
     assert poll is not None
-    assert poll[0] == expected_task_id
+    assert poll[0] == expected_key
     # Task-id polls carry no path; file polls carry the exact file.
     if tool_name in ("Read", "Bash"):
         assert poll[1] is not None
@@ -294,7 +328,7 @@ def test_windows_style_backslash_paths_still_hold(tmp_path):
     first = hold.decide(poll(), now=clock.now, sleep=clock.sleep, state_path=state_path)
     assert first is None
     assert clock.slept == 0
-    entry = _read_state(state_path)["tasks"][f"{SESSION_ID}/{AGENT_ID}/bench1"]
+    entry = _single_task_entry(state_path)
     assert entry["path"] == str(path)
 
     second = hold.decide(poll(), now=clock.now, sleep=clock.sleep, state_path=state_path)
@@ -306,10 +340,51 @@ def test_task_id_poll_holds_once_the_session_learned_the_task_dir(tmp_path):
     path = _task_file(tmp_path)
     state_path = tmp_path / "env.poll-holds.json"
     clock = FakeClock()
-    # A file poll teaches the session where its task outputs live.
-    hold.decide(_payload(path), now=clock.now, sleep=clock.sleep, state_path=state_path)
 
-    task_output = hold.decide(
+    def task_output_poll() -> dict:
+        return {
+            "session_id": SESSION_ID,
+            "agent_id": AGENT_ID,
+            "tool_name": "TaskOutput",
+            "tool_input": {"task_id": "bench1"},
+        }
+
+    # A file poll teaches the session where its task outputs live, so the
+    # task-id poll resolves the same output file.
+    hold.decide(_payload(path), now=clock.now, sleep=clock.sleep, state_path=state_path)
+    first = hold.decide(task_output_poll(), now=clock.now, sleep=clock.sleep, state_path=state_path)
+    assert first is None
+    assert clock.slept == 0
+
+    second = hold.decide(
+        task_output_poll(), now=clock.now, sleep=clock.sleep, state_path=state_path
+    )
+
+    assert second is None
+    assert (
+        hold.MAX_HOLD_SECONDS <= clock.slept <= hold.MAX_HOLD_SECONDS + hold.CHECK_INTERVAL_SECONDS
+    )
+    assert _read_state(state_path)["tasks"][f"{SESSION_ID}/{AGENT_ID}/bench1"]["path"] == str(path)
+
+
+def test_task_id_poll_ignores_another_sessions_recorded_path(tmp_path):
+    path = _task_file(tmp_path)
+    state_path = tmp_path / "env.poll-holds.json"
+    # A different session recorded this task id's path; it must not resolve one
+    # for this session.
+    _seed_state(
+        state_path,
+        tasks={
+            "other-session/other-agent/bench1": {
+                "last_release": 1000.0,
+                "last_size": path.stat().st_size,
+                "path": str(path),
+            }
+        },
+    )
+    clock = FakeClock()
+
+    output = hold.decide(
         {
             "session_id": SESSION_ID,
             "agent_id": AGENT_ID,
@@ -321,10 +396,75 @@ def test_task_id_poll_holds_once_the_session_learned_the_task_dir(tmp_path):
         state_path=state_path,
     )
 
-    assert task_output is None
+    assert output is None
+    assert clock.slept == 0
+    assert set(_read_state(state_path)["tasks"]) == {"other-session/other-agent/bench1"}
+
+
+def test_paging_through_a_running_task_is_not_held(tmp_path):
+    path = _task_file(tmp_path)
+    state_path = tmp_path / "env.poll-holds.json"
+    clock = FakeClock()
+
+    def read(offset: int | None, limit: int | None) -> dict:
+        tool_input = {"file_path": str(path)}
+        if offset is not None:
+            tool_input["offset"] = offset
+        if limit is not None:
+            tool_input["limit"] = limit
+        return {
+            "session_id": SESSION_ID,
+            "agent_id": AGENT_ID,
+            "tool_name": "Read",
+            "tool_input": tool_input,
+        }
+
+    # The first window passes and is recorded; each new window is a different
+    # read, so paging through the task's output is never held.
+    assert (
+        hold.decide(read(0, 500), now=clock.now, sleep=clock.sleep, state_path=state_path) is None
+    )
+    assert (
+        hold.decide(read(500, 500), now=clock.now, sleep=clock.sleep, state_path=state_path) is None
+    )
+    assert (
+        hold.decide(read(1000, 500), now=clock.now, sleep=clock.sleep, state_path=state_path)
+        is None
+    )
+    assert clock.slept == 0
+
+    # Re-reading the same window is a poll and holds.
+    assert (
+        hold.decide(read(0, 500), now=clock.now, sleep=clock.sleep, state_path=state_path) is None
+    )
     assert (
         hold.MAX_HOLD_SECONDS <= clock.slept <= hold.MAX_HOLD_SECONDS + hold.CHECK_INTERVAL_SECONDS
     )
+
+
+def test_backstop_never_denies_a_finished_tasks_output(tmp_path):
+    tasks = tmp_path / "tasks"
+    tasks.mkdir()
+    finished = tasks / "bench1.output"
+    finished.write_text("build finished\n\n[exited with code 0]\n", encoding="utf-8")
+    state_path = tmp_path / "env.poll-holds.json"
+    _seed_state(
+        state_path,
+        agents={
+            f"{SESSION_ID}/{AGENT_ID}": {
+                "identical": hold.IDENTICAL_DENY_THRESHOLD,
+                "poll_turns": hold.POLL_TURN_LIMIT,
+            }
+        },
+    )
+    clock = FakeClock()
+
+    output = hold.decide(
+        _payload(finished), now=clock.now, sleep=clock.sleep, state_path=state_path
+    )
+
+    assert output is None
+    assert clock.slept == 0
 
 
 def test_bash_poll_with_other_commands_is_not_held(tmp_path):
@@ -436,7 +576,7 @@ def test_concurrent_subagents_keep_independent_state(tmp_path):
     assert clock_b.slept >= hold.MAX_HOLD_SECONDS
 
     # Two subagents polling the same task also hold independently: the first
-    # poll of a task per subagent is never held, so agent-b passes at once.
+    # poll of a task per subagent is never held, so agent-c passes at once.
     clock_c = FakeClock(start=1000.0)
     hold.decide(
         _payload(task_a, agent_id="agent-c"),
@@ -448,9 +588,9 @@ def test_concurrent_subagents_keep_independent_state(tmp_path):
 
     state = _read_state(state_path)
     assert set(state["tasks"]) == {
-        f"{SESSION_ID}/agent-a/taska",
-        f"{SESSION_ID}/agent-b/taskb",
-        f"{SESSION_ID}/agent-c/taska",
+        f"{SESSION_ID}/agent-a/taska#-",
+        f"{SESSION_ID}/agent-b/taskb#-",
+        f"{SESSION_ID}/agent-c/taska#-",
     }
 
 
@@ -556,11 +696,19 @@ def test_unusable_result_digest_resets_the_identical_counter(tmp_path):
     }
 
     hold.record({**payload, "tool_response": {"stdout": "line 1"}}, state_path=state_path)
-    hold.record({**payload, "tool_response": None}, state_path=state_path)
+    # A response no JSON round trip can produce has no digest, so the run of
+    # identical results cannot continue through it.
+    hold.record({**payload, "tool_response": object()}, state_path=state_path)
+    hold.record({**payload, "tool_response": {"stdout": "line 1"}}, state_path=state_path)
 
     agent = _read_state(state_path)["agents"][f"{SESSION_ID}/{AGENT_ID}"]
     assert agent["identical"] == 1
-    assert agent["poll_turns"] == 2
+    assert agent["last_digest"] == _digest({"stdout": "line 1"})
+    assert agent["poll_turns"] == 3
+
+
+def _digest(tool_response: object) -> str:
+    return hold._result_digest(tool_response)
 
 
 # --- Installation ------------------------------------------------------------
@@ -599,10 +747,14 @@ def test_enabling_installs_marker_hooks_and_disabling_removes_only_them():
     hold_handler = hold_group["hooks"][0]
     assert f"claude-router-hook {hold.HOLD_EVENT}" in hold_handler["command"]
     assert hold_handler["timeout"] == hold.HOOK_TIMEOUT_SECONDS
-    assert [group["hooks"][0]["command"] for group in doc["hooks"]["PostToolUse"]] == [
+    record_handlers = [group["hooks"][0] for group in doc["hooks"]["PostToolUse"]]
+    assert [handler["command"] for handler in record_handlers] == [
         "user-post-tool",
         hold_handler["command"].replace(hold.HOLD_EVENT, hold.RECORD_EVENT),
     ]
+    # The recorder only writes state, so it never blocks the tool call.
+    assert record_handlers[0].get("async") is None
+    assert record_handlers[1]["async"] is True
     assert "session-start" in str(doc["hooks"]["SessionStart"])
     assert "record-subagent" in str(doc["hooks"]["SubagentStart"])
 
@@ -667,11 +819,11 @@ def test_hook_command_line_and_timeout_match_the_cli_handler(tmp_path, monkeypat
     controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_V2": "1"}), encoding="utf-8")
     monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
 
-    # The installed handler's own timeout must fit the hold ceiling.
+    # The installed handler carries the documented hold timeout.
     groups = claude_hooks._routing_hook_groups({"workspace": "https://example.com"})
     installed = groups["PreToolUse"][0]["hooks"][0]
     assert installed["timeout"] == hold.HOOK_TIMEOUT_SECONDS
-    assert hold.MAX_HOLD_SECONDS < installed["timeout"]
+    assert "statusMessage" not in installed
 
     tasks = tmp_path / "tasks"
     tasks.mkdir()
@@ -718,7 +870,10 @@ def test_hook_command_line_and_timeout_match_the_cli_handler(tmp_path, monkeypat
     assert agent["poll_turns"] == 1
     assert agent["identical"] == 1
 
-    # A tripped backstop denies through the same CLI surface.
+    # A tripped backstop denies a running task's poll through the same CLI
+    # surface; the finished task's read above stays allowed either way.
+    running = tasks / "bench2.output"
+    running.write_text("build step 1\n", encoding="utf-8")
     state_path = hold.hold_state_path(controls)
     state = _read_state(state_path)
     state["agents"][f"{SESSION_ID}/{AGENT_ID}"]["identical"] = hold.IDENTICAL_DENY_THRESHOLD
@@ -731,12 +886,66 @@ def test_hook_command_line_and_timeout_match_the_cli_handler(tmp_path, monkeypat
                 "session_id": SESSION_ID,
                 "agent_id": AGENT_ID,
                 "tool_name": "Read",
-                "tool_input": {"file_path": str(task)},
+                "tool_input": {"file_path": str(running)},
             }
         ),
     )
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == hold.deny_output()
+
+
+def test_session_controls_off_stop_holds_through_the_cli(tmp_path, monkeypatch):
+    argv = claude_hooks.routing_hook_argv({"workspace": "https://example.com"}, hold.HOLD_EVENT)
+    argv = argv[1:]
+    tasks = tmp_path / "tasks"
+    tasks.mkdir()
+    running = tasks / "bench1.output"
+    running.write_text("build step 1\n", encoding="utf-8")
+    controls = tmp_path / "env.json"
+    controls.write_text(
+        json.dumps({"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+    # A released poll exists, so an ungated hold would release on the changed
+    # file and rewrite the state; turning routing off must leave it untouched.
+    running.write_text("build step 1\nbuild step 2\n", encoding="utf-8")
+    state_path = hold.hold_state_path(controls)
+    state_path.write_text(
+        json.dumps(
+            {
+                "tasks": {
+                    f"{SESSION_ID}/{AGENT_ID}/bench1#-": {
+                        "last_release": 0.0,
+                        "last_size": 13,
+                        "last_mtime": 1.0,
+                        "path": str(running),
+                    }
+                },
+                "agents": {},
+                "task_dirs": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    before = state_path.read_text(encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        argv,
+        input=json.dumps(
+            {
+                "session_id": SESSION_ID,
+                "agent_id": AGENT_ID,
+                "tool_name": "Read",
+                "tool_input": {"file_path": str(running)},
+            }
+        ),
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.output == ""
+    assert state_path.read_text(encoding="utf-8") == before
 
 
 # --- Regression replay -------------------------------------------------------

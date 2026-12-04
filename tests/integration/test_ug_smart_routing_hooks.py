@@ -1106,10 +1106,12 @@ def test_smart_routing_claude_hold_background_poll_hook(live_session):
     assert root.stdout == "" and root.stderr == "", root
     assert not controls.with_suffix(".poll-holds.json").exists()
 
-    # A finished task's output is real information: it passes at once.
+    # A finished task's output is real information: it passes at once and is
+    # not a poll of a running task, so it still writes no state.
     done = run_poll(finished, {**agent, **poll})
     assert done.returncode == 0, done
     assert done.stdout == "" and done.stderr == "", done
+    assert not controls.with_suffix(".poll-holds.json").exists()
 
     # The first poll of the running task passes and records its observation...
     first = run_poll(running, {**agent, **poll})
@@ -1131,6 +1133,26 @@ def test_smart_routing_claude_hold_background_poll_hook(live_session):
     assert held.stdout == "" and held.stderr == "", held
     assert elapsed >= 5.0, elapsed
     state = json.loads(controls.with_suffix(".poll-holds.json").read_text())
-    entry = state["tasks"][f"{agent['session_id']}/{agent['agent_id']}/bench-hold"]
+    entry = state["tasks"][f"{agent['session_id']}/{agent['agent_id']}/bench-hold#-"]
     assert entry["path"] == str(running)
     assert entry["last_size"] == running.stat().st_size
+
+    # Turning smart routing off through the session controls stops holds: a
+    # poll with a recorded earlier release of a still-running task returns at
+    # once instead of waiting for the output to change.
+    still_running = tasks / "bench-still.output"
+    still_running.write_text("quiet step 1\n")
+    first_still = run_poll(still_running, {**agent, **poll, "agent_id": "agent-still"})
+    assert first_still.returncode == 0, first_still
+    assert first_still.stdout == "" and first_still.stderr == "", first_still
+    controls.write_text(
+        json.dumps({"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"})
+    )
+    ungated_state = controls.with_suffix(".poll-holds.json").read_text()
+    off_started = time.monotonic()
+    off = run_poll(still_running, {**agent, **poll, "agent_id": "agent-still"}, timeout=45)
+    off_elapsed = time.monotonic() - off_started
+    assert off.returncode == 0, off
+    assert off.stdout == "" and off.stderr == "", off
+    assert off_elapsed < 20, off_elapsed
+    assert controls.with_suffix(".poll-holds.json").read_text() == ungated_state
