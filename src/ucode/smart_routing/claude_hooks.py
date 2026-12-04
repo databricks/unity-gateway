@@ -2,7 +2,9 @@
 
 Written into ``~/.claude/ucode-settings.json`` under Claude Code's hook events.
 The native Claude mod routes subagent calls. ``SessionStart`` and
-``SubagentStart`` hooks drive the canary/audit trail.
+``SubagentStart`` hooks drive the canary/audit trail, and the
+``PreToolUse``/``PostToolUse`` poll-hold hooks keep routed subagents from
+re-reading a running background task's output every few seconds.
 """
 
 from __future__ import annotations
@@ -10,7 +12,7 @@ from __future__ import annotations
 import shlex
 
 from ucode.databricks import build_auth_token_argv
-from ucode.smart_routing import hooks
+from ucode.smart_routing import claude_poll_hold, hooks
 from ucode.workspace import workspace_id_args
 
 ROUTING_HOOK_COMMAND_MARKER = "claude-router-hook"
@@ -53,7 +55,27 @@ def sync_first_prompt_hook(doc: dict, executable: str) -> None:
 def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
     session_argv = routing_hook_argv(state, "session-start")
     subagent_argv = routing_hook_argv(state, "record-subagent")
+    hold_argv = routing_hook_argv(state, claude_poll_hold.HOLD_EVENT)
+    poll_record_argv = routing_hook_argv(state, claude_poll_hold.RECORD_EVENT)
     return {
+        "PreToolUse": [
+            {
+                "matcher": claude_poll_hold.POLL_TOOL_MATCHER,
+                "hooks": [
+                    _routing_command_hook(
+                        hold_argv,
+                        timeout=claude_poll_hold.HOOK_TIMEOUT_SECONDS,
+                        status="Holding a background-task poll until its output changes",
+                    )
+                ],
+            }
+        ],
+        "PostToolUse": [
+            {
+                "matcher": claude_poll_hold.POLL_TOOL_MATCHER,
+                "hooks": [_routing_command_hook(poll_record_argv)],
+            }
+        ],
         "SessionStart": [
             {
                 "matcher": "startup|resume|clear",
@@ -99,11 +121,11 @@ def routing_hook_argv(state: dict, event: str) -> list[str]:
     return argv
 
 
-def _routing_command_hook(argv: list[str], *, status: str | None = None) -> dict:
+def _routing_command_hook(argv: list[str], *, timeout: int = 35, status: str | None = None) -> dict:
     hook = {
         "type": "command",
         "command": shlex.join(argv),
-        "timeout": 35,
+        "timeout": timeout,
     }
     if status:
         hook["statusMessage"] = status

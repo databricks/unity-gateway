@@ -214,6 +214,7 @@ from ucode.skills_download import (
 )
 from ucode.skills_list import configured_skill_counts_by_agent, list_configured_skills_command
 from ucode.skills_state import records_for_scope
+from ucode.smart_routing import claude_poll_hold
 from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.claude_hooks import (
@@ -3995,6 +3996,16 @@ def claude_router_hook_cmd(
             )
         # When matched is None the harness didn't report the subagent model —
         # routing already injected the selected model, so emit nothing.
+        return
+    if event == claude_poll_hold.HOLD_EVENT:
+        # Holds a subagent's poll of a running background task; None (the common
+        # result) lets the call proceed through the normal permission flow.
+        output = claude_poll_hold.decide(payload)
+        if output is not None:
+            sys.stdout.write(json.dumps(output))
+        return
+    if event == claude_poll_hold.RECORD_EVENT:
+        claude_poll_hold.record(payload)
         return
     if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
         return

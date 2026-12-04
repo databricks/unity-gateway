@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "description": "A routed subagent polls a growing build log every 3 s for a simulated hour instead of waiting for the completion notification.",
+  "task": {
+    "id": "bench1",
+    "line": "build progress checkpoint",
+    "write_interval_seconds": 30,
+    "duration_seconds": 3600
+  },
+  "subagent": {
+    "session_id": "replay-session",
+    "agent_id": "replay-agent"
+  },
+  "poll": {
+    "every_seconds": 3,
+    "tail_lines": 20,
+    "tool_name": "Bash",
+    "command": "sleep 3 && tail -n 20 <tasks>/bench1.output"
+  }
+}
