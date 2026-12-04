@@ -19,7 +19,12 @@ from typing import Any
 from ucode.config_io import APP_DIR
 from ucode.constants import COWORK_HARNESS
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
-from ucode.smart_routing.routing import ROUTING_BOX_WIDTH, RoutingDecision, draw_box
+from ucode.smart_routing.routing import (
+    ROUTING_BOX_WIDTH,
+    RoutingDecision,
+    draw_box,
+    unwrap_anthropic_gateway_model,
+)
 
 SCHEMA_VERSION = 1
 DECISION_TYPE = "decision"
@@ -319,6 +324,7 @@ def _truncate(text: str, width: int) -> str:
 def _short_model(model: object) -> str:
     if not isinstance(model, str):
         return "?"
+    model = unwrap_anthropic_gateway_model(model, hosted_only=False)
     for prefix in MODEL_PREFIXES:
         model = model.removeprefix(prefix)
     return _clean(model)
