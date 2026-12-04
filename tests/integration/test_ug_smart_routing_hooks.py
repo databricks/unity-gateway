@@ -12,6 +12,8 @@ import hashlib
 import json
 import os
 import re
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -1062,3 +1064,73 @@ def test_smart_router_managed_default_routes_supported_codex_at_launch(
         transcript = "".join(tui.output)
     assert SMART_ROUTING_BANNER not in transcript, transcript
     assert "[ROUTE]" not in session.routing_log("codex")
+
+
+@pytest.mark.live
+@pytest.mark.claude
+def test_smart_routing_claude_hold_background_poll_hook(live_session):
+    """Scenario: a routed Claude subagent polls a running background task's output.
+
+    Expected: the installed hold hook leaves root-session calls untouched,
+    lets a finished task's output through at once, and holds a running task's
+    poll until the harness appends the task's exit marker, recording the
+    release in the session's smart-routing state.
+    """
+    session = live_session
+    session.env["ENABLE_SMART_ROUTING_V2"] = "1"
+    launch_dir = session.home / "claude-launch"
+    launch_dir.mkdir()
+    controls = launch_dir / "env.json"
+    controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_V2": "1"}))
+    session.env["UCODE_SESSION_ENV_FILE"] = str(controls)
+    tasks = session.home / "tasks"
+    tasks.mkdir()
+    running = tasks / "bench-hold.output"
+    running.write_text("build step 1\n")
+    finished = tasks / "bench-done.output"
+    finished.write_text("build finished\n\n[exited with code 0]\n")
+    agent = {"session_id": "hold-journey", "agent_id": "agent-hold"}
+    poll = {"tool_name": "Read"}
+
+    def run_poll(task: Path, payload: dict, timeout: int = 60):
+        return session.run(
+            "claude-router-hook",
+            "hold-background-poll",
+            input_text=json.dumps({**payload, "tool_input": {"file_path": str(task)}}),
+            timeout=timeout,
+        )
+
+    # A root-session poll is never held and writes no state.
+    root = run_poll(running, {"session_id": agent["session_id"], **poll})
+    assert root.returncode == 0, root
+    assert root.stdout == "" and root.stderr == "", root
+    assert not controls.with_suffix(".poll-holds.json").exists()
+
+    # A finished task's output is real information: it passes at once.
+    done = run_poll(finished, {**agent, **poll})
+    assert done.returncode == 0, done
+    assert done.stdout == "" and done.stderr == "", done
+
+    # The first poll of the running task passes and records its observation...
+    first = run_poll(running, {**agent, **poll})
+    assert first.returncode == 0, first
+    assert first.stdout == "" and first.stderr == "", first
+
+    # ...so the next poll holds until the harness appends the exit marker.
+    def mark_task_done() -> None:
+        with open(running, "a", encoding="utf-8") as handle:
+            handle.write("\n[exited with code 0]\n")
+
+    timer = threading.Timer(5.0, mark_task_done)
+    started = time.monotonic()
+    timer.start()
+    held = run_poll(running, {**agent, **poll}, timeout=90)
+    elapsed = time.monotonic() - started
+    timer.join()
+    assert held.returncode == 0, held
+    assert held.stdout == "" and held.stderr == "", held
+    assert elapsed >= 5.0, elapsed
+    state = json.loads(controls.with_suffix(".poll-holds.json").read_text())
+    entry = state["tasks"][f"{agent['session_id']}/{agent['agent_id']}/bench-hold"]
+    assert entry["path"] == str(running)
+    assert entry["last_size"] == running.stat().st_size

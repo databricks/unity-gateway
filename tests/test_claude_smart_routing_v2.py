@@ -27,6 +27,7 @@ from ucode.constants import (
 from ucode.databricks import AnthropicModelCatalog
 from ucode.smart_routing import (
     claude_hooks,
+    claude_poll_hold,
     config,
     orchestrator,
     pricing,
@@ -1430,7 +1431,13 @@ class TestV2Launch:
             "claude-sonnet-5": "system.ai.claude-sonnet-5",
         }
         assert captured["settings"]["env"][v2.ENABLE_SMART_ROUTING_ENV_VAR] == "1"
-        assert "PreToolUse" not in captured["settings"]["hooks"]
+        # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
+        pretooluse = captured["settings"]["hooks"]["PreToolUse"]
+        assert len(pretooluse) == 1
+        assert pretooluse[0]["matcher"] == claude_poll_hold.POLL_TOOL_MATCHER
+        hold = pretooluse[0]["hooks"][0]
+        assert hold["command"].endswith(f"claude-router-hook {claude_poll_hold.HOLD_EVENT}")
+        assert hold["timeout"] == claude_poll_hold.HOOK_TIMEOUT_SECONDS
         for key in (v2.SESSION_ENV_VAR, v2.SESSION_PYTHON_ENV_VAR):
             assert captured["settings"]["env"][key] == os.environ[key]
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV in captured["settings"]["env"]
@@ -1692,7 +1699,13 @@ class TestV2Launch:
         assert env[routing.ROUTER_NAME_ENV_VAR] == routing.ROUTER_NAME
         # Subagent routing is fully wired; only the first-prompt machinery is absent.
         assert ("UserPromptSubmit" in settings["hooks"]) is auto_picker
-        assert "PreToolUse" not in settings["hooks"]
+        # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
+        pretooluse = settings["hooks"]["PreToolUse"]
+        assert len(pretooluse) == 1
+        assert pretooluse[0]["matcher"] == claude_poll_hold.POLL_TOOL_MATCHER
+        hold = pretooluse[0]["hooks"][0]
+        assert hold["command"].endswith(f"claude-router-hook {claude_poll_hold.HOLD_EVENT}")
+        assert hold["timeout"] == claude_poll_hold.HOOK_TIMEOUT_SECONDS
         expected_overrides = {"claude-opus-4-8": "system.ai.claude-opus-4-8"}
         if auto_picker:
             expected_overrides[auto["model"]] = "system.ai.claude-opus-4-8"
@@ -2431,7 +2444,15 @@ class TestSubagentRouting:
 
         claude_hooks.sync_smart_routing_hooks(settings, {"workspace": "https://x"}, enabled=True)
 
-        assert settings["hooks"]["PreToolUse"] == [{"hooks": [{"command": "user-policy"}]}]
+        pretooluse = settings["hooks"]["PreToolUse"]
+        assert pretooluse[0] == {"hooks": [{"command": "user-policy"}]}
+        # The legacy routing hook is gone; the only ucode entry holds subagent polls.
+        assert len(pretooluse) == 2
+        hold_group = pretooluse[1]
+        assert hold_group["matcher"] == claude_poll_hold.POLL_TOOL_MATCHER
+        hold = hold_group["hooks"][0]
+        assert hold["command"].endswith(f"claude-router-hook {claude_poll_hold.HOLD_EVENT}")
+        assert hold["timeout"] == claude_poll_hold.HOOK_TIMEOUT_SECONDS
         assert "session-start" in str(settings["hooks"]["SessionStart"])
         assert "record-subagent" in str(settings["hooks"]["SubagentStart"])
 

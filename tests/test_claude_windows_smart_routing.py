@@ -11,7 +11,7 @@ import pytest
 from ucode import custom_oauth
 from ucode.agents import claude
 from ucode.databricks import AnthropicModelCatalog
-from ucode.smart_routing import session_env, v2
+from ucode.smart_routing import claude_poll_hold, session_env, v2
 
 
 def _plugin_agent_models(plugin_dir: Path) -> set[str]:
@@ -120,7 +120,13 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     assert settings["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
     assert v2.ENABLE_SMART_ROUTING_ENV_VAR not in settings["env"]
     assert "UserPromptSubmit" not in settings["hooks"]
-    assert "PreToolUse" not in settings["hooks"]
+    # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
+    pretooluse = settings["hooks"]["PreToolUse"]
+    assert len(pretooluse) == 1
+    assert pretooluse[0]["matcher"] == claude_poll_hold.POLL_TOOL_MATCHER
+    hold = pretooluse[0]["hooks"][0]
+    assert hold["command"].endswith(f"claude-router-hook {claude_poll_hold.HOLD_EVENT}")
+    assert hold["timeout"] == claude_poll_hold.HOOK_TIMEOUT_SECONDS
     command = settings["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"]["routeCommand"]
     assert command[1:3] == ["claude-router-hook", "route-subagent-mod"]
     assert settings["modelOverrides"] == {"claude-opus-4-8": "system.ai.claude-opus-4-8"}
