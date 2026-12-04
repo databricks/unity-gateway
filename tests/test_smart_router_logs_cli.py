@@ -244,6 +244,47 @@ def test_cowork_markdown_list_and_detail_show_numeric_desktop_aliases(log_dir):
     assert "anthropic-aigw-115121" not in detail_output.output
 
 
+@pytest.mark.parametrize(
+    ("harness", "session"),
+    [pytest.param("claude", "s1", id="claude-code"), pytest.param("codex", "c1", id="codex")],
+)
+def test_non_cowork_cli_uses_decoded_names_when_record_has_catalog_display_labels(
+    log_dir, harness, session
+):
+    model = "system.ai.claude-sonnet-5"
+    session_log.append_decision(
+        harness,
+        payload(session),
+        "inspect parser",
+        routing.RoutingDecision(model, "reason", ((model, harness),), "stable"),
+        "requested",
+        routing_ms=840,
+        display_model="Claude Sonnet 5",
+        candidate_display_names={model: "Claude Sonnet 5"},
+    )
+    record = json.loads((log_dir / f"{harness}-{session}.jsonl").read_text())
+    args = [
+        "smart-router-logs",
+        "--session",
+        session,
+        "--harness",
+        harness,
+        "--format",
+        "table",
+    ]
+
+    overview = runner.invoke(cli.app, args)
+    detail_output = runner.invoke(cli.app, [*args, "--decision", record["decision_id"]])
+
+    assert overview.exit_code == 0, overview.output
+    assert "claude-sonnet-5" in overview.output
+    assert "Claude Sonnet 5" not in overview.output
+    assert detail_output.exit_code == 0, detail_output.output
+    assert "Selected:        claude-sonnet-5" in detail_output.output
+    assert "  ● claude-sonnet-5  (selected)" in detail_output.output
+    assert "Claude Sonnet 5" not in detail_output.output
+
+
 def test_table_caps_rows_and_truncates_task(log_dir):
     for index in range(25):
         write_codex(task=f"task {index} " + "x" * 200)
