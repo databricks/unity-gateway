@@ -12,6 +12,7 @@ const ROUTE_VALIDATION_REASONS: Record<string, string> = {
   INCOMPLETE_REQUIRED_OPTIONS: 'Required models are missing from this list',
   harness_not_supported: 'Harness not supported',
   mixed_harnesses_not_supported: 'Mixed harnesses not supported',
+  classifier_not_found: 'Smart Routing classifier not found. Smart Routing may be unavailable in this region or workspace.',
 };
 const ROUTE_VALIDATION_GENERIC_REASON = "Smart Routing does not support this agent's model list.";
 export const ROUTE_VALIDATION_FAILED_REASON = "Smart Router couldn't validate this agent's model list.";
@@ -25,7 +26,6 @@ const MODEL_REASONS: Record<string, string> = {
   harness_not_supported: '',
 };
 const MODEL_GENERIC_REASON = 'Not eligible for routing';
-// Matches a bare reason code: unknown codes get the generic reason, while free text is a server sentence shown as sent.
 const REASON_CODE = /^[A-Za-z0-9_]+$/;
 type RouteOption = { model: string; harness: string | null };
 type RouteValidation = {
@@ -88,7 +88,11 @@ const isRouteValidation = (v: RouteValidation): boolean =>
 
 export function routeValidationReason(reason: string | null): string {
   if (reason !== null && Object.hasOwn(ROUTE_VALIDATION_REASONS, reason)) return ROUTE_VALIDATION_REASONS[reason];
-  return reason?.trim() && !REASON_CODE.test(reason.trim()) ? reason.trim() : ROUTE_VALIDATION_GENERIC_REASON;
+  const text = reason?.trim();
+  if (!text) return ROUTE_VALIDATION_GENERIC_REASON;
+  if (!REASON_CODE.test(text)) return text;
+  const humanized = text.replaceAll('_', ' ');
+  return humanized[0].toUpperCase() + humanized.slice(1);
 }
 
 function validationReason(validation: RouteValidation): string {

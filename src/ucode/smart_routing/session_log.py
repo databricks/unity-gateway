@@ -56,6 +56,7 @@ ROUTE_VALIDATION_REASONS = {
     "INCOMPLETE_REQUIRED_OPTIONS": "Required models are missing from this list",
     "harness_not_supported": "Harness not supported",
     "mixed_harnesses_not_supported": "Mixed harnesses not supported",
+    "classifier_not_found": "Smart Routing classifier not found. Smart Routing may be unavailable in this region or workspace.",
 }
 ROUTE_VALIDATION_GENERIC_REASON = "Smart Routing does not support this agent's model list."
 MODEL_REASONS = {
@@ -574,7 +575,12 @@ def _validation_reason(record: dict[str, Any]) -> str:
     if reason in ROUTE_VALIDATION_REASONS:
         return ROUTE_VALIDATION_REASONS[reason]
     text = reason.strip()
-    return text if text and not REASON_CODE.fullmatch(text) else ROUTE_VALIDATION_GENERIC_REASON
+    if not text:
+        return ROUTE_VALIDATION_GENERIC_REASON
+    if not REASON_CODE.fullmatch(text):
+        return text
+    humanized = text.replace("_", " ")
+    return humanized[:1].upper() + humanized[1:]
 
 
 def _model_reason(reason: object) -> str:

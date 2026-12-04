@@ -141,7 +141,8 @@ turning routing on sends:
 exactly one, answered with HTTP 200 and `is_supported: true`.
 CUJ 4's Claude Auto preset journey checks the same startup request and response, and that
 switching to a manual model and choosing Auto again sends no second validate request.
-No live unsupported or classifier journey is claimed.
+Codex CLI and Claude mod component tests cover the classifier-not-found explanation and unknown
+reason-code fallback with controlled log records. No live unsupported or classifier journey is claimed.
 
 The Codex footer has offline protocol, process-isolation, and launcher coverage in
 `../test_codex_statusline.py` and `../test_codex_smart_routing_v2.py`. Those component

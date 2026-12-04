@@ -187,11 +187,32 @@ test('an unsupported route validation row in Auto offers no retry', { options: A
   await ui.unmount();
 });
 
+for (const [reason, shown] of [
+  ['classifier_not_found', 'Smart Routing classifier not found. Smart Routing may be unavailable in this region or workspace.'],
+  ['some_future_reason', 'Some future reason'],
+] as const) test(`an unsupported validation detail explains ${reason}`, { options }, async ($, on) => {
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    v: 1, decisions: [], route_validations: [{ ...validation, routing_unsupported_reason: reason }],
+  }) } }));
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'c1' });
+  expect(JSON.stringify(await ui.drawn())).toContain(shown);
+  await ui.unmount();
+});
+
 test('route validation reasons map codes and pass server sentences through', () => {
   expect(routeValidationReason('INCOMPLETE_REQUIRED_OPTIONS')).toBe('Required models are missing from this list');
   expect(routeValidationReason('Smart Routing supports at most 20 distinct model services'))
     .toBe('Smart Routing supports at most 20 distinct model services');
-  for (const reason of ['some_new_code', 'toString', null]) {
+  expect(routeValidationReason('classifier_not_found'))
+    .toBe('Smart Routing classifier not found. Smart Routing may be unavailable in this region or workspace.');
+  expect(routeValidationReason('some_new_code')).toBe('Some new code');
+  expect(routeValidationReason('toString')).toBe('ToString');
+  expect(routeValidationReason('SOME_NEW_CODE')).toBe('SOME NEW CODE');
+  for (const reason of [null, '', '  ']) {
     expect(routeValidationReason(reason)).toBe("Smart Routing does not support this agent's model list.");
   }
   expect(modelReason('excluded_by_policy')).toBe('Excluded by routing policy');
