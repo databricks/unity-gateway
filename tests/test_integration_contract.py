@@ -2949,7 +2949,6 @@ def test_cowork_ci_covers_each_claude_model_source(job_name):
     artifact = "cowork-inference" if job_name.endswith("windows") else "cowork-inference-macos"
     assert re.findall(r"(?m)^          name: (cowork-inference.*)$", job) == [
         f"{artifact}-${{{{ matrix.source.id }}}}"
-        + ("-${{ matrix.check }}" if job_name.endswith("macos") else "")
     ]
 
 
@@ -2959,7 +2958,9 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
     step = job.split("      - name: Assert Cowork MCP web search\n", 1)[1].split(
         "      - name: ", 1
     )[0]
-    check_condition = " && matrix.check == 'mcp'" if job_name.endswith("macos") else ""
+    check_condition = (
+        " && contains(matrix.source.checks, 'mcp')" if job_name.endswith("macos") else ""
+    )
     assert (
         "        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success'"
         + check_condition
@@ -4345,30 +4346,47 @@ def test_manual_integration_dispatch_keeps_every_lane_input():
 
 def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     job = _integration_jobs()["cowork-inference-macos"]
-    assert "        check: [file, skill, mcp]\n" in job
-    # One leg per check dimension, named after both matrix axes per the
-    # #1906 plain-name convention.
-    assert (
-        "name: Cowork desktop tasks · macOS · ${{ matrix.source.name }} · ${{ matrix.check }}\n"
-        in job
-    )
+    assert "        check: [file, skill, mcp]\n" not in job
+    # One leg per model source runs every check of that source sequentially,
+    # named after the source per the #1906 plain-name convention.
+    assert "name: Cowork desktop tasks · macOS · ${{ matrix.source.name }}\n" in job
+    expected_checks = {
+        "databricks": "[file, skill, mcp, routing]",
+        "anthropic": "[file, skill, mcp]",
+        "anthropic-relay": "[file, skill, mcp]",
+        "databricks-gpt": "[file]",
+        "databricks-oss": "[file]",
+    }
+    for source_id, checks in expected_checks.items():
+        marker = f"id: {source_id}\n"
+        entry = job.split(marker, 1)[1]
+        assert entry.split("checks: ", 1)[1].startswith(checks + "\n")
     inference = job.index("      - name: Configure and assert Cowork inference")
-    for capability, name in (
-        ("file", "file read"),
-        ("skill", "skill execution"),
-        ("mcp", "MCP web search"),
+    for capability, name, timeout in (
+        ("file", "file read", "19"),
+        ("skill", "skill execution", "19"),
+        ("mcp", "MCP web search", "19"),
+        ("routing", "Smart Routing on then off", "38"),
     ):
         start = job.index(f"      - name: Assert Cowork {name}\n")
         assert inference < start
         step = job[start:].split("      - name: ", 2)[1]
         assert (
             "        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && "
-            f"matrix.check == '{capability}' }}}}\n"
+            f"contains(matrix.source.checks, '{capability}') }}}}\n"
         ) in step
-        assert f"--capability {capability}\n" in step
-        assert "timeout-minutes: 19" in step
+        if capability != "routing":
+            assert f"--capability {capability}\n" in step
+        else:
+            assert "--capability routing-on\n" in step
+            assert "--capability routing-off\n" in step
+        assert f"timeout-minutes: {timeout}" in step
+    # A failing check does not hide the others: every check step runs after
+    # an earlier sibling failure and still fails the job on its own result.
+    assert job.count("if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success'") == 4
     assert job.count("scripts/cowork-inference/macos/terminal.py\n") == 1
-    assert "cowork-inference-macos-${{ matrix.source.id }}-${{ matrix.check }}" in job
+    assert "cowork-inference-macos-${{ matrix.source.id }}-${{ matrix.check }}" not in job
+    assert "name: cowork-inference-macos-${{ matrix.source.id }}\n" in job
     assert (
         "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.budget_name || matrix.source.name }}\n"
         in job
@@ -4638,8 +4656,7 @@ def test_cowork_tasks_enable_expected_response_model_checks():
         assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in routing
     assert "UG_COWORK_VERIFY_MODEL: claude-haiku-4-5-20251001" in jobs["cowork-inference-staging"]
     macos = jobs["cowork-inference-macos"]
+    # The hosted GPT and OSS sources keep their file-read-only coverage.
     for model in ("system.ai.gpt-6-luna", "system.ai.glm-5-3-flash"):
-        entry = (
-            macos[: macos.index("    env:")].split("model: " + model)[0].rsplit("- check: ", 1)[1]
-        )
-        assert entry.startswith("file\n")
+        entry = macos[: macos.index("    env:")].split("model: " + model, 1)[1]
+        assert entry.split("checks: ", 1)[1].startswith("[file]\n")

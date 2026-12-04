@@ -459,49 +459,55 @@ jobs:
       - *budget-check
 
   cowork-inference-macos:
-    name: Cowork desktop tasks · macOS · ${{ matrix.source.name }} · ${{ matrix.check }}
+    name: Cowork desktop tasks · macOS · ${{ matrix.source.name }}
     runs-on: macos-15-intel
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    timeout-minutes: 80
+    # One leg per source runs its checks back to back, as the Windows job does;
+    # the ceiling covers the new two extra 19-minute check steps plus the
+    # Databricks Hosted routing step's 38 minutes.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
-      # Each leg completes first-launch onboarding before its one capability check;
-      # the skill check also needs the account directory created by inference here.
+      # Each leg completes first-launch onboarding once, then runs its source's
+      # checks sequentially; the skill check also needs the account directory
+      # created by the inference step above it.
       matrix:
-        check: [file, skill, mcp]
         source:
           - id: databricks
             name: Databricks Hosted
             provider: ''
             model: system.ai.claude-haiku-4-5
             relay: false
+            checks: [file, skill, mcp, routing]
           - id: anthropic
             name: Anthropic MPS
             provider: main.ucode.ci_e2e_anthropic_nonrelay_mps
             model: claude-haiku-4-5-20251001
             relay: false
+            checks: [file, skill, mcp]
           - id: anthropic-relay
             name: Anthropic relay MPS
             provider: main.ucode.ci_e2e_anthropic_relay_mps
             model: claude-haiku-4-5-20251001
             relay: true
+            checks: [file, skill, mcp]
         include:
-          - check: file
-            source:
+          - source:
               id: databricks-gpt
               name: Databricks Hosted GPT
               budget_name: Databricks Hosted
               provider: ''
               model: system.ai.gpt-6-luna
               relay: false
-          - check: file
-            source:
+              checks: [file]
+          - source:
               id: databricks-oss
               name: Databricks Hosted OSS
               budget_name: Databricks Hosted
               provider: ''
               model: system.ai.glm-5-3-flash
               relay: false
+              checks: [file]
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.budget_name || matrix.source.name }}
@@ -644,7 +650,7 @@ jobs:
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py
       - name: Assert Cowork file read
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'file' }}
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'file') }}
         timeout-minutes: 19
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -657,7 +663,7 @@ jobs:
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability file
       - name: Assert Cowork skill execution
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'skill' }}
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'skill') }}
         timeout-minutes: 19
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -670,7 +676,7 @@ jobs:
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability skill
       - name: Assert Cowork MCP web search
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'mcp' }}
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'mcp') }}
         timeout-minutes: 19
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -683,7 +689,7 @@ jobs:
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability mcp
       - name: Assert Cowork Smart Routing on then off
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' && matrix.check == 'file' }}
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'routing') }}
         timeout-minutes: 38
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -715,7 +721,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
-          name: cowork-inference-macos-${{ matrix.source.id }}-${{ matrix.check }}
+          name: cowork-inference-macos-${{ matrix.source.id }}
           retention-days: 3
           path: ${{ runner.temp }}/macos-cowork-evidence/
           if-no-files-found: warn

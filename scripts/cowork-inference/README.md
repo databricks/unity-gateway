@@ -31,7 +31,7 @@ different version or variant. Synthetic recovery records are excluded.
 The known hosted GLM 5.3 Flash response spelling `glm-5-3-flash-on-sp-v1` also
 maps to that service; unknown deployment spellings remain mismatches.
 
-Two additional macOS file-task legs select `system.ai.gpt-6-luna` and
+Two additional macOS file-task sources select `system.ai.gpt-6-luna` and
 `system.ai.glm-5-3-flash` through their numeric Desktop IDs. Each runs baseline inference
 and reads a hidden file through the native UI, requiring every real assistant response
 to identify the requested model. They use the existing Databricks Hosted time budget.
@@ -158,8 +158,9 @@ the skill fixture from `task-fixture.json`. File-path comparisons remain case-se
 
 Each platform runs one Smart Routing journey: enable routing, complete a delegated
 file read, disable routing, and complete another delegated file read. Windows uses
-`test-task.ps1 -Capability routing`, followed by `-RoutingDisabled`; the macOS file
-leg uses `macos/terminal.py --capability routing-on`, followed by `routing-off`. Both select
+`test-task.ps1 -Capability routing`, followed by `-RoutingDisabled`; the macOS
+Databricks Hosted leg uses `macos/terminal.py --capability routing-on`, followed by
+`routing-off`. Both select
 Sonnet 4.6 as the parent through the native model picker and toggle routing through
 installed `ug cowork-smart-routing` commands. Each phase restarts Desktop and retains
 its own evidence directory; this journey does not test toggling within a running session.
@@ -238,8 +239,11 @@ outside these tests.
 
 ## macOS
 
-The `cowork-inference-macos` job runs the same inference, file-read, and skill journeys on a disposable
-GitHub-hosted `macos-15-intel` runner. It has the same event guards and
+The `cowork-inference-macos` job runs the same inference, file-read, skill, MCP web-search,
+and (for Databricks Hosted) Smart Routing journeys on a disposable
+GitHub-hosted `macos-15-intel` runner. Each model source is one leg that completes
+onboarding and inference once and then runs its checks sequentially, as the Windows job
+does. It has the same event guards and
 required integration gate as Windows. Apple Silicon hosted runners are not covered:
 Cowork was unavailable on the `macos-15` runner in the feasibility probe.
 No dedicated Mac is required.

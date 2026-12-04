@@ -660,18 +660,18 @@
     "cowork-inference-macos": {
       "Cowork desktop tasks · macOS · Anthropic MPS": {
         "setup": 785,
-        "run": 685,
-        "total": 1430
+        "run": 950,
+        "total": 1735
       },
       "Cowork desktop tasks · macOS · Anthropic relay MPS": {
         "setup": 785,
-        "run": 820,
-        "total": 1480
+        "run": 995,
+        "total": 1780
       },
       "Cowork desktop tasks · macOS · Databricks Hosted": {
         "setup": 775,
-        "run": 695,
-        "total": 1430
+        "run": 2250,
+        "total": 3025
       }
     },
     "cowork-inference-staging": {
@@ -2005,84 +2005,87 @@
         "total_only": 0
       },
       "integration/cowork-inference-macos/Cowork desktop tasks · macOS · Anthropic MPS": {
-        "samples": 95,
-        "distinct_runs": 93,
+        "samples": 9,
+        "distinct_runs": 3,
         "source_set": "C21",
+        "run_ids": [46951780338, 47361549112, 47364208110],
         "p50": {
-          "setup": 267.0,
-          "run": 249.0,
-          "total": 523.0
+          "setup": 82.0,
+          "run": 273.0,
+          "total": 355.0
         },
         "p95": {
-          "setup": 391.0,
-          "run": 341.0,
-          "total": 713.0
+          "setup": 128.0,
+          "run": 287.0,
+          "total": 415.0
         },
         "p99": {
-          "setup": 469.0,
-          "run": 379.0,
-          "total": 809.0
+          "setup": 128.0,
+          "run": 287.0,
+          "total": 415.0
         },
         "observed_max": {
-          "setup": 469.0,
-          "run": 379.0,
-          "total": 809.0
+          "setup": 128.0,
+          "run": 287.0,
+          "total": 415.0
         },
-        "limited_sample": false,
+        "limited_sample": true,
         "total_only": 2
       },
       "integration/cowork-inference-macos/Cowork desktop tasks · macOS · Anthropic relay MPS": {
-        "samples": 96,
-        "distinct_runs": 94,
+        "samples": 9,
+        "distinct_runs": 3,
         "source_set": "C22",
+        "run_ids": [46951780338, 47361549112, 47364208110],
         "p50": {
-          "setup": 251.0,
-          "run": 246.0,
-          "total": 509.0
+          "setup": 109.0,
+          "run": 300.0,
+          "total": 409.0
         },
         "p95": {
-          "setup": 391.0,
-          "run": 409.0,
-          "total": 739.0
+          "setup": 159.0,
+          "run": 301.0,
+          "total": 460.0
         },
         "p99": {
-          "setup": 483.0,
-          "run": 534.0,
-          "total": 952.0
+          "setup": 159.0,
+          "run": 301.0,
+          "total": 460.0
         },
         "observed_max": {
-          "setup": 483.0,
-          "run": 534.0,
-          "total": 952.0
+          "setup": 159.0,
+          "run": 301.0,
+          "total": 460.0
         },
-        "limited_sample": false,
+        "limited_sample": true,
         "total_only": 0
       },
       "integration/cowork-inference-macos/Cowork desktop tasks · macOS · Databricks Hosted": {
-        "samples": 95,
-        "distinct_runs": 93,
+        "samples": 9,
+        "distinct_runs": 3,
         "source_set": "C23",
+        "run_ids": [46951780338, 47361549112, 47364208110],
         "p50": {
-          "setup": 256.0,
-          "run": 256.0,
-          "total": 521.0
+          "setup": 93.0,
+          "run": 650.0,
+          "total": 743.0
         },
         "p95": {
-          "setup": 386.0,
-          "run": 346.0,
-          "total": 715.0
+          "setup": 146.0,
+          "run": 662.0,
+          "total": 808.0
         },
         "p99": {
-          "setup": 426.0,
-          "run": 384.0,
-          "total": 781.0
+          "setup": 146.0,
+          "run": 662.0,
+          "total": 808.0
         },
         "observed_max": {
-          "setup": 426.0,
-          "run": 384.0,
-          "total": 781.0
+          "setup": 146.0,
+          "run": 662.0,
+          "total": 808.0
         },
-        "limited_sample": false,
+        "limited_sample": true,
         "total_only": 1
       },
       "integration/cowork-inference-staging/Cowork desktop tasks · Staging Anthropic MPS": {

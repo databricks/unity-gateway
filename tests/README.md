@@ -446,10 +446,14 @@ Native macOS Cowork inference is covered by `cowork-inference-macos` in
 installed UG through its CLI, and asserts a completed exact-answer task through macOS
 Accessibility for each model source: Databricks Hosted, the Anthropic MPS, and the
 Anthropic relay MPS (see `scripts/cowork-inference/README.md`). Both jobs block the
-integration gate. Each macOS model source has three parallel matrix legs: inference then
-file read, inference then skill execution, and inference then MCP web search. First-launch
-onboarding and the skill task's account directory stay on the same runner; each leg uploads
-separate evidence and retains its source's blocking time budget. Contract coverage in
+integration gate. Each macOS model source is one matrix leg that completes first-launch
+onboarding and inference once, then runs that source's capability checks sequentially:
+file read, skill execution, and MCP web search, plus Smart Routing on then off for
+Databricks Hosted; the hosted GPT and OSS sources keep their file-read-only coverage,
+mirroring the Windows job's per-source legs. The skill task's account directory stays on
+the same runner; every check is its own step, so one failure does not hide the others,
+each check keeps its own evidence under the leg's single artifact, and each source
+retains its blocking time budget. Contract coverage in
 `test_integration_contract.py` checks the capability matrix and inference prerequisite;
 these local contracts do not establish a live macOS pass. Apple Silicon, Code-tab, MCP
 services other than `system.ai.web_search`, and file writes remain uncovered.
