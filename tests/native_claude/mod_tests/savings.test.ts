@@ -61,6 +61,7 @@ test('a denied savings read preserves orchestration, startup and model requests'
 
 type SavedUsageFile = 'missing' | 'unreadable' | 'unreadable_metadata' | 'unknown_mtime' | 'malformed' | 'unsupported' | 'invalid_entry' | 'mismatched_session' | 'invalid_routed_agents';
 type SavingsFixture = {
+  interactive?: boolean;
   incompleteUsage?: boolean;
   pendingSteps?: number;
   legacyBaseline?: boolean;
@@ -79,6 +80,7 @@ type SavingsFixture = {
 async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
   const { incompleteUsage = false, pendingSteps = 0, legacyBaseline = false, legacyChild = false, legacySession = false, usageFile, invalidSavedUsage } = fixture;
   const state = {
+    prompts: [] as string[],
     controls: {} as Record<string, string>, failWrites: false, writes: 0, prices: 0,
     usage: null as any, sessionId: 'session', usageReads: 0, receiptReads: 0, amount: '$0.18',
     denySavingsWrites: false, failControls: false, denyEnvironmentRead: false,
@@ -217,7 +219,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
       : priceResult(state.usage);
   });
   on('session.start', () => ({ cwd: '/session' }));
-  on('prompt.submit', (_, e) => ({ text: e.text }));
+  on('prompt.submit', (_, e) => { state.prompts.push(e.text); return { text: e.text }; });
   on('turn.complete', () => ({ text: 'done' }));
   on('turn.step', async function* (_, e) {
     state.requestModel = e.model;
@@ -228,7 +230,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     return { turnId: e.turnId, index: e.index, answer: state.responseAnswer, toolUses: [], usage: state.responseUsage };
   });
   on('ui.render', { component: 'AbovePrompt' }, ($, e) => $.ui.resolve(e).Text({ children: ['theirs'] }));
-  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/session' });
+  await $.session.start({ surface: 'terminal', isInteractive: fixture.interactive ?? true, cwd: '/session' });
   const row = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'AbovePrompt', props: {} });
   await clock.advance(1);
   expect(JSON.stringify(await row.drawn()).includes('$0.18')).toBe(!incompleteUsage && !pendingSteps && !legacyBaseline && !legacyChild && !legacySession && usageFile === undefined && invalidSavedUsage === undefined && (fixture.usageAgeMs ?? 0) < 30 * 24 * 60 * 60 * 1000);
@@ -239,6 +241,45 @@ const costLineOptions = {
   ...options, savings_statusline_receipt: '/session/env.savings-rendered.json',
   savings_publication_ttl_ms: 2500,
 };
+
+test('an inspection step stopped before inference preserves complete savings', { options }, async ($, on) => {
+  on('session.version', () => ({ value: { version: '2.1.325' } }));
+  on('agent.list', () => ({ value: [{ id: 'slow', description: 'slow', type: 'worker', status: 'running' }] }));
+  on('turn.start', (_, e) => ({ turnId: e.turnId }));
+  on('turn.abort', () => ({ value: undefined }));
+  const { state, clock } = await savingsRow($, on, {
+    interactive: false, launchOptions: { UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS: '1000' },
+  });
+  await $.turn.complete({ answer: '', isAborted: false });
+  await clock.advance(3000);
+  expect(state.prompts.length).toBe(1);
+  const text = state.prompts[0];
+  try {
+    await $.session.append({
+      door: 'prompt', origin: { kind: 'plugin', name: 'ug-smart-router' }, uuid: 'inspection-prompt',
+      message: { type: 'user', content: [{ type: 'text', text }] },
+    });
+  } catch (error) {
+    // The native component harness has no transcript sink after the append hook.
+    if (!String(error).includes('no implementation for session.append')) throw error;
+  }
+  await $.turn.start({ turnId: 'inspection', text });
+  let requests = 0;
+  state.stepStarted = () => { requests++; };
+  for (let index = 0; index < 3; index++) {
+    await $.turn.step({ turnId: 'inspection', index, messageCount: index + 1, model: state.selectedModel }).next();
+  }
+  await $.turn.complete({ answer: '', isAborted: true });
+  await clock.advance(1);
+  expect(requests).toBe(2);
+  expect(state.usage.incomplete_usage).toBe(false);
+  expect(state.usage.pending_steps).toBe(0);
+  const entry = state.usage.entries.find((entry: any) => entry.agent === 'main');
+  expect(entry).toBeDefined();
+  const usage = entry.usage;
+  expect(usage.input_tokens).toBe(2);
+  expect(usage.output_tokens).toBe(2);
+});
 
 test('ordinary tool-loop steps save and price only at the turn boundary', { options }, async ($, on) => {
   const { state, clock } = await savingsRow($, on);

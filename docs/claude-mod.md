@@ -4,6 +4,30 @@ UG's Claude launcher loads `hooks/register.ts` through the existing launch-scope
 `ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
 newer is required.
 
+Headless launches can opt into inactivity-based background waiting with
+`UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS=300000` on Claude Code 2.1.325 or newer.
+This is a pilot setting; five minutes is a starting point, not a measured default.
+It applies to the existing launch-scoped mod, including after routing is turned off.
+Interactive sessions and launches with an explicit
+`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` keep their existing behavior, including zero.
+
+The mod tracks child output and tool activity locally, extending the finite native
+wait limit while work progresses. Quiet Bash calls keep their explicit timeout
+plus ten seconds for delivery; other quiet operations use the inactivity window.
+A child waiting on descendants is covered by their activity. Each running branch
+keeps its own deadline, so a stalled branch does not stop a healthy sibling.
+
+On inactivity, the mod requests one inspection in the parent conversation, limited
+to two model steps and 60 seconds within the caller's permissions and budget.
+Completion notifications still deliver results. The inspection can be the final
+answer if no later completion arrives; it does not prove that quiet work succeeded.
+No periodic model checks are added. A failed observation or abort stops supervision
+and blocks further inspection steps, leaving the last finite native limit in place.
+
+The native wait limit never falls below its ten-minute default. Clear, resume and
+exit restore the original setting unless another writer changed it. Keep the
+caller's normal cost and execution limits.
+
 Auto uses `subagent_auto_savings_v0` by default when managed routing or
 `--enable-smart-routing` turns routing on. `subagent_auto_v0` enables Auto without savings. The older
 `subagent_auto_v0_claude_only` version remains supported for Claude.
