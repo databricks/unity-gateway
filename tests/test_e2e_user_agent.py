@@ -859,3 +859,56 @@ class TestPiUserAgent:
         req = capture_server.first_request_with_path_prefix("/ai-gateway/anthropic")
         assert req is not None, _no_request_msg(capture_server, result)
         _assert_ua(req, _expected_ua("pi", "pi"))
+
+
+class TestOmpUserAgent:
+    def test_user_agent_arrives_at_gateway(self, tmp_path, monkeypatch, capture_server):
+        import ucode.config_io as config_io_mod
+        from ucode.agents import omp
+
+        _require_binary("omp")
+        omp_home = tmp_path / "omp-home"
+        omp_dir = omp_home / ".omp" / "agent"
+
+        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
+        monkeypatch.setattr(omp, "OMP_UCODE_HOME", omp_home)
+        monkeypatch.setattr(omp, "OMP_AGENT_DIR", omp_dir)
+        monkeypatch.setattr(omp, "OMP_MODELS_PATH", omp_dir / "models.yml")
+        monkeypatch.setattr(omp, "OMP_CONFIG_PATH", omp_dir / "config.yml")
+        monkeypatch.setattr(omp, "OMP_MCP_PATH", omp_dir / "mcp.json")
+        monkeypatch.setattr(omp, "OMP_MODELS_BACKUP_PATH", tmp_path / "omp-models.backup.yml")
+        monkeypatch.setattr(omp, "OMP_CONFIG_BACKUP_PATH", tmp_path / "omp-config.backup.yml")
+
+        state = {
+            "workspace": capture_server.base_url,
+            "claude_models": {"sonnet": "test-claude-model"},
+            "codex_models": [],
+            "gemini_models": [],
+            "base_urls": {
+                "omp": {
+                    "claude": f"{capture_server.base_url}/ai-gateway/anthropic",
+                    "openai": f"{capture_server.base_url}/ai-gateway/codex/v1",
+                    "gemini": f"{capture_server.base_url}/ai-gateway/gemini/v1beta",
+                },
+            },
+        }
+        with pytest.MonkeyPatch().context() as mp:
+            mp.setattr("ucode.state.save_state", lambda s: None)
+            mp.setattr(
+                "ucode.agents.omp.get_databricks_token",
+                lambda ws, profile=None, **kwargs: "test-token",
+            )
+            omp.write_tool_config(state, "test-claude-model", token="test-token")
+
+        env = omp.build_runtime_env()
+        env["DATABRICKS_BEARER"] = "test-token"
+        result = _run_until_first_request(
+            omp.validate_cmd(omp.resolve_binary() or "omp"),
+            env,
+            capture_server,
+            "/ai-gateway/anthropic",
+        )
+
+        req = capture_server.first_request_with_path_prefix("/ai-gateway/anthropic")
+        assert req is not None, _no_request_msg(capture_server, result)
+        _assert_ua(req, _expected_ua("omp", "omp"))

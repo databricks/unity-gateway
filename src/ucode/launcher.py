@@ -5,16 +5,17 @@ from __future__ import annotations
 import os
 import signal
 import sys
+from collections.abc import Mapping
 
 from ucode import metrics
 from ucode.os_compatibility import subprocess_cross_os
 
 
-def exec_or_spawn(argv: list[str]) -> None:
+def exec_or_spawn(argv: list[str], *, env: Mapping[str, str] | None = None) -> None:
     """Hand the terminal to ``argv``, then exit with its status.
 
-    On POSIX we ``os.execvp`` — the agent process *replaces* ucode, inheriting
-    the controlling terminal cleanly.
+    On POSIX we ``os.execvp`` (or ``os.execvpe`` when ``env`` is given) — the
+    agent process *replaces* ucode, inheriting the controlling terminal cleanly.
 
     On Windows there is no real ``exec``: ``os.execvp`` spawns a *new* process
     and immediately terminates the parent, so the launching shell resumes its
@@ -25,10 +26,15 @@ def exec_or_spawn(argv: list[str]) -> None:
     """
     metrics.agent_handoff()
     if os.name != "nt":
-        os.execvp(argv[0], argv)
+        if env is None:
+            os.execvp(argv[0], argv)
+        else:
+            os.execvpe(argv[0], argv, env)
         return  # unreachable on POSIX; keeps type-checkers happy
 
-    proc = subprocess_cross_os.popen(argv)
+    proc = (
+        subprocess_cross_os.popen(argv) if env is None else subprocess_cross_os.popen(argv, env=env)
+    )
     try:
         returncode = proc.wait()
     except KeyboardInterrupt:

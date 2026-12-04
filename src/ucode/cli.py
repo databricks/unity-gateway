@@ -60,6 +60,7 @@ from ucode.agents import copilot as copilot_agent
 from ucode.agents import (
     launch as launch_agent,
 )
+from ucode.agents import omp as omp_agent
 from ucode.agents.args import has_explicit_model_arg
 from ucode.agents.codex import revert_legacy_shared_config
 from ucode.agents.pi import PI_SETTINGS_BACKUP_PATH, PI_SETTINGS_PATH
@@ -296,10 +297,10 @@ from ucode.workspace import (
 CustomOAuthConfig = custom_oauth.CustomOAuthConfig
 
 _DISCOVERY_CONSUMERS: dict[str, tuple[str, ...]] = {
-    "claude": ("claude", "opencode", "kilo", "copilot", "pi"),
-    "codex": ("codex", "copilot", "pi"),
-    "gemini": ("gemini", "opencode", "kilo", "pi", "antigravity"),
-    "oss": ("opencode", "kilo"),
+    "claude": ("claude", "opencode", "kilo", "copilot", "pi", "omp"),
+    "codex": ("codex", "copilot", "pi", "omp"),
+    "gemini": ("gemini", "opencode", "kilo", "pi", "antigravity", "omp"),
+    "oss": ("opencode", "kilo", "omp"),
 }
 
 
@@ -852,6 +853,7 @@ def configure_shared_state(
         or "kilo" in tools
         or "copilot" in tools
         or "pi" in tools
+        or "omp" in tools
     )
     cacheable_auth = auth_mode in ("cli", "custom_oauth")
     verification = state.get(GATEWAY_VERIFICATION_STATE_KEY)
@@ -921,15 +923,23 @@ def configure_shared_state(
         or "opencode" in tools
         or "kilo" in tools
         or "pi" in tools
+        or "omp" in tools
         or "antigravity" in tools
     )
     # Claude's web-search server also needs a Responses-capable model.
     want_codex = (
-        fetch_all or "codex" in tools or "claude" in tools or "copilot" in tools or "pi" in tools
+        fetch_all
+        or "codex" in tools
+        or "claude" in tools
+        or "copilot" in tools
+        or "pi" in tools
+        or "omp" in tools
     )
     # Codex smart routing can select OSS models such as GLM, so a Codex-only
     # configure must persist that discovered family too.
-    want_oss = fetch_all or "opencode" in tools or "kilo" in tools or "codex" in tools
+    want_oss = (
+        fetch_all or "opencode" in tools or "kilo" in tools or "codex" in tools or "omp" in tools
+    )
     want_copilot = fetch_all or "copilot" in tools
 
     claude_reason: str | None = None
@@ -1971,6 +1981,13 @@ def _status_models(tool: str, state: dict) -> list[str]:
             + _model_values(state.get("codex_models"))
             + _model_values(state.get("gemini_models"))
         )
+    elif tool == "omp":
+        models = _model_values(state.get("omp_models")) or (
+            _model_values(state.get("claude_models"))
+            + _model_values(state.get("codex_models"))
+            + _model_values(state.get("gemini_models"))
+            + _model_values(state.get("oss_models"))
+        )
     else:
         models = []
     return list(dict.fromkeys(models))
@@ -1986,7 +2003,7 @@ def _status_default_model(tool: str, state: dict, models: list[str]) -> str | No
     # config pins one. The other clients write the first resolved model into their ug config.
     return (
         models[0]
-        if models and tool in ("gemini", "opencode", "kilo", "pi", "antigravity")
+        if models and tool in ("gemini", "opencode", "kilo", "pi", "antigravity", "omp")
         else None
     )
 
@@ -2321,6 +2338,11 @@ def revert() -> int:
     pi_settings_restored = restore_file(
         PI_SETTINGS_PATH, PI_SETTINGS_BACKUP_PATH, bool(managed_configs.get("pi"))
     )
+    omp_config_restored = restore_file(
+        omp_agent.OMP_CONFIG_PATH,
+        omp_agent.OMP_CONFIG_BACKUP_PATH,
+        bool(managed_configs.get("omp")),
+    )
     # Older Codex (< 0.134.0) had ucode edit the shared ~/.codex/config.toml in
     # place; restoring the per-profile file above does not undo that.
     legacy_codex_stripped = revert_legacy_shared_config()
@@ -2341,6 +2363,7 @@ def revert() -> int:
     if published_agent_config_result is not None:
         print_kv("Published agent configuration settings", published_agent_config_result)
     print_kv("Pi settings", "restored" if pi_settings_restored else "unchanged")
+    print_kv("Oh My Pi settings", "restored" if omp_config_restored else "unchanged")
     print_kv("VS Code extension", vscode_result)
     print_kv("GitHub Copilot app", copilot_app_result)
     for client, spec in MCP_CLIENTS.items():
@@ -2373,6 +2396,7 @@ _HELP_COMMAND_ORDER = (
     "opencode",
     "kilo",
     "pi",
+    "omp",
     "antigravity",
     "configure",
     "mcp",
@@ -2486,8 +2510,11 @@ app.add_typer(
 )
 
 # Tool keys that a managed config can govern — sourced from the same enum map managed_config uses —
-# plus Antigravity, which the managed config can't name yet and so only runs self-managed.
-_MANAGEABLE_AGENTS: frozenset[str] = frozenset(AGENT_ENUM_TO_TOOL.values()) | {"antigravity"}
+# plus Antigravity and Oh My Pi, which the managed config can't name yet and so only run self-managed.
+_MANAGEABLE_AGENTS: frozenset[str] = frozenset(AGENT_ENUM_TO_TOOL.values()) | {
+    "antigravity",
+    "omp",
+}
 
 
 def _valid_agent_or_raise(agent: str) -> str:
@@ -4558,6 +4585,24 @@ def _child_owns_stdout(tool: str, tool_args: list[str]) -> bool:
         return any(arg in {"-p", "--print"} for arg in tool_args)
     if tool == "copilot":
         return any(arg in {"-p", "--prompt"} or arg.startswith("--prompt=") for arg in tool_args)
+    if tool == "omp":
+        for index, arg in enumerate(tool_args):
+            if arg in {"-p", "--print", "acp"}:
+                return True
+            if arg.startswith("--mode=") and arg.partition("=")[2] in {
+                "json",
+                "rpc",
+                "acp",
+                "rpc-ui",
+            }:
+                return True
+            if (
+                arg == "--mode"
+                and index + 1 < len(tool_args)
+                and tool_args[index + 1] in {"json", "rpc", "acp", "rpc-ui"}
+            ):
+                return True
+        return False
     return tool == "codex" and any(arg in {"exec", "e", "app-server"} for arg in tool_args)
 
 
@@ -4621,6 +4666,7 @@ def _launch_options(
     user_pinned_model: str | None,
     provider: str | None,
     launch_model: str | None = None,
+    already_configured: bool = False,
 ) -> LaunchOptions:
     return LaunchOptions(
         launch_model=launch_model,
@@ -4634,6 +4680,7 @@ def _launch_options(
             model=user_pinned_model,
             provider=provider,
         ),
+        already_configured=already_configured,
     )
 
 
@@ -4817,7 +4864,7 @@ def _launch_tool(
         # `--model` lands in ctx.args instead of a ucode option. It still determines the effective
         # launch model and should therefore win in the launch summary.
         forwarded_model = (
-            explicit_model_arg_value(ctx.args) if tool in {"claude", "codex"} else None
+            explicit_model_arg_value(ctx.args) if tool in {"claude", "codex", "omp"} else None
         )
         # `--model` is exposed by the claude and gemini launch commands. Under a provider it selects
         # which of the service's targets/tiers to launch on, rather than being rejected — see the
@@ -5292,10 +5339,19 @@ def _launch_tool(
                         managed_inputs.picker_catalog, managed_model
                     )
             # An explicit `--model` is the user's own choice and outranks everything above (managed
-            # default, smart-routing pick). Non-claude agents take it as the resolved model, which
-            # Codex keeps an explicit --model in ctx.args and passes it to its CLI verbatim.
-            if model and tool != "claude":
+            # default, smart-routing pick). Non-claude/non-omp agents take it as the resolved model,
+            # while omp keeps `--model` launch-scoped (never overwriting config.yml's default).
+            if model and tool not in {"claude", "omp"}:
                 resolved_model = model
+        pinned_model = model or forwarded_model
+        if tool == "omp":
+            explicit_omp_model = forwarded_model if forwarded_model is not None else model
+            if explicit_omp_model is not None:
+                resolved_explicit_model = omp_agent.resolve_explicit_model(
+                    explicit_omp_model, state
+                )
+                if model is not None and forwarded_model is None:
+                    pinned_model = resolved_explicit_model
         if model and tool == "claude" and not provider and not claude_inputs_from_configure:
             route_root_model = None
         # List the gateway's models in ug's own /model picker so GPT rows get the `[1m]` hint.
@@ -5335,6 +5391,7 @@ def _launch_tool(
             custom_model=None,
             coding_agent_config_defaults=coding_agent_config_defaults,
             parent_schema=parent_schema,
+            **({"preserve_default_model": True} if tool == "omp" else {}),
         )
         # A plain launch keeps Claude Code's own starting model, as its own picker did.
         if (
@@ -5410,11 +5467,12 @@ def _launch_tool(
             explicit_prompt=explicit_prompt,
             # A developer's explicit model allows only subagent-only routing. A managed default is
             # the initial/fallback model and still participates in a routed session.
-            user_pinned_model=model or forwarded_model,
+            user_pinned_model=pinned_model,
             provider=provider,
             # Copilot picks its start model from its own catalog; the admin's or budget pick leads.
             # session_model is set for claude only.
             launch_model=managed_model if tool == "copilot" else session_model,
+            already_configured=True,
         )
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
         with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
@@ -5964,6 +6022,37 @@ def pi_cmd(
 
 
 @app.command(
+    "omp",
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    rich_help_panel="Launch",
+)
+def omp_cmd(
+    ctx: typer.Context,
+    model: Annotated[
+        str | None,
+        typer.Option(
+            "--model",
+            "-m",
+            help="Configured model ID or Oh My Pi provider/model for this launch. "
+            "Pass before any `--` separator.",
+        ),
+    ] = None,
+    skip_preflight: SkipPreflightOption = False,
+    workspace: WorkspaceOption = None,
+) -> None:
+    """Launch Oh My Pi coding agent via Databricks."""
+    _launch_tool("omp", ctx, model=model, skip_preflight=skip_preflight, workspace_url=workspace)
+
+
+for _omp_alias in ("oh-my-pi", "ohmypi"):
+    app.command(
+        _omp_alias,
+        context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+        hidden=True,
+    )(omp_cmd)
+
+
+@app.command(
     "antigravity",
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
     rich_help_panel="Launch",
@@ -6051,7 +6140,7 @@ def configure(
         typer.Option(
             "--agent",
             help="Configure only the named agent (e.g. claude, codex, gemini, opencode, kilo, "
-            "copilot, pi, antigravity).",
+            "copilot, pi, omp, antigravity).",
         ),
     ] = None,
     agents: Annotated[

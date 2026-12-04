@@ -276,6 +276,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     from ucode.agents import claude as claude_mod
     from ucode.agents import codex as codex_mod
     from ucode.agents import copilot as copilot_mod
+    from ucode.agents import omp as omp_mod
     from ucode.agents import vscode as vscode_mod
     from ucode.agents.desktop import claude as desktop_mod
     from ucode.agents.desktop import copilot_app as copilot_app_mod
@@ -353,6 +354,28 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.setitem(
         antigravity_mod.SPEC, "backup_path", state_dir / "antigravity-skills.created"
     )
+    omp_home = state_dir / "omp-home"
+    omp_agent_dir = omp_home / ".omp" / "agent"
+    for name, path in (
+        ("OMP_UCODE_HOME", omp_home),
+        ("OMP_AGENT_DIR", omp_agent_dir),
+        ("OMP_MODELS_PATH", omp_agent_dir / "models.yml"),
+        ("OMP_CONFIG_PATH", omp_agent_dir / "config.yml"),
+        ("OMP_MCP_PATH", omp_agent_dir / "mcp.json"),
+        ("OMP_MODELS_BACKUP_PATH", state_dir / "omp-models.backup.yml"),
+        ("OMP_CONFIG_BACKUP_PATH", state_dir / "omp-config.backup.yml"),
+    ):
+        monkeypatch.setattr(omp_mod, name, path)
+    monkeypatch.setitem(omp_mod.SPEC, "config_path", omp_agent_dir / "models.yml")
+    monkeypatch.setitem(omp_mod.SPEC, "backup_path", state_dir / "omp-models.backup.yml")
+    for name in (
+        "OMP_PROFILE",
+        "PI_PROFILE",
+        "PI_CONFIG_DIR",
+        "PI_CODING_AGENT_DIR",
+        "PI_INSTALL_DIR",
+    ):
+        monkeypatch.delenv(name, raising=False)
     # The workspace policy lives outside APP_DIR; rebind it, and its user-owned refresh stamps,
     # so no test reads or installs the machine-wide copy.
     monkeypatch.setattr(

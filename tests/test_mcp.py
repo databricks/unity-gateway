@@ -412,6 +412,75 @@ class TestKiloMcpClient:
         ) == mcp.kilo.build_mcp_server_entry(argv)
 
 
+class TestOmpMcpClient:
+    def test_registered_without_list_command_and_in_client_modules(self):
+        assert "omp" in mcp.MCP_CLIENTS
+        assert "list_command" not in mcp.MCP_CLIENTS["omp"]
+        assert mcp._MCP_CLIENT_MODULES["omp"] is mcp.omp
+        assert mcp._run_mcp_list("omp") is None
+
+    def test_registers_and_removes_stdio_proxy_in_omp_mcp_config(self, monkeypatch):
+        monkeypatch.setattr(
+            mcp,
+            "build_mcp_proxy_argv",
+            lambda url, ws, profile, use_pat=False: ["/ug", "mcp-proxy", url],
+        )
+
+        assert (
+            mcp.configure_client_mcp_server(
+                "omp", "system-ai-dbsql", "https://ws/sql", "https://ws"
+            )
+            == []
+        )
+
+        servers = json.loads(mcp.omp.OMP_MCP_PATH.read_text(encoding="utf-8"))["mcpServers"]
+        assert servers["system-ai-dbsql"] == {
+            "command": "/ug",
+            "args": ["mcp-proxy", "https://ws/sql"],
+        }
+        assert mcp._managed_mcp_entry(
+            "omp",
+            "https://ws/sql",
+            "https://ws",
+            None,
+            use_pat=False,
+            always_load=False,
+            http_client=None,
+        ) == {"command": "/ug", "args": ["mcp-proxy", "https://ws/sql"]}
+        assert mcp.query_live_mcp_status("omp") == {"system-ai-dbsql": mcp.LIVE_UNKNOWN}
+        assert mcp.remove_client_mcp_server("omp", "system-ai-dbsql") == [mcp.MCP_USER_SCOPE]
+        assert mcp.query_live_mcp_status("omp") == {}
+
+    def test_query_live_mcp_status_returns_empty_when_absent_and_disabled_when_disabled(self):
+        assert mcp.query_live_mcp_status("omp") == {}
+        mcp.omp.OMP_MCP_PATH.parent.mkdir(parents=True, exist_ok=True)
+        mcp.omp.OMP_MCP_PATH.write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "enabled-srv": {"command": "/ug", "args": ["mcp-proxy"]},
+                        "disabled-srv": {"command": "/ug", "args": ["mcp-proxy"], "enabled": False},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert mcp.query_live_mcp_status("omp") == {
+            "enabled-srv": mcp.LIVE_UNKNOWN,
+            "disabled-srv": mcp.LIVE_DISABLED,
+        }
+
+    def test_mcp_cli_available_detects_off_path_omp_binary(self, monkeypatch):
+        monkeypatch.setattr(mcp.shutil, "which", lambda _binary: None)
+        monkeypatch.setattr(mcp.omp, "resolve_binary", lambda: "/h/.local/bin/omp")
+        assert mcp._mcp_cli_available("omp") is True
+        assert "omp" in mcp.available_mcp_clients()
+
+        monkeypatch.setattr(mcp.omp, "resolve_binary", lambda: None)
+        assert mcp._mcp_cli_available("omp") is False
+        assert "omp" not in mcp.available_mcp_clients()
+
+
 class TestConfigureClientMcpServer:
     def test_claude_uses_pinned_client_when_cimd_is_advertised(self, monkeypatch):
         monkeypatch.setattr(mcp, "workspace_supports_cimd", lambda ws: True)
@@ -3431,7 +3500,7 @@ class TestRevertMcpConfigs:
                 "mcp_servers": [
                     {
                         "name": "github-mcp",
-                        "clients": ["claude", "codex", "gemini", "opencode", "copilot"],
+                        "clients": ["claude", "codex", "gemini", "opencode", "copilot", "omp"],
                     }
                 ]
             }
@@ -3443,6 +3512,7 @@ class TestRevertMcpConfigs:
             ("gemini", "github-mcp"),
             ("opencode", "github-mcp"),
             ("copilot", "github-mcp"),
+            ("omp", "github-mcp"),
         ]
         assert result.removed == {
             "claude": True,
@@ -3450,6 +3520,7 @@ class TestRevertMcpConfigs:
             "gemini": True,
             "opencode": True,
             "copilot": True,
+            "omp": True,
         }
 
     def test_one_agents_failed_removal_does_not_stop_the_others(self, monkeypatch, capsys):

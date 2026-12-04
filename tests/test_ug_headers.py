@@ -81,8 +81,22 @@ def test_header_flag_appends_to_ug_headers(monkeypatch):
 
 @pytest.mark.parametrize(
     "args",
-    [["copilot", "--help"], ["agy", "--help"], ["cursor", "--help"], []],
-    ids=["agent command", "alias command", "cursor (not in TOOL_ALIASES)", "bare ug"],
+    [
+        ["copilot", "--help"],
+        ["omp", "--help"],
+        ["ohmypi", "--help"],
+        ["agy", "--help"],
+        ["cursor", "--help"],
+        [],
+    ],
+    ids=[
+        "agent command",
+        "omp command",
+        "omp alias command",
+        "alias command",
+        "cursor (not in TOOL_ALIASES)",
+        "bare ug",
+    ],
 )
 def test_agent_launch_drops_an_inherited_coding_agent(monkeypatch, args):
     # `--help` still runs ug's own callback, the code under test, without launching the agent.

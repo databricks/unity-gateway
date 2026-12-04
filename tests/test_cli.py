@@ -184,7 +184,17 @@ class TestHelp:
             "Manage": output[panels["Manage"] : panels["Usage"]],
             "Usage": output[panels["Usage"] : global_options],
         }
-        for command in ("claude", "codex", "copilot", "cursor", "gemini", "opencode", "kilo", "pi"):
+        for command in (
+            "claude",
+            "codex",
+            "copilot",
+            "cursor",
+            "gemini",
+            "opencode",
+            "kilo",
+            "pi",
+            "omp",
+        ):
             assert command in sections["Launch"]
         assert "configure" in sections["Setup"]
         for command in ("mcp", "skills"):
@@ -4931,6 +4941,29 @@ class TestRevert:
         assert result.exit_code == 0, result.output
         assert not antigravity.AGY_SKILLS_CONFIG_PATH.exists()
 
+    def test_omp_revert_restores_models_and_config_backups(self):
+        from ucode.agents import omp
+
+        omp.OMP_MODELS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        omp.OMP_MODELS_PATH.write_text("providers: {}\n", encoding="utf-8")
+        omp.OMP_MODELS_BACKUP_PATH.write_text("providers:\n  user: {}\n", encoding="utf-8")
+        omp.OMP_CONFIG_PATH.write_text("modelRoles:\n  default: x/y\n", encoding="utf-8")
+        omp.OMP_CONFIG_BACKUP_PATH.write_text("theme: nord\n", encoding="utf-8")
+
+        with (
+            patch("ucode.cli.load_state", return_value=dict(MINIMAL_STATE)),
+            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.clear_state"),
+        ):
+            result = runner.invoke(app, ["revert"])
+
+        assert result.exit_code == 0, result.output
+        assert omp.OMP_MODELS_PATH.read_text(encoding="utf-8") == "providers:\n  user: {}\n"
+        assert omp.OMP_CONFIG_PATH.read_text(encoding="utf-8") == "theme: nord\n"
+        output = _strip_ansi(result.output)
+        assert "Oh My Pi config: restored" in output
+        assert "Oh My Pi settings: restored" in output
+
     def test_reverts_mcp_configs_before_clearing_state(self):
         state = {
             **MINIMAL_STATE,
@@ -5934,6 +5967,7 @@ class TestAutoConfigureOnFirstRun:
         ("opencode", "Launching OpenCode with Unity Gateway"),
         ("copilot", "Launching GitHub Copilot CLI with Unity Gateway"),
         ("pi", "Launching Pi with Unity Gateway"),
+        ("omp", "Launching Oh My Pi with Unity Gateway"),
     ],
 )
 def test_launch_title(tool, expected):
@@ -10131,7 +10165,7 @@ class TestSkipPreflightFlag:
     """`--skip-preflight` on a launch command threads through _launch_tool to
     configure_shared_state as skip_preflight."""
 
-    LAUNCH_TOOLS = ["codex", "claude", "gemini", "opencode", "copilot", "pi"]
+    LAUNCH_TOOLS = ["codex", "claude", "gemini", "opencode", "copilot", "pi", "omp"]
 
     @staticmethod
     def _patches(cfg):
@@ -11548,6 +11582,242 @@ class TestChildStdoutLaunch:
     )
     def test_copilot_prompt_mode_owns_stdout(self, tool_args, expected):
         assert cli_mod._child_owns_stdout("copilot", tool_args) is expected
+
+    @pytest.mark.parametrize(
+        ("tool_args", "expected"),
+        [
+            (["-p", "hi"], True),
+            (["--print", "hi"], True),
+            (["acp"], True),
+            (["--mode", "json"], True),
+            (["--mode=rpc"], True),
+            (["--mode=acp"], True),
+            (["--mode=rpc-ui"], True),
+            ([], False),
+            (["--mode", "text"], False),
+            (["--", "-p", "hi"], False),
+            (["--", "acp"], False),
+        ],
+    )
+    def test_omp_headless_mode_owns_stdout(self, tool_args, expected):
+        assert cli_mod._child_owns_stdout("omp", tool_args) is expected
+
+    def test_omp_forwards_model_flag(self):
+        calls = []
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli._auto_configure_tool"),
+            patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
+            patch("ucode.cli.ensure_provider_state", return_value=MINIMAL_STATE),
+            patch("ucode.cli.configure_shared_state", return_value=MINIMAL_STATE),
+            patch("ucode.cli.codex_agent.has_ucode_config", return_value=False),
+            patch(
+                "ucode.cli.resolve_launch_model",
+                return_value=(MINIMAL_STATE, "databricks-openai/codex-mini"),
+            ),
+            patch("ucode.cli.configure_tool", return_value=MINIMAL_STATE),
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch(
+                "ucode.cli.launch_agent",
+                side_effect=lambda tool, state, args, *, options: calls.append(
+                    (tool, args, options.user_pinned_model)
+                ),
+            ),
+        ):
+            result = runner.invoke(
+                app, ["omp", "--model", "databricks-openai/codex-mini", "--", "hi"]
+            )
+        assert result.exit_code == 0, result.output
+        assert calls == [("omp", ["hi"], "databricks-openai/codex-mini")]
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["omp", "--model", "bad-model"],
+            ["omp", "--", "--model", "bad-model"],
+        ],
+    )
+    def test_omp_invalid_model_fails_before_writing_config_or_starting(self, args):
+        import ucode.state as state_mod
+        from ucode.agents import omp as omp_mod
+
+        seeded = {
+            **MINIMAL_STATE,
+            "available_tools": [*TOOLS, "omp"],
+            "claude_models": {"opus": "system.ai.claude-opus-4-6"},
+            "codex_models": ["system.ai.gpt-5-4"],
+            "gemini_models": [],
+            "managed_configs": {},
+        }
+        real_save_state(seeded)
+        before_state = state_mod.STATE_PATH.read_text(encoding="utf-8")
+        exec_calls: list[list[str]] = []
+
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.configure_shared_state", return_value=seeded),
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch("ucode.cli._fetch_budget_recommendation", return_value=None),
+            patch("ucode.cli.refresh_downloaded_skills_on_launch"),
+            patch.object(omp_mod, "get_databricks_token", return_value="tok"),
+            patch.object(
+                omp_mod, "exec_or_spawn", side_effect=lambda argv, **kw: exec_calls.append(argv)
+            ),
+        ):
+            result = runner.invoke(app, args)
+
+        assert result.exit_code == 1
+        assert "Starting Oh My Pi" not in _strip_ansi(result.output)
+        assert not omp_mod.OMP_MODELS_PATH.exists()
+        assert not omp_mod.OMP_CONFIG_PATH.exists()
+        assert state_mod.STATE_PATH.read_text(encoding="utf-8") == before_state
+        assert exec_calls == []
+
+    @pytest.mark.parametrize(
+        ("raw_model", "expected_selector"),
+        [
+            ("system.ai.gpt-5-4", "databricks-openai/system.ai.gpt-5-4"),
+            ("system.ai.gpt-5-4:high", "databricks-openai/system.ai.gpt-5-4:high"),
+            ("anthropic/claude-3-7-sonnet", "anthropic/claude-3-7-sonnet"),
+        ],
+    )
+    def test_omp_per_launch_model_writes_once_and_preserves_default_role(
+        self, raw_model, expected_selector
+    ):
+        import yaml
+
+        from ucode.agents import omp as omp_mod
+
+        seeded = {
+            **MINIMAL_STATE,
+            "available_tools": [*TOOLS, "omp"],
+            "claude_models": {"opus": "system.ai.claude-opus-4-6"},
+            "codex_models": ["system.ai.gpt-5-4"],
+            "gemini_models": [],
+            "managed_configs": {},
+        }
+        real_save_state(seeded)
+        omp_mod.OMP_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        omp_mod.OMP_CONFIG_PATH.write_text(
+            yaml.safe_dump(
+                {
+                    "theme": "nord",
+                    "modelRoles": {"default": "databricks-claude/system.ai.claude-sonnet-4-6"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        exec_calls: list[list[str]] = []
+
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.configure_shared_state", return_value=seeded),
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch("ucode.cli._fetch_budget_recommendation", return_value=None),
+            patch("ucode.cli.refresh_downloaded_skills_on_launch"),
+            patch.object(omp_mod, "resolve_binary", return_value="/opt/bin/omp"),
+            patch.object(omp_mod, "get_databricks_token", return_value="tok"),
+            patch.object(
+                omp_mod, "write_tool_config", wraps=omp_mod.write_tool_config
+            ) as write_spy,
+            patch.object(
+                omp_mod, "exec_or_spawn", side_effect=lambda argv, **kw: exec_calls.append(argv)
+            ),
+        ):
+            result = runner.invoke(app, ["omp", "--model", raw_model, "--", "--", "hello"])
+
+        assert result.exit_code == 0, result.output
+        assert write_spy.call_count == 1
+        config_doc = yaml.safe_load(omp_mod.OMP_CONFIG_PATH.read_text(encoding="utf-8"))
+        assert config_doc["theme"] == "nord"
+        assert (
+            config_doc["modelRoles"]["default"] == "databricks-claude/system.ai.claude-sonnet-4-6"
+        )
+        assert exec_calls == [["/opt/bin/omp", "--model", expected_selector, "--", "hello"]]
+
+    def test_omp_bare_launch_writes_once_and_preserves_existing_default_role(self):
+        import yaml
+
+        from ucode.agents import omp as omp_mod
+
+        seeded = {
+            **MINIMAL_STATE,
+            "available_tools": [*TOOLS, "omp"],
+            "claude_models": {"opus": "system.ai.claude-opus-4-6"},
+            "codex_models": ["system.ai.gpt-5-4"],
+            "gemini_models": [],
+            "managed_configs": {},
+        }
+        real_save_state(seeded)
+        omp_mod.OMP_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        omp_mod.OMP_CONFIG_PATH.write_text(
+            yaml.safe_dump(
+                {"modelRoles": {"default": "databricks-claude/system.ai.claude-sonnet-4-6"}}
+            ),
+            encoding="utf-8",
+        )
+        exec_calls: list[list[str]] = []
+
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.configure_shared_state", return_value=seeded),
+            patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
+            patch("ucode.cli._fetch_budget_recommendation", return_value=None),
+            patch("ucode.cli.refresh_downloaded_skills_on_launch"),
+            patch.object(omp_mod, "resolve_binary", return_value="/opt/bin/omp"),
+            patch.object(omp_mod, "get_databricks_token", return_value="tok"),
+            patch.object(
+                omp_mod, "write_tool_config", wraps=omp_mod.write_tool_config
+            ) as write_spy,
+            patch.object(
+                omp_mod, "exec_or_spawn", side_effect=lambda argv, **kw: exec_calls.append(argv)
+            ),
+        ):
+            result = runner.invoke(app, ["omp"])
+
+        assert result.exit_code == 0, result.output
+        assert write_spy.call_count == 1
+        config_doc = yaml.safe_load(omp_mod.OMP_CONFIG_PATH.read_text(encoding="utf-8"))
+        assert (
+            config_doc["modelRoles"]["default"] == "databricks-claude/system.ai.claude-sonnet-4-6"
+        )
+        assert exec_calls == [["/opt/bin/omp"]]
+
+    def test_configure_agent_omp_updates_default_role_in_config_yml(self):
+        import yaml
+
+        from ucode.agents import omp as omp_mod
+
+        omp_mod.OMP_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        omp_mod.OMP_CONFIG_PATH.write_text(
+            yaml.safe_dump({"modelRoles": {"default": "databricks-openai/old-model"}}),
+            encoding="utf-8",
+        )
+        state = {
+            **MINIMAL_STATE,
+            "claude_models": {"opus": "system.ai.claude-opus-4-6"},
+            "codex_models": ["system.ai.gpt-5-4"],
+            "gemini_models": [],
+            "managed_configs": {},
+        }
+        with (
+            patch("ucode.cli.install_databricks_cli"),
+            patch("ucode.cli.install_tool_binary", return_value=True),
+            patch("ucode.cli._configure_shared_workspace_states", return_value=[state]),
+            patch("ucode.cli._refresh_configured_policy", return_value=(None, False)),
+            patch("ucode.cli._configure_managed_mcp_servers"),
+            patch("ucode.cli._configure_managed_skills"),
+            patch("ucode.cli._restore_mcp_after_workspace_switch"),
+            patch.object(omp_mod, "get_databricks_token", return_value="tok"),
+        ):
+            result = runner.invoke(
+                app,
+                ["configure", "--agent", "omp", "--workspace", MINIMAL_STATE["workspace"]],
+            )
+
+        assert result.exit_code == 0, result.output
+        config_doc = yaml.safe_load(omp_mod.OMP_CONFIG_PATH.read_text(encoding="utf-8"))
+        assert config_doc["modelRoles"]["default"] == "databricks-claude/system.ai.claude-opus-4-6"
 
     @pytest.mark.parametrize(
         "option",

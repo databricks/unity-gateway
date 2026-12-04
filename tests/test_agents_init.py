@@ -66,6 +66,7 @@ class TestToolSpecs:
             "kilo",
             "copilot",
             "pi",
+            "omp",
             "antigravity",
         }
 
@@ -110,9 +111,9 @@ class TestInstallAiToolsForAgents:
 
     def test_maps_supported_tools_and_drops_others(self, monkeypatch):
         captured = self._capture(monkeypatch)
-        # Gemini and Pi aren't supported by `databricks aitools`, so they drop.
+        # Gemini, Pi, and Oh My Pi aren't supported by `databricks aitools`, so they drop.
         install_databricks_ai_tools_for_agents(
-            ["claude", "codex", "gemini", "pi"],
+            ["claude", "codex", "gemini", "pi", "omp"],
             {"profile": "prof", "databricks_ai_tools_enabled": True},
         )
         assert captured == {"agents": ["claude-code", "codex"], "profile": "prof"}
@@ -288,6 +289,9 @@ class TestNormalizeTool:
             ("opencode", "opencode"),
             ("copilot", "copilot"),
             ("pi", "pi"),
+            ("omp", "omp"),
+            ("oh-my-pi", "omp"),
+            ("ohmypi", "omp"),
             ("CODEX", "codex"),
             ("  Claude  ", "claude"),
         ],
@@ -343,6 +347,12 @@ class TestCheckGatewayEndpoint:
 
     def test_pi_unavailable_when_no_models(self):
         assert check_gateway_endpoint({}, "pi") is False
+
+    def test_omp_availability(self):
+        assert check_gateway_endpoint({"claude_models": {"sonnet": "s4"}}, "omp") is True
+        assert check_gateway_endpoint({"codex_models": ["m"]}, "omp") is True
+        assert check_gateway_endpoint({"gemini_models": ["g"]}, "omp") is True
+        assert check_gateway_endpoint({}, "omp") is False
 
 
 class TestDefaultModelForTool:
@@ -1292,7 +1302,7 @@ class TestInstallToolBinary:
             ensure_tool_binary_available("opencode")
 
 
-@pytest.mark.parametrize("tool", ["claude", "opencode", "copilot", "pi"])
+@pytest.mark.parametrize("tool", ["claude", "opencode", "copilot", "pi", "omp"])
 def test_fable_only_workspace_has_a_default(tool):
     state = {
         "claude_models": {"fable": "system.ai.claude-fable-5"},
@@ -1302,7 +1312,7 @@ def test_fable_only_workspace_has_a_default(tool):
     assert default_model_for_tool(tool, state) == "system.ai.claude-fable-5"
 
 
-@pytest.mark.parametrize("tool", ["copilot", "pi"])
+@pytest.mark.parametrize("tool", ["copilot", "pi", "omp"])
 def test_fable_does_not_displace_existing_default(tool):
     state = {
         "claude_models": {"fable": "system.ai.claude-fable-5"},
@@ -1653,3 +1663,97 @@ class TestAntigravityDispatch:
 
         with pytest.raises(RuntimeError, match="antigravity.google/cli/install.sh"):
             agents_mod.ensure_tool_binary_available("antigravity")
+
+
+class TestOmpDispatch:
+    def test_default_model_ignores_pi_keys_and_prefers_claude(self):
+        state = {
+            "pi_default_model": "pi-default",
+            "pi_models": ["pi-model"],
+            "claude_models": {"sonnet": "s4", "opus": "o4"},
+            "codex_models": ["gpt-5"],
+        }
+        assert default_model_for_tool("omp", state) == "o4"
+        assert default_model_for_tool("omp", {"pi_default_model": "pi-default"}) is None
+
+    def test_configure_tool_writes_omp_config(self, monkeypatch):
+        captured = {}
+        monkeypatch.setattr(
+            agents_mod.omp,
+            "write_tool_config",
+            lambda state, model: captured.update(model=model) or (state, "tok"),
+        )
+        assert agents_mod.configure_tool("omp", {"workspace": "https://ws"}, "claude-opus") == {
+            "workspace": "https://ws"
+        }
+        assert captured == {"model": "claude-opus"}
+
+    def test_missing_binary_uses_native_installer_not_npm(self, monkeypatch):
+        installed = []
+        monkeypatch.setattr(agents_mod.shutil, "which", lambda b: None)
+        monkeypatch.setattr(agents_mod.omp, "resolve_binary", lambda: None)
+
+        def _install():
+            installed.append(True)
+            monkeypatch.setattr(agents_mod.omp, "resolve_binary", lambda: "/h/.local/bin/omp")
+
+        monkeypatch.setattr(agents_mod.omp, "install_binary", _install)
+        run = MagicMock()
+        monkeypatch.setattr(agents_mod.subprocess_cross_os, "run", run)
+
+        assert agents_mod.install_tool_binary("omp") is True
+        assert installed == [True]
+        run.assert_not_called()
+
+    def test_native_upgrade_uses_off_path_binary_and_hint_names_installer(self, monkeypatch):
+        monkeypatch.setattr(agents_mod.shutil, "which", lambda b: None)
+        monkeypatch.setattr(agents_mod.omp, "resolve_binary", lambda: "/h/.local/bin/omp")
+        run = MagicMock()
+        monkeypatch.setattr(agents_mod.subprocess_cross_os, "run", run)
+
+        assert agents_mod._update_installed_tool_binary("omp") is True
+        assert run.call_args.args[0] == ["/h/.local/bin/omp", "update"]
+
+        monkeypatch.setattr(agents_mod.omp, "resolve_binary", lambda: None)
+        with pytest.raises(RuntimeError, match="omp.sh/install"):
+            agents_mod.ensure_tool_binary_available("omp")
+
+    def test_configured_paths_returns_home_abbreviated_omp_paths(self, tmp_path, monkeypatch):
+        from pathlib import Path
+
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        monkeypatch.setattr(agents_mod.omp, "OMP_MODELS_PATH", tmp_path / ".ucode/omp/models.yml")
+        monkeypatch.setattr(agents_mod.omp, "OMP_CONFIG_PATH", tmp_path / ".ucode/omp/config.yml")
+        paths = agents_mod.configured_paths("omp", {})
+        assert paths == [
+            f"~{os.sep}.ucode/omp/models.yml",
+            f"~{os.sep}.ucode/omp/config.yml",
+        ]
+
+    def test_update_tool_binary_installs_missing_omp_via_native_installer(
+        self, monkeypatch, capsys
+    ):
+        installed: list[bool] = []
+        monkeypatch.setattr(agents_mod.shutil, "which", lambda _name: None)
+        monkeypatch.setattr(agents_mod.omp, "resolve_binary", lambda: None)
+
+        def _install() -> None:
+            installed.append(True)
+            monkeypatch.setattr(agents_mod.omp, "resolve_binary", lambda: "/h/.local/bin/omp")
+
+        monkeypatch.setattr(agents_mod.omp, "install_binary", _install)
+
+        assert agents_mod.update_tool_binary("omp") is True
+        assert installed == [True]
+        assert "not available to update Oh My Pi" not in capsys.readouterr().out
+
+    def test_update_tool_binary_returns_false_when_missing_omp_install_fails(self, monkeypatch):
+        monkeypatch.setattr(agents_mod.shutil, "which", lambda _name: None)
+        monkeypatch.setattr(agents_mod.omp, "resolve_binary", lambda: None)
+        monkeypatch.setattr(
+            agents_mod.omp,
+            "install_binary",
+            lambda: (_ for _ in ()).throw(RuntimeError("offline")),
+        )
+
+        assert agents_mod.update_tool_binary("omp") is False

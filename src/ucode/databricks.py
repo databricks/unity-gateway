@@ -22,7 +22,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -31,7 +31,17 @@ from enum import Enum
 from http.client import HTTPException
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn, TypeGuard, cast, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    NamedTuple,
+    NoReturn,
+    TypedDict,
+    TypeGuard,
+    cast,
+    overload,
+)
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 from urllib.parse import quote, urlencode, urlparse
@@ -3185,9 +3195,9 @@ def fetch_model_recommendation(workspace: str, token: str) -> tuple[dict, str | 
     return payload, None
 
 
-# The gateway's per-model price catalog (USD per million tokens), sourced from the same Zippy data
-# the server uses to bill external-model spend. We read it to estimate per-model cost from token
-# counts, since no API returns per-model dollars directly.
+# The gateway's external-provider model catalog (pricing in USD per million tokens, context
+# windows, and capabilities), sourced from the same Zippy data the server uses to bill
+# external-model spend.
 _EXTERNAL_PROVIDER_MODELS_API_PATH = "/api/ai-gateway/v2/external-provider-models"
 _EXTERNAL_PROVIDER_MODELS_PAGE_SIZE = 1000
 _EXTERNAL_PROVIDER_MODELS_MAX_PAGES = 20
@@ -3224,6 +3234,96 @@ def fetch_external_model_prices(workspace: str, token: str) -> tuple[list[dict],
     if not models:
         return [], "external-provider-models listing returned no models"
     return models, None
+
+
+class ModelCost(TypedDict):
+    input: float
+    output: float
+    cacheRead: float
+    cacheWrite: float
+
+
+class ModelMetadata(TypedDict, total=False):
+    contextWindow: int
+    maxTokens: int
+    input: list[str]
+    cost: ModelCost
+
+
+def _extract_model_metadata(entry: Mapping[str, Any]) -> ModelMetadata:
+    """Extract context limits, USD/MTok pricing, and vision support from one catalog entry."""
+    meta: ModelMetadata = {}
+
+    if context := entry.get("context_window"):
+        if max_input := context.get("max_input"):
+            meta["contextWindow"] = max_input
+        if max_output := context.get("max_output"):
+            meta["maxTokens"] = max_output
+
+    if (
+        (pricing := entry.get("base_pricing"))
+        and (input_cost := pricing.get("input_per_million_tokens")) is not None
+        and (output_cost := pricing.get("output_per_million_tokens")) is not None
+    ):
+        meta["cost"] = {
+            "input": float(input_cost),
+            "output": float(output_cost),
+            "cacheRead": float(pricing.get("cache_read_per_million_tokens") or 0.0),
+            "cacheWrite": float(pricing.get("cache_write_per_million_tokens") or 0.0),
+        }
+
+    if (capabilities := entry.get("capabilities")) and "vision" in capabilities:
+        meta["input"] = ["text", "image"] if capabilities["vision"] else ["text"]
+
+    return meta
+
+
+def _metadata_rank(meta: ModelMetadata) -> tuple[bool, bool, bool, float, int, int]:
+    cost = meta.get("cost")
+    ctx = meta.get("contextWindow")
+    return (
+        cost is not None and ctx is not None,
+        cost is not None,
+        ctx is not None,
+        -cost["input"] if cost is not None else float("-inf"),
+        ctx or 0,
+        meta.get("maxTokens") or 0,
+    )
+
+
+def build_model_metadata(
+    entries: Sequence[Mapping[str, Any]],
+    model_ids: Iterable[str],
+) -> dict[str, ModelMetadata]:
+    """Resolve per-model context limits, pricing, and vision capability from catalog entries."""
+    by_canonical: dict[str, list[ModelMetadata]] = {}
+    for entry in entries:
+        canonical = (entry.get("canonical_model") or "").strip().lower()
+        if canonical and (extracted := _extract_model_metadata(entry)):
+            by_canonical.setdefault(canonical, []).append(extracted)
+
+    resolved: dict[str, ModelMetadata] = {}
+    for model_id in dict.fromkeys(model_ids):
+        canonical = model_id.strip().lower().removeprefix("system.ai.")
+        if candidates := by_canonical.get(canonical):
+            resolved[model_id] = max(candidates, key=_metadata_rank)
+    return resolved
+
+
+def fetch_model_metadata(
+    workspace: str,
+    token: str,
+    model_ids: Iterable[str],
+) -> dict[str, ModelMetadata]:
+    """Best-effort fetch of gateway model pricing, context limits, and vision capability."""
+    ids = list(dict.fromkeys(model_ids))
+    if not ids:
+        return {}
+    try:
+        entries, _ = fetch_external_model_prices(workspace, token)
+    except Exception:
+        return {}
+    return build_model_metadata(entries, ids)
 
 
 # Per-token rates for Databricks-hosted (`system.ai`) model services from the gateway's
@@ -5014,6 +5114,8 @@ def build_tool_base_url(tool: str, workspace: str) -> str:
         )
     if tool == "pi":
         raise RuntimeError("Pi has multiple base URLs — use build_pi_base_urls() instead.")
+    if tool == "omp":
+        raise RuntimeError("Oh My Pi has multiple base URLs — use build_omp_base_urls() instead.")
     raise RuntimeError(f"Unsupported tool '{tool}'.")
 
 
@@ -5114,7 +5216,7 @@ def build_opencode_base_urls(workspace: str) -> dict[str, str]:
 
 
 def build_pi_base_urls(workspace: str) -> dict[str, str]:
-    # Pi speaks each model family's native API dialect to its dedicated gateway
+    # Pi and Oh My Pi speak each model family's native API dialect to its dedicated gateway
     # path (verified end-to-end). Each `api` type appends its own path suffix:
     #
     # - anthropic-messages       appends `/v1/messages`
@@ -5123,12 +5225,19 @@ def build_pi_base_urls(workspace: str) -> dict[str, str]:
     # - openai-completions       appends `/chat/completions`
     #
     # So the baseUrls below stop just before the suffix Pi will tack on.
-    # Compat flags applied per-provider in agents/pi.py; required for `oss`
+    # Compat flags applied per-provider in agents/pi.py and agents/omp.py; required for `oss`
     # only (MLflow rejects `store` and `tools[].function.strict`).
     return {
         "claude": build_tool_base_url("claude", workspace),
         "openai": build_tool_base_url("codex", workspace),
         "gemini": build_tool_base_url("gemini", workspace) + "/v1beta",
+    }
+
+
+def build_omp_base_urls(workspace: str) -> dict[str, str]:
+    return {
+        **build_pi_base_urls(workspace),
+        "oss": f"{workspace}/ai-gateway/mlflow/v1",
     }
 
 
@@ -5145,6 +5254,7 @@ def build_shared_base_urls(workspace: str) -> dict[str, str | dict[str, str]]:
         "opencode": build_opencode_base_urls(workspace),
         "copilot": build_copilot_base_url(workspace),
         "pi": build_pi_base_urls(workspace),
+        "omp": build_omp_base_urls(workspace),
         "antigravity": build_tool_base_url("antigravity", workspace),
     }
     return urls

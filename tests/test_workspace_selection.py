@@ -26,7 +26,7 @@ from tests.endpoint_rates_transport import (
     EndpointRatesTransport,
 )
 from ucode import gateway_proxy, mcp, mcp_connection_login, skills_usage
-from ucode.agents import claude, codex, copilot, gemini, kilo, opencode, pi, vscode
+from ucode.agents import claude, codex, copilot, gemini, kilo, omp, opencode, pi, vscode
 from ucode.smart_routing.codex_hooks import _routing_hook_argv
 from ucode.state import build_agent_state
 from ucode.workspace import (
@@ -624,6 +624,26 @@ class TestAgentConfigs:
         )
         headers = next(iter(overlay["providers"].values()))["headers"]
         assert headers["X-Databricks-Org-Id"] == WSID
+
+    def test_omp(self, selected):
+        overlay, _ = omp.render_overlay(
+            "!key",
+            {"claude": f"{SHARED}/ai-gateway/anthropic"},
+            {"opus": "claude-x"},
+            [],
+            [],
+        )
+        headers = next(iter(overlay["providers"].values()))["headers"]
+        assert headers["X-Databricks-Org-Id"] == WSID
+        classic_overlay, _ = omp.render_overlay(
+            "!key",
+            {"claude": f"{CLASSIC}/ai-gateway/anthropic"},
+            {"opus": "claude-x"},
+            [],
+            [],
+        )
+        classic_headers = next(iter(classic_overlay["providers"].values()))["headers"]
+        assert "X-Databricks-Org-Id" not in classic_headers
 
     @pytest.mark.parametrize("module", [opencode, kilo])
     def test_opencode_and_kilo(self, selected, module):

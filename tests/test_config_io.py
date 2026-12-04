@@ -17,12 +17,14 @@ from ucode.config_io import (
     prune_key_paths,
     read_json_safe,
     read_toml_safe,
+    read_yaml_safe,
     restore_file,
     set_dry_run,
     write_dotenv,
     write_json_file,
     write_text_file,
     write_toml_file,
+    write_yaml_file,
 )
 
 
@@ -187,6 +189,19 @@ class TestWriteHelpers:
         write_toml_file(p, doc)
         assert not p.exists()
 
+    def test_write_yaml_file_preserves_insertion_order(self, tmp_path):
+        p = tmp_path / "out.yml"
+        write_yaml_file(p, {"zebra": 1, "alpha": {"second": 2, "first": 3}})
+        content = p.read_text(encoding="utf-8")
+        assert content.index("zebra:") < content.index("alpha:")
+        assert content.index("second:") < content.index("first:")
+
+    def test_write_yaml_file_dry_run_no_write(self, tmp_path):
+        set_dry_run(True)
+        p = tmp_path / "out.yml"
+        write_yaml_file(p, {"a": 1})
+        assert not p.exists()
+
     def test_write_dotenv(self, tmp_path):
         p = tmp_path / ".env"
         write_dotenv(p, {"KEY": "value", "OTHER": "123"})
@@ -254,6 +269,27 @@ class TestReadHelpers:
         p.write_text("[[[ broken", encoding="utf-8")
         doc = read_toml_safe(p)
         assert dict(doc) == {}
+
+    def test_read_yaml_safe_missing_valid_invalid_non_dict_and_non_utf8(self, tmp_path):
+        assert read_yaml_safe(tmp_path / "missing.yml") == {}
+
+        valid = tmp_path / "valid.yml"
+        valid.write_text("providers:\n  x: 1\n", encoding="utf-8")
+        assert read_yaml_safe(valid) == {"providers": {"x": 1}}
+
+        invalid = tmp_path / "bad.yml"
+        invalid.write_text("{{{bad: [yaml", encoding="utf-8")
+        assert read_yaml_safe(invalid) == {}
+
+        non_dict = tmp_path / "list.yml"
+        non_dict.write_text("- a\n- b\n", encoding="utf-8")
+        assert read_yaml_safe(non_dict) == {}
+
+        binary = tmp_path / "binary.yml"
+        binary.write_bytes(b"\xff\xfe\x00not utf-8")
+        assert read_yaml_safe(binary) == {}
+
+        assert read_yaml_safe(_StatDeniedPath()) == {}
 
 
 # ---------------------------------------------------------------------------

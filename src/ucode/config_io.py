@@ -10,6 +10,7 @@ from typing import TypedDict, cast
 
 import tomlkit
 import tomlkit.exceptions
+import yaml
 
 from ucode.os_compatibility.file_io_cross_os import replace_file
 
@@ -221,6 +222,30 @@ def read_toml_safe(path: Path) -> tomlkit.TOMLDocument:
 
 def write_toml_file(path: Path, doc: tomlkit.TOMLDocument) -> None:
     content = tomlkit.dumps(doc)
+    if _dry_run:
+        from ucode.ui import console
+
+        console.print(f"\n[bold]\\[dry run] {path}[/bold]\n{content}")
+        return
+    ensure_parent_dir(path)
+    try:
+        path.write_text(content, encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError(f"Failed to write config file: {path}") from exc
+
+
+def read_yaml_safe(path: Path) -> dict:
+    try:
+        if not path.exists():
+            return {}
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_yaml_file(path: Path, payload: dict) -> None:
+    content = yaml.safe_dump(payload, sort_keys=False)
     if _dry_run:
         from ucode.ui import console
 

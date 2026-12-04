@@ -295,6 +295,10 @@ class TestBuildToolBaseUrl:
         with pytest.raises(RuntimeError, match="multiple base URLs"):
             build_tool_base_url("opencode", WS)
 
+    def test_omp_raises(self):
+        with pytest.raises(RuntimeError, match="multiple base URLs"):
+            build_tool_base_url("omp", WS)
+
     def test_unsupported_tool_raises(self):
         with pytest.raises(RuntimeError, match="Unsupported"):
             build_tool_base_url("unknown", WS)
@@ -323,6 +327,8 @@ class TestBuildSharedBaseUrls:
         assert "claude" in urls
         assert "gemini" in urls
         assert "opencode" in urls
+        assert "omp" in urls
+        assert urls["omp"] == {**urls["pi"], "oss": f"{WS}/ai-gateway/mlflow/v1"}
 
     def test_opencode_is_dict(self):
         urls = build_shared_base_urls(WS)
@@ -8157,3 +8163,200 @@ class TestWindowsUgExe:
         assert db_mod.windows_ug_exe(r"C:\tools\ug.cmd", r"C:\uv\bin\UG.EXE") == r"C:\uv\bin\UG.EXE"
         assert db_mod.windows_ug_exe("ug", r"C:\tools\ug.cmd") is None
         assert db_mod.windows_ug_exe("ug", None) is None
+
+
+class TestModelMetadata:
+    def test_resolves_pricing_context_and_vision_and_prefers_base_price_and_larger_limits(self):
+        entries = [
+            # Regional surcharge + lower max_output on Bedrock/Vertex for Claude
+            {
+                "provider_type": "BEDROCK_MANTLE",
+                "model_name": "anthropic.claude-sonnet-4-6",
+                "canonical_model": "claude-sonnet-4-6",
+                "base_pricing": {
+                    "input_per_million_tokens": 3.3,
+                    "output_per_million_tokens": 16.5,
+                    "cache_read_per_million_tokens": 0.33,
+                    "cache_write_per_million_tokens": 4.125,
+                },
+                "context_window": {"max_input": 1_000_000, "max_output": 64_000},
+                "capabilities": {"vision": True},
+            },
+            {
+                "provider_type": "GEMINI_ENTERPRISE",
+                "model_name": "claude-sonnet-4-6",
+                "canonical_model": "claude-sonnet-4-6",
+                "base_pricing": {
+                    "input_per_million_tokens": 3.0,
+                    "output_per_million_tokens": 15.0,
+                    "cache_read_per_million_tokens": 0.3,
+                    "cache_write_per_million_tokens": 3.75,
+                },
+                "context_window": {"max_input": 1_000_000, "max_output": 64_000},
+                "capabilities": {"vision": True},
+            },
+            {
+                "provider_type": "ANTHROPIC",
+                "model_name": "claude-sonnet-4-6",
+                "canonical_model": "claude-sonnet-4-6",
+                "base_pricing": {
+                    "input_per_million_tokens": 3.0,
+                    "output_per_million_tokens": 15.0,
+                    "cache_read_per_million_tokens": 0.3,
+                    "cache_write_per_million_tokens": 3.75,
+                },
+                "context_window": {"max_input": 1_000_000, "max_output": 128_000},
+                "capabilities": {"vision": True},
+            },
+            # Regional OpenAI row vs non-regional OPENAI row (missing cache_write -> 0.0)
+            {
+                "provider_type": "OPENAI",
+                "model_name": "eu/gpt-5.4",
+                "canonical_model": "gpt-5-4",
+                "base_pricing": {
+                    "input_per_million_tokens": 2.75,
+                    "output_per_million_tokens": 16.5,
+                    "cache_read_per_million_tokens": 0.275,
+                },
+                "context_window": {"max_input": 1_050_000, "max_output": 128_000},
+                "capabilities": {"vision": True},
+            },
+            {
+                "provider_type": "OPENAI",
+                "model_name": "gpt-5.4",
+                "canonical_model": "gpt-5-4",
+                "base_pricing": {
+                    "input_per_million_tokens": 2.5,
+                    "output_per_million_tokens": 15.0,
+                    "cache_read_per_million_tokens": 0.25,
+                },
+                "context_window": {"max_input": 1_050_000, "max_output": 128_000},
+                "capabilities": {"vision": True},
+            },
+            # Text-only model matched by canonical_model
+            {
+                "provider_type": "GEMINI_ENTERPRISE",
+                "model_name": "gemini-4-neon",
+                "canonical_model": "gemini-4-neon",
+                "base_pricing": {
+                    "input_per_million_tokens": 3.0,
+                    "output_per_million_tokens": 15.0,
+                    "cache_read_per_million_tokens": 0.15,
+                },
+                "context_window": {"max_input": 1_048_576, "max_output": 1_048_576},
+                "capabilities": {"vision": False},
+            },
+            # Missing cache pricing and capabilities -> cacheRead/cacheWrite default to 0.0
+            {
+                "provider_type": "AMAZON_BEDROCK",
+                "model_name": "anthropic.claude-haiku-4-5-20251001-v1:0",
+                "canonical_model": "claude-haiku-4-5",
+                "base_pricing": {
+                    "input_per_million_tokens": 1.0,
+                    "output_per_million_tokens": 5.0,
+                },
+                "context_window": {"max_input": 200_000, "max_output": 64_000},
+            },
+        ]
+        meta = db_mod.build_model_metadata(
+            entries,
+            [
+                "system.ai.claude-sonnet-4-6",
+                "system.ai.claude-haiku-4-5",
+                "custom.catalog.unknown-model",
+                "system.ai.gpt-5-4",
+                "system.ai.gemini-4-neon",
+            ],
+        )
+        assert meta["system.ai.claude-sonnet-4-6"] == {
+            "contextWindow": 1_000_000,
+            "maxTokens": 128_000,
+            "input": ["text", "image"],
+            "cost": {"input": 3.0, "output": 15.0, "cacheRead": 0.3, "cacheWrite": 3.75},
+        }
+        assert meta["system.ai.gpt-5-4"] == {
+            "contextWindow": 1_050_000,
+            "maxTokens": 128_000,
+            "input": ["text", "image"],
+            "cost": {"input": 2.5, "output": 15.0, "cacheRead": 0.25, "cacheWrite": 0.0},
+        }
+        assert meta["system.ai.gemini-4-neon"] == {
+            "contextWindow": 1_048_576,
+            "maxTokens": 1_048_576,
+            "input": ["text"],
+            "cost": {"input": 3.0, "output": 15.0, "cacheRead": 0.15, "cacheWrite": 0.0},
+        }
+        assert meta["system.ai.claude-haiku-4-5"] == {
+            "contextWindow": 200_000,
+            "maxTokens": 64_000,
+            "cost": {"input": 1.0, "output": 5.0, "cacheRead": 0.0, "cacheWrite": 0.0},
+        }
+        assert "custom.catalog.unknown-model" not in meta
+
+    def test_fetch_model_metadata_paginates_skips_empty_and_swallows_errors(self, monkeypatch):
+        calls: list[str] = []
+        pages = [
+            (
+                {
+                    "models": [
+                        {
+                            "model_name": "claude-opus-5-5",
+                            "canonical_model": "claude-opus-5-5",
+                            "base_pricing": {
+                                "input_per_million_tokens": 4.0,
+                                "output_per_million_tokens": 20.0,
+                            },
+                            "context_window": {"max_input": 1_000_000, "max_output": 128_000},
+                        }
+                    ],
+                    "next_page_token": "p2",
+                },
+                None,
+            ),
+            (
+                {
+                    "models": [
+                        {
+                            "model_name": "gpt-5-4",
+                            "canonical_model": "gpt-5-4",
+                            "base_pricing": {
+                                "input_per_million_tokens": 2.5,
+                                "output_per_million_tokens": 15.0,
+                            },
+                            "context_window": {"max_input": 1_050_000, "max_output": 128_000},
+                        }
+                    ],
+                },
+                None,
+            ),
+        ]
+
+        def fake_get(url, token, timeout=30):
+            calls.append(url)
+            return pages[len(calls) - 1]
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        assert db_mod.fetch_model_metadata("https://example.databricks.com", "tok", []) == {}
+        assert calls == []
+
+        meta = db_mod.fetch_model_metadata(
+            "https://example.databricks.com",
+            "tok",
+            ["system.ai.claude-opus-5-5", "system.ai.gpt-5-4"],
+        )
+        assert len(calls) == 2
+        assert "page_token=p2" in calls[1]
+        assert meta["system.ai.claude-opus-5-5"]["cost"]["input"] == 4.0
+        assert meta["system.ai.gpt-5-4"]["cost"]["input"] == 2.5
+
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, token, timeout=30: (_ for _ in ()).throw(OSError("boom")),
+        )
+        assert (
+            db_mod.fetch_model_metadata(
+                "https://example.databricks.com", "tok", ["system.ai.claude-opus-5-5"]
+            )
+            == {}
+        )

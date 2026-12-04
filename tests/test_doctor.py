@@ -110,7 +110,9 @@ class TestAgentCliChecks:
         assert checks[0].suggestion is not None
 
     def test_compatible_agents_are_ok_without_registry_checks(self):
-        state = {"available_tools": ["claude", "codex", "opencode", "gemini", "pi", "copilot"]}
+        state = {
+            "available_tools": ["claude", "codex", "opencode", "gemini", "pi", "omp", "copilot"]
+        }
         with (
             patch.object(doctor_mod, "load_state", return_value=state),
             patch.object(doctor_mod, "tool_binary_installed", return_value=True),
@@ -118,7 +120,7 @@ class TestAgentCliChecks:
             patch("subprocess.run", side_effect=AssertionError("must not query npm")),
         ):
             checks = _check_agent_clis()
-        assert len(checks) == 6
+        assert len(checks) == 7
         assert all(check.status == "ok" and check.suggestion is None for check in checks)
 
     def test_only_below_minimum_agent_offers_upgrade(self):
@@ -141,6 +143,31 @@ class TestAgentCliChecks:
         state = {"available_tools": ["not-a-real-tool"]}
         with patch.object(doctor_mod, "load_state", return_value=state):
             assert _check_agent_clis() == []
+
+    def test_missing_omp_installs_via_native_installer(self, monkeypatch, capsys):
+        import ucode.agents as agents_mod
+
+        installed: list[bool] = []
+        monkeypatch.setattr(agents_mod.shutil, "which", lambda _name: None)
+        monkeypatch.setattr(agents_mod.omp, "resolve_binary", lambda: None)
+
+        def _install() -> None:
+            installed.append(True)
+            monkeypatch.setattr(agents_mod.omp, "resolve_binary", lambda: "/h/.local/bin/omp")
+
+        monkeypatch.setattr(agents_mod.omp, "install_binary", _install)
+
+        with patch.object(doctor_mod, "load_state", return_value={"available_tools": ["omp"]}):
+            checks = _check_agent_clis()
+
+        assert len(checks) == 1
+        assert checks[0].name == "Oh My Pi"
+        assert checks[0].status == "warn"
+        assert checks[0].suggestion is not None
+        assert checks[0].suggestion.prompt == "Install Oh My Pi?"
+        assert checks[0].suggestion.apply() is True
+        assert installed == [True]
+        assert "not available to update Oh My Pi" not in capsys.readouterr().out
 
 
 class TestCopilotModelsCheck:

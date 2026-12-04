@@ -93,3 +93,27 @@ class TestExecOrSpawn:
 
         assert exc.value.code == 0
         popen.assert_called_once_with([shim, "--model", "m"])
+
+    def test_posix_with_env_uses_execvpe(self):
+        env = {"PI_CODING_AGENT_DIR": "/tmp/omp-agent"}
+        with (
+            patch.object(launcher.os, "name", "posix"),
+            patch.object(launcher.os, "execvp") as execvp,
+            patch.object(launcher.os, "execvpe") as execvpe,
+        ):
+            launcher.exec_or_spawn(["omp", "--print", "hi"], env=env)
+        execvp.assert_not_called()
+        execvpe.assert_called_once_with("omp", ["omp", "--print", "hi"], env)
+
+    def test_windows_with_env_passes_env_to_popen(self):
+        proc = MagicMock()
+        proc.wait.return_value = 0
+        env = {"PI_CODING_AGENT_DIR": r"C:\omp-agent"}
+        with (
+            patch.object(launcher.os, "name", "nt"),
+            patch.object(launcher.subprocess_cross_os, "popen", return_value=proc) as popen,
+        ):
+            with pytest.raises(SystemExit) as exc:
+                launcher.exec_or_spawn(["omp.exe", "--print", "hi"], env=env)
+        popen.assert_called_once_with(["omp.exe", "--print", "hi"], env=env)
+        assert exc.value.code == 0

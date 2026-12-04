@@ -171,11 +171,16 @@ class TestAgentsAdd:
 
     def test_all_valid_agent_names_accepted(self):
         managed = {"enabled_agents": {"claude": {}}}
-        for tool in ("codex", "gemini", "copilot", "pi", "opencode"):
+        for tool in ("codex", "gemini", "copilot", "pi", "opencode", "omp"):
             result, setup_spy, add_spy, _ = self._run([tool], managed=managed)
             assert result.exit_code == 0, f"{tool}: {result.output}"
             assert setup_spy.called
             assert add_spy.called
+
+    def test_omp_hint_in_rejected_disabled_agent(self):
+        managed = {"enabled_agents": {"claude": {}}}
+        with pytest.raises(RuntimeError, match="ug agents add omp"):
+            cli_mod._reject_disabled_agent(managed, "omp")
 
 
 # ---------------------------------------------------------------------------
