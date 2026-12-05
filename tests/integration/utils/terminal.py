@@ -52,8 +52,10 @@ def codex_session_footer_shown(screen: str, cwd: PurePath) -> bool:
     """Whether Codex's prompt has its model/directory footer, which its startup draft lacks."""
     return bool(
         re.search(
-            rf"(?m)^[ \t]*[›❯>][ \t]+[^\n]*\n(?:[ \t─]*\n)*"
-            rf"[ \t]*\S[^\n]* · [^\n]*{re.escape(cwd.name)}(?: · [^\n]*)?"
+            r"(?m)^[ \t]*[›❯>][ \t]+(?!\d+[.)])\S[^\n]*\n"
+            # Keep the footer nearby without depending on terminal border style or width.
+            r"(?:[ \t\u2500-\u257f=+|_-]*\n){0,6}"
+            rf"[ \t]*\S[^\n]* · (?:[^\n]*[/\\])?{re.escape(cwd.name)}(?: · [^\n]*)?"
             # Codex 0.156 appends a warning badge after the directory.
             r"(?:[ \t]+⚠[ \t]+\d+ warnings? · f2 to view)?$",
             screen,

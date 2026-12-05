@@ -135,7 +135,13 @@ def _fake_ug(tmp_path, body):
 @requires_pty
 @pytest.mark.parametrize(
     ("version", "review_hooks"),
-    [("0.154.0", False), ("0.165.0", False), ("0.165.0", True)],
+    [
+        ("0.154.0", False),
+        ("0.165.0", False),
+        ("0.165.0", True),
+        ("0.174.0", False),
+        ("0.174.0", True),
+    ],
 )
 def test_codex_boot_waits_for_session_after_startup_draft(tmp_path, version, review_hooks):
     """Replay startup screens offline; the draft can precede native hook review."""
@@ -146,6 +152,8 @@ def test_codex_boot_waits_for_session_after_startup_draft(tmp_path, version, rev
         draft = draft.replace(str(cwd), "loading")
     status = f"  GPT-6-Sol default · {cwd}"
     ready = header + f"\n\n› Ask Codex to do anything\n\n{status}\n  ? for shortcuts"
+    if version == "0.174.0":
+        ready = ready.replace(f"\n\n{status}", f"\n───\n\n===\n{status}")
     review = (
         "  Hooks need review\n  2 hooks are new or changed.\n"
         "  Hooks can run outside the sandbox after you trust them.\n\n"
@@ -153,6 +161,8 @@ def test_codex_boot_waits_for_session_after_startup_draft(tmp_path, version, rev
         "  3. Continue without trusting (hooks won't run)\n\n"
         "  enter confirm · esc skip"
     )
+    if version == "0.174.0":
+        review = ready + "\n\n" + review
     selected = review.replace("› 1.", "  1.").replace("  2.", "› 2.")
     session = _fake_ug(
         tmp_path,

@@ -7,6 +7,7 @@ workspace. The relay, shared backend, MCP SDK and socket lifecycle stay real.
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import os
@@ -175,6 +176,40 @@ def peer():
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             method = request.get("method", "")
+            if self.path.endswith("/modern"):
+                meta = request["params"]["_meta"]
+                expected = {
+                    "MCP-Protocol-Version": meta["io.modelcontextprotocol/protocolVersion"],
+                    "Mcp-Method": method,
+                }
+                name = request["params"].get("name", request["params"].get("uri"))
+                name_matches = self.headers.get("Mcp-Name") is None
+                if name is not None:
+                    value = self.headers.get("Mcp-Name", "")
+                    if value.startswith("=?base64?") and value.endswith("?="):
+                        value = base64.b64decode(value[9:-2], validate=True).decode("utf-8")
+                    name_matches = value == name and len(self.headers.get_all("Mcp-Name", [])) == 1
+                if not name_matches or any(
+                    self.headers.get_all(key) != [value] for key, value in expected.items()
+                ):
+                    self.reply(
+                        400,
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request["id"],
+                            "error": {"code": -32020, "message": "Modern MCP header mismatch"},
+                        },
+                    )
+                    return
+                self.reply(
+                    200,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request["id"],
+                        "result": {"request": request, "headers": dict(self.headers)},
+                    },
+                )
+                return
             if self.path.endswith("/connection-deleted") and method != "initialize":
                 # The gateway's authorization denial: in-band for requests, HTTP 403 for
                 # notifications, which may not carry a 200 body.
@@ -313,6 +348,55 @@ def clients(tmp_path):
             # Windows reports an already-exited PID as ERROR_INVALID_PARAMETER.
             if not isinstance(exc, ProcessLookupError) and getattr(exc, "winerror", None) != 87:
                 raise
+
+
+@pytest.mark.parametrize(
+    "name", ["search", " search ", "検索\r\nInjected: value", "=?base64?c2VhcmNo?="]
+)
+def test_modern_stdio_discovery_and_named_requests_keep_wire_metadata(clients, peer, name):
+    url, _ = peer
+    client = clients(
+        url + "/modern",
+        header=(
+            "X-Agent: preserved\nMCP-Protocol-Version: stale\nMCP-METHOD: stale\nmcp-name: stale"
+        ),
+    )
+    for request_id, (method, name_key) in enumerate(
+        [
+            ("server/discover", None),
+            ("tools/call", "name"),
+            ("resources/read", "uri"),
+            ("prompts/get", "name"),
+            ("events/poll", "name"),
+            ("events/stream", "name"),
+            ("events/subscribe", "name"),
+            ("events/unsubscribe", "name"),
+        ],
+        1,
+    ):
+        request = {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": method,
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": (
+                        "2026-07-28" if request_id % 2 else "2027-01-01"
+                    ),
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "foreign": {"preserved": True},
+                },
+                **({name_key: name} if name_key else {}),
+            },
+        }
+        client.send(request)
+        response = client.receive()
+        assert "error" not in response, response
+        assert response["result"]["request"] == request
+        headers = {key.lower(): value for key, value in response["result"]["headers"].items()}
+        assert headers["x-agent"] == "preserved"
+        assert "injected" not in headers
+    client.close()
 
 
 def _endpoints(tmp_path):
