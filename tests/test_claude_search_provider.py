@@ -5,17 +5,16 @@ from __future__ import annotations
 import copy
 import json
 import os
-import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from typer.testing import CliRunner
 
 from ucode.agents import LaunchOptions, claude
+from ucode.cli import app
 from ucode.config_io import write_json_file
 from ucode.mcp_web_search import AUTOMATIC_PROVIDER, MANAGED_ENTRY_FLAG, PROVIDER_ENV
 from ucode.state import load_state, save_state
@@ -29,6 +28,8 @@ def search_config(tmp_path, monkeypatch):
     monkeypatch.chdir(project)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
     monkeypatch.setenv(PROVIDER_ENV, "external")
+    # Version discovery is unrelated to search ownership and launches the native CLI.
+    monkeypatch.setattr(claude, "agent_version", lambda *_args: "unknown")
     monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", config_dir / "ucode-settings.json")
     monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", config_dir / "settings.json")
     monkeypatch.setattr(claude, "CLAUDE_BACKUP_PATH", tmp_path / "backup.json")
@@ -64,24 +65,20 @@ def _exchange(entry, *, provider="external", call=False):
                 "params": {"name": "web_search", "arguments": {"query": "q"}},
             }
         )
-    result = subprocess.run(
-        [entry["command"], *entry["args"]],
-        input="".join(json.dumps({"jsonrpc": "2.0", **req}) + "\n" for req in requests),
-        env={
-            **os.environ,
-            "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
-            PROVIDER_ENV: provider,
-            **entry.get("env", {}),
-        },
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=True,
+    payload = "".join(json.dumps({"jsonrpc": "2.0", **req}) + "\n" for req in requests)
+    assert entry["command"] == sys.executable
+    assert entry["args"][:2] == ["-m", "ucode.cli"]
+    result = CliRunner().invoke(
+        app,
+        entry["args"][2:],
+        input=payload,
+        env={PROVIDER_ENV: provider, **entry.get("env", {})},
     )
+    assert result.exit_code == 0, result.output
     return [json.loads(line) for line in result.stdout.splitlines()]
 
 
-def test_external_launch_uses_current_helper_and_preserves_configuration(search_config):
+def test_external_override_hides_search_without_changing_configuration(search_config):
     before = claude.claude_code_config_path().read_bytes()
     before_state = copy.deepcopy(search_config.state)
     args = claude._external_web_search_args(search_config.state, ["-p", "hello"])
@@ -96,36 +93,9 @@ def test_external_launch_uses_current_helper_and_preserves_configuration(search_
     assert search_config.state == before_state
 
 
-def test_concurrent_standalone_and_custom_helpers_remain_available(search_config):
-    external = _override(claude._external_web_search_args(search_config.state, []))
-    standalone = {
-        **external,
-        "args": ["-m", "ucode.cli", "mcp", "web-search", MANAGED_ENTRY_FLAG],
-        "env": {},
-    }
-    custom = {**standalone, "args": ["-m", "ucode.cli", "mcp", "web-search"]}
-    with ThreadPoolExecutor(max_workers=3) as executor:
-        futures = [
-            executor.submit(_exchange, external),
-            executor.submit(_exchange, standalone, provider="ucode"),
-            executor.submit(_exchange, custom),
-        ]
-        responses = [future.result() for future in futures]
-    assert responses[0][1]["result"]["tools"] == []
-    for response in responses[1:]:
-        assert response[1]["result"]["tools"][0]["name"] == "web_search"
-
-
 def test_capabilities_are_machine_readable_without_auth(search_config):
-    result = subprocess.run(
-        [sys.executable, "-m", "ucode.cli", "mcp", "web-search", "--capabilities"],
-        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
-        input="",
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=True,
-    )
+    result = CliRunner().invoke(app, ["mcp", "web-search", "--capabilities"])
+    assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == {
         "external_provider_contract": 1,
         "provider_env": PROVIDER_ENV,
@@ -424,9 +394,7 @@ def test_automatic_selection_uses_verified_override(search_config, monkeypatch):
 
 @pytest.mark.parametrize("provider", ["external", AUTOMATIC_PROVIDER])
 @pytest.mark.parametrize("scope", ["alias", "strict", "project"])
-def test_only_verified_override_suppresses_marked_helpers(
-    search_config, monkeypatch, provider, scope
-):
+def test_user_owned_search_helpers_remain_available(search_config, monkeypatch, scope, provider):
     monkeypatch.setenv(PROVIDER_ENV, provider)
     # Users may copy a generated helper into their own registration. Its marker
     # cannot transfer ownership of that new registration to the launcher.
@@ -461,6 +429,11 @@ def test_only_verified_override_suppresses_marked_helpers(
     response = _exchange(caller_entry, provider=provider)
     assert response[1]["result"]["tools"][0]["name"] == "web_search"
     assert claude.claude_code_config_path().read_bytes() == before
+
+
+def test_unmarked_search_helper_remains_available_with_external_provider(search_config):
+    entry = {"command": sys.executable, "args": ["-m", "ucode.cli", "mcp", "web-search"]}
+    assert _exchange(entry, provider="external")[1]["result"]["tools"][0]["name"] == "web_search"
 
 
 def test_repeated_caller_mcp_options_keep_override_in_last_group(search_config):

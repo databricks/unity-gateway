@@ -1578,12 +1578,11 @@ draining pending searches on EOF. Input failure and interruption cancel queued w
 These component checks make no live gateway requests.
 
 `test_claude_search_provider.py` covers external-provider setup and launch using
-real temporary config files and local helper JSON-RPC subprocesses. It checks
-legacy ownership, copied marked helpers, custom/disabled entry preservation, config conflicts, caller
-arguments, routing/direct/relayed paths, and concurrent standalone/custom helper
-catalogs. It also checks that an empty search-model catalog preserves registration
-ownership for later external handoff or standalone refresh. These are component
-checks, not a live Isaac or gateway journey.
+real temporary config files and in-process CLI/JSON-RPC checks. It covers capabilities,
+verified override suppression, copied and unmarked helpers, strict/project precedence,
+config preservation, and routing/direct/relayed paths. The installation and gateway
+integration tests exercise standalone web-search subprocesses, but concurrent helpers
+with different providers are no longer covered. These are not a live Isaac journey.
 
 `test_claude_search_discovery.py` covers fresh Claude-only and provider-mode setup through model
 discovery, saved state, and search registration, with both UC and legacy model
