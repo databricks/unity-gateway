@@ -93,3 +93,9 @@ def main() -> None:
         raise
     finally:
         metrics.finish()
+
+
+def otel_headers_main() -> None:
+    """`ug-otel-headers`: Codex runs it with no arguments, so it is `ug otel-headers`."""
+    sys.argv[1:] = ["otel-headers"]
+    main()

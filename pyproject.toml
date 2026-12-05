@@ -36,6 +36,7 @@ dependencies = [
 [project.scripts]
 ug = "ucode.entrypoint:main"
 ucode = "ucode.entrypoint:main"
+ug-otel-headers = "ucode.entrypoint:otel_headers_main"
 
 [tool.hatch.build.targets.wheel]
 # Keep the Python module and existing ~/.ucode configuration paths compatible.

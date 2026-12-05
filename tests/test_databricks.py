@@ -2973,6 +2973,27 @@ class TestUgBinary:
         assert db_mod.ug_binary() == "ug"
 
 
+class TestOtelHeadersBinary:
+    def test_prefers_path_entry(self, monkeypatch):
+        monkeypatch.setattr(db_mod.shutil, "which", lambda command: f"/bin/{command}")
+        assert db_mod.otel_headers_binary() == "/bin/ug-otel-headers"
+
+    @pytest.mark.parametrize("name", ["ug-otel-headers", "ug-otel-headers.exe"])
+    def test_without_path_entry_uses_sibling_of_the_running_launcher(
+        self, monkeypatch, tmp_path, name
+    ):
+        (tmp_path / "ug").write_text("")
+        (tmp_path / name).write_text("")
+        monkeypatch.setattr(db_mod.shutil, "which", lambda command: None)
+        monkeypatch.setattr("sys.argv", [str(tmp_path / "ug")])
+        assert db_mod.otel_headers_binary() == str(tmp_path / name)
+
+    def test_not_found_is_none_never_a_bare_name(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(db_mod.shutil, "which", lambda command: None)
+        monkeypatch.setattr("sys.argv", [str(tmp_path / "pytest")])
+        assert db_mod.otel_headers_binary() is None
+
+
 class TestBuildAuthTokenArgv:
     def test_basic_argv(self, monkeypatch):
         monkeypatch.setattr(db_mod.shutil, "which", lambda command: f"/tools/{command}")

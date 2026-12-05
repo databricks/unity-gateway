@@ -164,6 +164,9 @@ MINIMUM_CODEX_VERSION = (0, 156, 0)
 MINIMUM_CODEX_VERSION_TEXT = "0.156.0"
 MINIMUM_SMART_ROUTING_CODEX_VERSION = (0, 171, 0)
 MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT = "0.171.0"
+# Codex 0.172.0 first reads `[otel] headers_helper` from requirements.toml.
+MINIMUM_OTEL_HEADERS_HELPER_CODEX_VERSION = (0, 172, 0)
+MINIMUM_OTEL_HEADERS_HELPER_CODEX_VERSION_TEXT = "0.172.0"
 # Codex 0.134.0 introduced per-profile config files; older releases use the legacy layout.
 LEGACY_LAYOUT_CODEX_VERSION = (0, 134, 0)
 LEGACY_LAYOUT_CODEX_VERSION_TEXT = "0.134.0"
@@ -211,6 +214,17 @@ def _smart_routing_version_supported(version: str) -> bool:
     return parsed is not None and (
         parsed > MINIMUM_SMART_ROUTING_CODEX_VERSION
         or (parsed == MINIMUM_SMART_ROUTING_CODEX_VERSION and "-" not in version.partition("+")[0])
+    )
+
+
+def _otel_headers_helper_supported(version: str) -> bool:
+    parsed = _parse_version(version)
+    return parsed is not None and (
+        parsed > MINIMUM_OTEL_HEADERS_HELPER_CODEX_VERSION
+        or (
+            parsed == MINIMUM_OTEL_HEADERS_HELPER_CODEX_VERSION
+            and "-" not in version.partition("+")[0]
+        )
     )
 
 
