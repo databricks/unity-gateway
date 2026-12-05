@@ -191,6 +191,19 @@ def _isolate_route_validation(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_override_resolve(monkeypatch):
+    """Model a gateway without overrides: self-resolve 404s, so reads fall back to the listing."""
+    import ucode.managed_config as managed_config_mod
+
+    monkeypatch.setattr(
+        managed_config_mod,
+        "resolve_managed_coding_agent_config",
+        lambda *args, **kwargs: (None, "HTTP 404 Not Found"),
+    )
+    monkeypatch.setattr(managed_config_mod, "_requested_target", None)
+
+
+@pytest.fixture(autouse=True)
 def _reset_selected_workspace(monkeypatch):
     """Start every test with no multi-workspace host selected, as a fresh process would."""
     import ucode.workspace as workspace_mod

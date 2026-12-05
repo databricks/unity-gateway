@@ -38,6 +38,7 @@ from ucode.agents.codex_catalog import prepare_codex_catalog
 from ucode.config_io import is_dry_run
 from ucode.databricks import get_databricks_token, get_model_provider_service
 from ucode.managed_config import (
+    ManagedConfigTargetError,
     _is_feature_disabled,
     _policy_content,
     get_managed_config,
@@ -1010,7 +1011,10 @@ def fetch_published(host: str, token: str) -> dict | None:
     Coding agent configs being turned off counts as none. Raises :class:`ManagedRunError` (exit 4)
     when the read fails.
     """
-    raw, reason = get_managed_config(host, token)
+    try:
+        raw, reason = get_managed_config(host, token)
+    except ManagedConfigTargetError as exc:
+        raise ManagedRunError(EXIT_FETCH, str(exc)) from exc
     if reason is not None:
         if _is_feature_disabled(reason):
             return None

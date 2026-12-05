@@ -92,6 +92,12 @@ replace `<workspace-url>`, `<client-id>`, and `<client-secret>`. Keep the quoted
 C:\Windows\Sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\windows-provision.ps1" -Workspace "<workspace-url>" -ClientId "<client-id>" -ClientSecret "<client-secret>" -UgRef "main"
 ```
 
+To provision a workspace configuration override, append `-Principal "<user-email-or-username>"`
+or `-Group "<group1,group2>"` to the install command, or set `UG_PRINCIPAL` or `UG_GROUPS` in the
+process environment. They are mutually exclusive: the script stops when both are set. With
+neither, the device gets the base configuration. All matching overrides compose onto the base configuration in top-down priority order, and
+earlier entries win conflicts. The provisioning fails if the gateway can't resolve the overrides.
+
 The workspace URL is the complete `https://` origin without a trailing path. Enter the populated
 command only in Intune. Keep `-UgRef`: the installer's default is an older revision. The example
 installs Unity Gateway from `main`, which can change between packaging and installation. To pin a

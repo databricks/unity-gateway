@@ -94,15 +94,27 @@ written as given, including `null` for Claude Code. Codex drops `null` values, b
 ## Command
 
 ```bash
-ug configure --global --workspace https://<workspace> [--agents claude,codex] [--dry-run] [--from-file draft.json]
+ug configure --global --workspace https://<workspace> [--agents claude,codex] [--principal <user> | --group <g1,g2>] [--dry-run] [--from-file draft.json]
 ```
 
 | Option | Effect |
 | --- | --- |
 | `--workspace` | The workspace. `UG_WORKSPACE`, `--profile`, or the marker file can supply it instead |
 | `--agents` | The agents to rebuild. The default is every supported agent. Other agents are skipped. When the workspace differs from the last run's, every supported agent is rebuilt |
+| `--principal` | Resolve the configuration with the overrides that match this user email or username; the user's groups are resolved server-side |
+| `--group` | Resolve the configuration with the overrides that match a comma-separated list of group names. Cannot be combined with `--principal` |
 | `--dry-run` | Lists each file the run would create, replace, or remove, prints the new contents and the report, and writes nothing |
 | `--from-file` | With `--dry-run`, reads a draft agent configuration in the format that `ug export` writes |
+
+All matching overrides compose onto the base configuration in top-down priority order, with earlier
+entries winning conflicts. With neither `--principal` nor `--group`, `ug configure` as a
+developer (including `--user`) resolves the overrides for the signed-in user, and falls back to the
+base configuration on a gateway without overrides. `--global --mdm` without either option applies
+the base configuration, so a provisioning service principal never matches overrides meant for
+users. `--principal` and `--group` fail with a nonzero exit, instead of falling back, when
+overrides are turned off for the workspace, the gateway doesn't support them, or the read is
+refused. Both exit 2 together, and with `--from-file`. The `overrides` themselves are never written
+to the machine-wide or per-user settings files.
 
 These options exit 2 in a managed run: `--use-pat`,
 `--client-id`, `--mcp`, `--provider`, `--model-location`, `--enable-databricks-ai-tools`, and

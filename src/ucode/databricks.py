@@ -22,7 +22,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field, replace
@@ -3211,6 +3211,44 @@ def fetch_managed_coding_agent_configs(workspace: str, token: str) -> tuple[list
     if not isinstance(configs, list):
         return [], "coding-agent-configs listing returned an unexpected response shape"
     return [c for c in configs if isinstance(c, dict)], None
+
+
+@metrics.timed(
+    metrics.CODING_AGENT_CONFIG_FETCH_DURATION_MS, reason_result=True, continued_with_fallback=True
+)
+def resolve_managed_coding_agent_config(
+    workspace: str,
+    token: str,
+    *,
+    principal: str | None = None,
+    groups: Sequence[str] | None = None,
+) -> tuple[dict | None, str | None]:
+    """Resolve the CodingAgentConfig with overrides applied for a principal, groups, or the caller.
+
+    ``principal`` takes precedence over ``groups``; with neither, the server resolves for the
+    authenticated caller. Returns ``(config, None)``, ``(None, None)`` when the response carries no
+    config, or ``(None, reason)`` on failure.
+    """
+    url = f"{workspace_origin(workspace)}{_CODING_AGENT_CONFIGS_API_PATH}:resolveCodingAgentConfig"
+    target = (principal or "").strip()
+    cleaned_groups = [g.strip() for g in groups or [] if g and g.strip()]
+    if target:
+        url = f"{url}?{urlencode({'principal': target})}"
+    elif cleaned_groups:
+        url = f"{url}?{urlencode([('groups', g) for g in cleaned_groups])}"
+    payload, reason = _http_get_json(
+        url, token, timeout=30, headers={"User-Agent": _managed_config_user_agent()}
+    )
+    if reason is not None:
+        return None, reason
+    if not isinstance(payload, dict):
+        return None, "coding-agent-configs resolve returned an unexpected response shape"
+    config = payload.get("coding_agent_config")
+    if config is None:
+        return None, None
+    if not isinstance(config, dict):
+        return None, "coding-agent-configs resolve returned an unexpected response shape"
+    return config, None
 
 
 def fetch_model_recommendation(workspace: str, token: str) -> tuple[dict, str | None]:

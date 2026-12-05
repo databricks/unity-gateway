@@ -11,6 +11,9 @@
 #   $4  Databricks workspace URL, starting with https://
 #   $5  Service principal OAuth client id
 #   $6  Service principal OAuth client secret
+#   $7  Optional user email or username to resolve overrides for
+#   $8  Optional comma-separated group names to resolve overrides for
+#       ($7 and $8 are mutually exclusive)
 #
 # The token is used for this run only; developers sign in with their own
 # OAuth. Needs access to PyPI, GitHub, astral.sh, nodejs.org and npmjs.org.
@@ -20,6 +23,15 @@ umask 022
 export HOME=/var/root
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 WORKSPACE="${4%/}"
+PRINCIPAL="${7:-}"
+GROUP_NAMES="${8:-}"
+if [ -n "$PRINCIPAL" ] && [ -n "$GROUP_NAMES" ]; then
+  echo "Set either the principal (\$7) or the groups (\$8), not both." >&2
+  exit 2
+fi
+override=()
+[ -n "$PRINCIPAL" ] && override=(--principal "$PRINCIPAL")
+[ -n "$GROUP_NAMES" ] && override=(--group "$GROUP_NAMES")
 PREFIX=/usr/local/unity-gateway
 NODE_VERSION=22.23.5
 NODE_SHA256=89fadefd7798158d8990ca9ed7dbb58f8ca7593adb92fe3da8a445db99415533
@@ -86,7 +98,7 @@ fi
 export DATABRICKS_BEARER
 
 /usr/local/bin/ug configure --global --mdm --workspace "$WORKSPACE" \
-  --agents claude,codex </dev/null
+  --agents claude,codex ${override[@]+"${override[@]}"} </dev/null
 unset DATABRICKS_BEARER resp
 
 # Aliases for every user's interactive zsh and bash shells. The block is

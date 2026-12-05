@@ -139,7 +139,9 @@ from ucode.managed_config import (
     mdm_os_requested,
     normalize_managed_config,
     refresh_managed_config,
+    request_managed_config_target,
     request_mdm_os,
+    requested_managed_config_target,
     revert_machine_policy,
     save_requested_mdm_os,
 )
@@ -6329,6 +6331,22 @@ def configure(
             "'low' prints terse single-line status instead.",
         ),
     ] = "normal",
+    principal: Annotated[
+        str | None,
+        typer.Option(
+            "--principal",
+            help="Resolve CodingAgentConfig overrides for this user email or username "
+            "(groups resolved server-side).",
+        ),
+    ] = None,
+    group: Annotated[
+        str | None,
+        typer.Option(
+            "--group",
+            help="Resolve CodingAgentConfig overrides for a comma-separated list of group names "
+            "(cannot be combined with --principal).",
+        ),
+    ] = None,
     from_file: Annotated[
         str | None,
         typer.Option(
@@ -6351,27 +6369,33 @@ def configure(
     if from_file is not None and not (global_scope and dry_run):
         print_err("--from-file previews a draft, so it requires --global --dry-run.")
         raise typer.Exit(2)
+    principal, groups = _validate_override_target(principal, group, from_file)
+    request_managed_config_target(principal, groups)
     if global_scope and not user_scope:
         # Raises typer.Exit when the workspace publishes an agent configuration; otherwise the
         # merge below runs as before.
-        _configure_global_from_agent_config(
-            from_file=from_file,
-            dry_run=dry_run,
-            workspace=workspace if workspace is not None else workspaces,
-            profile=profile if profile is not None else profiles,
-            agent=agent,
-            agents=agents,
-            mdm=mdm,
-            conflicting={
-                "--use-pat": use_pat,
-                "--client-id": client_id is not None,
-                "--mcp": mcp is not None,
-                "--provider": provider is not None,
-                "--model-location": model_location is not None,
-                "--enable-databricks-ai-tools": bool(enable_databricks_ai_tools),
-                "--enable-server-side-web-search": enable_server_side_web_search is not None,
-            },
-        )
+        try:
+            _configure_global_from_agent_config(
+                from_file=from_file,
+                dry_run=dry_run,
+                workspace=workspace if workspace is not None else workspaces,
+                profile=profile if profile is not None else profiles,
+                agent=agent,
+                agents=agents,
+                mdm=mdm,
+                conflicting={
+                    "--use-pat": use_pat,
+                    "--client-id": client_id is not None,
+                    "--mcp": mcp is not None,
+                    "--provider": provider is not None,
+                    "--model-location": model_location is not None,
+                    "--enable-databricks-ai-tools": bool(enable_databricks_ai_tools),
+                    "--enable-server-side-web-search": enable_server_side_web_search is not None,
+                },
+            )
+        except BaseException:
+            request_managed_config_target()
+            raise
     try:
         if global_scope and user_scope:
             raise RuntimeError("Use either --global or --user, not both.")
@@ -6608,6 +6632,35 @@ def configure(
     finally:
         set_machine_wide_only(False)
         request_mdm_os(None)
+        request_managed_config_target()
+
+
+def _validate_override_target(
+    principal: str | None, group: str | None, from_file: str | None
+) -> tuple[str | None, list[str]]:
+    """Normalize ``--principal`` / ``--group``, exiting 2 on an invalid combination."""
+    groups: list[str] = []
+    if principal is not None:
+        principal = principal.strip()
+        if not principal:
+            print_err("--principal must be a non-empty user email or username.")
+            raise typer.Exit(2)
+    if group is not None:
+        names = [name.strip() for name in group.split(",")]
+        if not all(names):
+            print_err("--group must be a comma-separated list of non-empty group names.")
+            raise typer.Exit(2)
+        groups = list(dict.fromkeys(names))
+    if principal is not None and groups:
+        print_err(
+            "--principal and --group cannot be combined; when --principal is provided, groups "
+            "are resolved server-side."
+        )
+        raise typer.Exit(2)
+    if from_file is not None and (principal is not None or groups):
+        print_err("--principal and --group cannot be combined with --from-file.")
+        raise typer.Exit(2)
+    return principal, groups
 
 
 def _global_workspace(workspace: str | None, profile: str | None) -> str | None:
@@ -6714,6 +6767,8 @@ def _configure_global_from_agent_config(
             try:
                 raw = published_agent_config.fetch_published(host, token)
             except published_agent_config.ManagedRunError as exc:
+                if requested_managed_config_target() is not None:
+                    raise
                 if is_unsupported_spec_reason(str(exc)):
                     raise published_agent_config.ManagedRunError(
                         published_agent_config.EXIT_FETCH,
@@ -6728,7 +6783,7 @@ def _configure_global_from_agent_config(
                 )
                 return
         if raw is None:
-            if published_agent_config_used():
+            if published_agent_config_used() or requested_managed_config_target() is not None:
                 raise published_agent_config.no_config_error(host)
             return
         used = [flag for flag, present in conflicting.items() if present]
