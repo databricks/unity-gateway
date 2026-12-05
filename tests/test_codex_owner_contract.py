@@ -172,3 +172,9 @@ def test_shipped_skill_carries_at_most_one_intact_owner_contract():
         )
     else:
         assert "<!-- DELEGATED_OWNER_CONTRACT_END -->" not in SHIPPED_SKILL
+
+
+def test_shipped_codex_skill_closes_only_running_children():
+    normalized = " ".join(SHIPPED_SKILL.split())
+    assert "Close only a child that is still running and must be stopped" in normalized
+    assert "a child whose result has returned needs no close call" in normalized

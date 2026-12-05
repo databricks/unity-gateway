@@ -11,7 +11,7 @@ description: >-
 model: inherit
 argument-hint: "[task]"
 metadata:
-  version: "1.3.0"
+  version: "1.3.1"
 
 ---
 
@@ -233,8 +233,9 @@ routing uses its supported default.
 Attempt this model even if absent from the tool's partial preview. Do not retry
 another spelling, invent aliases, or substitute a successor. Send the role scope
 and contract in `message`; use `fork_turns="none"` if overrides require fresh context. Use the
-host's native follow-up, message, wait, and close tools. Do not choose a custom
-role that pins a different model or effort.
+host's native follow-up, message, and wait tools. Do not choose a custom
+role that pins a different model or effort. Close only a child that is still
+running and must be stopped; a child whose result has returned needs no close call.
 
 Native spawning needs no role TOMLs or global `[agents]` defaults. Never simulate
 delegation with nested CLIs. Read-only role scope is instructional unless the host
