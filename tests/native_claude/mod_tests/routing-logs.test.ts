@@ -84,6 +84,51 @@ test('opens and refreshes session rows newest first', { options }, async ($, on)
   await ui.unmount();
 });
 
+test('shows numeric and legacy model aliases readably in the overview and detail', { options }, async ($, on) => {
+  const desktopAlias = 'anthropic-aigw-115121115116101109.097105.103108109045053045051';
+  const hintedDesktopAlias = `${desktopAlias}[1m]`;
+  const customAlias = 'anthropic-aigw-109097105110.100101102097117108116.109121095109111100101108';
+  const legacyAlias = 'anthropic-aigw-12345678-system.ai.databricks-gpt-5-6-sol';
+  const overview = [{ ...records[0], selected_model: desktopAlias }];
+  const detailRecord = {
+    ...decision,
+    decision: {
+      ...decision.decision,
+      selected_model: desktopAlias,
+      candidates: [
+        { model: desktopAlias, harness: 'claude' },
+        { model: hintedDesktopAlias, harness: 'claude' },
+        { model: customAlias, harness: 'claude' },
+        { model: legacyAlias, harness: 'claude' },
+        { model: 'anthropic-aigw-999', harness: 'claude' },
+      ],
+    },
+  };
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', ($, e) => ({ value: {
+    exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision')
+      ? detailRecord : { v: 1, decisions: overview }),
+  } }));
+
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  let tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('glm-5-3');
+  expect(tree).not.toContain(desktopAlias);
+  await ui.press({ key: 'd1' });
+  tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('"children":["glm-5-3"]');
+  expect(tree).not.toContain('systemaiglm-5-3');
+  expect(tree).toContain('glm-5-3[1m]');
+  expect(tree).toContain('main.default.my_model');
+  expect(tree).toContain('gpt-5-6-sol');
+  expect(tree).toContain('anthropic-aigw-999');
+  expect(tree).not.toContain(desktopAlias);
+  expect(tree).not.toContain(legacyAlias);
+  await ui.unmount();
+});
+
 const validation = {
   v: 1, type: 'route_validation', validation_id: 'c1', at: now - 120, harness: 'claude', session_id: 'session-one',
   router_name: 'stable', routing_unsupported_reason: 'insufficient_eligible_options',

@@ -209,6 +209,82 @@ def test_table_shows_header_and_row_with_stripped_model_prefix(log_dir):
     assert "1234 ms" in lines[3]
 
 
+def test_codex_table_and_detail_show_numeric_desktop_aliases_readably(log_dir):
+    alias = "anthropic-aigw-115121115116101109.097105.103108109045053045051"
+    session_log.append_decision(
+        "codex", payload("c1"), "inspect parser", decision(alias), "requested", routing_ms=1234
+    )
+    record = json.loads((log_dir / "codex-c1.jsonl").read_text())
+
+    listed = table()
+    detail_output = detail(record["decision_id"])
+
+    assert "glm-5-3" in listed.output
+    assert "anthropic-aigw-115121" not in listed.output
+    assert "Selected:        glm-5-3" in detail_output.output
+    assert "● glm-5-3  (selected)" in detail_output.output
+
+
+def test_cowork_markdown_list_and_detail_show_numeric_desktop_aliases(log_dir):
+    alias = "anthropic-aigw-115121115116101109.097105.103108109045053045051"
+    session_log.append_decision(
+        "cowork", payload(), "inspect parser", decision(alias), "requested", routing_ms=840
+    )
+    record = json.loads((log_dir / "cowork-s1.jsonl").read_text())
+    args = ["smart-router-logs", "--session", "s1", "--harness", "cowork", "--format", "markdown"]
+
+    listed = runner.invoke(cli.app, args)
+    detail_output = runner.invoke(cli.app, [*args, "--decision", record["decision_id"]])
+
+    assert listed.exit_code == 0, listed.output
+    assert "glm-5-3" in listed.output
+    assert "anthropic-aigw-115121" not in listed.output
+    assert detail_output.exit_code == 0, detail_output.output
+    assert "glm-5-3" in detail_output.output
+    assert "anthropic-aigw-115121" not in detail_output.output
+
+
+@pytest.mark.parametrize(
+    ("harness", "session"),
+    [pytest.param("claude", "s1", id="claude-code"), pytest.param("codex", "c1", id="codex")],
+)
+def test_non_cowork_cli_uses_decoded_names_when_record_has_catalog_display_labels(
+    log_dir, harness, session
+):
+    model = "system.ai.claude-sonnet-5"
+    session_log.append_decision(
+        harness,
+        payload(session),
+        "inspect parser",
+        routing.RoutingDecision(model, "reason", ((model, harness),), "stable"),
+        "requested",
+        routing_ms=840,
+        display_model="Claude Sonnet 5",
+        candidate_display_names={model: "Claude Sonnet 5"},
+    )
+    record = json.loads((log_dir / f"{harness}-{session}.jsonl").read_text())
+    args = [
+        "smart-router-logs",
+        "--session",
+        session,
+        "--harness",
+        harness,
+        "--format",
+        "table",
+    ]
+
+    overview = runner.invoke(cli.app, args)
+    detail_output = runner.invoke(cli.app, [*args, "--decision", record["decision_id"]])
+
+    assert overview.exit_code == 0, overview.output
+    assert "claude-sonnet-5" in overview.output
+    assert "Claude Sonnet 5" not in overview.output
+    assert detail_output.exit_code == 0, detail_output.output
+    assert "Selected:        claude-sonnet-5" in detail_output.output
+    assert "  ● claude-sonnet-5  (selected)" in detail_output.output
+    assert "Claude Sonnet 5" not in detail_output.output
+
+
 def test_table_caps_rows_and_truncates_task(log_dir):
     for index in range(25):
         write_codex(task=f"task {index} " + "x" * 200)

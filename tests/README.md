@@ -2658,6 +2658,15 @@ selected route and rationale visible. These checks do not establish deployed-ser
 explanation availability. See the Claude mod guide for the optional service response
 contract.
 
+The Claude `/smart-router logs` pane and Codex table decode Claude Desktop's numeric model
+aliases and Claude's legacy gateway aliases for display. Cowork Markdown logs use the same
+`display_model` and profile `labelOverride` names as the delegated-task display, including
+candidate labels when available, with the normal `system.ai.` display prefix removed; older
+records and candidates without labels fall back to decoded model names. Decision IDs remain
+stored as routing IDs, and malformed aliases remain
+unchanged. Component checks cover overview rows, selected-model details, candidates, and
+Codex/Cowork output; they do not establish native Desktop or terminal rendering.
+
 Routed child identity regressions cover model-visible launch context, original-result
 preservation, reversed parallel completion, missing model information, denied/failed
 spawns, and native role menus. Native auto-mode tests verify both foreground and

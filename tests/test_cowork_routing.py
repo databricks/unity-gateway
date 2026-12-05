@@ -490,6 +490,7 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
     assert "Read report.txt" in listing.output
     assert "…" in listing.output
     assert "Finally, explain" not in listing.output
+    assert "system.ai." not in listing.output
     assert any(
         line.startswith("|") and "Read report.txt" in line and "claude-sonnet-4-6" in line
         for line in listing.output.splitlines()
@@ -501,6 +502,7 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
     assert "| Prompt preview |" in detail.output
     assert row["prompt"]["preview"] in detail.output
     assert "Finally, explain" not in detail.output
+    assert "system.ai." not in detail.output
     assert "| Rationale |" in detail.output
     empty = runner.invoke(
         cli.app, [*args[:3], "--session", "other-session", "--format", "markdown"]
@@ -713,6 +715,21 @@ def test_config_uses_profile_models_without_persisting_auth(configured):
         result = cowork_routing.hook_output(spawn(), config)
     assert result["model"] == alias
     assert result["display_model"] == "Team Sonnet"
+    [record] = session_log.read_decisions("cowork", "session")
+    assert record["selected_model"] == alias
+    assert record["display_model"] == "Team Sonnet"
+    assert (
+        next(candidate for candidate in record["candidates"] if candidate["model"] == alias)[
+            "display_model"
+        ]
+        == "Team Sonnet"
+    )
+    overview = session_log.render_table([record], markdown=True)
+    detail = session_log.render_detail(record, markdown=True)
+    assert "| Team Sonnet |" in overview
+    assert "| Selected | Team Sonnet |" in detail
+    assert "- Team Sonnet  (selected)" in detail
+    assert alias not in overview + detail
     assert {option["model"] for option in json.loads(requests[0][0].data)["route_options"]} == {
         SONNET,
         alias,
