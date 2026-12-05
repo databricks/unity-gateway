@@ -380,6 +380,11 @@ def normalize_workspace_url(workspace: str) -> str:
     return workspace.rstrip("/")
 
 
+def _mark_prompt_wait() -> None:
+    if sys.stdin.isatty():
+        metrics.mark_interactive_wait()
+
+
 def prompt_for_workspace(
     description: str,
     profiles: list[tuple[str, str]] | None = None,
@@ -393,6 +398,7 @@ def prompt_for_workspace(
     ``(url, profile_name)``; profile_name is ``None`` when the user typed a
     URL manually.
     """
+    _mark_prompt_wait()
     console.print()
 
     if profiles:
@@ -506,6 +512,7 @@ def prompt_for_tools(
         instruction="\n  (↑/↓ move, space to toggle, enter to confirm; [✓] selected, [ ] not selected)",
     )
     _set_checkbox_markers(question)
+    _mark_prompt_wait()
     answer = question.ask()
     return list(answer) if answer else []
 
@@ -554,6 +561,7 @@ def prompt_for_multi_selection(
         use_jk_keys=not searchable,
     )
     _cap_choice_viewport(question, len(options))
+    _mark_prompt_wait()
     answer = question.ask()
     return None if answer is None else list(answer)
 
@@ -580,6 +588,7 @@ def prompt_for_text(
     word-like default vanished from the prompt entirely — numeric ones like ``[80]`` are not valid
     tags and survived, which is why this looked fine wherever it was checked.
     """
+    _mark_prompt_wait()
     hint = f" {escape(f'[{default}]')} (enter to accept)" if default else ""
     while True:
         try:
@@ -609,6 +618,7 @@ def prompt_for_percentage(prompt: str, *, default: float | None = None) -> float
 
     Raises ``KeyboardInterrupt`` on closed stdin when there is no default — see the handler below.
     """
+    _mark_prompt_wait()
     hint = f" {escape(f'[{default * 100:g}]')} (enter to accept)" if default is not None else ""
     while True:
         try:
@@ -667,13 +677,13 @@ def prompt_for_selection(
         use_jk_keys=not searchable,
     )
     _cap_choice_viewport(question, len(options))
+    _mark_prompt_wait()
     answer = question.ask()
     return answer
 
 
 def prompt_yes_no(prompt: str) -> bool:
-    if sys.stdin.isatty():
-        metrics.mark_interactive_wait()
+    _mark_prompt_wait()
     while True:
         response = console.input(f"{label(prompt)} {muted('(y/n)')} {muted('›')} ").strip().lower()
         if response in {"y", "yes"}:
@@ -685,8 +695,7 @@ def prompt_yes_no(prompt: str) -> bool:
 
 def prompt_yes_no_default(prompt: str, *, default: bool) -> bool:
     """Empty answer or closed stdin (EOF) takes ``default`` (no abort on piped runs)."""
-    if sys.stdin.isatty():
-        metrics.mark_interactive_wait()
+    _mark_prompt_wait()
     hint = "(Y/n)" if default else "(y/N)"
     while True:
         try:
@@ -703,6 +712,7 @@ def prompt_yes_no_default(prompt: str, *, default: bool) -> bool:
 
 
 def prompt_for_choice(prompt: str, options: list[tuple[str, str]]) -> str:
+    _mark_prompt_wait()
     console.print()
     for index, (_, option_label) in enumerate(options, start=1):
         console.print(f"  [bold]{index}.[/bold] [cyan]{option_label}[/cyan]")
@@ -717,6 +727,7 @@ def prompt_for_choice(prompt: str, options: list[tuple[str, str]]) -> str:
 
 
 def prompt_for_client_id() -> str:
+    _mark_prompt_wait()
     while True:
         client_id = console.input(f"{label('OAuth client ID')} {muted('›')} ").strip()
         if client_id:
@@ -725,6 +736,7 @@ def prompt_for_client_id() -> str:
 
 
 def prompt_for_client_secret() -> str:
+    _mark_prompt_wait()
     while True:
         client_secret = console.input(f"{label('OAuth client secret')} {muted('›')} ").strip()
         if client_secret:

@@ -771,3 +771,60 @@ def test_final_network_failure_clears_previous_http_status(metrics_recorder):
         metrics.annotate(http_status_code=None)
     [(_, labels)] = observations(metrics_recorder, metrics.CODING_AGENT_CONFIG_FETCH_DURATION_MS)
     assert "http_status_code" not in labels
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+@pytest.mark.parametrize("handoff", [False, True])
+def test_prompt_labels_startup_and_enclosing_configuration(
+    metrics_recorder, monkeypatch, interactive, handoff
+):
+    from ucode import ui
+
+    monkeypatch.setattr(ui.sys.stdin, "isatty", lambda: interactive)
+    monkeypatch.setattr(ui.console, "input", lambda *_args: "answer")
+    monkeypatch.setattr(metrics_recorder, "start_periodic", lambda: None)
+    metrics.start_agent("claude")
+    with metrics.measure(metrics.AGENT_CONFIGURATION_DURATION_MS, interactive_wait=False):
+        with metrics.measure(metrics.DEPENDENCY_SETUP_DURATION_MS, interactive_wait=False):
+            assert ui.prompt_for_text("Value") == "answer"
+    assert (
+        observations(metrics_recorder, metrics.AGENT_CONFIGURATION_DURATION_MS)[0][1][
+            "interactive_wait"
+        ]
+        is interactive
+    )
+    assert (
+        observations(metrics_recorder, metrics.DEPENDENCY_SETUP_DURATION_MS)[0][1][
+            "interactive_wait"
+        ]
+        is interactive
+    )
+    if handoff:
+        metrics.agent_handoff()
+    else:
+        metrics.finish()
+    [(_, startup_labels)] = observations(metrics_recorder, metrics.UG_STARTUP_DURATION_MS)
+    assert startup_labels["interactive_wait"] is interactive
+
+
+@pytest.mark.parametrize(
+    "terminal,expected",
+    [(True, True), (False, False)],
+)
+def test_privileged_command_marks_possible_password_wait(
+    metrics_recorder, monkeypatch, terminal, expected
+):
+    from ucode import managed_files
+
+    monkeypatch.setattr(managed_files, "_running_as_root", lambda: False)
+    monkeypatch.setattr(managed_files, "_sudo_may_prompt", lambda: terminal)
+    monkeypatch.setattr(managed_files, "is_dry_run", lambda: False)
+    metrics.start_agent("claude")
+    with metrics.measure(metrics.AGENT_CONFIGURATION_DURATION_MS, interactive_wait=False):
+        managed_files._sudo_command("true")
+    assert (
+        observations(metrics_recorder, metrics.AGENT_CONFIGURATION_DURATION_MS)[0][1][
+            "interactive_wait"
+        ]
+        is expected
+    )

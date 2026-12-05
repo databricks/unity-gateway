@@ -615,7 +615,9 @@ def refuse_user_scope_over_managed_config(workspace: str | None, managed: dict |
     )
 
 
-@metrics.timed(metrics.AGENT_CONFIGURATION_DURATION_MS, label_args={"tool": "agent"})
+@metrics.timed(
+    metrics.AGENT_CONFIGURATION_DURATION_MS, label_args={"tool": "agent"}, interactive_wait=False
+)
 def configure_tool(
     tool: str,
     state: dict,

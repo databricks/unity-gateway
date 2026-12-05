@@ -30,6 +30,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, cast
 
+from ucode import metrics
 from ucode.config_io import APP_DIR, is_dry_run
 from ucode.env import env_bool
 from ucode.os_compatibility import subprocess_cross_os, system_cross_os
@@ -2306,4 +2307,6 @@ def _sudo_command(*args: str) -> list[str]:
     when no terminal is available."""
     if _running_as_root():
         return list(args)
+    if _sudo_may_prompt() and not is_dry_run():
+        metrics.mark_interactive_wait()
     return [_SUDO, *([] if _sudo_may_prompt() else ["-n"]), *args]

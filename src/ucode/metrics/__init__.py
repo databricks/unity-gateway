@@ -175,6 +175,7 @@ class Recorder:
         self.agent_handed_off = False
         self.startup_labels: dict[str, Any] = {
             "interactive_login": False,
+            "interactive_wait": False,
             "first_time_setup": False,
             "preflight_skipped": False,
         }
@@ -629,9 +630,11 @@ def mark_login() -> None:
 
 @_best_effort
 def mark_interactive_wait() -> None:
+    if _runtime is not None and _runtime.startup:
+        _runtime.startup_labels["interactive_wait"] = True
     current = _scope.get()
     while current is not None:
-        if current["name"] == DEPENDENCY_SETUP_DURATION_MS:
+        if current["name"] in {DEPENDENCY_SETUP_DURATION_MS, AGENT_CONFIGURATION_DURATION_MS}:
             current["labels"]["interactive_wait"] = True
         current = current["parent"]
 

@@ -1,5 +1,7 @@
 # Test suites and user journeys
 
+Startup telemetry component tests cover interactive prompt propagation to nested configuration and dependency timings, startup handoff and finish, and non-interactive input. Privileged command checks cover terminal and nonterminal sudo paths. These tests do not verify a live telemetry upload.
+
 The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. Standalone live suites using `--confcutdir` do not load the root plugin.
 
 Cowork inherits Claude's saved managed Smart Routing default without a separate enable
