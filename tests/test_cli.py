@@ -3682,6 +3682,20 @@ class TestOtelHeadersCommand:
         assert result.stdout == '{"Authorization": "Bearer tok-123"}\n'
         fetch.assert_called_once_with("https://ws", None, force_refresh=False)
 
+    def test_console_script_prints_what_the_command_prints(self, monkeypatch, capsys):
+        from ucode import entrypoint
+
+        monkeypatch.setattr("sys.argv", ["/venv/bin/ug-otel-headers"])
+        with (
+            patch("ucode.cli.load_state", return_value={"workspace": "https://ws"}),
+            patch("ucode.cli.get_databricks_token", return_value="tok-123"),
+        ):
+            with pytest.raises(SystemExit) as exit_info:
+                entrypoint.otel_headers_main()
+            assert exit_info.value.code == 0
+            expected = runner.invoke(app, ["otel-headers"]).stdout
+        assert capsys.readouterr().out == expected == '{"Authorization": "Bearer tok-123"}\n'
+
     def test_errors_without_workspace(self):
         with patch("ucode.cli.load_state", return_value={}):
             result = runner.invoke(app, ["otel-headers"])

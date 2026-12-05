@@ -36,7 +36,12 @@ from ucode.agents import claude as claude_agent
 from ucode.agents import codex as codex_agent
 from ucode.agents.codex_catalog import prepare_codex_catalog
 from ucode.config_io import is_dry_run
-from ucode.databricks import get_databricks_token, get_model_provider_service
+from ucode.databricks import (
+    build_otel_traces_endpoint,
+    get_databricks_token,
+    get_model_provider_service,
+    otel_headers_binary,
+)
 from ucode.managed_config import (
     _is_feature_disabled,
     _policy_content,
@@ -304,6 +309,32 @@ def codex_requirements_ug_values(
             ug_mcp[codex_statusline.SERVER_NAME] = {"identity": {"command": sys.executable}}
         if ug_mcp:
             values["mcp_servers"] = ug_mcp
+    if isinstance(_agent_entry(manifest, "codex").get("codex"), dict) and "tracing" in (
+        agent_features(manifest, "codex")
+    ):
+        version = agent_version(codex_agent.SPEC["binary"])
+        if not codex_agent._otel_headers_helper_supported(version):
+            found = (
+                f"found {version}"
+                if codex_agent._parse_version(version)
+                else "could not determine the installed version"
+            )
+            print_warning(
+                "Codex tracing through requirements.toml needs Codex "
+                f"{codex_agent.MINIMUM_OTEL_HEADERS_HELPER_CODEX_VERSION_TEXT} or newer; {found}. "
+                "Upgrade Codex, then run `ug configure` again."
+            )
+        elif helper := otel_headers_binary():
+            # Codex runs the helper for fresh headers; the exporter goes straight to the gateway.
+            values["otel"] = {
+                "headers_helper": helper,
+                **codex_agent._otel_proxy_overlay(build_otel_traces_endpoint(workspace))["otel"],
+            }
+        else:
+            print_warning(
+                "Codex tracing needs the `ug-otel-headers` executable, which was not found. "
+                "Reinstall Unity Gateway."
+            )
     return values
 
 

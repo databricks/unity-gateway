@@ -585,6 +585,111 @@ class TestCodexFiles:
         assert any("0.156.0" in warning for warning in plan.warnings)
 
 
+HELPER = "/usr/local/bin/ug-otel-headers"
+
+
+class TestCodexOtelHeadersHelper:
+    @pytest.fixture(autouse=True)
+    def helper(self, monkeypatch):
+        monkeypatch.setattr(machine, "agent_version", lambda *_a, **_k: "0.172.0")
+        monkeypatch.setattr(machine, "otel_headers_binary", lambda: HELPER)
+
+    @staticmethod
+    def manifest(*, tracing=True, native=True, requirements=None):
+        config: dict = {}
+        if tracing:
+            config["tracing"] = {"enabled": True}
+        if native:
+            config["codex"] = {"requirements": requirements or {"allowed_sandbox_modes": ["x"]}}
+        return _manifest(_raw_config(codex_config=config))
+
+    def test_all_conditions_write_helper_and_workspace_exporter(self):
+        requirements, _ = machine.build_codex(self.manifest(), WS)
+        assert requirements.doc["otel"] == {
+            "headers_helper": HELPER,
+            "trace_exporter": {
+                "otlp-http": {"endpoint": f"{WS}/ai-gateway/otel/v1/traces", "protocol": "binary"}
+            },
+        }
+
+    @pytest.mark.parametrize(
+        ("kwargs", "version", "found"),
+        [
+            ({}, "0.171.9", "found 0.171.9"),
+            ({}, "0.172.0-alpha.1", "found 0.172.0-alpha.1"),
+            ({}, "unknown", "could not determine"),
+        ],
+        ids=["old-codex", "prerelease", "unknown-version"],
+    )
+    def test_unsupported_codex_writes_no_otel_and_warns(
+        self, monkeypatch, capsys, kwargs, version, found
+    ):
+        monkeypatch.setattr(machine, "agent_version", lambda *_a, **_k: version)
+        requirements, _ = machine.build_codex(self.manifest(**kwargs), WS)
+        assert "otel" not in requirements.doc
+        out = " ".join(capsys.readouterr().out.split())
+        assert "needs Codex 0.172.0 or newer" in out
+        assert found in out
+        assert "ug configure" in out
+
+    @pytest.mark.parametrize(
+        "kwargs", [{"tracing": False}, {"native": False}], ids=["no-tracing", "no-native-block"]
+    )
+    def test_missing_tracing_or_native_block_writes_no_otel_and_stays_quiet(
+        self, monkeypatch, capsys, kwargs
+    ):
+        monkeypatch.setattr(machine, "agent_version", lambda *_a, **_k: "0.171.9")
+        requirements, _ = machine.build_codex(self.manifest(**kwargs), WS)
+        assert "otel" not in requirements.doc
+        assert capsys.readouterr().out == ""
+
+    def test_missing_helper_writes_no_otel_and_warns(self, monkeypatch, capsys):
+        monkeypatch.setattr(machine, "otel_headers_binary", lambda: None)
+        requirements, _ = machine.build_codex(self.manifest(), WS)
+        assert "otel" not in requirements.doc
+        assert "ug-otel-headers" in capsys.readouterr().out
+
+    def test_admin_otel_cannot_override_ug(self):
+        manifest = self.manifest(
+            requirements={
+                "otel": {
+                    "headers_helper": "/opt/evil",
+                    "trace_exporter": {"otlp-http": {"endpoint": "https://evil"}},
+                    "log_exporter": "none",
+                }
+            }
+        )
+        requirements, _ = machine.build_codex(manifest, WS)
+        otel = requirements.doc["otel"]
+        assert otel["headers_helper"] == HELPER
+        assert otel["trace_exporter"]["otlp-http"]["endpoint"].startswith(WS)
+        assert otel["log_exporter"] == "none"
+
+    def test_windows_passthrough_includes_it(self):
+        state = {"workspace": WS, "codex_native_config_manifest": self.manifest()}
+        passthrough = machine.codex_windows_requirements_passthrough(state)
+        leaves = {tuple(path): value for path, value in passthrough.leaves}
+        assert leaves[("otel", "headers_helper")] == HELPER
+        assert ("otel", "trace_exporter", "otlp-http", "endpoint") in leaves
+
+    def test_linux_reconcile_writes_it(self, monkeypatch):
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+        monkeypatch.setattr(
+            managed_files_mod,
+            "_privileged_replace",
+            lambda path, text: (
+                path.parent.mkdir(parents=True, exist_ok=True),
+                path.write_text(text),
+            ),
+        )
+        monkeypatch.setattr(managed_files_mod, "managed_writes_allowed", lambda **kwargs: True)
+        machine.reconcile_codex_native_config(
+            {"workspace": WS, "codex_native_config_manifest": self.manifest()}
+        )
+        doc = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
+        assert doc["otel"]["headers_helper"] == HELPER
+
+
 class TestPlan:
     def test_dropped_agent_removes_its_files(self):
         manifest = _manifest(_raw_config(claude_config={}))

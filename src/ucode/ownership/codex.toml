@@ -47,8 +47,13 @@ note = "It would let another server outrank Unity Gateway's requirements."
 path = "otel.trace_exporter"
 class = "conditionally_reserved"
 feature = "tracing"
-in_managed_file = false
 note = "It would replace the exporter `ug codex` points at its tracing proxy."
+
+[[requirements]]
+path = "otel.headers_helper"
+class = "conditionally_reserved"
+feature = "tracing"
+note = "Codex applies this helper to every OTEL header, so your exporters would get Unity Gateway's headers."
 
 [[requirements]]
 path = "allow_managed_hooks_only"
