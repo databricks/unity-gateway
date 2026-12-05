@@ -93,3 +93,7 @@ def main() -> None:
         raise
     finally:
         metrics.finish()
+
+
+if __name__ == "__main__":
+    main()

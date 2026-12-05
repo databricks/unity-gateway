@@ -74,6 +74,7 @@ from ucode.skills import (
 from ucode.smart_routing import (
     claude_routing,
     claude_statusline,
+    codex_first_prompt_util,
     codex_routing,
     codex_savings,
     codex_statusline,
@@ -96,6 +97,7 @@ from ucode.smart_routing.config import (
     apply_config,
     apply_enabled_version,
     auto_mode_enabled,
+    first_prompt_routing_enabled,
     resolve_environment,
     selected_version,
 )
@@ -251,17 +253,6 @@ def smart_routing_enabled(
     if "0" in values:
         return False
     return default
-
-
-def first_prompt_routing_enabled(
-    env: MutableMapping[str, str] | None = None, *, agent: str
-) -> bool:
-    """Whether the first prompt is routed. Subagent-only wins over the full V2 flag."""
-    source = resolve_environment(env, agent=agent)
-    return (
-        source.get(ENABLE_SMART_ROUTING_ENV_VAR) == "1"
-        and source.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) != "1"
-    )
 
 
 @dataclass(frozen=True)
@@ -1597,6 +1588,7 @@ def launch_codex(
         if app_server_launch:
             # The caller owns this app-server's address, model and clients, so run its
             # command as is.
+            codex_first_prompt_util.write_routing_file(state, available_models)
             exec_or_spawn([binary, *config_args, *tool_args])
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()

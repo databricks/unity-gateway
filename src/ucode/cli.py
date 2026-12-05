@@ -214,6 +214,7 @@ from ucode.skills_download import (
 )
 from ucode.skills_list import configured_skill_counts_by_agent, list_configured_skills_command
 from ucode.skills_state import records_for_scope
+from ucode.smart_routing import codex_first_prompt_util
 from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.claude_hooks import (
@@ -3713,13 +3714,13 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | N
     token = os.environ.get("DATABRICKS_BEARER", "").strip()
     if token:
         return token
-    token = os.environ.get("OAUTH_TOKEN", "").strip()
-    if _oauth_token_is_fresh(token):
-        return token
+    oauth_token = os.environ.get("OAUTH_TOKEN", "").strip()
+    if _oauth_token_is_fresh(oauth_token):
+        return oauth_token
     # Refresh through the same client the launch used, including CLI-backed custom OAuth.
     state = {**load_full_state().get("workspaces", {}).get(host, {}), "profile": profile}
     try:
-        return custom_oauth.launch_token(state, host, force_refresh=True)
+        return custom_oauth.launch_token(state, host, force_refresh=bool(oauth_token))
     except RuntimeError:
         return None
 
@@ -3822,6 +3823,32 @@ def smart_router_describe_cmd() -> None:
     config and launch flags are not reflected.
     """
     sys.stdout.write(json.dumps(asdict(smart_routing_v2.describe_routing())) + "\n")
+
+
+@app.command(codex_first_prompt_util.ROUTE_COMMAND, hidden=True)
+def smart_router_first_prompt_route_cmd(
+    host: Annotated[str, typer.Option("--host")],
+    profile: Annotated[str | None, typer.Option("--profile")] = None,
+    use_pat: Annotated[bool, typer.Option("--use-pat")] = False,
+    model: Annotated[list[str] | None, typer.Option("--model")] = None,
+    provider: Annotated[str | None, typer.Option("--provider")] = None,
+    workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+) -> None:
+    """Print the Codex model for the first prompt on stdin, or nothing to keep the current model.
+
+    A Codex app-server launch writes this command for its client; see `codex_first_prompt_util`.
+    """
+    if workspace_id:
+        pin(host, workspace_id)
+    routed = codex_first_prompt_util.route(
+        sys.stdin.buffer.read().decode("utf-8", errors="replace"),
+        workspace=host,
+        token=lambda: _router_hook_token(host, profile, use_pat),
+        available_models=model or [],
+        provider=provider,
+    )
+    if routed:
+        sys.stdout.write(routed + "\n")
 
 
 @app.command("smart-router-logs", hidden=True)
