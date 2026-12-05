@@ -295,6 +295,12 @@ Each preset also runs public `ug revert` in cleanup, including after a failed as
 interactive launches' OS-managed settings cannot contaminate the next preset's configuration.
 The Claude and Codex explicit-model precedence cases both run; the routing-disabled case
 still requires a separately preconfigured workspace.
+The Codex app-server case launches `ug codex app-server` with
+`UG_CODEX_FIRST_PROMPT_ROUTING_FILE` set. Under `first_prompt_and_subagent_no_orch_v0` the file
+must exist, and its command, run with a file-task prompt and without the session's preset
+selector, must send one prompt-correlated `routes:select` request with Codex route options and
+print the router's selection as the Codex model. Under `subagent_orch_v0` no file is written.
+It doesn't apply the printed model to a Codex thread.
 
 With the same live prerequisites:
 

@@ -5,6 +5,7 @@ import json
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
@@ -16,7 +17,7 @@ from tests.integration.utils.evidence import (
     is_child_session,
     read_jsonl,
 )
-from ucode.smart_routing import routing
+from ucode.smart_routing import codex_first_prompt_util, routing
 from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
     SUBAGENT_AUTO_SAVINGS_V0,
@@ -976,6 +977,50 @@ class TestCujSmartRouting(BaseCujTest):
                 assert not any("isn't supported" in line for line in tui.screen.display)
                 tui.exit_normally()
             _assert_single_supported_validation(recorder, checkpoint, agent)
+
+    @pytest.mark.parametrize("version", (FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0, SUBAGENT_ORCH_V0))
+    def test_codex_app_server_route_command_prints_the_routers_first_prompt_pick(
+        self, cuj, monkeypatch, version
+    ):
+        """Scenario: launch `ug codex app-server` with a routing file path, then run its command.
+
+        Expected: a preset that routes Codex's first prompt writes the file. Its command, run
+        with a prompt on stdin and only the file's env selecting the preset, sends one
+        routes:select request for that prompt with Codex route options and prints the router's
+        selection as the Codex model. A preset that leaves the first prompt unrouted writes no file.
+        """
+        with smart_router_preset(cuj, version) as (session, _, recorder, _):
+            routing_file = session.home / f"{version}-first-prompt-routing.json"
+            with monkeypatch.context() as patch:
+                patch.setitem(
+                    session.env, codex_first_prompt_util.ROUTING_FILE_ENV_VAR, str(routing_file)
+                )
+                session.app_server_handshake(
+                    ["app-server", "--listen", "stdio://"], name=f"first-prompt-route-{version}"
+                )
+            if not _preset_flags(version, CODEX).first_prompt_routed:
+                assert not routing_file.exists()
+                return
+            route = json.loads(routing_file.read_text())
+            task = FileTask(session)
+            checkpoint = recorder.checkpoint()
+            with monkeypatch.context() as patch:
+                # The client didn't launch ug, so only the file's env may select the preset.
+                patch.delitem(session.env, "SMART_ROUTER_CONFIG_VERSION")
+                for name, value in route["env"].items():
+                    patch.setitem(session.env, name, value)
+                printed = session.run(
+                    *route["command"][1:], binary=Path(route["command"][0]), input_text=task.prompt
+                ).stdout
+            [request] = [r for r in recorder.requests_after(checkpoint) if r.path == ROUTING_PATH]
+            assert request.payload["task"]["prompt"] == task.prompt
+            assert all(option["harness"] == CODEX for option in request.payload["route_options"])
+            response = recorder.response_for(request)
+            assert response.status_code == 200
+            [selection] = response.payload["route_selection"]
+            assert canonical_model(printed.strip()) == canonical_model(
+                selection["route_option"]["model"]
+            )
 
     @pytest.mark.parametrize("agent", AGENTS)
     def test_agent_completes_real_first_prompt_file_task_without_model_override(
