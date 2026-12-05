@@ -2907,6 +2907,7 @@ def clear_model_services_cache() -> None:
     _MODEL_PROVIDER_SERVICES_CACHE.clear()
     _RELAY_BACKED_MODEL_SERVICES_CACHE.clear()
     _RELAY_LOOKUP_FAILED_AT.clear()
+    _CODEX_RELAY_LOOKUP_CACHE.clear()
 
 
 def has_cached_model_provider_services(workspace: str, parent: str | None = None) -> bool:
@@ -3877,6 +3878,21 @@ def model_service_primary_providers(service: dict) -> list[str]:
     return providers
 
 
+def _model_service_providers(service: dict) -> list[str]:
+    """Model providers that can receive traffic from this service."""
+    providers: list[str] = []
+    destinations = _model_service_primary_destinations(service, strict=False) or []
+    destinations.extend(_model_service_fallback_destinations(service) or [])
+    for destination in destinations:
+        if not isinstance(destination, dict) or destination.get("is_deleted"):
+            continue
+        external = destination.get("external_model_config")
+        provider = external.get("model_provider_service") if isinstance(external, dict) else None
+        if isinstance(provider, str) and provider:
+            providers.append(provider.removeprefix("model-provider-services/"))
+    return list(dict.fromkeys(providers))
+
+
 def _model_service_primary_destinations(service: dict, *, strict: bool = True) -> list[dict] | None:
     config = service.get("config")
     routing = config.get("routing") if isinstance(config, dict) else None
@@ -3905,16 +3921,15 @@ def _model_service_primary_destinations(service: dict, *, strict: bool = True) -
     return destinations
 
 
-def model_service_destination_models(service: dict) -> list[str] | None:
-    """Backing model IDs for every usable primary and fallback, or None when unresolved."""
-    destinations = _model_service_primary_destinations(service)
-    if destinations is None:
+def _model_service_fallback_destinations(service: dict) -> list | None:
+    config = service.get("config")
+    routing = config.get("routing") if isinstance(config, dict) else None
+    if not isinstance(routing, dict):
         return None
-    routing = service["config"]["routing"]
     fallback = routing.get("fallback") or {}
     if not isinstance(fallback, dict) or not isinstance(fallback.get("destinations", []), list):
         return None
-    destinations.extend(fallback.get("destinations", []))
+    destinations = list(fallback.get("destinations", []))
     budget_fallbacks = routing.get("budget_fallbacks") or []
     if not isinstance(budget_fallbacks, list):
         return None
@@ -3922,6 +3937,16 @@ def model_service_destination_models(service: dict) -> list[str] | None:
         if not isinstance(entry, dict):
             return None
         destinations.append(entry.get("destination"))
+    return destinations
+
+
+def model_service_destination_models(service: dict) -> list[str] | None:
+    """Backing model IDs for every usable primary and fallback, or None when unresolved."""
+    destinations = _model_service_primary_destinations(service)
+    fallbacks = _model_service_fallback_destinations(service)
+    if destinations is None or fallbacks is None:
+        return None
+    destinations.extend(fallbacks)
     models = []
     for destination in destinations:
         if not isinstance(destination, dict):
@@ -3949,7 +3974,7 @@ def model_service_destination_models(service: dict) -> list[str] | None:
 
 
 class RelayLookup(Enum):
-    """Whether a model service routes to a Claude subscription relay."""
+    """Whether a model service routes to the requested subscription provider."""
 
     RELAYED = "relayed"
     NOT_RELAYED = "not_relayed"
@@ -4011,7 +4036,9 @@ def model_service_relay_lookup(workspace: str, token: str, model: str) -> RelayL
     failed_at = _RELAY_LOOKUP_FAILED_AT.get(key)
     if failed_at is not None and time.monotonic() - failed_at < _RELAY_LOOKUP_RETRY_AFTER_S:
         return RelayLookup.UNKNOWN
-    lookup = _fetch_model_service_relay_lookup(name, workspace, token)
+    lookup = _fetch_model_service_relay_lookup(
+        name, workspace, token, ANTHROPIC_PROVIDER_TYPE, False
+    )
     if lookup is RelayLookup.UNKNOWN:
         _RELAY_LOOKUP_FAILED_AT[key] = time.monotonic()
     else:
@@ -4029,14 +4056,47 @@ def model_services_need_subscription_relay(workspace: str, token: str, models: l
     )
 
 
-def _fetch_model_service_relay_lookup(name: str, workspace: str, token: str) -> RelayLookup:
+CODEX_RELAY_LOOKUP_MAX_AGE_S = 24 * 60 * 60
+_CODEX_RELAY_LOOKUP_CACHE: dict[tuple[str, str, str], tuple[RelayLookup, float]] = {}
+
+
+def codex_model_service_relay_lookup(
+    workspace: str, token: str, model: str, *, use_cache: bool
+) -> RelayLookup:
+    """Check primary and fallback destinations for a ChatGPT subscription relay."""
+    parts = _custom_model_parts(model)
+    if not parts:
+        return RelayLookup.NOT_RELAYED
+    name = ".".join(parts)
+    service_kind = "model_provider_service" if len(parts) == 4 else "model_service"
+    key = (workspace, service_kind, ".".join(parts[:3]))
+    cached = _CODEX_RELAY_LOOKUP_CACHE.get(key)
+    if use_cache and cached and time.monotonic() < cached[1]:
+        return cached[0]
+    result = _fetch_model_service_relay_lookup(name, workspace, token, OPENAI_PROVIDER_TYPE, True)
+    ttl = (
+        _RELAY_LOOKUP_RETRY_AFTER_S
+        if result is RelayLookup.UNKNOWN
+        else CODEX_RELAY_LOOKUP_MAX_AGE_S
+    )
+    _CODEX_RELAY_LOOKUP_CACHE[key] = (result, time.monotonic() + ttl)
+    return result
+
+
+def _fetch_model_service_relay_lookup(
+    name: str, workspace: str, token: str, provider_type: str, include_fallbacks: bool
+) -> RelayLookup:
     parts = _custom_model_parts(name)
     if len(parts) == 3:
         service, reason = get_model_service(name, workspace, token, timeout=_RELAY_LOOKUP_TIMEOUT_S)
         if service is None:
             _debug("relay detection", f"{name}: {reason}")
             return RelayLookup.UNKNOWN
-        providers = model_service_primary_providers(service)
+        providers = (
+            _model_service_providers(service)
+            if include_fallbacks
+            else model_service_primary_providers(service)
+        )
     else:
         providers = [".".join(parts[:3])]
     lookup = RelayLookup.NOT_RELAYED
@@ -4047,7 +4107,7 @@ def _fetch_model_service_relay_lookup(name: str, workspace: str, token: str) -> 
         if entry is None:
             _debug("relay detection", f"{provider}: {reason}")
             lookup = RelayLookup.UNKNOWN
-        elif entry.get("relayed") and entry.get("provider_type") == "anthropic":
+        elif entry.get("relayed") and entry.get("provider_type") == provider_type:
             return RelayLookup.RELAYED
     return lookup
 

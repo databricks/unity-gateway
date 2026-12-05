@@ -112,6 +112,8 @@ for all three agents, and Copilot VS Code integration is off. The suite reads an
 validates this live configuration; it does not load a local configuration artifact.
 The CUJ service principal needs access to the workspace and named services.
 Tests never change the published configuration, services, or grants.
+Claude discovery requires the exact source-model picker inventory with no Auto row
+under the managed default preset.
 
 Direct API probes on 2026-11-16 verified inference with the Anthropic catalog's
 `anthropic-aigw-e6dfbcac-ug_e2e.other_models.codex_decoy` alias when the request

@@ -20,6 +20,21 @@ A [20-run fresh-Windows soak](https://github.com/databricks/unity-gateway/action
 passed without retries before enabling the inference gate. File/skill tasks have separate
 live validation; that soak does not establish their flake rate. Whole-test retries are not used.
 
+Both platform installers run `update-policy.py` before the first Desktop launch, including
+verified-app/cache hits. It requires `GITHUB_ACTIONS=true` and sets Anthropic's documented
+[`disableAutoUpdates` managed policy](https://support.claude.com/en/articles/12622667-enterprise-configuration-for-claude-desktop):
+a boolean in `/Library/Managed Preferences/com.anthropic.claudefordesktop.plist` on macOS,
+and a DWORD value of `1` in the 64-bit `HKLM\SOFTWARE\Policies\Claude` key on Windows.
+Existing policy values are preserved and readback must confirm the setting. This keeps
+baseline, file, skill, MCP and routing tests on their verified pinned build instead of
+allowing an updater to stop a running task. Later per-user profile/MCP configuration does
+not overwrite the machine policy. Ordinary UG installs and user settings are unaffected.
+Local checks exercise policy preservation, malformed input, atomic-write failure, Windows
+registry readback and installer ordering. [Run 47450786025](https://github.com/databricks/unity-gateway/actions/runs/47450786025)
+confirmed native policy consumption on both platforms: Desktop logged `Auto-updates disabled
+by enterprise policy`. Windows used its cached MSIX and macOS its cached archive; the macOS
+verified installed-app cache-hit path still has ordering coverage only.
+
 Set `UG_COWORK_VERIFY_MODEL` to a canonical service ID for explicit-model file/skill checks.
 The native transcript must report that model (qualified or unqualified) on every assistant
 message, in addition to completing the task and its correlated tool calls. Missing model
@@ -264,6 +279,16 @@ Navigation supports the Cowork tab and the task screen exposed under Claude in t
 updated UI. It requires Scheduled, the prompt field, and Start task together before
 proceeding; a tab name alone does not establish readiness. Start task may remain
 disabled until the prompt is entered, and submission still waits for it to be enabled.
+Every initial macOS prompt additionally requires the exact `New task - Claude` AXWebArea
+before input. The routing journey retains its page while the initial task runs and refreshes its title
+from a valid final response snapshot. Returning home before that final snapshot preserves
+the earlier navigation target.
+Same-task follow-ups require the original task page in the same readiness
+snapshot as the enabled composer; recovery through Recents
+fails on missing or duplicate titles, while native session-ID/checkpoint evidence still
+determines whether the command or task completed in the intended conversation. Renamed
+tasks are not guessed. Windows currently runs only independent new-task cases through its
+own visible-control checks; it has no corresponding same-task restore path.
 JSON snapshots preserve multiline control values. Controls wait for an enabled exact label;
 individual Accessibility timeouts retry only within the current wait's remaining budget.
 Response assertions wait up to four minutes. The target model must have a unique display

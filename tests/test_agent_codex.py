@@ -12,8 +12,9 @@ from subprocess import CalledProcessError, CompletedProcess, TimeoutExpired
 from unittest.mock import Mock
 
 import pytest
+import tomlkit
 
-from ucode import custom_oauth, gateway_proxy, managed_files, ui
+from ucode import custom_oauth, databricks, gateway_proxy, managed_files, ui
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.config_io import read_toml_safe
 from ucode.smart_routing import codex_routing
@@ -1119,6 +1120,14 @@ class TestCodexLaunch:
         ("launch_state", "provider_env", "parent_env"),
         [
             ({"_codex_launch_provider": "main.default.openai"}, "main.default.openai", None),
+            (
+                {
+                    "_codex_launch_model_service": "main.default.seat",
+                    "provider_services": {"codex": "main.saved.seat"},
+                },
+                None,
+                None,
+            ),
             ({"_codex_launch_parent_schema": "main.default"}, None, "main.default"),
             ({}, None, None),
         ],
@@ -1853,8 +1862,172 @@ class TestCodexLaunch:
         assert "Authorization" not in otel  # no credential in argv; the proxy injects it
         assert argv[-2:] == ["exec", "hi"]
 
+    @pytest.mark.parametrize("signed_in", [True, False])
+    @pytest.mark.parametrize("selection", [None, "system.ai.gpt"])
+    @pytest.mark.parametrize("default_model", [None, "system.ai.gpt", "cat.s.seat"])
+    def test_static_relay_uses_developers_chatgpt_login(
+        self, tmp_path, monkeypatch, capsys, signed_in, selection, default_model
+    ):
+        self._patch(tmp_path, monkeypatch)
+        monkeypatch.delenv("CODEX_ACCESS_TOKEN", raising=False)
+        monkeypatch.setattr(codex, "_has_chatgpt_login", lambda _: signed_in)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
+        detect = Mock(return_value=databricks.RelayLookup.RELAYED)
+        monkeypatch.setattr(databricks, "codex_model_service_relay_lookup", detect)
+        state = {"workspace": WS, "codex_static_models": ["system.ai.gpt", "cat.s.seat"]}
+        if default_model:
+            state["codex_default_model"] = default_model
+        auth = codex.use_model_service_relay(
+            state, selection, configuring=False, selected_only=False
+        )
+        assert auth.relayed is signed_in
+        assert auth.login_checked is signed_in
+        output = capsys.readouterr().out
+        assert ("codex login" in output) is (not signed_in)
+        assert "cat.s.seat" not in output
+        cached = codex.use_model_service_relay(
+            state, selection, configuring=False, selected_only=False
+        )
+        assert cached == auth
+        detect.assert_called_once_with(WS, "tok", "cat.s.seat", use_cache=True)
+
+    def test_invalid_saved_entries_and_token_failure_are_retried(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        self._patch(tmp_path, monkeypatch)
+        now = 1000.0
+        monkeypatch.setattr(databricks.time, "time", lambda: now)
+        state = {
+            "workspace": "https://ws",
+            "codex_relay_detection": {
+                "cat.s.bad": {"relayed": "true", "expires_at": now + 1},
+                "cat.s.future": {"relayed": True, "expires_at": now + 2 * 86400},
+                "cat.s.good": {"relayed": True, "expires_at": now + 10},
+            },
+        }
+        token = Mock(side_effect=[RuntimeError("expired"), "tok"])
+        monkeypatch.setattr(codex, "_launch_token", token)
+        lookup = Mock(return_value=databricks.RelayLookup.RELAYED)
+        monkeypatch.setattr(databricks, "codex_model_service_relay_lookup", lookup)
+        names = list(state["codex_relay_detection"])
+
+        def discover():
+            return codex.relay_model_services(state, names, configuring=False)
+
+        assert discover() == ["cat.s.good"]
+        assert "cat.s.bad, cat.s.future" in capsys.readouterr().out
+        lookup.assert_not_called()
+        assert discover() == names
+        assert [call.args[2] for call in lookup.call_args_list] == names[:2]
+
+    @pytest.mark.parametrize("configuring", [False, True])
+    @pytest.mark.parametrize("source", ["explicit", "default", "list"])
+    def test_signed_out_relay_only_selects_browser_login_for_explicit_model(
+        self, tmp_path, monkeypatch, capsys, configuring, source
+    ):
+        self._patch(tmp_path, monkeypatch)
+        monkeypatch.delenv("CODEX_ACCESS_TOKEN", raising=False)
+        monkeypatch.setattr(codex, "_has_chatgpt_login", lambda _: False)
+        monkeypatch.setattr(
+            databricks,
+            "codex_model_service_relay_lookup",
+            lambda *args, **kwargs: databricks.RelayLookup.RELAYED,
+        )
+
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
+        state = {"workspace": WS, "codex_static_models": ["cat.s.seat"]}
+        if source == "default":
+            state["codex_default_model"] = "cat.s.seat"
+        auth = codex.use_model_service_relay(
+            state,
+            "cat.s.seat" if source == "explicit" else None,
+            configuring=configuring,
+            selected_only=False,
+        )
+        assert auth.relayed is (source == "explicit" and not configuring)
+        assert not auth.login_checked
+        output = capsys.readouterr().out
+        assert ("codex login" in output) is (not auth.relayed)
+        assert "cat.s.seat" not in output
+
+    @pytest.mark.parametrize("selected", [None, "explicit", "default"])
+    def test_model_service_relay_when_managed_config_cannot_be_read(
+        self, tmp_path, monkeypatch, selected
+    ):
+        self._patch(tmp_path, monkeypatch)
+        policy = tmp_path / "managed_config.toml"
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
+        monkeypatch.setattr(codex, "relay_model_services", lambda *_a, **_kw: ["cat.s.seat"])
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: policy)
+        monkeypatch.setattr(
+            codex,
+            "_managed_relayed_conflicts",
+            Mock(side_effect=RuntimeError("cannot read policy")),
+        )
+        state = {"workspace": WS, "codex_static_models": ["cat.s.seat"]}
+        if selected == "default":
+            state["codex_default_model"] = "cat.s.seat"
+        if selected == "explicit":
+            with pytest.raises(RuntimeError, match="cannot read policy"):
+                codex.use_model_service_relay(
+                    state,
+                    "cat.s.seat" if selected == "explicit" else None,
+                    configuring=False,
+                    selected_only=False,
+                )
+        else:
+            assert not codex.use_model_service_relay(
+                state, selected_model=None, configuring=False, selected_only=False
+            ).relayed
+
+    @pytest.mark.parametrize("selected", [None, "explicit", "default"])
+    @pytest.mark.parametrize("filename", ["managed_config.toml", "requirements.toml"])
+    def test_enforced_auth_keeps_gateway_even_when_writes_are_skipped(
+        self, tmp_path, monkeypatch, filename, selected
+    ):
+        self._patch(tmp_path, monkeypatch)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
+        monkeypatch.setattr(codex, "managed_settings_skipped", lambda: True)
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: tmp_path / "managed_config.toml"
+        )
+        (tmp_path / filename).write_text('model_provider = "Databricks"')
+        monkeypatch.setattr(
+            databricks,
+            "codex_model_service_relay_lookup",
+            lambda *args, **kwargs: databricks.RelayLookup.RELAYED,
+        )
+        state = {"workspace": WS, "codex_static_models": ["cat.s.seat"]}
+        if selected == "default":
+            state["codex_default_model"] = "cat.s.seat"
+        if selected == "explicit":
+            with pytest.raises(
+                RuntimeError,
+                match=r"Model service cat\.s\.seat.*model_provider.*" + re.escape(str(tmp_path)),
+            ):
+                codex.use_model_service_relay(
+                    state,
+                    "cat.s.seat" if selected == "explicit" else None,
+                    configuring=False,
+                    selected_only=False,
+                )
+        else:
+            assert not codex.use_model_service_relay(
+                state, selected_model=None, configuring=False, selected_only=False
+            ).relayed
+
+    @pytest.mark.parametrize(
+        ("provider", "checked", "saved"),
+        [
+            (None, True, False),
+            (None, False, False),
+            ("cat.s.mps", False, False),
+            ("cat.s.mps", False, True),
+        ],
+        ids=["model-service-saved-login", "model-service-browser-login", "pinned-mps", "saved-mps"],
+    )
     def test_relayed_launch_checks_login_and_routes_through_relay_proxy(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, provider, checked, saved
     ):
         self._patch(tmp_path, monkeypatch)
         server = Mock(server_address=("127.0.0.1", 54321))
@@ -1862,15 +2035,12 @@ class TestCodexLaunch:
         process = Mock()
         process.wait.return_value = 0
         popen = Mock(return_value=process)
-        started = {}
-
-        def start_relay_proxy(workspace, token_provider, port, *, agent="claude"):
-            started.update(workspace=workspace, token=token_provider(False), agent=agent)
-            return server, cache, client
-
-        monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start_relay_proxy)
+        start = Mock(return_value=(server, cache, client))
+        monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start)
         monkeypatch.setattr(codex.subprocess_cross_os, "popen", popen)
-        login_status = Mock(return_value=True)
+        login_status = Mock(return_value=bool(provider))
+        login = Mock()
+        monkeypatch.setattr(codex.subprocess_cross_os, "run", login)
         monkeypatch.setattr(codex, "_has_chatgpt_login", login_status)
         monkeypatch.setattr(
             codex, "_fetch_codex_model_catalog", Mock(side_effect=AssertionError("no catalog"))
@@ -1883,16 +2053,35 @@ class TestCodexLaunch:
                 {
                     "workspace": WS,
                     "codex_relayed": True,
-                    "_codex_launch_provider": "cat.s.mps",
+                    "_codex_launch_login_checked": checked,
+                    **(
+                        {"provider_services": {"codex": provider}}
+                        if saved
+                        else {"_codex_launch_provider": provider}
+                    ),
                 },
                 ["exec", "hi"],
                 options=LaunchOptions(),
             )
 
-        login_status.assert_called_once()
-        assert started == {"workspace": WS, "token": "tok", "agent": "codex"}
+        assert login_status.call_count == (0 if checked else 1)
+        if not checked and not provider:
+            assert login.call_args.args[0][1:] == ["login"]
+        else:
+            login.assert_not_called()
+        assert start.call_args.args[0] == WS
+        assert start.call_args.args[1](False) == "tok"
         assert "OAUTH_TOKEN" not in os.environ
         argv = popen.call_args.args[0]
+        assert start.call_args.kwargs["agent"] == "codex"
+        lookup = start.call_args.kwargs["routes_to_subscription_relay"]
+        if provider and not saved:
+            assert lookup is None
+        else:
+            detection = Mock(return_value=databricks.RelayLookup.RELAYED)
+            monkeypatch.setattr(databricks, "codex_model_service_relay_lookup", detection)
+            assert lookup("cat.s.seat", "token")
+            detection.assert_called_once_with(WS, "token", "cat.s.seat", use_cache=True)
         assert any("http://127.0.0.1:54321/v1" in arg for arg in argv)
         assert argv[-2:] == ["exec", "hi"]
         cache.stop.assert_called_once_with()
@@ -1904,6 +2093,14 @@ class TestCodexLaunch:
         monkeypatch.setattr(codex.subprocess_cross_os, "run", run)
         assert codex._has_chatgpt_login("codex") is False
         run.return_value = Mock(returncode=0, stdout="", stderr="Logged in using ChatGPT")
+        assert codex._has_chatgpt_login("codex") is True
+        run.return_value = Mock(
+            returncode=0, stdout="", stderr="Logged in using personal access token"
+        )
+        assert codex._has_chatgpt_login("codex") is True
+        codex._ensure_chatgpt_login("codex")
+        assert run.call_args.args[0][1:] == ["login", "status"]
+        run.return_value = Mock(returncode=0, stdout="", stderr="Logged in using access token")
         assert codex._has_chatgpt_login("codex") is True
         run.side_effect = [Mock(returncode=1, stdout="", stderr="Not logged in"), Mock()]
         codex._ensure_chatgpt_login("codex")
@@ -2494,7 +2691,9 @@ class TestCodexManagedConfig:
 
         codex.write_tool_config(state, provider="cat.s.mps", relayed=True)
 
-        provider = read_toml_safe(config_path)["model_providers"]["Databricks"]
+        provider = read_toml_safe(config_path)["model_providers"][
+            codex.CODEX_APP_RELAY_PROVIDER_NAME
+        ]
         assert provider["requires_openai_auth"] is True
         assert "auth" not in provider
         assert not managed_path.exists()
@@ -2508,6 +2707,174 @@ class TestCodexManagedConfig:
         assert "auth" in provider
         assert "codex_relayed" not in state
 
+    @pytest.mark.parametrize("provider", [None, "cat.s.mps"])
+    @pytest.mark.parametrize("filename", ["managed_config.toml", "requirements.toml"])
+    def test_configure_unlocks_relay_without_removing_gateway_auth(
+        self, tmp_path, monkeypatch, provider, filename
+    ):
+        config_path, managed_path = self._patch(tmp_path, monkeypatch)
+        managed_path = managed_path.with_name(filename)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        managed_path.parent.mkdir(parents=True)
+        baseline = '[mcp_servers.admin]\nurl = "https://admin.example/mcp"\n'
+        managed_path.write_text(baseline)
+        state = codex.write_tool_config({"workspace": WS})
+        assert "auth" in read_toml_safe(managed_path)["model_providers"]["Databricks"]
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
+        monkeypatch.setattr(codex, "_launch_token", lambda *a, **k: "token")
+        monkeypatch.setattr(
+            databricks,
+            "codex_model_service_relay_lookup",
+            lambda *a, **k: databricks.RelayLookup.RELAYED,
+        )
+
+        original = read_toml_safe(managed_path)["model_providers"]["Databricks"].copy()
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        if provider is None:
+            assert codex.use_model_service_relay(
+                state, "cat.s.seat", configuring=True, selected_only=False
+            ).relayed
+        codex.write_tool_config(state, provider=provider, relayed=True)
+
+        managed = read_toml_safe(managed_path)
+        assert "model_provider" not in managed
+        assert managed["model_providers"]["Databricks"] == original
+        assert managed["mcp_servers"]["admin"]["url"] == "https://admin.example/mcp"
+        assert read_toml_safe(config_path)["model_providers"][codex.CODEX_APP_RELAY_PROVIDER_NAME][
+            "requires_openai_auth"
+        ]
+        codex.revert_managed_config()
+        assert read_toml_safe(managed_path) == tomlkit.parse(baseline)
+
+    @pytest.mark.parametrize(
+        "blocker",
+        [
+            "original",
+            "modified",
+            "opted_out",
+            "published",
+            "missing_record",
+            "last_applied_file",
+            "original_existed",
+            "owned_paths",
+        ],
+    )
+    def test_relay_migration_preserves_auth_policy(self, tmp_path, monkeypatch, blocker):
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
+        if blocker == "original":
+            managed_path.parent.mkdir(parents=True)
+            managed_path.write_text('model_provider = "enterprise"\n')
+        codex.write_tool_config({"workspace": WS})
+        if blocker == "modified":
+            doc = read_toml_safe(managed_path)
+            doc["model_provider"] = "enterprise"
+            managed_path.write_text(tomlkit.dumps(doc))
+        if blocker == "opted_out":
+            monkeypatch.setattr(codex, "managed_settings_skipped", lambda: True)
+        if blocker == "published":
+            monkeypatch.setattr(managed_files, "published_agent_config_used", lambda: True)
+        if blocker == "missing_record":
+            managed_files.MANAGED_BACKUP_MANIFEST_PATH.unlink()
+        if blocker in ("last_applied_file", "original_existed", "owned_paths"):
+            manifest_path = managed_files.MANAGED_BACKUP_MANIFEST_PATH
+            manifest = json.loads(manifest_path.read_text())
+            del manifest["files"]["codex"][blocker]
+            manifest_path.write_text(json.dumps(manifest))
+        before = managed_path.read_bytes()
+
+        assert codex._prepare_managed_relay(managed_path, {"workspace": WS})
+
+        assert managed_path.read_bytes() == before
+
+    @pytest.mark.parametrize("failure", ["login", "privilege"])
+    def test_failed_configure_preserves_gateway_auth(self, tmp_path, monkeypatch, failure):
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        state = codex.write_tool_config({"workspace": WS})
+        original = managed_path.read_bytes()
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("login failed") if failure == "login" else PermissionError("no sudo")
+
+        monkeypatch.setattr(
+            codex, "_ensure_chatgpt_login", fail if failure == "login" else lambda _: None
+        )
+        if failure == "privilege":
+            monkeypatch.setattr(managed_files, "_privileged_replace", fail)
+        with pytest.raises(RuntimeError):
+            codex.write_tool_config(state, relayed=True)
+        assert managed_path.read_bytes() == original
+        assert not managed_files.CODEX_SYSTEM_CONFIG_PATH.exists()
+
+    def test_relay_migration_preserves_concurrent_policy_change(self, tmp_path, monkeypatch):
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        codex.write_tool_config({"workspace": WS})
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
+        dumps = tomlkit.dumps
+        policy = 'model_provider = "enterprise"\n'
+
+        def edit_while_rendering(doc):
+            managed_path.write_text(policy)
+            return dumps(doc)
+
+        monkeypatch.setattr(tomlkit, "dumps", edit_while_rendering)
+
+        if codex.current_os() is managed_files.OS.WINDOWS:
+            with pytest.raises(RuntimeError, match="managed settings changed"):
+                codex._prepare_managed_relay(managed_path, {"workspace": WS})
+        else:
+            assert codex._prepare_managed_relay(managed_path, {"workspace": WS})
+
+        assert managed_path.read_text() == policy
+
+    def test_dry_run_configure_preserves_auth_without_login(self, tmp_path, monkeypatch):
+        from ucode import config_io
+
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        state = codex.write_tool_config({"workspace": WS})
+        original = managed_path.read_bytes()
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(config_io, "_dry_run", True)
+        monkeypatch.setattr(
+            codex, "_ensure_chatgpt_login", lambda _: pytest.fail("dry-run must not log in")
+        )
+
+        codex.write_tool_config(state, relayed=True)
+
+        assert managed_path.read_bytes() == original
+        assert not managed_files.CODEX_SYSTEM_CONFIG_PATH.exists()
+
+    @pytest.mark.parametrize("entry_point", ["explicit_service", "static_list", "provider"])
+    def test_requirements_blocker_preserves_ug_auth(self, tmp_path, monkeypatch, entry_point):
+        _, path = self._patch(tmp_path, monkeypatch)
+        state = codex.write_tool_config({"workspace": WS})
+        requirements = path.with_name("requirements.toml")
+        requirements.write_text('[model_providers.DatabricksRelay]\nname = "company policy"\n')
+        before = path.read_bytes(), requirements.read_bytes()
+        assert "auth" in read_toml_safe(path)["model_providers"]["Databricks"]
+
+        if entry_point == "provider":
+            with pytest.raises(RuntimeError, match="requirements.toml"):
+                codex.write_tool_config(state, provider="cat.s.mps", relayed=True)
+        else:
+            state["codex_static_models"] = ["cat.s.seat"]
+            monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
+            monkeypatch.setattr(codex, "relay_model_services", lambda *a, **kw: ["cat.s.seat"])
+            if entry_point == "explicit_service":
+                with pytest.raises(RuntimeError, match="requirements.toml"):
+                    codex.use_model_service_relay(
+                        state, "cat.s.seat", configuring=False, selected_only=False
+                    )
+            else:
+                assert not codex.use_model_service_relay(
+                    state, None, configuring=False, selected_only=False
+                ).relayed
+
+        assert (path.read_bytes(), requirements.read_bytes()) == before
+
     def test_relayed_rejects_managed_provider_override(self, tmp_path, monkeypatch):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         managed_path.parent.mkdir(parents=True)
@@ -2516,15 +2883,15 @@ class TestCodexManagedConfig:
             encoding="utf-8",
         )
 
-        with pytest.raises(RuntimeError, match=r"model_provider, .*base_url.*ug revert"):
+        with pytest.raises(RuntimeError, match=r"model_provider.*ug configure"):
             codex.write_tool_config({"workspace": WS}, provider="cat.s.mps", relayed=True)
 
         # requirements.toml replaces the whole entry, so even a name-only one would drop the relay.
         requirements = tmp_path / "ProgramData" / "requirements.toml"
         requirements.parent.mkdir(parents=True)
-        requirements.write_text('[model_providers.Databricks]\nname = "x"\n', encoding="utf-8")
+        requirements.write_text('[model_providers.DatabricksRelay]\nname = "x"\n', encoding="utf-8")
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: requirements)
-        with pytest.raises(RuntimeError, match=r"define model_providers\.Databricks at"):
+        with pytest.raises(RuntimeError, match=r"define model_providers\.DatabricksRelay at"):
             codex.write_tool_config({"workspace": WS}, provider="cat.s.mps", relayed=True)
 
     def test_relayed_state_requires_relay_compatible_scope(self, tmp_path, monkeypatch):
@@ -2686,12 +3053,23 @@ class TestCodexManagedConfig:
             )
 
         def _write(target, text):
-            assert target == managed_path
+            assert target in (
+                managed_path,
+                managed_path.with_name(codex.MANAGED_MODEL_CATALOG_NAME),
+                managed_files.CODEX_SYSTEM_CONFIG_PATH,
+                managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH,
+            )
             sudo_writes.append(text)
             Path(target).parent.mkdir(parents=True, exist_ok=True)
             Path(target).write_text(text, encoding="utf-8")
 
         monkeypatch.setattr(managed_files, "_sudo_replace", _write)
+        monkeypatch.setattr(managed_files, "_privileged_remove", lambda path: path.unlink())
+        monkeypatch.setitem(
+            managed_files._SUDO_REPLACE_TARGETS,
+            managed_files.OS.LINUX,
+            frozenset({managed_path.with_name(codex.MANAGED_MODEL_CATALOG_NAME)}),
+        )
         return managed_path, sudo_writes
 
     def test_reapply_unchanged_config_invokes_no_sudo(self, tmp_path, monkeypatch):
@@ -3041,6 +3419,282 @@ class TestCodexManagedConfig:
         assert not unit_path.exists()
 
     @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd configuration")
+    @pytest.mark.parametrize("schema", [None, "main.team"])
+    def test_desktop_model_service_relay_lifecycle(self, tmp_path, monkeypatch, schema):
+        managed, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "ug_binary", lambda: "/opt/ug")
+        monkeypatch.setattr(codex, "_run_systemctl", Mock())
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
+        ports = iter(range(43198, 43210))
+        monkeypatch.setattr(codex, "_allocate_otel_port", lambda: next(ports))
+        catalog = {"models": [{"slug": "main.team.mixed"}, {"slug": "main.team.stored"}]}
+        discover = Mock(return_value=catalog)
+        monkeypatch.setattr(codex, "_fetch_codex_model_catalog", discover)
+        monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
+        lookup = Mock(return_value=["main.team.mixed"])
+        monkeypatch.setattr(codex, "relay_model_services", lookup)
+        monkeypatch.setattr(codex, "prepare_codex_catalog", Mock(return_value=catalog))
+        monkeypatch.setattr(codex, "validate_codex_catalog", Mock())
+        state = {"workspace": WS}
+        if not schema:
+            state["codex_static_models"] = codex.catalog_slugs(catalog)
+
+        def configure():
+            return codex.write_tool_config(dict(state), parent_schema=schema, relayed=not schema)
+
+        assert bool(configure().get("codex_relayed")) is (schema is None)
+        cli_config = read_toml_safe(codex.CODEX_CONFIG_PATH)
+        cli_provider = cli_config["model_providers"][cli_config["model_provider"]]
+        assert ("auth" in cli_provider) is bool(schema)
+        assert cli_provider.get("requires_openai_auth", False) is (schema is None)
+        app_path = codex._legacy_config_path()
+        doc = read_toml_safe(app_path)
+        block = doc["model_providers"][doc["model_provider"]]
+        assert block["base_url"] == "http://127.0.0.1:43198/v1"
+        assert block["requires_openai_auth"] and "auth" not in block
+        assert codex.MODEL_PROVIDER_SERVICE_HEADER not in block["http_headers"]
+        assert "gateway_oauth" not in block
+        if schema:
+            assert block["http_headers"][codex.MODEL_SERVICE_PARENT_SCHEMA_HEADER] == schema
+            discover.assert_called_once()
+            assert lookup.call_args.args[1] == codex.catalog_slugs(catalog)
+        else:
+            discover.assert_not_called()
+        path = Path(doc["model_catalog_json"])
+        assert json.loads(path.read_text()) == catalog
+        managed_doc = read_toml_safe(managed)
+        assert "model_provider" not in managed_doc
+        assert "auth" in managed_doc["model_providers"]["Databricks"]
+        assert (
+            "--model-service-relay-port 43198 --port 43199"
+            in codex._otel_service_path().read_text()
+        )
+        configure()
+        assert read_toml_safe(app_path) == doc
+
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        configured = managed.read_bytes()
+        with pytest.MonkeyPatch.context() as launch_patch:
+            launch_patch.setattr(
+                managed_files,
+                "_privileged_replace",
+                lambda *args: pytest.fail("launch must not write machine auth"),
+            )
+            codex.write_tool_config(dict(state), parent_schema=schema)
+        assert managed.read_bytes() == configured
+        unit = codex._otel_service_path().read_text()
+        monkeypatch.setattr(codex, "workspace_headers", lambda _ws: {"X-Databricks-Org-Id": "222"})
+        assert not codex._sync_desktop_tracing(WS)
+        assert codex._otel_service_path().read_text() == unit
+        codex.sync_app_model_catalog({"models": [{"slug": "another-workspace"}]})
+        codex.write_tool_config({"workspace": "https://other.example"})
+        assert "model_provider" not in read_toml_safe(managed)
+        assert "auth" in read_toml_safe(managed)["model_providers"]["Databricks"]
+        codex.detach_app_model_catalog()
+        assert read_toml_safe(app_path)["model_catalog_json"] == str(path)
+        assert json.loads(path.read_text()) == catalog
+        assert codex.revert_legacy_shared_config()
+        assert not codex._otel_service_path().exists()
+        assert not path.exists()
+        assert "model_catalog_json" not in read_toml_safe(app_path)
+
+    @pytest.mark.parametrize(
+        "failure", ["_launch_token", "_fetch_codex_model_catalog", "validate_codex_catalog"]
+    )
+    def test_schema_reconfigure_keeps_existing_managed_auth(self, tmp_path, monkeypatch, failure):
+        managed, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.LINUX)
+        monkeypatch.setattr(codex, "ug_binary", lambda: "/opt/ug")
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
+        monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
+        discover = Mock(return_value={"models": [{"slug": "main.team.mixed"}]})
+        monkeypatch.setattr(codex, "_fetch_codex_model_catalog", discover)
+        lookup = Mock(return_value=["main.team.mixed"])
+        monkeypatch.setattr(codex, "relay_model_services", lookup)
+        monkeypatch.setattr(codex, "validate_codex_catalog", Mock())
+        monkeypatch.setattr(codex, "_run_systemctl", Mock())
+        state = codex.write_tool_config({"workspace": WS})
+        assert read_toml_safe(managed)["model_provider"] == "Databricks"
+        gateway = read_toml_safe(managed)["model_providers"]["Databricks"]
+
+        state = codex.write_tool_config(state, parent_schema="main.team")
+
+        assert discover.called
+        assert lookup.called
+        assert not state.get("codex_relayed")
+        assert "model_provider" not in read_toml_safe(managed)
+        updated = read_toml_safe(managed)["model_providers"]["Databricks"]
+        assert updated["auth"] == gateway["auth"]
+        assert updated["base_url"] == gateway["base_url"]
+        assert updated["http_headers"][codex.MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.team"
+        assert codex._desktop_relay_catalog_path().exists()
+        assert codex._service_port("model-service-relay-port")
+
+        paths = (
+            managed,
+            codex.CODEX_CONFIG_PATH,
+            codex._legacy_config_path(),
+            codex._desktop_relay_catalog_path(),
+            codex._otel_service_path(),
+            managed_files.CODEX_SYSTEM_CONFIG_PATH,
+            managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH,
+        )
+        configured = {path: path.read_bytes() if path.exists() else None for path in paths}
+        with pytest.MonkeyPatch.context() as failed_discovery:
+            failed_discovery.setattr(
+                codex, failure, Mock(side_effect=RuntimeError("discovery unavailable"))
+            )
+            with pytest.raises(RuntimeError, match="preserved"):
+                codex.write_tool_config(dict(state), parent_schema="main.team")
+        assert {path: path.read_bytes() if path.exists() else None for path in paths} == configured
+
+        codex.write_tool_config(dict(state), parent_schema="main.team")
+        assert {path: path.read_bytes() if path.exists() else None for path in paths} == configured
+
+    def test_invalid_desktop_schema_catalog_keeps_cli_workspace_auth(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
+        monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
+        monkeypatch.setattr(
+            codex,
+            "_fetch_codex_model_catalog",
+            lambda *args, **kwargs: {"models": [{"slug": "main.team.mixed"}]},
+        )
+        monkeypatch.setattr(
+            codex, "relay_model_services", lambda *args, **kwargs: ["main.team.mixed"]
+        )
+        monkeypatch.setattr(
+            codex, "validate_codex_catalog", Mock(side_effect=RuntimeError("invalid catalog"))
+        )
+        state = codex.write_tool_config({"workspace": WS}, parent_schema="main.team")
+        assert not state.get("codex_relayed")
+        assert "auth" in read_toml_safe(codex.CODEX_CONFIG_PATH)["model_providers"]["Databricks"]
+        assert "invalid catalog" in " ".join(capsys.readouterr().err.split())
+        assert not codex._desktop_relay_catalog_path().exists()
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            'model_providers = "edited"',
+            '[model_providers]\nDatabricksRelay = "edited"',
+            '[model_providers.DatabricksRelay]\ngateway_oauth = "edited"',
+            '[model_providers.DatabricksRelay.gateway_oauth]\ncredential_export = "edited"',
+        ],
+    )
+    def test_tracing_preserves_hand_edited_desktop_provider(self, tmp_path, monkeypatch, value):
+        self._sudo_counting_env(tmp_path, monkeypatch)
+        path = codex._legacy_config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value)
+        monkeypatch.setattr(codex, "_service_port", lambda flag: 43198)
+        ensure = Mock()
+        monkeypatch.setattr(codex, "_ensure_otel_service", ensure)
+        assert not codex._sync_desktop_tracing(WS)
+        assert path.read_text() == value
+        ensure.assert_not_called()
+
+    def test_revert_detaches_relay_catalog_after_provider_table_is_removed(
+        self, tmp_path, monkeypatch
+    ):
+        self._sudo_counting_env(tmp_path, monkeypatch)
+        path = codex._legacy_config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        catalog = codex._desktop_relay_catalog_path()
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        catalog.write_text('{"models":[]}')
+        path.write_text(
+            tomlkit.dumps(
+                {
+                    "model_provider": "DatabricksRelay",
+                    "model_catalog_json": str(catalog),
+                    "projects": {"mine": {"trust_level": "trusted"}},
+                }
+            )
+        )
+        assert codex.revert_legacy_shared_config()
+        assert read_toml_safe(path) == {"projects": {"mine": {"trust_level": "trusted"}}}
+        assert not catalog.exists()
+
+    @pytest.mark.parametrize("inactive", [False, True])
+    def test_reconfigure_removes_old_credential_export(self, tmp_path, monkeypatch, inactive):
+        self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
+        monkeypatch.setattr(codex, "_ensure_otel_service", Mock())
+        monkeypatch.setattr(codex, "_allocate_otel_port", Mock(side_effect=range(43198, 43210)))
+        app_path = codex._legacy_config_path()
+        app_path.parent.mkdir(parents=True, exist_ok=True)
+        app = {
+            "model_provider": "mine" if inactive else "DatabricksRelay",
+            "projects": {"mine": {"trust_level": "trusted"}},
+            "model_providers": {
+                "DatabricksRelay": {
+                    "gateway_oauth": {
+                        "credential_export": {
+                            "command": "ug",
+                            "args": ["codex-desktop-relay-token", "--host", WS, "--port", "43198"],
+                        }
+                    }
+                }
+            },
+        }
+        if inactive:
+            app["model_providers"]["mine"] = {"name": "mine", "base_url": "https://mine.example"}
+        app_path.write_text(tomlkit.dumps(app))
+        codex.write_tool_config({"workspace": WS}, relayed=True)
+        updated = read_toml_safe(app_path)
+        provider = updated["model_providers"][updated["model_provider"]]
+        assert "gateway_oauth" not in provider
+        assert updated["projects"] == app["projects"]
+        if inactive:
+            assert updated["model_providers"] == {"mine": app["model_providers"]["mine"]}
+        else:
+            assert provider["requires_openai_auth"] and "auth" not in provider
+            assert provider["base_url"] == "http://127.0.0.1:43198/v1"
+
+    def test_providerless_relay_retries_listener_cleanup_after_config_write(
+        self, tmp_path, monkeypatch
+    ):
+        self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "_service_port", lambda _flag: 43198)
+        cleanup = Mock(side_effect=[OSError("busy"), None])
+        monkeypatch.setattr(codex, "_remove_otel_service", cleanup)
+        path = codex._legacy_config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            'model_provider = "DatabricksRelay"\n[model_providers.DatabricksRelay]\nrequires_openai_auth = true\n'
+        )
+        state = {"workspace": WS}
+        codex._sync_desktop_relay(
+            state,
+            WS,
+            None,
+            parent_schema=None,
+            catalog=None,
+            tracing=False,
+            model_service_relay=False,
+        )
+        assert "model_provider" not in read_toml_safe(path)
+        write = Mock()
+        monkeypatch.setattr(codex, "write_toml_file", write)
+        codex._sync_desktop_relay(
+            state,
+            WS,
+            None,
+            parent_schema=None,
+            catalog=None,
+            tracing=False,
+            model_service_relay=False,
+        )
+        assert cleanup.call_count == 2
+        write.assert_not_called()
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd configuration")
     def test_desktop_relay_lifecycle(self, tmp_path, monkeypatch):
         managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
         app_path = codex._legacy_config_path()
@@ -3057,6 +3711,7 @@ class TestCodexManagedConfig:
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
         assert not app_path.exists() and not unit_path.exists()
         monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
         provider = read_toml_safe(app_path)["model_providers"]["DatabricksRelay"]
         assert read_toml_safe(app_path)["model_provider"] == "DatabricksRelay"
@@ -3065,6 +3720,15 @@ class TestCodexManagedConfig:
         assert "auth" not in provider
         assert provider["http_headers"][codex.MODEL_PROVIDER_SERVICE_HEADER] == "cat.s.mps"
         assert f'--host "{WS}" --relay-port 43198 --port 43199' in unit_path.read_text()
+
+        # A different workspace's CLI discovery cannot pin its picker to Desktop's direct relay.
+        app_before = app_path.read_bytes()
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        other_catalog = {"models": [{"slug": "other.workspace.model"}]}
+        codex.sync_app_model_catalog(other_catalog)
+        assert app_path.read_bytes() == app_before
+        assert json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_text()) == other_catalog
+        monkeypatch.setattr(codex, "_explicit_configure", True)
 
         # The ports are stable across reconfigures, and tracing shares the one service.
         codex.write_tool_config(
@@ -3109,7 +3773,18 @@ class TestCodexManagedConfig:
 
         # Removal writes the config first, so a failed write keeps the relay served.
         monkeypatch.setattr(codex, "write_toml_file", Mock(side_effect=OSError("denied")))
-        assert codex._sync_desktop_relay({}, WS, None) is False
+        assert (
+            codex._sync_desktop_relay(
+                {},
+                WS,
+                None,
+                parent_schema=None,
+                catalog=None,
+                tracing=False,
+                model_service_relay=False,
+            )
+            is False
+        )
         assert f"--relay-port {port} " in unit_path.read_text()
 
     @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd configuration")
@@ -3130,6 +3805,7 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(codex.subprocess_cross_os, "run", Mock())
         monkeypatch.setattr(codex, "ug_binary", lambda: "/opt/ug")
         monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
 
         codex.write_tool_config({"workspace": WS}, provider="cat.s.mps", relayed=True)
         assert app_path.read_text() == user
@@ -3138,10 +3814,22 @@ class TestCodexManagedConfig:
 
         app_path.write_text("")
         monkeypatch.setattr(codex, "is_dry_run", lambda: True)
-        assert codex._sync_desktop_relay({}, WS, "cat.s.mps") is False
+        assert (
+            codex._sync_desktop_relay(
+                {},
+                WS,
+                "cat.s.mps",
+                parent_schema=None,
+                catalog=None,
+                tracing=False,
+                model_service_relay=False,
+            )
+            is False
+        )
         assert app_path.read_text() == ""
 
-    def test_desktop_relay_service_argv_includes_relay_port(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("flag", ["--relay-port", "--model-service-relay-port"])
+    def test_desktop_relay_service_argv_includes_relay_port(self, tmp_path, monkeypatch, flag):
         self._sudo_counting_env(tmp_path, monkeypatch)
         ensure = Mock()
         monkeypatch.setattr(codex, "_ensure_launch_agent", ensure)
@@ -3149,9 +3837,9 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(codex, "ug_binary", lambda: str(tmp_path / "ug"))
         for target in (managed_files.OS.MACOS, managed_files.OS.WINDOWS):
             monkeypatch.setattr(codex, "current_os", lambda target=target: target)
-            codex._ensure_otel_service(WS, 43199, 43198)
+            codex._ensure_otel_service(WS, 43199, [flag, "43198"])
             argv = ensure.call_args.args[1]
-            assert argv[argv.index("--host") + 2 :] == ["--relay-port", "43198", "--port", "43199"]
+            assert argv[argv.index("--host") + 2 :] == [flag, "43198", "--port", "43199"]
 
     def test_desktop_tracing_launch_agent_lifecycle(self, tmp_path, monkeypatch):
         self._sudo_counting_env(tmp_path, monkeypatch)
@@ -3394,7 +4082,7 @@ class TestCodexReconcileManagedMcp:
         monkeypatch.setattr(codex, "read_managed_file", lambda path: existing_text)
         monkeypatch.setattr(codex, "mark_managed_file_verified", lambda *a, **k: None)
 
-        def fake_reconcile(path, desired_text, *, tool, display, owned_paths, parser=None):
+        def fake_reconcile(path, desired_text, *, tool, display, owned_paths, **kwargs):
             captured.update(text=desired_text, tool=tool, owned_paths=owned_paths)
 
         monkeypatch.setattr(codex, "reconcile_managed_file", fake_reconcile)

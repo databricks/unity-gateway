@@ -661,6 +661,120 @@ def test_served_inference_request_keeps_successful_first_attempt(thinking_displa
     assert served_inference_request(recorder, requests, requests[0], agent) is requests[0]
 
 
+@pytest.mark.parametrize(
+    "error_envelope",
+    ["json_message", "plain_message", "contextual_plain_message", "multiline_plain_message"],
+)
+@pytest.mark.parametrize(
+    "failure",
+    [
+        None,
+        "unrelated_error",
+        "unrelated_validation_class",
+        "different_binding_field",
+        "unrelated_clause",
+        "wrong_error_code",
+        "missing_retry",
+        "failed_retry",
+        "empty_retry",
+        "changed_model",
+        "changed_effort",
+        "changed_budget",
+        "changed_prompt",
+        "changed_tools",
+        "changed_display",
+        "binding_retained",
+        "wrong_binding",
+        "wrong_context",
+        "interleaved_system",
+        "interleaved_metadata",
+        "claude",
+    ],
+)
+def test_copilot_block_binding_recovery(thinking_display_exchange, failure, error_envelope):
+    recorder, requests, responses, task, model = thinking_display_exchange
+    rejected, retry = requests
+    rejected.payload["thinking"] = {
+        "type": "adaptive",
+        "display": "summarized",
+        "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+    }
+    retry.payload["thinking"] = {"type": "adaptive", "display": "summarized"}
+    message = "thinking.adaptive.block_binding: Extra inputs are not permitted"
+    if error_envelope == "json_message":
+        message = json.dumps({"message": message})
+    elif error_envelope == "contextual_plain_message":
+        message = f"Validation error: {message} (request rejected)"
+    elif error_envelope == "multiline_plain_message":
+        message = "Validation error\n" + message.replace(": ", "\n  ")
+    responses[0].body = json.dumps(
+        {
+            "error_code": "BAD_REQUEST",
+            "message": message,
+        }
+    ).encode()
+    agent = COPILOT
+    if failure == "unrelated_error":
+        responses[0].body = responses[0].body.replace(b"block_binding", b"unrelated")
+    elif failure == "unrelated_validation_class":
+        responses[0].body = responses[0].body.replace(
+            b"Extra inputs are not permitted", b"Invalid value"
+        )
+    elif failure == "different_binding_field":
+        responses[0].body = responses[0].body.replace(b"block_binding", b"block_binding_other")
+    elif failure == "unrelated_clause":
+        responses[0].body = responses[0].body.replace(
+            b"Extra inputs are not permitted",
+            b"Invalid value; other_field: Extra inputs are not permitted",
+        )
+    elif failure == "wrong_error_code":
+        responses[0].body = responses[0].body.replace(b"BAD_REQUEST", b"OTHER_ERROR")
+    elif failure == "missing_retry":
+        requests.pop()
+    elif failure == "failed_retry":
+        responses[1].status_code = 400
+    elif failure == "empty_retry":
+        responses[1].body = b""
+    elif failure == "changed_model":
+        retry.payload["model"] = "other-model"
+    elif failure == "changed_effort":
+        retry.payload["output_config"] = {}
+    elif failure == "changed_budget":
+        retry.payload["max_tokens"] = 1
+    elif failure == "changed_prompt":
+        retry.payload["messages"] = [{"role": "user", "content": "different task"}]
+    elif failure == "changed_tools":
+        retry.payload["tools"] = []
+    elif failure == "changed_display":
+        retry.payload["thinking"].pop("display")
+    elif failure == "binding_retained":
+        retry.payload["thinking"]["block_binding"] = {"prefix_mismatch_behavior": "drop_block"}
+    elif failure == "wrong_binding":
+        rejected.payload["thinking"]["block_binding"] = {"prefix_mismatch_behavior": "other"}
+    elif failure == "wrong_context":
+        retry.payload["metadata"] = {"session_id": "other-session"}
+    elif failure in {"interleaved_system", "interleaved_metadata"}:
+        unrelated = SimpleNamespace(
+            sequence=2,
+            method=rejected.method,
+            path=rejected.path,
+            payload={**retry.payload, failure.removeprefix("interleaved_"): "other context"},
+        )
+        requests.insert(1, unrelated)
+        responses.insert(1, SimpleNamespace(status_code=200, headers={}, body=b"other stream"))
+    elif failure == "claude":
+        agent = CLAUDE
+    if failure in {None, "interleaved_system", "interleaved_metadata"}:
+        assert served_inference_request(recorder, requests, rejected, agent) is retry
+        cuj9._assert_copilot_inference(recorder, 0, task, model, {model: "databricks"})
+    else:
+        with pytest.raises(AssertionError):
+            served_inference_request(recorder, requests, rejected, agent)
+        if agent == COPILOT:
+            with pytest.raises(AssertionError):
+                cuj9._assert_copilot_inference(recorder, 0, task, model, {model: "databricks"})
+
+
 @pytest.mark.parametrize("context", ["system", "metadata"])
 @pytest.mark.parametrize("changed_model", [False, True])
 def test_served_inference_matches_retry_despite_interleaved_traffic(
@@ -682,6 +796,36 @@ def test_served_inference_matches_retry_despite_interleaved_traffic(
             served_inference_request(recorder, requests, rejected, CLAUDE)
     else:
         assert served_inference_request(recorder, requests, rejected, CLAUDE) is retry
+
+
+@pytest.mark.parametrize("delta", ["binding_only", "model", "other_field", "missing_retry"])
+def test_copilot_unrecognized_error_reports_only_safe_retry_categories(
+    thinking_display_exchange, delta
+):
+    recorder, requests, responses, _, _ = thinking_display_exchange
+    rejected, retry = requests
+    rejected.payload["thinking"] = {
+        "type": "adaptive",
+        "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+    }
+    retry.payload["thinking"] = {"type": "adaptive"}
+    rejected.payload["system"] = retry.payload["system"] = "private-system"
+    responses[0].body = b'{"error_code":"BAD_REQUEST","message":"Bearer private-token"}'
+    if delta == "model":
+        retry.payload["model"] = "private-model"
+    elif delta == "other_field":
+        retry.payload["private-key"] = "private-value"
+    elif delta == "missing_retry":
+        requests.pop()
+    with pytest.raises(AssertionError) as failure:
+        served_inference_request(recorder, requests, rejected, COPILOT)
+    notes = str(failure.value.__notes__)
+    assert "private" not in notes and "Bearer" not in notes
+    assert f"'same_context_retry': {delta != 'missing_retry'}" in notes
+    if delta != "missing_retry":
+        assert f"'only_block_binding_removed': {delta == 'binding_only'}" in notes
+        assert f"'other_fields_changed': {delta == 'other_field'}" in notes
+        assert "'changed_thinking_fields': ['block_binding']" in notes
 
 
 @pytest.fixture

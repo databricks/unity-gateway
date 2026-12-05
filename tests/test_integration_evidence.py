@@ -294,6 +294,28 @@ def test_codex_session_footer_accepts_the_warning_badge(change, shown):
 
 
 @pytest.mark.parametrize(
+    ("footer", "shown"),
+    [
+        ("smart router ON · Auto (system.ai.gpt-6-1-sol) · project with spaces", True),
+        ("gpt-6.1-sol · project with spaces", True),
+        ("smart router ON · Auto (system.ai.gpt-6-1-sol) · other project", False),
+        ("← for agents · ? for shortcuts", False),
+        ("", False),
+    ],
+)
+def test_codex_session_footer_accepts_0_174_input_dividers(footer, shown):
+    screen = (
+        ">_ OpenAI Codex (v0.174.0)\n\n"
+        "────────────────────────────────────────────────────────────\n"
+        "› Ask Codex to do anything\n"
+        "────────────────────────────────────────────────────────────\n"
+        f"  {footer}\n"
+        "  ← for agents · ? for shortcuts                 ⚠ 1 warning · f2 to view"
+    )
+    assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
+
+
+@pytest.mark.parametrize(
     "missing_message",
     ['"SMART_ROUTER_ENV_UNSET"', "'MISSING_SMART_ROUTER_ENV'", '"$(Remove-Item important.txt)"'],
 )

@@ -573,11 +573,15 @@ def reconcile_codex_native_config(
         managed_files.OS.MACOS,
     ):
         return False
-    documents = _compose_codex_native(state, include_provider=include_provider)
+    documents = _compose_codex_native(state)
+    if not include_provider:
+        documents[0].pop("model_provider", None)
+        documents[1]["model_provider"] = codex_agent.CODEX_MODEL_PROVIDER_NAME
     paths = (managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH, managed_files.CODEX_SYSTEM_CONFIG_PATH)
     wrote = False
     with managed_files.managed_write_session():
-        for tool, path, native in zip(CODEX_NATIVE_FILE_TOOLS, paths, documents, strict=True):
+        files = list(zip(CODEX_NATIVE_FILE_TOOLS, paths, documents, strict=True))
+        for tool, path, native in files if include_provider else reversed(files):
             snapshots = managed_files.managed_file_snapshots(
                 tool, codex_agent._parse_managed_config
             )
@@ -611,13 +615,15 @@ def reconcile_codex_native_config(
                     dumper=tomlkit.dumps,
                 )
                 continue
-            outcome = managed_files.reconcile_managed_file(
+            outcome = managed_files._reconcile_managed_file(
                 path,
                 tomlkit.dumps(desired),
                 tool=tool,
                 display="Codex",
                 owned_paths=plan.paths,
                 parser=codex_agent._parse_managed_config,
+                dumper=tomlkit.dumps,
+                expected_current_text=text,
                 quiet=True,
             )
             if outcome in ("created", "written"):

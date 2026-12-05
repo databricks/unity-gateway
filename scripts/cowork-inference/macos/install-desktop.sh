@@ -31,6 +31,8 @@ grep -Fx 'TeamIdentifier=Q6L2SF6YDW' "$evidence/signature.txt"
 test "$(cat "$evidence/version.txt")" = 4.23118.0
 sw_vers > "$evidence/os.txt"
 uname -m >> "$evidence/os.txt"
+/usr/bin/sudo /usr/bin/env GITHUB_ACTIONS="$GITHUB_ACTIONS" \
+  "$pythonLocation/bin/python3" scripts/cowork-inference/update-policy.py
 wait "$swift_pid"
 wait "$pointer_pid"
 trap - EXIT

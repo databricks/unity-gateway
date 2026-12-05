@@ -17,10 +17,11 @@ invisible implementation detail baked into each client's config.
 MCP SDK compatibility (1.x and 2.x). The proxy uses the SDK's *2.x-native* call
 shape — ``streamable_http_client(url, http_client=<AsyncClient>)`` — which both
 mcp 1.28+ and mcp 2.x export (1.x's older ``streamablehttp_client`` is a thin
-deprecated shim over it). The only thing that differs across the major versions
-is the HTTP library: mcp 1.x builds on ``httpx``, mcp 2.x on ``httpx2``. We
+deprecated shim over it). mcp 1.x builds on ``httpx``, mcp 2.x on ``httpx2``. We
 resolve whichever the installed SDK uses (see ``_httpx``) and build the client
 and auth from that, so a single code path works against both — no version cap.
+For SDK 2.x, the bridge also supplies the negotiated HTTP protocol header that
+the SDK's ClientSession would normally attach.
 
 Auth failures are terminal and are reported *fast*. When the Databricks CLI
 can't mint a token (expired refresh token, logged-out profile), the proxy prints
@@ -39,6 +40,7 @@ import secrets
 import sys
 import time
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from threading import Lock
 from types import ModuleType, TracebackType
 from typing import Protocol, Self, TextIO
@@ -48,8 +50,15 @@ import anyio
 from anyio import to_thread
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.stdio import stdio_server
-from mcp.shared.message import SessionMessage
-from mcp.types import JSONRPCError, JSONRPCNotification, JSONRPCRequest, JSONRPCResponse
+from mcp.shared.message import ClientMessageMetadata, SessionMessage
+from mcp.types import (
+    InitializeResult,
+    JSONRPCError,
+    JSONRPCNotification,
+    JSONRPCRequest,
+    JSONRPCResponse,
+)
+from pydantic import ValidationError
 
 from ucode.databricks import (
     ensure_pat_bearer,
@@ -389,6 +398,7 @@ class _McpBridge:
         self.connection_login = connection_login
         self.set_client_user_agent = set_client_user_agent or (lambda _value: None)
         self.pending_requests: dict[int | str, SessionMessage] = {}
+        self.protocol_version: str | None = None
         self.retried_requests: set[int | str] = set()
         self.authentication_required = False
         self.authentication_completed = False
@@ -671,6 +681,26 @@ class _McpBridge:
                             f"client MCP transport failed: {detail}"
                         ) from message
                     payload = message.message
+                    if isinstance(payload, JSONRPCRequest) and payload.method == "initialize":
+                        self.protocol_version = None
+                    elif self.protocol_version and hasattr(ClientMessageMetadata, "headers"):
+                        # MCP 2.x delegates negotiated HTTP headers to its session layer.
+                        metadata = message.metadata or ClientMessageMetadata()
+                        if isinstance(metadata, ClientMessageMetadata):
+                            message = replace(
+                                message,
+                                metadata=replace(
+                                    metadata,
+                                    headers={
+                                        **{
+                                            key: value
+                                            for key, value in (metadata.headers or {}).items()
+                                            if key.casefold() != "mcp-protocol-version"
+                                        },
+                                        "mcp-protocol-version": self.protocol_version,
+                                    },
+                                ),
+                            )
                     if isinstance(payload, JSONRPCRequest):
                         client_user_agent = _client_user_agent(payload)
                         if client_user_agent is not None:
@@ -711,6 +741,22 @@ class _McpBridge:
                     original = None
                     if isinstance(payload, (JSONRPCResponse, JSONRPCError)):
                         original = self.pending_requests.get(payload.id)
+                    if (
+                        isinstance(payload, JSONRPCResponse)
+                        and original is not None
+                        and isinstance(original.message, JSONRPCRequest)
+                        and original.message.method == "initialize"
+                    ):
+                        try:
+                            initialized = InitializeResult.model_validate(payload.result)
+                        except ValidationError:
+                            pass
+                        else:
+                            version = initialized.model_dump(by_alias=True)["protocolVersion"]
+                            if isinstance(version, str) and re.fullmatch(
+                                r"[0-9]{4}-[0-9]{2}-[0-9]{2}", version
+                            ):
+                                self.protocol_version = version
                     if self.connection_login.connection is not None:
                         message = self._with_tool_list_changes(message, original)
                     payload = message.message

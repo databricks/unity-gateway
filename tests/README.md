@@ -49,6 +49,21 @@ protocol checks, not live workspace or Desktop UI proof. The macOS routing-on jo
 exercises local off/on commands in the same Desktop task, with separate hidden-file tasks
 and checkpointed transcript/decision assertions; live results must be checked per run.
 
+The macOS Cowork harness binds follow-up prompts and commands to the completed task's
+page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
+same-task recovery refuses duplicate Recents titles. Component checks cover returning through
+Recents and failure before input if the original task is unavailable or ambiguous. This does not
+establish fresh macOS UI coverage.
+
+Claude Desktop's shared macOS and Windows CI installers disable automatic updates through
+the documented managed policy before any launch, preserving other policy values and
+requiring successful readback. This covers every existing baseline/file/skill/MCP/routing
+lane, including staging and cache hits. Component checks exercise policy writes and failure
+handling; workflow contracts check setup before launch. In [run 47450786025](https://github.com/databricks/unity-gateway/actions/runs/47450786025),
+native macOS and Windows logs confirmed `Auto-updates disabled by enterprise policy`.
+The run used cached archives/MSIX; the macOS verified installed-app cache-hit path
+has ordering coverage but still needs native verification.
+
 Cowork native stream display has component coverage for independent child labels,
 parent-context fallback after a confirmed child launch, local display traces,
 permission-review guards, denied calls, failed selections and unchanged assignments.
@@ -336,6 +351,10 @@ access token and requests a short `gpt-6-luna` reply, asserting the completed an
 HTTP 200 through the relay. Its dedicated protected Linux CI job maps `CODEX_OAUTH_TOKEN`
 to `CODEX_ACCESS_TOKEN`; `test_cuj_session.py` covers credential redaction from evidence.
 File tools, desktop configure/revert, desktop inference, and browser sign-in are not covered.
+Model-service relay has component coverage; no live model-service journey is configured in CI.
+
+First-run CLI component tests cover native login selection for an explicit Codex model service,
+Databricks auth for a stored-credential service, and preservation of existing machine policy.
 
 The shared integration redactor masks both original and stripped credentials, even after
 removal from the session environment. Component checks cover padded bearer and Codex tokens
@@ -1933,7 +1952,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 
 | Test | User action | Expected evidence |
 | --- | --- | --- |
-| `test_sources_{claude,codex}_discovers_mixed_models_and_uses_custom_default` in CUJ9 | Configure mixed model sources, inspect native discovery, and complete a TUI task on the custom default | Exact Claude/Codex picker inventories, Codex model/list, native completed answers and paired exact-model HTTP 200 responses |
+| `test_sources_{claude,codex}_discovers_mixed_models_and_uses_custom_default` in CUJ9 | Configure mixed model sources, inspect native discovery, and complete a TUI task on the custom default | Exact Claude/Codex picker inventories without an Auto row under the managed default, Codex model/list, native completed answers and paired exact-model HTTP 200 responses |
 | `test_sources_copilot_discovers_mixed_models_and_uses_service_default` in CUJ9 | Configure mixed model sources, inspect the live registry, and complete a TUI task on the hosted GPT default | Exact active registry IDs and wire providers, a native completed answer, paired exact-model HTTP 200 inference, and registry removal on exit |
 | `test_sources_{claude,codex,copilot}_inference_on_each_source_model` in CUJ9 | Run an explicit headless file task on every expanded source model | Each provider deep link, custom service, schema wildcard and provider wildcard contribution serves a hidden-value task; Codex and Copilot never route |
 | `test_sources_claude_routing_response_selects_an_expanded_source` in CUJ9 | Delegate a real TUI task with Claude-only managed smart routing | At least one routing request; every `routes:select` request names the task, offers Claude models from the expanded catalog, and has its own HTTP 200 response selecting one offered model. Native recovery may issue additional requests; the child and parent must complete their answers |
@@ -1995,7 +2014,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_ug_codex_app_server_client_initializes` | Connect a stdio client, direct/`--` separator, with legacy smart routing off/on (routing-on runs in the Codex smart routing lane) | Actual JSON-RPC initialize response; no non-JSON stdout; `hooks/list` shows ug's subagent routing hook with routing on and not with routing off; no routing wrapper |
 | `test_ug_codex_app_server_runs_unrouted_below_routing_floor` | Connect a stdio client with legacy smart routing on, on the baseline lane's Codex below the smart routing floor | Actual JSON-RPC initialize response; no upgrade prompt; stderr warns the app-server runs without smart routing; no routing wrapper |
 | `test_smart_routing_claude_route_subagent_hook`, `test_smart_routing_codex_route_subagent_hook` | Pipe a native spawn payload to the installed Claude mod command or Codex PreToolUse hook with legacy subagent routing or each supported routing preset | Claude returns model/rationale/updatedInput JSON naming the routed agent the mod labels; Codex returns an allow-hook decision; requested model replaced by a routed agent definition (Claude) or bundled catalog slug (Codex) from the offered models; one audited decision matching the session and task |
-| `test_smart_router_routes_claude_subagent_at_launch`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_off`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_back_on` | Configure, launch a real subagent-only TUI with legacy routing-only/orchestration flags or the three subagent-only presets, each in its own fresh session: spawn a tagged child at launch (Claude also with `subagent_only_v0` and a GLM-only menu; Codex launch coverage is the first phase of its back-on journey); invoke the installed Smart Router skill to turn routing off then spawn a child; or spawn a routed child, turn routing off and spawn an unrouted child, then turn routing back on and spawn a routed child | Routing-only cases install `smart-router`; orchestration cases also install `smart-router-orchestrator`; each tagged native child completes; routed children (launch, before off and after back on) produce a live routing decision correlated with the child and, except under the managed default (`subagent_auto_savings_v0`, which hides it), show a native model/rationale row (Claude) or subagent banner (Codex), while each child after off shows neither and has no decision; Claude's recorded task inference payloads carry `smart_router_recipe_name` as the launch recipe (`at_launch`, `back_on`, where the second child must match the launch child) or DISABLED (after off), omit the recipe header, and receive successful gateway responses; opted-in Codex banners include `[orchestrator on]`; no first-prompt routing wrapper; the customer full-mode preset is intentionally outside this journey; normal exit |
+| `test_smart_router_routes_claude_subagent_at_launch`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_off`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_back_on` | Configure, launch a real subagent-only TUI with legacy routing-only/orchestration flags or the three subagent-only presets, each in its own fresh session: spawn a tagged child at launch (Claude also with `subagent_only_v0` and a GLM-only menu; Codex launch coverage is the first phase of its back-on journey); invoke the installed Smart Router skill to turn routing off then spawn a child; or spawn a routed child, turn routing off and spawn an unrouted child, then turn routing back on and spawn a routed child | Routing-only cases install `smart-router`; orchestration cases also install `smart-router-orchestrator`; each tagged native child completes; routed children (launch, before off and after back on) produce a live routing decision correlated with the child and, except under the managed default (`subagent_orch_v0_blind_subagent_model`, which hides it), show a native model/rationale row (Claude) or subagent banner (Codex), while each child after off shows neither and has no decision; Claude's recorded task inference payloads carry `smart_router_recipe_name` as the launch recipe (`at_launch`, `back_on`, where the second child must match the launch child) or DISABLED (after off), omit the recipe header, and receive successful gateway responses; opted-in Codex banners include `[orchestrator on]`; no first-prompt routing wrapper; the customer full-mode preset is intentionally outside this journey; normal exit |
 | `test_smart_router_managed_default_matches_codex_version_at_launch`, `test_smart_router_managed_default_routes_supported_codex_at_launch` | Configure with managed smart routing and no explicit selector, then launch Codex and delegate a tagged calculation | Supported Codex installs both routing skills; the child and parent complete with a correlated live routing decision and no first-prompt routing. The version-aware journey also checks that declining the upgrade on older Codex continues without routing skills or a decision |
 | `test_ug_codex_native_v2_plain_assignment_routing` | Configure and launch the orchestration-enabled `subagent_orch_v0` preset with a native v2 catalog and a user-owned observer hook; delegate a multiline Unicode file task | Requested text begins the plaintext native assignment, optionally enclosed in BEGIN/END lines and followed by orchestration instructions; the full message reaches the router and native child; observer retains the original task name while the child has its enabled attribution suffix; a successful file read and child completion use the routed model; parent completes on its selected model; Databricks provider and user settings are preserved |
 | `test_ug_configure_claude_repeat_and_revert`, `test_ug_configure_codex_repeat_and_revert` | Configure twice over user settings; complete a task; revert twice | Settings preserved; no bearer in ug state; generated config removed; status unconfigured |
@@ -2438,6 +2457,7 @@ verify that neither a sudo capability probe nor a prompting worker is started.
 | Workspace-switch MCP cleanup | The `workspace_switch` CUJ covers real registration, cleanup, repeat configure, and a completed Claude task. Unit/component tests cover duplicate attempts and injected removal failures; the CUJ does not force an agent timeout. It runs in the required managed CI lane for full/live runs. |
 | Relayed/subscription MPS discovery | Not covered by the scoped discovery journeys |
 | Relayed launch from a managed static model-service list | Unit/component checks in `test_databricks.py` (relay detection), `test_agent_claude.py` (state helper, signed-in gating, static picker kept when relayed without a provider) and `test_cli.py` (`relayed` reaches configure). No dedicated live journey; checked manually against a relayed workspace. |
+| Codex ChatGPT subscription through a model service | `test_cli.py` covers managed list selection and an explicit seat service outside the saved or selected discovery schema, and skipping the managed smart-routing upgrade prompt when that seat is selected. `test_agent_codex.py`, `test_databricks.py` and `test_gateway_proxy.py` cover browser and personal-access-token login detection, automatic browser login only for an explicitly selected seat service, a generic manual-login warning and workspace authentication for signed-out list/default launches and configure, interactive and exec launches retaining the full catalog and configured default, launch cancellation on explicit-login failure/timeout, signed-out explicit configure relaxing unchanged ug-owned provider-selection locks while preserving gateway authentication, native defaults, the catalog and MCP settings, later login/logout/relogin launches without reconfiguration or privileged authentication writes, revert preserving independent MCP additions and edits through migration and subsequent configure for new and pre-existing files, failed login or privilege acquisition preserving the previous authentication, preservation of original/modified/published policy and incomplete ownership records, rejection of concurrent policy changes, and independent managed authentication remaining authoritative, OpenAI seat discovery in primary and fallback destinations, 24-hour relay detection reuse and explicit configure refresh, retry after invalid cache data or unavailable credentials, reuse of the existing subscription relay, and switching between a saved provider, a relay-backed service, and a stored-auth service within one Codex session. Explicit and managed provider pins retain their targets. |
 | Saved Claude picker selection | Unit/component checks in `test_agent_claude.py` cover mapped family aliases, `[1m]`/`[200k]` variants, and unavailable-model fallback without changing saved settings. No dedicated live journey. |
 | Fresh provider/parent validation and mixed Bedrock filtering | Not covered after removing the duplicate model-discovery suites |
 | TUI initial prompt supplied on the launch command line | Not yet covered; headless prompt arguments are covered |
@@ -2525,6 +2545,9 @@ malformed upstream tool entries and slow metadata
 discovery while unrelated replies continue. Failed metadata discovery retries naturally
 on the next operation, without a cache or cooldown. These are component
 checks, not native Cowork invocation or live provider sign-in.
+
+`test_mcp_proxy.py` also runs the real SDK HTTP transport against a mock HTTP boundary
+to check server-negotiated protocol headers, malformed negotiation, and preserved metadata.
 
 Proxy startup has component coverage in `test_mcp_proxy_cli.py`: both console-script
 entry points bypass MCP and CLI imports, preserve saved workspace/profile/PAT
@@ -2840,6 +2863,12 @@ CUJ2 greeting and first-prompt routing checks correlate the exact tool-capable t
 request before following a successful retry. Session-title traffic repeating the
 marker cannot satisfy model/provider checks. The shared matcher has component
 coverage in `test_cuj_evidence.py`; a live CUJ run is still required.
+Copilot's CUJ2 MPS, CUJ3 catalog and CUJ9 model-source file tasks accept the native `thinking.block_binding` rejection
+only when the retry removes that field alone and reaches a nonempty HTTP 200. Component
+checks reject missing/failed retries and changes to the model, task, tools, effort or budget;
+the file answer, native model and existing provider/model assertions remain required.
+The same component cases exercise CUJ9's task matcher and reject retries from another context;
+interleaved system/metadata contexts cannot replace the task's verified retry.
 
 `test_managed_resolve.py` and `test_published_agent_config.py` cover `ug configure` (without
 `--global`) with agent native settings pass-through (`agent_native_config`): new Claude values
@@ -2875,3 +2904,12 @@ TLS/refused-connect recovery sends one POST, while write/read EOF, resets, certi
 and HTTP errors never replay it. Proxy selection/bypass and restored response timeouts remain
 covered; `test_mcp_web_search_concurrency.py` retains dispatch/cancellation coverage.
 These checks do not establish live staging recovery or native MCP proxy retry coverage.
+
+Codex Desktop model-service component coverage exercises the existing subscription relay,
+static/schema catalogs, preservation of managed authentication, tracing and reconfigure/revert.
+Failed schema refreshes preserve the installed relay, catalog and authentication settings;
+token, discovery and validation failures are followed by a successful retry.
+Native-settings coverage also checks that a Desktop schema relay keeps configured requirements
+without adding a provider lock that would override subscription authentication.
+Reconfigure replaces the earlier credential-export setting; the separate exporter and its
+capability probe have been removed. No live Desktop inference is claimed by these checks.

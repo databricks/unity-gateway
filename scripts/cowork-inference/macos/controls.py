@@ -1,14 +1,16 @@
 import json
 
+NEW_TASK_PAGE = "New task - Claude"
 
-def matches_labels(snapshot, labels, *, require_all=False, enabled=False):
+
+def matches_labels(snapshot, labels, *, require_all=False, enabled=False, role=None):
     if isinstance(labels, str):
         labels = [labels]
     rows = json.loads(snapshot)
     fields = {
         field
         for row in rows
-        if len(row) == 7 and (not enabled or row[-2] == "1")
+        if len(row) == 7 and (role is None or row[0] == role) and (not enabled or row[-2] == "1")
         for field in row[1:5]
     }
     found = [label in fields for label in labels]

@@ -235,7 +235,7 @@ Check the tables for the `ug` version that your fleet runs.
 | Key | Class | Feature | Written by Unity Gateway | Value | Note |
 | --- | --- | --- | --- | --- | --- |
 | `model_provider` | Reserved |  | No |  | Unity Gateway sets it in requirements.toml, so a value here has no effect. |
-| `model_providers.Databricks` | Reserved |  | No |  | Unity Gateway sets it in requirements.toml, so a value here has no effect. |
+| `model_providers.Databricks` | Reserved |  | No |  | Unity Gateway sets it in requirements.toml, so a value here has no effect. For a model list containing subscription relay destinations, configure can relax unchanged provider-selection locks ug introduced before the user signs in, retaining gateway authentication, unrelated settings and independently managed policy. |
 | `model` | Reserved |  | Yes |  | The default model comes from `default_models.default_model`. |
 | `model_catalog_json` | Reserved |  | No |  | Use `models.sources`. Unity Gateway names its model catalog in managed_config.toml. |
 | `mcp_servers` | Shared table |  | Yes |  | Unity Gateway writes the Databricks MCP servers from `mcp_servers` in the agent configuration. Your entries with the same names are dropped. |

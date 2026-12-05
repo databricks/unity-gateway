@@ -52,7 +52,7 @@ def codex_session_footer_shown(screen: str, cwd: PurePath) -> bool:
     """Whether Codex's prompt has its model/directory footer, which its startup draft lacks."""
     return bool(
         re.search(
-            rf"(?m)^[ \t]*[›❯>][ \t]+[^\n]*\n(?:[ \t]*\n)*"
+            rf"(?m)^[ \t]*[›❯>][ \t]+[^\n]*\n(?:[ \t─]*\n)*"
             rf"[ \t]*\S[^\n]* · [^\n]*{re.escape(cwd.name)}(?: · [^\n]*)?"
             # Codex 0.156 appends a warning badge after the directory.
             r"(?:[ \t]+⚠[ \t]+\d+ warnings? · f2 to view)?$",

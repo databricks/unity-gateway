@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from controls import first_label_with_prefix, matches_labels, model_option_label
+from controls import NEW_TASK_PAGE, first_label_with_prefix, matches_labels, model_option_label
 from diagnostics import redact
 from terminal import PROBE_TIMEOUT_SECONDS
 
@@ -30,6 +30,11 @@ DESKTOP_PROFILE = Path(
 )
 MODEL_LABEL_SUFFIXES = ("", " Extended", " Low", " Medium", " High", " Max")
 EXIT_BUSY_TIMEOUT_SECONDS = 90
+# Hosted macOS runners cannot boot Cowork's VM. When its guest connection times out, Desktop
+# reinstalls the workspace and relaunches itself after up to a minute of VM shutdown.
+VM_LOG = Path("Library/Logs/Claude-3p/cowork_vm_node.log")
+VM_RESTART_MARKER = "[VM:start] Auto-reinstalling workspace after startup failure"
+VM_RESTART_GRACE_SECONDS = 120
 PROMPT = (
     "Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools."
 )
@@ -93,7 +98,19 @@ def record_wait(condition, started, observation):
     print("Cowork wait: " + json.dumps(state)[:1000], flush=True)
 
 
-def wait_for(label, timeout=60, require_all=False, enabled=False):
+def vm_restarts():
+    try:
+        return (Path.home() / VM_LOG).read_text(errors="replace").count(VM_RESTART_MARKER)
+    except OSError:
+        return 0
+
+
+# Probe-wide, so a restart that starts between two waits still extends the next one.
+handled_vm_restarts = vm_restarts()
+
+
+def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
+    global handled_vm_restarts
     started = time.monotonic()
     deadline = started + timeout
     next_log = started + 30
@@ -102,14 +119,30 @@ def wait_for(label, timeout=60, require_all=False, enabled=False):
         "requireAll": require_all,
         "enabled": enabled,
     }
+    if role is not None:
+        condition["role"] = role
     last = ""
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             last = ui("snapshot", timeout=min(45, remaining))
-            if matches_labels(last, label, require_all=require_all, enabled=enabled):
+            if matches_labels(last, label, require_all=require_all, enabled=enabled, role=role):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
+        count = vm_restarts()
+        restarted = count > handled_vm_restarts
+        # A rotated log lowers the count; rebase so the next marker still registers.
+        handled_vm_restarts = count
+        if restarted:
+            grace = VM_RESTART_GRACE_SECONDS
+            # One grace period per wait, even if Desktop keeps failing VM startup.
+            extended = min(time.monotonic() + grace, started + timeout + grace)
+            if extended > deadline:
+                deadline = extended
+                print(
+                    "Cowork wait extended: Desktop is relaunching after a VM startup failure",
+                    flush=True,
+                )
         if time.monotonic() >= next_log:
             record_wait(condition, started, last)
             next_log = time.monotonic() + 30
@@ -132,6 +165,7 @@ def open_cowork():
     save("navigation-ui.json", navigation)
     if matches_labels(navigation, "Cowork", enabled=True):
         ui("click", "Cowork")
+    wait_for(NEW_TASK_PAGE, role="AXWebArea")
     return wait_for(("Scheduled", "Write your prompt to Claude", "Start task"), require_all=True)
 
 
@@ -164,7 +198,7 @@ def wait_for_model_option(label, timeout=60):
     raise RuntimeError(f"Timed out waiting for model option {label}")
 
 
-def wait_for_followup_prompt():
+def wait_for_followup_prompt(*, task_page=None):
     label = "Write your prompt to Claude"
     deadline = time.monotonic() + 60
     busy_started = None
@@ -220,7 +254,11 @@ def wait_for_followup_prompt():
                 deadline += elapsed
                 busy_started = None
                 print(f"Cowork exit-busy state cleared after {busy_elapsed:.1f}s", flush=True)
-            if busy_started is None and matches_labels(last, label, enabled=True):
+            if (
+                busy_started is None
+                and matches_labels(last, label, enabled=True)
+                and (task_page is None or matches_labels(last, task_page, role="AXWebArea"))
+            ):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
@@ -454,6 +492,7 @@ def main(private, capability="inference"):
             if capability == "routing-on":
                 tasks.run_session_toggles(sys.modules[__name__], task, report)
         else:
+            wait_for(NEW_TASK_PAGE, role="AXWebArea")
             ui("type", "Write your prompt to Claude", PROMPT)
             ui("click", "Start task")
             print("Start task requested", flush=True)

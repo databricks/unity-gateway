@@ -157,7 +157,7 @@ def assert_picker_inventory(
 ) -> None:
     """Require exactly one unambiguous numbered native row per expected model.
 
-    ``auto_row`` is for Claude launches with managed smart routing, which add one Auto row to
+    ``auto_row`` is for Claude launches with an explicit Auto preset, which add one Auto row to
     the picker; it must then appear exactly once, and without it no Auto row may appear.
     """
     assert agent in {"claude", "codex"}, agent

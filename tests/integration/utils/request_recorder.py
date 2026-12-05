@@ -479,7 +479,7 @@ def _overload_details(response: RecordedResponse) -> dict:
     except ValueError:
         payload = None
     fields = {}
-    if isinstance(payload, dict) and set(payload) & {"error", "error_code"}:
+    if isinstance(payload, dict) and set(payload) & {"error", "error_code", "code"}:
         nested = payload.get("error")
         for source in (payload, nested if isinstance(nested, dict) else {}):
             for name in ("code", "error_code", "type", "param", "status"):
@@ -491,6 +491,36 @@ def _overload_details(response: RecordedResponse) -> dict:
                 ):
                     if name in source:
                         fields["code" if name == "error_code" else name] = value
+        if response.status_code == 400:
+            message = payload.get("message")
+            shape = "missing_or_other"
+            if isinstance(message, str):
+                try:
+                    decoded = json.loads(message)
+                    shape = "json_object" if isinstance(decoded, dict) else "json_other"
+                    fields["nested_message_only"] = isinstance(decoded, dict) and set(decoded) == {
+                        "message"
+                    }
+                except (ValueError, RecursionError):
+                    shape = "text"
+            elif isinstance(message, dict):
+                shape = "object"
+            fields["message_shape"] = shape
+            fields["exact_block_binding_message"] = (
+                message == "thinking.adaptive.block_binding: Extra inputs are not permitted"
+            )
+            fields["bad_request_keys"] = [
+                key for key in ("code", "error_code") if payload.get(key) == "BAD_REQUEST"
+            ]
+            fields["validation_markers"] = [
+                label
+                for label, marker in (
+                    ("block_binding", "block_binding"),
+                    ("adaptive_block_binding_path", "thinking.adaptive.block_binding"),
+                    ("extra_inputs_forbidden", "Extra inputs are not permitted"),
+                )
+                if marker in body
+            ]
     body = json.dumps(fields) if fields else "<non-error response omitted>"
     return {"status": response.status_code, "headers": _rate_limit_headers(response), "body": body}
 
@@ -659,7 +689,7 @@ def assert_served(recorder, request, model):
 
 
 def served_inference_request(recorder, requests, request, agent):
-    """Require HTTP 200 or verified native Claude compatibility retries."""
+    """Require HTTP 200 or verified native Claude/Copilot compatibility retries."""
     model = request.payload["model"]
     # Claude 2.1.290 may remove display, then safeguards after separate Bedrock
     # validation errors. Inspect recorded traffic only; never replay or edit it.
@@ -670,12 +700,14 @@ def served_inference_request(recorder, requests, request, agent):
         thinking_type = thinking.get("type")
         response = recorder.response_for(request, timeout=240)
         error_message = None
-        if agent == "claude" and response.status_code == 400:
+        if agent in {"claude", "copilot"} and response.status_code == 400:
             try:
                 error = httpx.Response(
                     response.status_code, headers=response.headers, content=response.body
                 ).json()
                 if isinstance(error, dict) and error.get("error_code") == "BAD_REQUEST":
+                    if agent == "copilot" and isinstance(error.get("message"), str):
+                        error_message = error["message"]
                     detail = json.loads(error.get("message", ""))
                     if isinstance(detail, dict) and set(detail) == {"message"}:
                         error_message = detail["message"]
@@ -683,7 +715,8 @@ def served_inference_request(recorder, requests, request, agent):
                 pass
         expected_retry = None
         if (
-            thinking_type in {"adaptive", "enabled"}
+            agent == "claude"
+            and thinking_type in {"adaptive", "enabled"}
             and thinking.get("display") == "updates"
             and error_message
             == f"thinking.{thinking_type}.display: Input should be 'summarized', 'omitted'"
@@ -693,14 +726,29 @@ def served_inference_request(recorder, requests, request, agent):
                 "thinking": {key: value for key, value in thinking.items() if key != "display"},
             }
         elif (
-            "safeguards" in payload
+            agent == "claude"
+            and "safeguards" in payload
             and error_message == "safeguards: Extra inputs are not permitted"
         ):
             expected_retry = {key: value for key, value in payload.items() if key != "safeguards"}
-        if expected_retry is None:
-            assert_served(recorder, request, model)
-            return request
-        following = requests[requests.index(request) + 1 :]
+        elif (
+            agent == "copilot"
+            and thinking_type == "adaptive"
+            and thinking.get("block_binding") == {"prefix_mismatch_behavior": "drop_block"}
+            and isinstance(error_message, str)
+            and re.search(
+                r"\bthinking\.adaptive\.block_binding(?:\s*:\s*|\s+)Extra inputs are not permitted\b",
+                error_message,
+            )
+        ):
+            # Copilot 1.0.91 removes this unsupported Bedrock field before retrying.
+            expected_retry = {
+                **payload,
+                "thinking": {
+                    key: value for key, value in thinking.items() if key != "block_binding"
+                },
+            }
+        following = requests[requests.index(request) + 1 :] if response.status_code == 400 else ()
         # Parent and child traffic can interleave on the same endpoint.
         retry = next(
             (
@@ -713,11 +761,58 @@ def served_inference_request(recorder, requests, request, agent):
             ),
             None,
         )
-        assert retry is not None, "Claude compatibility rejection had no retry"
+        if expected_retry is None:
+            try:
+                assert_served(recorder, request, model)
+            except AssertionError as error:
+                if agent == "copilot" and response.status_code == 400:
+                    summary = {"same_context_retry": retry is not None}
+                    if retry is not None:
+                        retry_thinking = retry.payload.get("thinking")
+                        retry_thinking = retry_thinking if isinstance(retry_thinking, dict) else {}
+                        without_binding = {
+                            **payload,
+                            "thinking": {k: v for k, v in thinking.items() if k != "block_binding"},
+                        }
+                        known_fields = (
+                            "model",
+                            "messages",
+                            "system",
+                            "metadata",
+                            "tools",
+                            "tool_choice",
+                            "thinking",
+                            "output_config",
+                            "max_tokens",
+                            "stream",
+                            "temperature",
+                        )
+                        summary.update(
+                            only_block_binding_removed="block_binding" in thinking
+                            and retry.payload == without_binding,
+                            changed_fields=[
+                                key
+                                for key in known_fields
+                                if payload.get(key) != retry.payload.get(key)
+                            ],
+                            changed_thinking_fields=[
+                                key
+                                for key in ("type", "display", "block_binding", "budget_tokens")
+                                if thinking.get(key) != retry_thinking.get(key)
+                            ],
+                            other_fields_changed={
+                                k: v for k, v in payload.items() if k not in known_fields
+                            }
+                            != {k: v for k, v in retry.payload.items() if k not in known_fields},
+                        )
+                    error.add_note(f"Copilot compatibility evidence (values omitted): {summary}")
+                raise
+            return request
+        assert retry is not None, f"{agent} compatibility rejection had no retry"
         assert retry.payload == expected_retry, (
-            "Claude compatibility retry changed more than the rejected field",
+            f"{agent} compatibility retry changed more than the rejected field",
             error_message,
             retry.payload,
         )
         request = retry
-    raise AssertionError("Claude compatibility retries did not reach a successful response")
+    raise AssertionError(f"{agent} compatibility retries did not reach a successful response")

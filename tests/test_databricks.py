@@ -7814,6 +7814,85 @@ class TestModelServicesNeedSubscriptionRelay:
         assert lookup("https://ws", "tok", f"{name}.claude-haiku-5-5") is db_mod.RelayLookup.RELAYED
         assert lookup("https://ws", "tok", name) is db_mod.RelayLookup.NOT_RELAYED
 
+    def test_codex_and_claude_relay_caches_are_independent(self, monkeypatch):
+        self._patch(
+            monkeypatch,
+            {
+                "main.default.gpt": self._service(
+                    "main.default.gpt", self._external("main.default.chatgpt")
+                )
+            },
+            {"main.default.chatgpt"},
+            openai=frozenset({"main.default.chatgpt"}),
+        )
+        assert not db_mod.model_services_need_subscription_relay(
+            "https://ws", "tok", ["main.default.gpt"]
+        )
+
+        assert (
+            db_mod.codex_model_service_relay_lookup(
+                "https://ws",
+                "tok",
+                "main.default.gpt",
+                use_cache=True,
+            )
+            is db_mod.RelayLookup.RELAYED
+        )
+
+    @pytest.mark.parametrize("budget", [False, True])
+    def test_codex_seat_only_in_fallback(self, monkeypatch, budget):
+        service = self._service("main.default.gpt", self._hosted("system.ai.gpt"))
+        fallback = self._external("main.default.chatgpt")
+        routing = service["config"]["routing"]
+        if budget:
+            routing["budget_fallbacks"] = [{"destination": fallback}]
+        else:
+            routing["fallback"] = {"destinations": [fallback]}
+        self._patch(
+            monkeypatch,
+            {"main.default.gpt": service},
+            {"main.default.chatgpt"},
+            openai=frozenset({"main.default.chatgpt"}),
+        )
+        assert (
+            db_mod.codex_model_service_relay_lookup(
+                "https://ws",
+                "tok",
+                "main.default.gpt",
+                use_cache=True,
+            )
+            is db_mod.RelayLookup.RELAYED
+        )
+
+    def test_codex_refreshes_relay_detection_on_expiry_or_configure(self, monkeypatch):
+        from ucode.agents import codex
+
+        monkeypatch.setattr(codex, "_launch_token", lambda *_: "tok")
+        name = "main.default.gpt"
+        provider = "main.default.chatgpt"
+        relayed = set()
+        services = {name: self._service(name, self._external(provider))}
+        calls = self._patch(monkeypatch, services, relayed, openai=frozenset({provider}))
+        now = 1000.0
+        monkeypatch.setattr(db_mod.time, "time", lambda: now)
+        monkeypatch.setattr(db_mod.time, "monotonic", lambda: now)
+        state = {"workspace": "https://ws"}
+
+        def discover(configuring):
+            return codex.relay_model_services(state, [name], configuring=configuring)
+
+        assert discover(False) == []
+        relayed.add(provider)
+        now += 24 * 60 * 60 - 1
+        assert discover(False) == []
+        assert len(calls) == 1
+        now += 1
+        assert discover(False) == [name]
+        assert len(calls) == 2
+        relayed.clear()
+        assert discover(True) == []
+        assert len(calls) == 3
+
 
 def test_model_service_backing_model_reads_the_first_live_foundation_model():
     from ucode.databricks import model_service_backing_model

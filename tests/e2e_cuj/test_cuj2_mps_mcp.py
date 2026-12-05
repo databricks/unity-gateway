@@ -35,7 +35,12 @@ from .helpers.constants import (
     WORKSPACE_POLICY_PATH,
 )
 from .helpers.desktop import PROFILE_ID, assert_claude_desktop_profile, enable_claude_desktop
-from .helpers.evidence import SessionEvidence, assert_served, task_inference_request
+from .helpers.evidence import (
+    SessionEvidence,
+    assert_served,
+    served_inference_request,
+    task_inference_request,
+)
 from .helpers.mcp import registered_name
 from .helpers.poll import poll
 from .helpers.terminal import Terminal
@@ -357,7 +362,8 @@ class TestCuj2CopilotInference(_Cuj2Base):
 
         Expected: Copilot starts on the managed default Haiku 5.5 of the selected MPS,
         and completes the task with the file's value. Its Messages requests that carry the task
-        name the MPS in the provider header, ask for that model, and get a non-empty HTTP 200;
+        name the MPS in the provider header and ask for that model. Each reaches a non-empty
+        HTTP 200, allowing only a verified native block-binding compatibility retry;
         no session registry is left.
         """
         session, workspace, recorder = cuj
@@ -385,7 +391,9 @@ class TestCuj2CopilotInference(_Cuj2Base):
         assert requests, "No Copilot Messages request carried the task"
         for request in requests:
             assert request.headers[PROVIDER_HEADER] == mps_name, request.headers
-            assert_served(recorder, request, model)
+            assert request.payload["model"] == model, request.payload
+            served = served_inference_request(recorder, requests, request, COPILOT)
+            assert_served(recorder, served, model)
         assert_no_session_registry_left(session)
         session.record("cuj2-copilot-evidence", {"task": task.filename, "requests": len(requests)})
 

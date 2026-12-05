@@ -287,6 +287,13 @@ def is_uc_model_service(model: str | None) -> bool:
     return model.count(".") >= 2
 
 
+def _uses_openai_provider_model(model: str | None) -> bool:
+    """A missing model uses the provider default. Native OpenAI IDs may contain a version dot."""
+    return not model or not (
+        is_uc_model_service(model) or model.startswith(("system.", "databricks-"))
+    )
+
+
 def _request_model(body: bytes | None) -> str | None:
     """The ``model`` field of a JSON request body, or None when absent/unparseable."""
     if not body:
@@ -715,9 +722,13 @@ _MODEL_SERVICE_ROUTE_STRIP = frozenset({MODEL_PROVIDER_SERVICE_HEADER.lower()})
 
 class _RelayProxyHandler(_ProxyHandler):
     # Set by the server factory: ``(model, databricks_token)`` -> True when the UC model service
-    # routes to a subscription-relay MPS. The gateway rejects relayed requests to any other MPS,
-    # so only those services may keep the relay credentials.
+    # includes a subscription-relay destination for this agent.
     routes_to_subscription_relay: Callable[[str, str], bool] | None = None
+
+    gateway_strip = _DATABRICKS_ROUTE_STRIP
+
+    def _use_provider_relay(self, model: str | None) -> bool:
+        return not is_databricks_routed_model(model)
 
     def _is_relay_backed_model_service(self, model: str | None) -> bool:
         if not model or not is_uc_model_service(model) or self.routes_to_subscription_relay is None:
@@ -728,9 +739,9 @@ class _RelayProxyHandler(_ProxyHandler):
         model = _request_model(body)
         if self._is_relay_backed_model_service(model):
             return self.token_header, _MODEL_SERVICE_ROUTE_STRIP, "relay-model-service"
-        if is_databricks_routed_model(model):
-            return AUTHORIZATION_HEADER, _DATABRICKS_ROUTE_STRIP, "databricks"
-        return self.token_header, frozenset(), "relay"
+        if self._use_provider_relay(model):
+            return self.token_header, frozenset(), "relay"
+        return AUTHORIZATION_HEADER, self.gateway_strip, "databricks"
 
 
 # Gateway model routes a gateway-auth proxy session may reach. Everything else
@@ -1163,7 +1174,7 @@ def _start_proxy(
 # provider (e.g. Copilot's) adds an entry here.
 _RELAY_ROUTES: dict[str, tuple[str, type[_ProxyHandler]]] = {
     AGENT_CLAUDE: ("ai-gateway/anthropic/", _RelayProxyHandler),
-    # Plain forwarding: the Anthropic hybrid reroute doesn't apply.
+    # Direct Codex CLI and Desktop provider launches pin one provider.
     AGENT_CODEX: ("ai-gateway/codex/", _ProxyHandler),
 }
 
@@ -1179,14 +1190,25 @@ def start_relay_proxy(
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start ``agent``'s subscription relay proxy (see ``_RELAY_ROUTES``).
 
-    ``routes_to_subscription_relay(model, databricks_token)`` tells Claude's proxy which UC model
-    services keep the relay credentials; without it they all take the gateway-auth path."""
+    ``routes_to_subscription_relay(model, databricks_token)`` tells the relay which UC model
+    services keep the relay credentials."""
     upstream_path, handler_type = _RELAY_ROUTES[agent]
     handler_attrs = (
         {"routes_to_subscription_relay": staticmethod(routes_to_subscription_relay)}
         if routes_to_subscription_relay
-        else None
+        else {}
     )
+    if agent == AGENT_CODEX and routes_to_subscription_relay:
+        handler_type = _RelayProxyHandler
+        handler_attrs.update(
+            {
+                "_use_provider_relay": lambda self, model: (
+                    bool(self.headers.get(MODEL_PROVIDER_SERVICE_HEADER))
+                    and _uses_openai_provider_model(model)
+                ),
+                "gateway_strip": _DATABRICKS_ROUTE_STRIP | {"chatgpt-account-id"},
+            }
+        )
     return _start_proxy(
         workspace,
         token_provider,

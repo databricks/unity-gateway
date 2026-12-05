@@ -4,8 +4,9 @@ UG's Claude launcher loads `hooks/register.ts` through the existing launch-scope
 `ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
 newer is required.
 
-Auto uses `subagent_auto_savings_v0` by default when managed routing or
-`--enable-smart-routing` turns routing on. `subagent_auto_v0` enables Auto without savings. The older
+Managed routing and `--enable-smart-routing` default to
+`subagent_orch_v0_blind_subagent_model`, with Auto and savings off.
+Select `subagent_auto_savings_v0` explicitly for Auto with savings. `subagent_auto_v0` enables Auto without savings. The older
 `subagent_auto_v0_claude_only` version remains supported for Claude.
 The launcher derives its internal Auto flag and supplies the picker only for these Auto versions.
 An inherited Auto flag, managed routing, or a saved Auto row cannot enable the feature.
@@ -371,7 +372,7 @@ Claude savings with blinded subagent routing and orchestration. Select
 Other presets leave savings off.
 Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing flags
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
-`--enable-smart-routing` and managed routing default to `subagent_auto_savings_v0`
+`--enable-smart-routing` and managed routing default to `subagent_orch_v0_blind_subagent_model`
 unless another known version is selected.
 Session off/on hides/restores the row and excludes disabled turns from its totals.
 Re-enabling starts a new introduction and requires a new reader acknowledgement

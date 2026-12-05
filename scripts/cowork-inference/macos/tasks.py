@@ -11,7 +11,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from controls import matches_labels
+from controls import NEW_TASK_PAGE, matches_labels
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
@@ -209,8 +209,24 @@ end run"""
         raise RuntimeError(f"Native keyboard input failed: {result.stderr.strip()}")
 
 
-def type_followup(desktop, text):
-    pointer_click(desktop, "AXTextArea", "Write your prompt to Claude")
+def type_followup(desktop, text, *, task_page):
+    task_label = task_page.removesuffix(" - Claude")
+    snapshot = desktop.wait_for((task_page, task_label, NEW_TASK_PAGE, "Show sidebar"))
+    on_task = matches_labels(snapshot, task_page, role="AXWebArea")
+    if not on_task:
+        if matches_labels(snapshot, "Show sidebar", enabled=True, role="AXButton"):
+            pointer_click(desktop, "AXButton", "Show sidebar")
+        snapshot = desktop.wait_for(task_label, enabled=True, role="AXButton")
+        candidates = [
+            row
+            for row in json.loads(snapshot)
+            if len(row) == 7 and row[0] == "AXButton" and row[-2] == "1" and task_label in row[1:5]
+        ]
+        if len(candidates) != 1:
+            raise RuntimeError("Could not uniquely identify the original Cowork task")
+        pointer_click(desktop, "AXButton", task_label)
+    desktop.wait_for(task_page, role="AXWebArea")
+    pointer_click(desktop, "AXTextArea", "Write your prompt to Claude", task_page=task_page)
     if text.startswith("/"):
         keyboard(desktop, "text", text)
         return
@@ -222,9 +238,9 @@ def type_followup(desktop, text):
     keyboard(desktop, "paste")
 
 
-def pointer_click(desktop, role, label):
+def pointer_click(desktop, role, label, *, task_page=None):
     if role == "AXTextArea" and label == "Write your prompt to Claude":
-        desktop.wait_for_followup_prompt()
+        desktop.wait_for_followup_prompt(task_page=task_page)
     else:
         desktop.wait_for(label, enabled=True)
     result = process.run(
@@ -365,13 +381,37 @@ def runtime_task(task, root):
     return {**task, "expectedFile": str(copies[0])} if copies else None
 
 
+def capture_task_page(desktop, report, *, snapshot=None):
+    if "taskPage" in report and snapshot is None:
+        return
+    try:
+        if snapshot is None:
+            snapshot = desktop.ui("snapshot")
+        rows = json.loads(snapshot)
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+        report["taskPageCaptureError"] = str(exc)
+        return
+    pages = {
+        row[1]
+        for row in rows
+        if len(row) == 7
+        and row[0] == "AXWebArea"
+        and row[1].endswith(" - Claude")
+        and row[1] != NEW_TASK_PAGE
+    }
+    if len(pages) == 1:
+        report["taskPage"] = pages.pop()
+        desktop.save("task-page-ui.json", snapshot)
+
+
 def run_task(desktop, task, report, deadline=None):
     if task["capability"] in {"file", "routing"} and not task.get("followup"):
         select_folder(desktop, task)
         report["folderSelected"] = True
     if task.get("followup"):
-        type_followup(desktop, task["prompt"])
+        type_followup(desktop, task["prompt"], task_page=task["taskPage"])
     else:
+        desktop.wait_for(NEW_TASK_PAGE, role="AXWebArea")
         desktop.ui("type", "Write your prompt to Claude", task["prompt"])
     if deadline is not None and time.monotonic() >= deadline:
         raise RuntimeError("Cowork task deadline expired before submission")
@@ -392,8 +432,13 @@ def run_task(desktop, task, report, deadline=None):
         "waitingFor": "completed native task with successful tool evidence",
     }
     result = {"status": "pending"}
+    capture_page = (
+        task["capability"] == "routing" and task["routingEnabled"] and not task.get("followup")
+    )
     captured_decisions = set()
     while time.monotonic() < deadline:
+        if capture_page:
+            capture_task_page(desktop, report)
         if task["capability"] == "mcp":
             approve_tool_permission(desktop, report)
         runtime = runtime_task(task, Path(tempfile.gettempdir()) / "claude-hostloop-plugins")
@@ -425,7 +470,10 @@ def run_task(desktop, task, report, deadline=None):
                 except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
                     desktop.save("agent-activity-error.txt", str(exc))
             raise RuntimeError(result["error"])
-        desktop.save("response-ui.json", desktop.ui("snapshot"))
+        snapshot = desktop.ui("snapshot")
+        desktop.save("response-ui.json", snapshot)
+        if capture_page:
+            capture_task_page(desktop, report, snapshot=snapshot)
         if task["capability"] == "routing" and task["routingEnabled"]:
             capture_routing_activity(desktop, result)
             assert_routing_display(desktop, result)
@@ -439,9 +487,9 @@ def run_task(desktop, task, report, deadline=None):
     )
 
 
-def run_session_command(desktop, transcript, action, expected, name="command"):
+def run_session_command(desktop, transcript, action, expected, name="command", *, task_page):
     before = session_evidence["read_records"](transcript)
-    type_followup(desktop, f"/smart-router {action}")
+    type_followup(desktop, f"/smart-router {action}", task_page=task_page)
     desktop.save(f"{name}-before-ui.json", desktop.ui("snapshot"))
     pointer_click(desktop, "AXButton", "Send message")
     deadline = time.monotonic() + 60
@@ -486,6 +534,9 @@ def run_session_toggles(desktop, task, report):
     phases = []
     report["togglePhases"] = phases
     original_evidence = desktop.EVIDENCE
+    task_page = report.get("taskPage")
+    if not task_page:
+        raise RuntimeError("Could not identify the original Cowork task's page while it was open")
     for action in ("off", "on"):
         phase_dir = original_evidence / f"session-{action}"
         phase_dir.mkdir()
@@ -493,7 +544,9 @@ def run_session_toggles(desktop, task, report):
         phase_report = {"action": action, "nativeCommandVerified": False, "passed": False}
         phases.append(phase_report)
         try:
-            run_session_command(desktop, transcript, action, [f"Smart Router is {action}"])
+            run_session_command(
+                desktop, transcript, action, [f"Smart Router is {action}"], task_page=task_page
+            )
             phase_report["nativeCommandVerified"] = True
             checkpoint = session_evidence["transcript_checkpoint"](transcript)
             expected = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
@@ -501,6 +554,7 @@ def run_session_toggles(desktop, task, report):
             phase = {
                 **task,
                 "followup": True,
+                "taskPage": task_page,
                 "routingEnabled": action == "on",
                 "expected": expected,
                 "prompt": f"Next task {uuid.uuid4().hex[:8]}. {task['prompt']}",
@@ -516,7 +570,12 @@ def run_session_toggles(desktop, task, report):
             decision = session["routingDecisions"][0]
             prefix = decision["decision_id"][:8]
             run_session_command(
-                desktop, transcript, "logs", ["routed subagents this session", prefix], "logs"
+                desktop,
+                transcript,
+                "logs",
+                ["routed subagents this session", prefix],
+                "logs",
+                task_page=task_page,
             )
             run_session_command(
                 desktop,
@@ -527,6 +586,7 @@ def run_session_toggles(desktop, task, report):
                     decision["selected_model"].removeprefix("system.ai."),
                 ],
                 "logs-detail",
+                task_page=task_page,
             )
             phase_report["logsDisplayVerified"] = True
             desktop.save("result.json", json.dumps(phase_report, indent=2))

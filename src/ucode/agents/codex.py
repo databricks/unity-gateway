@@ -14,8 +14,9 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired, list2cmdline
 from xml.sax.saxutils import escape
@@ -23,7 +24,7 @@ from xml.sax.saxutils import escape
 import tomlkit
 from tomlkit.exceptions import ParseError
 
-from ucode import agents, metrics
+from ucode import agents, config_io, databricks, metrics
 from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
     catalog_slugs,
@@ -63,13 +64,16 @@ from ucode.custom_oauth import (
     launch_token,
 )
 from ucode.databricks import (
+    CODEX_RELAY_LOOKUP_MAX_AGE_S,
     CodexCatalogSource,
     CodexMpsModelCatalogUnavailable,
+    RelayLookup,
     _fetch_codex_model_catalog,
     build_auth_token_argv,
     build_mcp_proxy_argv,
     build_mcp_service_url,
     build_tool_base_url,
+    custom_model_services,
     get_model_provider_service,
     ug_binary,
 )
@@ -99,11 +103,14 @@ from ucode.managed_files import (
     published_agent_config_marker,
     published_agent_config_used,
     read_managed_file,
-    reconcile_managed_file,
     reconcile_privileged_files,
     record_settings_passthrough,
     revert_managed_file,
     warn_managed_write_skipped,
+    withdraw_ug_managed_paths,
+)
+from ucode.managed_files import (
+    _reconcile_managed_file as reconcile_managed_file,
 )
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing import v2 as smart_routing_v2
@@ -117,7 +124,7 @@ from ucode.smart_routing.routing import configured_router_name
 from ucode.state import get_provider_service, is_tool_managed, mark_tool_managed, save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ug_headers import published_agent_config_headers_warning, ug_headers
-from ucode.ui import print_note, print_success, print_warning_err
+from ucode.ui import print_note, print_success, print_warning, print_warning_err
 from ucode.workspace import mcp_entry_matches_workspace, workspace_headers, workspace_id_args
 
 from .args import LaunchOptions
@@ -134,7 +141,7 @@ MANAGED_MODEL_CATALOG_NAME = "ug-model-catalog.json"
 LEGACY_CODEX_CONFIG_PATH = CODEX_CONFIG_DIR / "config.toml"
 LEGACY_CODEX_BACKUP_PATH = APP_DIR / "codex-config.backup.toml"
 LEGACY_CODEX_MODEL_PROVIDER_NAME = "ucode-databricks"
-# The Codex app relay's own provider in ~/.codex/config.toml, apart from the managed `Databricks`.
+# Relay sessions use a separate provider so managed `Databricks` authentication remains intact.
 CODEX_APP_RELAY_PROVIDER_NAME = "DatabricksRelay"
 # ug owns the provider http_headers table and its auth/requires_openai_auth mode, so they are
 # pruned before each merge and rewritten from render_overlay — dropping stale routing and admin
@@ -340,11 +347,12 @@ def render_overlay(
     managed_http_headers: dict[str, str] | None = None,
     relayed: bool = False,
 ) -> dict:
-    overlay: dict = {"model_provider": CODEX_MODEL_PROVIDER_NAME}
+    provider_name = CODEX_APP_RELAY_PROVIDER_NAME if relayed else CODEX_MODEL_PROVIDER_NAME
+    overlay: dict = {"model_provider": provider_name}
     if model:
         overlay["model"] = model
     overlay["model_providers"] = {
-        CODEX_MODEL_PROVIDER_NAME: _provider_block(
+        provider_name: _provider_block(
             workspace,
             databricks_profile,
             use_pat=use_pat,
@@ -485,8 +493,17 @@ def revert_legacy_shared_config() -> bool:
         CODEX_MODEL_CATALOG_PATH.unlink()
     # Launch-scoped catalogs from _model_catalog_path; only the reverted ug profile names them.
     for path in CODEX_MODEL_CATALOG_PATH.parent.glob(f"{CODEX_MODEL_CATALOG_PATH.stem}-*.json"):
-        path.unlink(missing_ok=True)
-    desktop_changed = _sync_desktop_tracing(None) | _sync_desktop_relay({}, None, None)
+        if path != _desktop_relay_catalog_path():
+            path.unlink(missing_ok=True)
+    desktop_changed = _sync_desktop_tracing(None) | _sync_desktop_relay(
+        {},
+        None,
+        None,
+        parent_schema=None,
+        catalog=None,
+        tracing=False,
+        model_service_relay=False,
+    )
     from ucode.published_agent_config import revert_codex_windows_user_config
 
     windows_user_changed = revert_codex_windows_user_config()
@@ -597,6 +614,8 @@ def write_tool_config(
         save_state(state)
         return state
 
+    if relayed and _explicit_configure and not is_dry_run():
+        _ensure_chatgpt_login(SPEC["binary"])
     catalog_path = str(CODEX_MODEL_CATALOG_PATH) if static_models and not provider else None
     # Build and validate before modifying config so failure cannot leave a stale
     # catalog enabled or partially rewrite the user's configuration.
@@ -614,6 +633,53 @@ def write_tool_config(
     except RuntimeError:
         _detach_app_catalog_after_failure()
         raise
+
+    relay_compatible = relayed
+    if _explicit_configure and not relayed and not provider and not parent_schema:
+        # Prepare managed settings from the model list, independently of the user's login.
+        models = (static_models or []) + ([chosen_model] if chosen_model else [])
+        relay_compatible = bool(models and relay_model_services(state, models, configuring=False))
+
+    desktop_catalog = catalog
+    desktop_model_service_relay = relayed and provider is None
+    desktop_schema = (
+        parent_schema
+        if parent_schema and not parent_schema.startswith("system.") and not provider
+        else None
+    )
+    if (
+        _explicit_configure
+        and desktop_schema
+        and not machine_wide_only()
+        and not is_dry_run()
+        and (os.environ.get("CODEX_ACCESS_TOKEN") or _has_chatgpt_login(SPEC["binary"]))
+    ):
+        try:
+            schema_catalog = _fetch_codex_model_catalog(
+                workspace,
+                _launch_token(state, workspace),
+                source=CodexCatalogSource.PARENT_SCHEMA,
+                identifier=desktop_schema,
+            )
+            models = catalog_slugs(schema_catalog)
+            if use_model_service_relay(
+                {**state, "codex_static_models": models, "codex_default_model": None},
+                None,
+                configuring=True,
+                selected_only=False,
+            ).relayed:
+                validate_codex_catalog(SPEC["binary"], schema_catalog)
+                desktop_model_service_relay = True
+                desktop_catalog = schema_catalog
+        except RuntimeError as exc:
+            if _service_port("model-service-relay-port") is not None:
+                raise RuntimeError(
+                    f"Could not refresh the Codex Desktop model location: {exc}. "
+                    "Existing settings were preserved; retry `ug configure`."
+                ) from exc
+            print_warning_err(
+                f"Could not check the Codex Desktop model location for relay auth: {exc}"
+            )
 
     if not machine_wide_only():
         _remove_legacy_ucode_profile()
@@ -637,6 +703,7 @@ def write_tool_config(
 
     def compose(base: dict, *, include_catalog: bool = True) -> dict:
         prune_key_paths(base, _PROVIDER_HTTP_HEADERS_KEY_PATHS)
+        base.get("model_providers", {}).pop(CODEX_APP_RELAY_PROVIDER_NAME, None)
         deep_merge_dict(base, copy.deepcopy(overlay))
         # deep_merge can't drop keys, so clear model preferences from an earlier run.
         if chosen_model is None and not smart_routing_v2.smart_routing_enabled(
@@ -655,7 +722,12 @@ def write_tool_config(
     # `ug configure --global` writes only the machine-wide file below.
     if not machine_wide_only():
         if catalog is not None:
-            sync_app_model_catalog(catalog)
+            if _explicit_configure and desktop_model_service_relay:
+                # Desktop owns a separate catalog so later CLI discovery cannot replace its picker.
+                if catalog_path:
+                    _write_model_catalog(CODEX_MODEL_CATALOG_PATH, catalog)
+            else:
+                sync_app_model_catalog(catalog)
         elif not is_dry_run():
             detach_app_model_catalog()
             if CODEX_MODEL_CATALOG_PATH.exists():
@@ -674,7 +746,20 @@ def write_tool_config(
         write_toml_file(CODEX_CONFIG_PATH, doc)
 
     def compose_managed(base: dict) -> dict:
-        compose(base, include_catalog=False)
+        if relayed:
+            # Keep the ordinary gateway provider available to native Codex and other users.
+            base.setdefault("model_providers", {}).setdefault(
+                CODEX_MODEL_PROVIDER_NAME,
+                _provider_block(
+                    workspace,
+                    databricks_profile,
+                    use_pat=bool(state.get("use_pat")),
+                    custom_oauth=state.get("custom_oauth"),
+                    managed_http_headers=state.get("codex_http_headers"),
+                ),
+            )
+        else:
+            compose(base, include_catalog=False)
         if managed_catalog_path is not None:
             base["model_catalog_json"] = str(managed_catalog_path)
         elif _named_managed_catalog(base):
@@ -682,7 +767,7 @@ def write_tool_config(
         return base
 
     tracing = bool(state.get("codex_otel_tracing"))
-    include_provider = not relayed
+    include_provider = not (relay_compatible or desktop_model_service_relay)
     requirements_passthrough: SettingsPassthrough | None = None
     managed_path = codex_managed_config_path()
     if (
@@ -699,10 +784,9 @@ def write_tool_config(
         managed_wrote = _reconcile_managed_config(
             state,
             compose_managed,
-            relayed=relayed,
+            relayed=relay_compatible or desktop_model_service_relay,
             catalog=catalog if managed_catalog_path is not None else None,
             requirements_passthrough=requirements_passthrough,
-            include_provider=include_provider,
         )
         if _explicit_configure:
             from ucode.published_agent_config import reconcile_codex_native_config
@@ -728,7 +812,15 @@ def write_tool_config(
         # The Codex app settings in ~/.codex/config.toml are per-user.
         return state
     if _explicit_configure:  # like Claude Desktop, only `ug configure` changes the app
-        _sync_desktop_relay(state, workspace, provider if relayed else None, tracing=tracing)
+        _sync_desktop_relay(
+            state,
+            workspace,
+            provider if relayed else None,
+            parent_schema=parent_schema,
+            catalog=desktop_catalog,
+            tracing=tracing,
+            model_service_relay=desktop_model_service_relay,
+        )
     _sync_desktop_tracing(workspace if tracing else None)
     return state
 
@@ -765,7 +857,11 @@ def managed_user_agent() -> str | None:
 def _managed_provider_headers(doc: dict) -> dict | None:
     """The Databricks provider's ``http_headers`` table in a Codex config document, if present."""
     providers = doc.get("model_providers")
-    provider = providers.get(CODEX_MODEL_PROVIDER_NAME) if isinstance(providers, dict) else None
+    provider = (
+        providers.get(doc.get("model_provider", CODEX_MODEL_PROVIDER_NAME))
+        if isinstance(providers, dict)
+        else None
+    )
     headers = provider.get("http_headers") if isinstance(provider, dict) else None
     return headers if isinstance(headers, dict) else None
 
@@ -961,14 +1057,13 @@ def _owned_otel_service(path: Path) -> bool:
     return path.is_file() and _CODEX_OTEL_UNIT_MARKER in _read_otel_service(path)
 
 
-def _ensure_otel_service(workspace: str, port: int, relay_port: int | None = None) -> None:
+def _ensure_otel_service(workspace: str, port: int, relay: list[str]) -> None:
     path = _otel_service_path()
     if path.is_symlink():
         raise RuntimeError(f"Refusing to replace a symlinked service file: {path}")
     if path.exists() and not _owned_otel_service(path):
         raise RuntimeError(f"Refusing to replace an unmanaged service file: {path}")
     # Also serve the ChatGPT relay for the Codex app; before --port so its anchor still matches.
-    relay = ["--relay-port", str(relay_port)] if relay_port else []
     if current_os() == OS.WINDOWS:
         # pythonw runs the proxy without a console window that closing would kill.
         # shortcut: the task gets the logon environment, not this shell's DATABRICKS_* overrides;
@@ -1089,7 +1184,8 @@ def _sync_desktop_tracing(workspace: str | None) -> bool:
         # ug's own unit records the port, so only an exporter at that port is ug's.
         port = _service_port("port")
         ours = port is not None and otel.get("trace_exporter") == _desktop_trace_exporter(port)
-        relay_port = _service_port("relay-port")
+        model_service_port = _service_port("model-service-relay-port")
+        relay_port = model_service_port or _service_port("relay-port")
         if workspace is None:
             if not relay_port:  # the Codex app's relay still needs the service
                 _remove_otel_service()
@@ -1103,6 +1199,23 @@ def _sync_desktop_tracing(workspace: str | None) -> bool:
         # must not move the service (and the app's MPS headers) to another workspace.
         if relay_port and workspace not in _read_otel_service(_otel_service_path()):
             return False
+        if model_service_port:
+            providers = doc.get("model_providers")
+            block = (
+                providers.get(CODEX_APP_RELAY_PROVIDER_NAME)
+                if isinstance(providers, dict)
+                else None
+            )
+            if (
+                not isinstance(block, dict)
+                or block.get("base_url") != f"http://{LOOPBACK_HOST}:{relay_port}/v1"
+            ):
+                return False
+            headers = block.get("http_headers", {})
+            if not isinstance(headers, dict) or any(
+                headers.get(key) != value for key, value in workspace_headers(workspace).items()
+            ):
+                return False
         # shortcut: a managed-file exporter still outranks this one, check it if admins set one.
         if "trace_exporter" in otel and not ours:
             print_warning_err(
@@ -1112,7 +1225,8 @@ def _sync_desktop_tracing(workspace: str | None) -> bool:
             return False
         port = port or _allocate_otel_port()
         # Before the exporter, so a missing systemd user manager leaves Codex settings untouched.
-        _ensure_otel_service(workspace, port, relay_port)
+        relay_flag = "--model-service-relay-port" if model_service_port else "--relay-port"
+        _ensure_otel_service(workspace, port, [relay_flag, str(relay_port)] if relay_port else [])
         if ours:
             return False
         otel["trace_exporter"] = _desktop_trace_exporter(port)
@@ -1134,8 +1248,19 @@ def request_explicit_configure(requested: bool = True) -> None:
     _explicit_configure = requested
 
 
+def _desktop_relay_catalog_path() -> Path:
+    return CODEX_MODEL_CATALOG_PATH.with_name("codex-model-catalog-desktop-relay.json")
+
+
 def _sync_desktop_relay(
-    state: dict, workspace: str | None, provider: str | None, *, tracing: bool = False
+    state: dict,
+    workspace: str | None,
+    provider: str | None,
+    *,
+    parent_schema: str | None,
+    catalog: dict | None,
+    tracing: bool,
+    model_service_relay: bool,
 ) -> bool:
     """Point the Codex app at ug's login service as a ChatGPT relay for ``provider``; None removes.
 
@@ -1152,52 +1277,98 @@ def _sync_desktop_relay(
         current = (
             providers.get(CODEX_APP_RELAY_PROVIDER_NAME) if isinstance(providers, dict) else None
         )
-        relay_port = _service_port("relay-port")
-        if provider is None or workspace is None:
-            # Config first, so a failed write leaves the app's relay still served.
-            if isinstance(current, dict) and isinstance(providers, dict):
-                del providers[CODEX_APP_RELAY_PROVIDER_NAME]
-                if not providers:
-                    del doc["model_providers"]
-                if doc.get("model_provider") == CODEX_APP_RELAY_PROVIDER_NAME:
-                    del doc["model_provider"]
-                write_toml_file(_legacy_config_path(), doc)
-            if tracing and workspace and relay_port:
-                _ensure_otel_service(workspace, _service_port("port") or _allocate_otel_port())
-            elif not tracing:
-                _remove_otel_service()
-            return isinstance(current, dict)
+        model_service_port = _service_port("model-service-relay-port")
+        pinned_port = _service_port("relay-port")
+        catalog_path = _desktop_relay_catalog_path()
+        previous_catalog = doc.get("model_catalog_json")
+        if previous_catalog == str(catalog_path):
+            del doc["model_catalog_json"]
         if (
-            doc.get("model_provider", CODEX_APP_RELAY_PROVIDER_NAME)
+            workspace
+            and (provider or model_service_relay)
+            and doc.get("model_provider", CODEX_APP_RELAY_PROVIDER_NAME)
             != CODEX_APP_RELAY_PROVIDER_NAME
         ):
             print_warning_err(
                 f"{_legacy_config_path()} already sets a model provider; skipped the Codex app "
                 "ChatGPT relay."
             )
-            return False
-        relay_port = relay_port or _allocate_otel_port()
-        port = _service_port("port")
-        # Each allocation releases its port, so a second one can repeat the first; retry it.
-        while not port or port == relay_port:
-            port = _allocate_otel_port()
-        # Before the config, so a missing systemd user manager leaves Codex settings untouched.
-        _ensure_otel_service(workspace, port, relay_port)
+            # Codex validates even inactive providers. Retire ug's previous relay on reconfigure.
+            match current:
+                case {
+                    "gateway_oauth": {
+                        "credential_export": {"args": ["codex-desktop-relay-token", *_]}
+                    }
+                }:
+                    provider = None
+                    model_service_relay = False
+                case _:
+                    return False
+        if workspace is None or (provider is None and not model_service_relay):
+            # Config first, so a failed write leaves the app's relay still served.
+            if isinstance(current, dict) and isinstance(providers, dict):
+                del providers[CODEX_APP_RELAY_PROVIDER_NAME]
+                if not providers:
+                    del doc["model_providers"]
+            selected = doc.get("model_provider") == CODEX_APP_RELAY_PROVIDER_NAME
+            if selected:
+                del doc["model_provider"]
+            changed = selected or isinstance(current, dict) or previous_catalog == str(catalog_path)
+            if changed:
+                write_toml_file(_legacy_config_path(), doc)
+            if tracing and workspace and (model_service_port or pinned_port):
+                _ensure_otel_service(workspace, _service_port("port") or _allocate_otel_port(), [])
+            elif not tracing:
+                _remove_otel_service()
+            (config_io.APP_DIR / "codex-desktop-relay.json").unlink(missing_ok=True)
+            catalog_path.unlink(missing_ok=True)
+            return changed
         block = _provider_block(
             workspace,
             state.get("profile"),
+            use_pat=bool(state.get("use_pat")),
+            custom_oauth=state.get("custom_oauth"),
             provider=provider,
+            parent_schema=parent_schema,
             managed_http_headers=state.get("codex_http_headers"),
-            relayed=True,
+            relayed=bool(provider or model_service_relay),
         )
-        block["base_url"] = f"http://{LOOPBACK_HOST}:{relay_port}/v1"
-        if doc.get("model_provider") == CODEX_APP_RELAY_PROVIDER_NAME and current == block:
-            return False
-        doc["model_provider"] = CODEX_APP_RELAY_PROVIDER_NAME
-        doc.setdefault("model_providers", {})[CODEX_APP_RELAY_PROVIDER_NAME] = block
-        write_toml_file(_legacy_config_path(), doc)
-        print_warning_err("Restart the Codex app and sign in with ChatGPT to use the relay.")
-        return True
+        if provider or model_service_relay:
+            relay_port = (pinned_port if provider else model_service_port) or _allocate_otel_port()
+            port = _service_port("port")
+            while not port or port == relay_port:
+                port = _allocate_otel_port()
+            flag = "--relay-port" if provider else "--model-service-relay-port"
+            _ensure_otel_service(workspace, port, [flag, str(relay_port)])
+            block["base_url"] = f"http://{LOOPBACK_HOST}:{relay_port}/v1"
+        catalog_changed = False
+        if (
+            model_service_relay
+            and catalog is not None
+            and (
+                previous_catalog in (None, str(catalog_path))
+                or _is_ucode_catalog_reference(previous_catalog)
+            )
+        ):
+            if read_json_safe(catalog_path) != catalog:
+                _write_model_catalog(catalog_path, catalog)
+                catalog_changed = True
+            doc["model_catalog_json"] = str(catalog_path)
+        changed = (
+            doc.get("model_provider") != CODEX_APP_RELAY_PROVIDER_NAME
+            or current != block
+            or previous_catalog != doc.get("model_catalog_json")
+        )
+        if changed:
+            doc["model_provider"] = CODEX_APP_RELAY_PROVIDER_NAME
+            doc.setdefault("model_providers", {})[CODEX_APP_RELAY_PROVIDER_NAME] = block
+            write_toml_file(_legacy_config_path(), doc)
+        if (provider or model_service_relay) and (changed or catalog_changed):
+            print_warning_err("Restart the Codex app and sign in with ChatGPT to use the relay.")
+        (config_io.APP_DIR / "codex-desktop-relay.json").unlink(missing_ok=True)
+        if doc.get("model_catalog_json") != str(catalog_path):
+            catalog_path.unlink(missing_ok=True)
+        return changed
     except (OSError, RuntimeError, ValueError) as exc:
         print_warning_err(f"Could not update the Codex app ChatGPT relay: {exc}")
         return False
@@ -1216,15 +1387,68 @@ def _managed_relayed_conflicts(path: Path) -> list[str]:
             "contact your administrator."
         ) from exc
     conflicts = ["model_provider"] if "model_provider" in doc else []
-    provider = (doc.get("model_providers") or {}).get(CODEX_MODEL_PROVIDER_NAME) or {}
+    provider = (doc.get("model_providers") or {}).get(CODEX_APP_RELAY_PROVIDER_NAME) or {}
     if provider and path.name == CODEX_REQUIREMENTS_FILE:
         # requirements.toml replaces the whole provider entry, dropping the relay's `-c` keys.
-        return [*conflicts, f"model_providers.{CODEX_MODEL_PROVIDER_NAME}"]
+        return [*conflicts, f"model_providers.{CODEX_APP_RELAY_PROVIDER_NAME}"]
     return conflicts + [
-        f"model_providers.{CODEX_MODEL_PROVIDER_NAME}.{key}"
+        f"model_providers.{CODEX_APP_RELAY_PROVIDER_NAME}.{key}"
         for key in ("base_url", "auth")
         if key in provider
     ]
+
+
+def _prepare_managed_relay(path: Path, state: dict) -> tuple[Path, list[str]] | None:
+    """Only explicit configure may relax ug-owned provider selection, retaining gateway auth."""
+    from ucode import managed_files as _managed_files
+
+    policies = {path.with_name(CODEX_REQUIREMENTS_FILE): "codex-native-requirements"}
+    if current_os() in (OS.LINUX, OS.MACOS):
+        policies[_managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH] = "codex-native-requirements"
+    policies[path] = "codex"
+    migrations = []
+    for policy, tool in policies.items():
+        if policy.is_symlink():
+            raise RuntimeError(
+                f"Refusing to use Codex managed settings through symlink {policy}. "
+                "Replace it with a regular file or contact your administrator."
+            )
+        conflicts = _managed_relayed_conflicts(policy)
+        if not conflicts:
+            continue
+        if (
+            not _explicit_configure
+            or managed_settings_skipped()
+            or conflicts != ["model_provider"]
+            or not withdraw_ug_managed_paths(
+                tool,
+                policy,
+                [["model_provider"]],
+                display="Codex",
+                parser=_parse_managed_config,
+                dumper=tomlkit.dumps,
+                apply=False,
+            )
+        ):
+            return policy, conflicts
+        migrations.append((policy, tool))
+    if migrations:
+        from ucode.published_agent_config import reconcile_codex_native_config
+
+        # Install native defaults before removing the machine-wide selection lock.
+        reconcile_codex_native_config(state, include_provider=False)
+        for policy, tool in migrations:
+            if _managed_relayed_conflicts(policy) and not withdraw_ug_managed_paths(
+                tool,
+                policy,
+                [["model_provider"]],
+                display="Codex",
+                parser=_parse_managed_config,
+                dumper=tomlkit.dumps,
+                apply=True,
+            ):
+                return policy, ["model_provider"]
+    return None
 
 
 def _reconcile_managed_config(
@@ -1233,7 +1457,6 @@ def _reconcile_managed_config(
     relayed: bool = False,
     catalog: dict | None = None,
     requirements_passthrough: SettingsPassthrough | None = None,
-    include_provider: bool = True,
     announce: bool = True,
 ) -> bool:
     """Reconcile Codex's highest-precedence config while preserving unrelated policy.
@@ -1271,29 +1494,16 @@ def _reconcile_managed_config(
         if not requirements_passthrough.leaves and not previous_leaves:
             requirements_passthrough = None
     if relayed:
-        # The relay's loopback proxy only runs during `ug codex`, so skip the machine-wide provider.
-        check_paths = [path]
-        if current_os() in (OS.LINUX, OS.MACOS):
-            from ucode import managed_files as _managed_files
-
-            req_path = _managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
-            if req_path != path:
-                check_paths.append(req_path)
-        for check_path in check_paths:
-            if check_path.is_symlink():
-                raise RuntimeError(
-                    f"Refusing to use Codex managed settings through symlink {check_path}. "
-                    "Replace it with a regular file or contact your administrator."
-                )
-            conflicts = _managed_relayed_conflicts(check_path)
-            if conflicts:
-                raise RuntimeError(
-                    "Codex ChatGPT relay cannot start because enterprise managed settings define "
-                    f"{', '.join(conflicts)} at {check_path}. Ask your administrator to remove "
-                    "those entries or use standard Databricks authentication. If ucode previously "
-                    "created them, run `ug revert` first."
-                )
-        if not (is_requirements_file and requirements_passthrough is not None):
+        blocker = _prepare_managed_relay(path, state)
+        if blocker:
+            policy, conflicts = blocker
+            raise RuntimeError(
+                "Codex ChatGPT relay cannot start because enterprise managed settings define "
+                f"{', '.join(conflicts)} at {policy}. Ask your administrator to remove those "
+                "entries or use standard Databricks authentication. If ucode previously created "
+                "them, run `ug configure --agents codex` first."
+            )
+        if not _explicit_configure:
             mark_managed_file_verified(state, "codex", path, scope="relay-compatible")
             return False
     current_text = read_managed_file(path)
@@ -1305,8 +1515,14 @@ def _reconcile_managed_config(
             "the file. Repair it or contact your administrator."
         ) from exc
     managed_before = copy.deepcopy(existing)
-    omit_provider = is_requirements_file and not include_provider
-    desired_doc = copy.deepcopy(existing) if omit_provider else compose(existing)
+    unlocked = (
+        current_text is not None
+        and "model_provider" not in existing
+        and CODEX_MODEL_PROVIDER_NAME in existing.get("model_providers", {})
+    )
+    desired_doc = compose(existing)
+    if relayed or (unlocked and not _explicit_configure):
+        desired_doc.pop("model_provider", None)
     if requirements_passthrough is not None and snapshots is not None:
         desired_doc = apply_settings_passthrough(
             desired_doc,
@@ -1315,28 +1531,7 @@ def _reconcile_managed_config(
             snapshots=snapshots,
             restore_baseline=False,
         )
-    if omit_provider:
-        if not desired_doc and current_text is None:
-            if relayed:
-                mark_managed_file_verified(state, "codex", path, scope="relay-compatible")
-            return False
-        if (
-            not desired_doc
-            and not is_dry_run()
-            and snapshots is not None
-            and snapshots.original_before_ug is None
-            and snapshots.last_applied_by_ug is not None
-        ):
-            revert_managed_file(
-                "codex",
-                display="Codex",
-                parser=_parse_managed_config,
-                dumper=tomlkit.dumps,
-            )
-            if relayed:
-                mark_managed_file_verified(state, "codex", path, scope="relay-compatible")
-            return False
-    conflict_paths: list[list[str]] = [] if omit_provider else [*MANAGED_KEYS]
+    conflict_paths: list[list[str]] = [*MANAGED_KEYS]
     if requirements_passthrough is not None:
         conflict_paths.extend(requirements_passthrough.paths)
         conflict_paths.extend(
@@ -1349,13 +1544,22 @@ def _reconcile_managed_config(
         catalog is None or catalog_slugs(read_json_safe(named)) != catalog_slugs(catalog)
     ):
         conflicts.append("model_catalog_json")
-    if not managed_writes_allowed() and not conflicts:
+    # A CLI launch may use workspace auth while the independently configured Desktop uses a seat.
+    if not conflicts and (
+        not managed_writes_allowed()
+        or (
+            not _explicit_configure
+            and not machine_wide_only()
+            and read_toml_safe(_legacy_config_path()).get("model_provider")
+            == CODEX_APP_RELAY_PROVIDER_NAME
+        )
+    ):
         warn_managed_write_skipped(path, managed_before, desired_doc)
         mark_managed_file_verified(
             state, "codex", path, scope="relay-compatible" if relayed else "local-compatible"
         )
         return False
-    owned_paths: list[list[str]] = [] if omit_provider else [*MANAGED_KEYS, ["model_catalog_json"]]
+    owned_paths: list[list[str]] = [*MANAGED_KEYS, ["model_catalog_json"]]
     if requirements_passthrough is not None:
         owned_paths.extend(requirements_passthrough.paths)
     try:
@@ -1373,6 +1577,8 @@ def _reconcile_managed_config(
                 display="Codex",
                 owned_paths=owned_paths,
                 parser=_parse_managed_config,
+                dumper=tomlkit.dumps,
+                expected_current_text=current_text,
                 quiet=not announce,
             )
     except ManagedFileWriteUnavailable:
@@ -1606,6 +1812,9 @@ def reconcile_managed_mcp(state: dict, servers: dict[str, dict]) -> bool:
             display="Codex",
             owned_paths=[[MANAGED_MCP_CONFIG_KEY]],
             parser=_parse_managed_config,
+            dumper=tomlkit.dumps,
+            expected_current_text=current_text,
+            quiet=False,
         )
     except ManagedFileWriteUnavailable:
         # Without --global the caller falls back to user scope; `--global` has no fallback, so a
@@ -1925,7 +2134,7 @@ def _set_routing_header(config: dict, header: str, value: str | None) -> None:
     model_providers = config.get("model_providers")
     if not isinstance(model_providers, dict):
         return
-    provider_block = model_providers.get(CODEX_MODEL_PROVIDER_NAME)
+    provider_block = model_providers.get(config.get("model_provider", CODEX_MODEL_PROVIDER_NAME))
     if not isinstance(provider_block, dict):
         return
     headers = provider_block.get("http_headers")
@@ -2028,7 +2237,12 @@ def sync_app_model_catalog(catalog: dict) -> None:
     _write_model_catalog(CODEX_MODEL_CATALOG_PATH, catalog)
 
     existing = doc.get("model_catalog_json")
-    if existing is not None and not _is_ucode_catalog_reference(existing):
+    if not _explicit_configure and doc.get("model_provider") == CODEX_APP_RELAY_PROVIDER_NAME:
+        return
+    if existing == str(_desktop_relay_catalog_path()):
+        if not _explicit_configure:
+            return
+    elif existing is not None and not _is_ucode_catalog_reference(existing):
         print_warning_err(
             f"Codex App already uses the custom model catalog {existing}; leaving it unchanged."
         )
@@ -2036,7 +2250,12 @@ def sync_app_model_catalog(catalog: dict) -> None:
 
     catalog_path = str(CODEX_MODEL_CATALOG_PATH)
     provider = doc.get("model_provider")
-    if provider not in (None, CODEX_MODEL_PROVIDER_NAME, LEGACY_CODEX_MODEL_PROVIDER_NAME):
+    if provider not in (
+        None,
+        CODEX_MODEL_PROVIDER_NAME,
+        LEGACY_CODEX_MODEL_PROVIDER_NAME,
+        CODEX_APP_RELAY_PROVIDER_NAME,
+    ):
         print_warning_err(
             f"Codex App uses the custom provider {provider}; leaving its model catalog unmanaged."
         )
@@ -2110,8 +2329,8 @@ def _launch_codex_with_otel_proxy(
     tool_args: list[str],
     workspace: str,
     *,
-    otel_tracing: bool = True,
-    relay: tuple | None = None,
+    otel_tracing: bool,
+    relay: tuple | None,
 ) -> None:
     """Run the loopback proxies for the session (OTLP refresh and/or the started ChatGPT
     ``relay``), with Codex as a child.
@@ -2148,7 +2367,7 @@ def _launch_codex_with_otel_proxy(
 
 
 def _has_chatgpt_login(binary: str) -> bool:
-    """True when Codex holds a ChatGPT login (not an API key) that a relayed launch will use."""
+    """True when Codex holds a ChatGPT login or personal access token for the relay."""
     try:
         result = subprocess_cross_os.run(
             [shutil.which(binary) or binary, "login", "status"],
@@ -2159,7 +2378,175 @@ def _has_chatgpt_login(binary: str) -> bool:
         )
     except (OSError, TimeoutExpired):
         return False
-    return result.returncode == 0 and "ChatGPT" in f"{result.stdout}{result.stderr}"
+    status = f"{result.stdout}{result.stderr}"
+    return result.returncode == 0 and any(mode in status for mode in ("ChatGPT", "access token"))
+
+
+def relay_model_services(state: dict, models: list[str], *, configuring: bool) -> list[str]:
+    """Return selected ChatGPT relay services, reusing fresh results in this workspace."""
+    if machine_wide_only():
+        return []
+    candidates = custom_model_services(models)
+    saved = state.get("codex_relay_detection")
+    now = time.time()
+    entries = {
+        name: entry
+        for name, entry in (saved.items() if isinstance(saved, dict) else ())
+        if isinstance(entry, dict)
+        and isinstance(entry.get("relayed"), bool)
+        and isinstance(entry.get("expires_at"), (float, int))
+        and now < entry["expires_at"] <= now + CODEX_RELAY_LOOKUP_MAX_AGE_S
+    }
+    pending = [name for name in dict.fromkeys(candidates) if configuring or name not in entries]
+    if pending:
+        try:
+            token = _launch_token(state, state["workspace"])
+        except RuntimeError:
+            token = None
+        unknown = []
+        for name in pending:
+            entries.pop(name, None)
+            if token is None:
+                unknown.append(name)
+                continue
+            result = databricks.codex_model_service_relay_lookup(
+                state["workspace"], token, name, use_cache=not configuring
+            )
+            if result is RelayLookup.UNKNOWN:
+                unknown.append(name)
+            else:
+                entries[name] = {
+                    "relayed": result is RelayLookup.RELAYED,
+                    "expires_at": now + CODEX_RELAY_LOOKUP_MAX_AGE_S,
+                }
+        if unknown:
+            print_warning(
+                f"Couldn't check whether {', '.join(unknown)} need your subscription, so they "
+                "use Databricks authentication this time. Run `ug codex` again to retry."
+            )
+    if entries:
+        state["codex_relay_detection"] = entries
+    else:
+        state.pop("codex_relay_detection", None)
+    return [name for name in candidates if entries.get(name, {}).get("relayed")]
+
+
+def selected_service_overrides_saved_provider(
+    state: dict, selected_service: str | None, provider: str | None, explicit_provider: str | None
+) -> bool:
+    """A verified relay service can displace a saved MPS for this launch."""
+    return bool(
+        provider
+        and not explicit_provider
+        and selected_service
+        and relay_model_services(state, [selected_service], configuring=False)
+    )
+
+
+@dataclass(frozen=True)
+class LaunchAuth:
+    relayed: bool
+    login_checked: bool
+    routing_unavailable: str | None
+
+
+def use_model_service_relay(
+    state: dict,
+    selected_model: str | None,
+    *,
+    configuring: bool,
+    selected_only: bool,
+) -> LaunchAuth:
+    """Select per-user relay auth for a static list or an explicitly selected model service."""
+    models = [] if selected_only else state.get("codex_static_models")
+    candidates = list(models) if isinstance(models, list) else []
+    selection = selected_model or state.get("codex_default_model")
+    if isinstance(selection, str) and selection not in candidates:
+        candidates.append(selection)
+    candidates = custom_model_services(candidates)
+    workspace_auth = LaunchAuth(relayed=False, login_checked=False, routing_unavailable=None)
+    if not candidates or machine_wide_only():
+        return workspace_auth
+    # Only an explicit selection may start browser login; shared defaults apply to every user.
+    selected_relay = False
+    login_checked = False
+    if not configuring and selected_model is not None and selected_model in candidates:
+        selected_relay = bool(relay_model_services(state, [selected_model], configuring=False))
+        candidates = [name for name in candidates if name != selected_model]
+    if not selected_relay:
+        if not candidates or not relay_model_services(state, candidates, configuring=configuring):
+            return workspace_auth
+        login_checked = bool(
+            os.environ.get("CODEX_ACCESS_TOKEN") or _has_chatgpt_login(SPEC["binary"])
+        )
+        if not login_checked:
+            print_warning(
+                "Run `codex login`, then restart `ug codex` to use models that require your "
+                "ChatGPT subscription. Other models remain available through Databricks "
+                "authentication."
+            )
+            return workspace_auth
+    path = codex_managed_config_path()
+    if path:
+        try:
+            blocker = _prepare_managed_relay(path, state)
+        except RuntimeError as exc:
+            if selected_relay:
+                raise
+            print_note(f"Using Databricks authentication for this model list: {exc}")
+            return workspace_auth
+        if blocker:
+            policy, conflicts = blocker
+            if selected_relay:
+                raise RuntimeError(
+                    f"Model service {selection} needs your ChatGPT subscription, but "
+                    f"Codex managed settings define {', '.join(conflicts)} at {policy}. "
+                    "If ug created these settings, run `ug configure --agents codex` to enable the "
+                    "relay. Otherwise ask your administrator to update the authentication policy."
+                )
+            print_note(
+                f"Codex managed authentication at {policy} takes precedence over your ChatGPT seat. "
+                "Run `ug configure --agents codex` to enable subscription models."
+            )
+            return workspace_auth
+    return LaunchAuth(relayed=True, login_checked=login_checked, routing_unavailable=None)
+
+
+def launch_relay_and_routing(
+    state: dict,
+    selected_model: str | None,
+    *,
+    provider: str | None,
+    parent_schema: str | None,
+    relayed: bool,
+    routed: bool,
+    managed_routing: bool,
+) -> LaunchAuth:
+    """Choose the launch credentials and report why smart routing must be disabled."""
+    auth = LaunchAuth(relayed=relayed, login_checked=False, routing_unavailable=None)
+    check_static_list = not routed and not parent_schema
+    if not provider and (selected_model or state.get("codex_default_model") or check_static_list):
+        auth = use_model_service_relay(
+            state, selected_model, configuring=False, selected_only=not check_static_list
+        )
+    if auth.relayed and (managed_routing or (routed and not provider)):
+        return replace(
+            auth,
+            routing_unavailable="Smart routing is unavailable with a ChatGPT subscription relay.",
+        )
+    if managed_routing:
+        try:
+            agents.ensure_minimum_version(
+                AGENT_CODEX, lambda: minimum_version_error(smart_routing_enabled=True)
+            )
+        except RuntimeError as exc:
+            if routed and not provider and not parent_schema:
+                # The ordinary launch may use seats from the managed static list.
+                auth = use_model_service_relay(
+                    state, selected_model, configuring=False, selected_only=False
+                )
+            return replace(auth, routing_unavailable=str(exc))
+    return auth
 
 
 def _ensure_chatgpt_login(binary: str) -> None:
@@ -2187,7 +2574,7 @@ def _run_codex(
     *,
     otel_tracing: bool,
     workspace: str | None,
-    relay: tuple | None = None,
+    relay: tuple | None,
 ) -> None:
     """Launch Codex — via loopback proxies when OTLP tracing or a relay is on, else exec-replace."""
     if tool_args[:1] == ["update"]:
@@ -2195,7 +2582,12 @@ def _run_codex(
         detach_app_model_catalog()
     if (otel_tracing or relay) and workspace:
         _launch_codex_with_otel_proxy(
-            state, base_argv, tool_args, workspace, otel_tracing=otel_tracing, relay=relay
+            state,
+            base_argv,
+            tool_args,
+            workspace,
+            otel_tracing=otel_tracing,
+            relay=relay,
         )
     else:
         exec_or_spawn([*base_argv, *tool_args])
@@ -2238,23 +2630,17 @@ def launch(
     clear_model_preferences(state)
     binary = SPEC["binary"]
     workspace = state.get("workspace")
-    launch_provider = state.get("_codex_launch_provider")
-    transient_provider = (
-        launch_provider.strip()
-        if isinstance(launch_provider, str) and launch_provider.strip()
-        else None
-    )
     launch_parent_schema = state.get("_codex_launch_parent_schema")
     parent_schema = (
         launch_parent_schema.strip()
         if isinstance(launch_parent_schema, str) and launch_parent_schema.strip()
         else None
     )
-    # Launch-scoped admin routing wins over persisted developer configuration. A transient provider
-    # is most specific; otherwise a transient UC parent must suppress a saved provider.
-    provider = transient_provider or (
-        None if parent_schema else get_provider_service(state, "codex")
-    )
+    launch_provider = state.get("_codex_launch_provider")
+    pinned_provider = launch_provider.strip() if isinstance(launch_provider, str) else None
+    provider = pinned_provider
+    if not (provider or parent_schema or state.get("_codex_launch_model_service")):
+        provider = get_provider_service(state, AGENT_CODEX)
     if options.launch_smart_routing and not (provider or parent_schema):
         _launch_smart_routing(state, tool_args)
         return
@@ -2278,6 +2664,7 @@ def launch(
             tool_args,
             otel_tracing=otel_tracing,
             workspace=workspace,
+            relay=None,
         )
         return
     # Layer ucode's named profile as ordinary config overrides. Unlike
@@ -2355,21 +2742,32 @@ def launch(
         return
     relay = None
     if relayed and workspace and not updating:
-        _ensure_chatgpt_login(binary)
+        if not state.get("_codex_launch_login_checked"):
+            _ensure_chatgpt_login(binary)
         # Only relayed launches need the proxy (and its `httpx` import).
         from ucode import gateway_proxy
 
+        provider_config = profile_doc["model_providers"][profile_doc["model_provider"]]
+        token_provider = _otel_token_provider(state, workspace)
         relay = gateway_proxy.start_relay_proxy(
             workspace,
-            lambda force: _launch_token(state, workspace, force_refresh=force),
+            token_provider,
             0,
             agent=AGENT_CODEX,
+            routes_to_subscription_relay=(
+                None
+                if pinned_provider
+                else lambda model, token: (
+                    databricks.codex_model_service_relay_lookup(
+                        workspace, token, model, use_cache=True
+                    )
+                    is RelayLookup.RELAYED
+                )
+            ),
         )
         threading.Thread(target=relay[0].serve_forever, daemon=True).start()
         port = relay[0].server_address[1]
-        profile_doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]["base_url"] = (
-            f"http://{LOOPBACK_HOST}:{port}/v1"
-        )
+        provider_config["base_url"] = f"http://{LOOPBACK_HOST}:{port}/v1"
     _run_codex(
         state,
         [binary, *codex_config_args(profile_doc)],

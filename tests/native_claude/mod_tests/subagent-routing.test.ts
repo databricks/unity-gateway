@@ -1,4 +1,5 @@
 import { expect, test } from 'claude-code/testing';
+import { ANIMALS } from '../hooks/subagent-routing.ts';
 
 const command = ['/bin/ug', 'claude-router-hook', 'route-subagent-mod'];
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
@@ -207,6 +208,16 @@ test('animal names stay distinct and stable without changing routed calls or row
   expect(new Set(names).size).toBe(101);
   expect(names.slice(0, 100).every((name) => !name.includes(' '))).toBe(true);
   expect(names[100]).toMatch(/ 2$/);
+});
+
+test('the animal list is alphabetical, unique and free of person-like names', () => {
+  // Labels sit next to real collaborators in a transcript, so names that read as
+  // human first names or common surnames must stay out of the list.
+  const personLike = ['Crane', 'Dove', 'Finch', 'Fox', 'Hare', 'Jay', 'Lark', 'Raven', 'Robin', 'Swan', 'Wolf'];
+  expect(ANIMALS).toHaveLength(100);
+  expect(new Set(ANIMALS).size).toBe(100);
+  expect([...ANIMALS].sort()).toEqual(ANIMALS);
+  for (const name of personLike) expect(ANIMALS).not.toContain(name);
 });
 
 test('routing changes the matching spawn model while preserving the task and its address', async ($, on) => {
@@ -977,8 +988,8 @@ test('hidden model display does not restore saved native labels', {
   on('fs.exists', () => ({ value: true }));
   on('fs.list', () => ({ value: [{ name: 'agent-child.json', kind: 'file', size: 100, mtimeMs: 0, isLink: false }] }));
   on('fs.read', () => ({ value: JSON.stringify({
-    session_id: 'session-1', agent_id: 'child', name: 'Fox · model-b', description: 'Inspect parser',
-    animal: 'Fox', title: 'Inspect parser', selected: 'system.ai.model-b', launched: 'system.ai.model-b',
+    session_id: 'session-1', agent_id: 'child', name: 'Panda · model-b', description: 'Inspect parser',
+    animal: 'Panda', title: 'Inspect parser', selected: 'system.ai.model-b', launched: 'system.ai.model-b',
   }) }));
   on('fs.write', ($, e) => { writes.push(e.path); return { value: undefined }; });
   on('ui.render', ($, e) => {

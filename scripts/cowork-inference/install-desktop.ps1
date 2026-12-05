@@ -27,6 +27,10 @@ try {
         throw 'Expected a clean runner without Claude installed'
     }
 
+    & "$env:pythonLocation/python.exe" "$PSScriptRoot/update-policy.py"
+    if ($LASTEXITCODE -ne 0) { throw 'Claude Desktop update policy could not be enforced' }
+    $report.autoUpdatesDisabled = $true
+
     Add-AppxPackage -Path $InstallerPath -ErrorAction Stop
     $packages = @(Get-AppxPackage -Name Claude)
     if ($packages.Count -ne 1) { throw 'Expected exactly one installed Claude package' }

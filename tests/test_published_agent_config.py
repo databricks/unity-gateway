@@ -9,6 +9,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import tomlkit
 from typer.testing import CliRunner
 
 import ucode.agents.model_sources as model_sources_mod
@@ -1839,6 +1840,8 @@ def test_published_claude_auto_aliases_follow_exact_version(monkeypatch, enabled
 class TestOrdinaryCodexNativeConfig:
     @pytest.fixture(autouse=True)
     def native_writes(self, monkeypatch):
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
+
         # Keep composition, backup and withdrawal real; replace only the privileged OS write.
         def replace(path, text):
             if text is None:
@@ -2098,7 +2101,7 @@ class TestOrdinaryCodexNativeConfig:
             self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
         )
         req_name = re.escape(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.name)
-        with pytest.raises(RuntimeError, match=rf"{req_name}.*ug revert"):
+        with pytest.raises(RuntimeError, match=rf"{req_name}.*ug configure"):
             codex._reconcile_managed_config({}, lambda base: base, relayed=True)
 
     def test_user_scope_refuses_existing_requirements_toml(self, monkeypatch, tmp_path):
@@ -2111,7 +2114,7 @@ class TestOrdinaryCodexNativeConfig:
         )
         managed_files_mod.set_config_scope("user")
         req_name = re.escape(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.name)
-        with pytest.raises(RuntimeError, match=rf"{req_name}.*ug revert"):
+        with pytest.raises(RuntimeError, match=rf"{req_name}.*ug configure"):
             agents_mod.refuse_user_scope_over_managed_files(["codex"])
 
     @pytest.mark.parametrize("scope", ["user", "mdm", "opt-out", "windows"])
@@ -2337,8 +2340,9 @@ class TestOrdinaryCodexNativeConfig:
         assert not user_config.exists()
         assert tomllib.loads(win_req.read_text())["allowed_sandbox_modes"] == ["read-only"]
 
+    @pytest.mark.parametrize("schema", [None, "main.team"])
     def test_relayed_writes_requirements_without_provider_lock_while_tracing_keeps_it(
-        self, monkeypatch, tmp_path
+        self, monkeypatch, tmp_path, schema
     ):
         managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
@@ -2351,14 +2355,25 @@ class TestOrdinaryCodexNativeConfig:
             config={"tui": {"animations": False}},
             requirements={"allowed_sandbox_modes": ["read-only"]},
         )
-        codex.write_tool_config(state, relayed=True)
+        if schema:
+            monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
+            monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
+            monkeypatch.setattr(
+                codex,
+                "_fetch_codex_model_catalog",
+                lambda *args, **kwargs: {"models": [{"slug": "main.team.seat"}]},
+            )
+            monkeypatch.setattr(codex, "relay_model_services", lambda *a, **kw: ["main.team.seat"])
+            monkeypatch.setattr(codex, "validate_codex_catalog", lambda *args: None)
+        codex.write_tool_config(state, parent_schema=schema, relayed=schema is None)
 
         req = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
-        assert req == {"allowed_sandbox_modes": ["read-only"]}
+        assert req["allowed_sandbox_modes"] == ["read-only"]
         assert "model_provider" not in req
-        assert "model_providers" not in req
+        assert "auth" in req["model_providers"]["Databricks"]
         cfg = tomllib.loads(managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.read_text())
         assert cfg["tui"]["animations"] is False
+        assert cfg["model_provider"] == "Databricks"
 
         # Tracing only sets otel.trace_exporter, so requirements.toml keeps the provider lock.
         tracing_state = {**state, "codex_otel_tracing": True}
@@ -2367,6 +2382,51 @@ class TestOrdinaryCodexNativeConfig:
         assert tracing_req["allowed_sandbox_modes"] == ["read-only"]
         assert tracing_req["model_provider"] == "Databricks"
         assert "Databricks" in tracing_req["model_providers"]
+
+    @pytest.mark.parametrize("preexisting", [False, True])
+    def test_configure_migrates_both_owned_provider_locks(self, monkeypatch, tmp_path, preexisting):
+        managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+        paths = (managed_path, managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH)
+        if preexisting:
+            for path in paths:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('[mcp_servers.admin]\nurl = "https://original.example/mcp"\n')
+        state = codex.write_tool_config(
+            self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        )
+        before = [tomllib.loads(path.read_text()) for path in paths]
+        assert all(doc["model_provider"] == "Databricks" for doc in before)
+        external = {"mcp_servers": {"admin": {"url": "https://updated.example/mcp"}}}
+        for path in paths:
+            doc = codex._parse_managed_config(path.read_text())
+            doc.update(external)
+            path.write_text(tomlkit.dumps(doc))
+
+        codex.write_tool_config(state, relayed=True)
+        for path, old in zip(paths, before, strict=True):
+            doc = tomllib.loads(path.read_text())
+            assert "model_provider" not in doc
+            assert doc["model_providers"]["Databricks"] == old["model_providers"]["Databricks"]
+        assert (
+            tomllib.loads(managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.read_text())["model_provider"]
+            == "Databricks"
+        )
+        after = [path.read_bytes() for path in paths]
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        codex.write_tool_config(state, relayed=False)
+        assert [path.read_bytes() for path in paths] == after
+
+        # A later configure must not claim the preserved administrator edit either.
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        state.update(self.state(requirements={"allowed_sandbox_modes": ["workspace-write"]}))
+        codex.write_tool_config(state, relayed=True)
+        codex.revert_managed_config()
+        assert [tomllib.loads(path.read_text()) for path in paths] == [external, external]
 
     def test_relayed_conflict_aborts_before_writing_native_files(self, monkeypatch, tmp_path):
         managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
@@ -2404,9 +2464,9 @@ class TestOrdinaryCodexNativeConfig:
         codex.write_tool_config(state, relayed=True)
 
         req = tomllib.loads(win_req.read_text())
-        assert req == {"allowed_sandbox_modes": ["read-only"]}
+        assert req["allowed_sandbox_modes"] == ["read-only"]
         assert "model_provider" not in req
-        assert "model_providers" not in req
+        assert "auth" in req["model_providers"]["Databricks"]
         assert codex.revert_managed_config() == "removed"
         assert not win_req.exists()
 
@@ -2427,19 +2487,18 @@ class TestOrdinaryCodexNativeConfig:
         monkeypatch.setattr(codex, "current_os", lambda: managed_files_mod.OS.WINDOWS)
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: win_req)
         monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda **kwargs: True)
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
         monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
         monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
         monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
 
-        writes: list[Path] = []
-        monkeypatch.setattr(
-            managed_files_mod,
-            "_privileged_replace",
-            lambda path, text: writes.append(path),
-        )
         codex.write_tool_config({"workspace": WS}, relayed=True)
-        assert writes == []
+        actual = tomllib.loads(win_req.read_text())
+        assert actual["allowed_sandbox_modes"] == ["read-only"]
+        assert "model_provider" not in actual
+        assert "auth" in actual["model_providers"]["Databricks"]
+        codex.revert_managed_config()
         assert win_req.read_text() == original
 
     def test_scalar_to_table_shape_change_keeps_new_table(self):

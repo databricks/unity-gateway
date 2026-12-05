@@ -74,7 +74,7 @@ def test_native_subagent_statusline_command(tmp_path):
     names.mkdir()
     (names / "agent-child-a.json").write_text('{"session_id":"s1","name":"Otter"}')
     (names / "agent-child-b.json").write_text('{"session_id":"s1","name":"Lynx 2"}')
-    (names / "agent-other-session.json").write_text('{"session_id":"s2","name":"Fox"}')
+    (names / "agent-other-session.json").write_text('{"session_id":"s2","name":"Panda"}')
     (names / "agent-partial.json").write_text('{"session_id":')
     command = json.loads((plugin / "settings.json").read_text())["subagentStatusLine"]["command"]
     if sys.platform != "win32":

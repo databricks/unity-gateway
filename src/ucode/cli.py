@@ -34,12 +34,12 @@ from ucode.agents import (
     TOOL_ALIASES,
     TOOL_SPECS,
     LaunchOptions,
+    _availability_failure_detail,
     check_gateway_endpoint,
     configure_selected_tools,
     configure_single_tool,
     configure_tool,
     ensure_bootstrap_dependencies,
-    ensure_minimum_version,
     ensure_provider_state,
     explicit_model_arg_value,
     install_databricks_ai_tools_for_agents,
@@ -1458,8 +1458,11 @@ def _provider_summary(tool: str, state: dict) -> str:
     """Short label for the Configuration Complete box: 'Databricks' when no
     Model Provider Service is configured, otherwise the external provider type
     backing this tool (claude routes to Anthropic, codex to OpenAI)."""
-    if not get_provider_service(state, tool):
-        location = get_model_location(state, tool)
+    return _source_summary(tool, get_provider_service(state, tool), get_model_location(state, tool))
+
+
+def _source_summary(tool: str, provider: str | None, location: str | None) -> str:
+    if not provider:
         return f"Databricks, {location}" if location else "Databricks"
     return {"claude": "Anthropic", "codex": "OpenAI"}.get(tool, "Model Provider Service")
 
@@ -3584,12 +3587,18 @@ def otel_proxy_cmd(
     port: Annotated[int, typer.Option("--port", min=1, max=65535)],
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
     relay_port: Annotated[int | None, typer.Option("--relay-port", min=1, max=65535)] = None,
+    model_service_relay_port: Annotated[
+        int | None, typer.Option("--model-service-relay-port", min=1, max=65535)
+    ] = None,
 ) -> None:
-    """Run the same OTLP proxy (and, with --relay-port, ChatGPT relay) as Codex CLI, for desktop."""
-    from ucode import gateway_proxy
+    """Run the Codex Desktop trace exporter and optional ChatGPT relay."""
+    from ucode import databricks, gateway_proxy
 
     try:
-        state = load_full_state().get("workspaces", {}).get(workspace_key(host, workspace_id))
+        if relay_port and model_service_relay_port:
+            raise RuntimeError("Select one Codex Desktop relay mode.")
+        key = workspace_key(host, workspace_id)
+        state = load_full_state().get("workspaces", {}).get(key)
         if workspace_id:
             pin(host, workspace_id)
         if not state:
@@ -3597,10 +3606,24 @@ def otel_proxy_cmd(
         apply_pat_environment(state)
         token_provider = codex_agent._otel_token_provider(state, host)
         server, _cache, _client = gateway_proxy.start_otel_proxy(host, token_provider, port=port)
-        if relay_port:
-            # The Codex app is pinned to this port, so fail (and restart) rather than move.
+        selected_relay_port = relay_port or model_service_relay_port
+        if selected_relay_port:
             relay, _cache, _client = gateway_proxy.start_relay_proxy(
-                host, token_provider, relay_port, agent=AGENT_CODEX, fallback_on_bind_error=False
+                host,
+                token_provider,
+                selected_relay_port,
+                agent=AGENT_CODEX,
+                fallback_on_bind_error=False,
+                routes_to_subscription_relay=(
+                    None
+                    if relay_port
+                    else lambda model, token: (
+                        databricks.codex_model_service_relay_lookup(
+                            host, token, model, use_cache=True
+                        )
+                        is databricks.RelayLookup.RELAYED
+                    )
+                ),
             )
             threading.Thread(target=relay.serve_forever, daemon=True).start()
         # systemd stops this with SIGTERM, which exits without cleanup, and nothing needs it.
@@ -4029,14 +4052,7 @@ def claude_router_hook_cmd(
         sys.stdout.write(json.dumps(output))
 
 
-def _auto_configure_tool(
-    tool: str, custom_oauth: CustomOAuthConfig | None = None, provider: str | None = None
-) -> None:
-    """Configure a tool for launch without sending a separate validation prompt.
-
-    The real agent session follows immediately; explicit configure retains the
-    test-prompt validation.
-    """
+def _first_run_workspace(tool: str, custom_oauth: CustomOAuthConfig | None) -> dict:
     existing = load_state()
     workspace = existing.get("workspace")
     profile = existing.get("profile")
@@ -4047,7 +4063,18 @@ def _auto_configure_tool(
     if not workspace:
         workspace, profile = _prompt_for_configuration(tool)
     configure_kwargs = {"custom_oauth": custom_oauth} if custom_oauth is not None else {}
-    state = configure_shared_state(workspace, profile=profile, tools=[tool], **configure_kwargs)
+    return configure_shared_state(workspace, profile=profile, tools=[tool], **configure_kwargs)
+
+
+def _auto_configure_tool(
+    tool: str, custom_oauth: CustomOAuthConfig | None = None, provider: str | None = None
+) -> None:
+    """Configure a tool for launch without sending a separate validation prompt.
+
+    The real agent session follows immediately; explicit configure retains the
+    test-prompt validation.
+    """
+    state = _first_run_workspace(tool, custom_oauth)
     # A managed config rejects --provider later in the launch; resolving it here would replace that
     # error with a lookup failure.
     if provider is not None:
@@ -4056,13 +4083,16 @@ def _auto_configure_tool(
             provider = None
 
     state = configure_single_tool(tool, state, provider=provider)
+    _print_first_run_summary(tool, state, _provider_summary(tool, state))
 
+
+def _print_first_run_summary(tool: str, state: dict, source: str) -> None:
     spec = TOOL_SPECS[tool]
     console.print(
         Panel(
             f"[bold]Workspace:[/bold] [cyan]{state['workspace']}[/cyan]\n"
             f"[bold]{spec['display']}:[/bold] [green]configured[/green] "
-            f"[dim](Provider: {_provider_summary(tool, state)})[/dim]",
+            f"[dim](Provider: {source})[/dim]",
             title="Configuration Complete",
             style="green",
             expand=False,
@@ -4894,14 +4924,15 @@ def _launch_tool(
             tool,
             skip_cli_version_check=skip_preflight,
         )
-        if needs_auto_configure:
-            # Configure through this launch's --provider: a default-gateway setup would write the
-            # managed auth keys that a relayed provider's launch then refuses to start over.
-            if custom_oauth is None:
-                _auto_configure_tool(tool, provider=provider)
-            else:
-                _auto_configure_tool(tool, custom_oauth=custom_oauth, provider=provider)
-        state = ensure_provider_state(tool)
+        first_codex_launch = needs_auto_configure and tool == AGENT_CODEX
+        configure_kwargs = {"custom_oauth": custom_oauth} if custom_oauth is not None else {}
+        if first_codex_launch:
+            # Resolve the launch source and its authentication before writing Codex settings.
+            state = _first_run_workspace(tool, custom_oauth)
+        else:
+            if needs_auto_configure:
+                _auto_configure_tool(tool, provider=provider, **configure_kwargs)
+            state = ensure_provider_state(tool)
         # Remembered before the fallback below collapses the two cases: a managed config may not
         # silently override a provider the user typed on the command line (it errors instead).
         explicit_provider = provider
@@ -4964,6 +4995,8 @@ def _launch_tool(
             if tool in MODEL_LOCATION_TOOLS and not managed_provider
             else None
         )
+        selected_service = model or forwarded_model
+        overriding_relay_service = None
         if managed_provider:
             provider = managed_provider
             parent_schema = None
@@ -4972,6 +5005,11 @@ def _launch_tool(
             # rewriting it; the admin's location exists only for this launch.
             provider = None
             parent_schema = managed_parent_schema
+        elif tool == AGENT_CODEX and codex_agent.selected_service_overrides_saved_provider(
+            state, selected_service, provider, explicit_provider
+        ):
+            overriding_relay_service = selected_service
+            provider = None
         # Managed smart routing overrides individual routing env vars, but not the flag or a known
         # version. Its version is applied right before launch, after the launch options below.
         managed_smart_routing_applies = (
@@ -5003,7 +5041,6 @@ def _launch_tool(
         # tools like pi which read multiple model bundles never run on
         # stale state from before a tool added a new bundle). Under a provider
         # this heavy discovery is skipped (only a web-search model is fetched).
-        configure_kwargs = {"custom_oauth": custom_oauth} if custom_oauth is not None else {}
         family_defaults = (
             claude_agent.get_family_defaults(
                 state,
@@ -5171,29 +5208,32 @@ def _launch_tool(
                 if authored:
                     provider_models = authored
                     coding_agent_config_defaults = authored
-        if tool == AGENT_CODEX and managed_smart_routing_applies:
-            if relayed:
-                routing_unavailable = (
-                    "Smart routing is unavailable with a ChatGPT subscription relay."
-                )
-            else:
-                try:
-                    routing_unavailable = codex_agent.minimum_version_error(
-                        smart_routing_enabled=True
-                    )
-                    if routing_unavailable:
-                        ensure_minimum_version(
-                            "codex",
-                            lambda: codex_agent.minimum_version_error(smart_routing_enabled=True),
-                        )
-                        routing_unavailable = None
-                except RuntimeError as exc:
-                    routing_unavailable = str(exc)
-            if routing_unavailable:
-                print_warning(f"{routing_unavailable} Running without smart routing.")
-                smart_routing_enabled = False
-                managed_smart_routing_applies = False
-                previous = {**smart_routing_v2.disable_smart_routing(), **previous}
+        routing_unavailable = None
+        codex_auth = None
+        if tool == AGENT_CODEX:
+            codex_auth = codex_agent.launch_relay_and_routing(
+                state,
+                selected_service,
+                provider=provider,
+                parent_schema=parent_schema,
+                relayed=relayed,
+                routed=_routes_launch(
+                    tool,
+                    ctx.args,
+                    smart_routing_enabled=smart_routing_enabled,
+                    explicit_prompt=explicit_prompt,
+                    model=selected_service,
+                    provider=provider,
+                ),
+                managed_routing=managed_smart_routing_applies,
+            )
+            relayed = codex_auth.relayed
+            routing_unavailable = codex_auth.routing_unavailable
+        if routing_unavailable:
+            print_warning(f"{routing_unavailable} Running without smart routing.")
+            smart_routing_enabled = False
+            managed_smart_routing_applies = False
+            previous = {**smart_routing_v2.disable_smart_routing(), **previous}
         if tool == AGENT_CLAUDE and not provider and not parent_schema:
             # A static model list (no provider) can still name a model service that routes to a
             # subscription relay; that launch must swap credentials like a relayed provider.
@@ -5350,19 +5390,37 @@ def _launch_tool(
                 launch_model=model or forwarded_model or route_root_model,
                 discovered_catalog=picker_catalog,
             )
-        state = configure_tool(
-            tool,
-            state,
-            resolved_model,
-            provider=provider,
-            provider_models=provider_models,
-            picker_catalog=picker_catalog,
-            relayed=relayed,
-            route_root_model=route_root_model,
-            custom_model=None,
-            coding_agent_config_defaults=coding_agent_config_defaults,
-            parent_schema=parent_schema,
-        )
+        if first_codex_launch and not (provider or parent_schema or relayed):
+            with spinner("Checking Codex availability..."):
+                ok = check_gateway_endpoint(state, tool)
+            if not ok:
+                detail = _availability_failure_detail(tool, state)
+                raise RuntimeError(f"Codex is not available on this workspace.{detail}")
+        with (
+            managed_files.managed_write_batch([TOOL_SPECS[tool]["display"]])
+            if first_codex_launch
+            else nullcontext()
+        ):
+            state = configure_tool(
+                tool,
+                state,
+                resolved_model,
+                provider=provider,
+                provider_models=provider_models,
+                picker_catalog=picker_catalog,
+                relayed=relayed,
+                route_root_model=route_root_model,
+                custom_model=None,
+                coding_agent_config_defaults=coding_agent_config_defaults,
+                parent_schema=parent_schema,
+            )
+        if first_codex_launch:
+            state["available_tools"] = list(set((state.get("available_tools") or []) + [tool]))
+            save_state(state)
+            source = _source_summary(tool, provider, parent_schema)
+            if relayed:
+                source += " (ChatGPT subscription)"
+            _print_first_run_summary(tool, state, source)
         # A plain launch keeps Claude Code's own starting model, as its own picker did.
         if (
             picker_catalog
@@ -5420,11 +5478,16 @@ def _launch_tool(
         if tool == AGENT_CLAUDE:
             if provider:
                 state["_claude_launch_provider"] = provider
-        elif tool == AGENT_CODEX:
-            if provider:
-                state["_codex_launch_provider"] = provider
-            elif parent_schema:
+        elif codex_auth is not None:
+            state = state.copy()
+            if parent_schema:
                 state["_codex_launch_parent_schema"] = parent_schema
+            elif overriding_relay_service:
+                state["_codex_launch_model_service"] = overriding_relay_service
+            elif explicit_provider or managed_provider:
+                state["_codex_launch_provider"] = explicit_provider or managed_provider
+            if codex_auth.login_checked:
+                state["_codex_launch_login_checked"] = True
         elif tool == AGENT_COPILOT:
             if provider:
                 state[copilot_agent.LAUNCH_PROVIDER_SERVICE_KEY] = provider

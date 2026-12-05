@@ -1789,11 +1789,11 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
     ids=["fresh", "resume", "pinned-model"],
 )
 @pytest.mark.parametrize("version", [None, "subagent_auto_v0", "subagent_auto_savings_v0"])
-def test_codex_session_routing_under_the_auto_version(
+def test_codex_session_routing_under_default_and_auto_versions(
     tmp_path, monkeypatch, tool_args, picker, version
 ):
-    """Under an Auto version (the default or selected), a fresh Codex launch gets the Auto
-    picker; a resumed or model-pinned one skips it but keeps subagent routing on."""
+    """Only a fresh launch with an explicit Auto version gets the Auto picker;
+    the default, resumed and model-pinned launches keep subagent routing on."""
     from ucode.smart_routing import codex_interposer, config, session_env
 
     monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
@@ -1827,7 +1827,7 @@ def test_codex_session_routing_under_the_auto_version(
     monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: True)
     with config.version_scope():
         config.apply_enabled_version(agent="codex")
-        assert config.auto_mode_enabled()
+        assert config.auto_mode_enabled() is (version is not None)
         try:
             v2.launch_codex(
                 {"workspace": WS},
@@ -1840,7 +1840,7 @@ def test_codex_session_routing_under_the_auto_version(
         except SystemExit:
             pass
     [launch] = interposers
-    assert launch.get("auto_picker", False) is picker
+    assert launch.get("auto_picker", False) is (picker and version is not None)
     # Routing is never switched off for the session; subagent routing and orchestration stay on.
     assert session_updates == []
     assert os.environ.get("ENABLE_SMART_ROUTING_SUBAGENT_ONLY") != "0"

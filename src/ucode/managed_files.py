@@ -1069,6 +1069,31 @@ def reconcile_managed_file(
     the last-applied snapshot used for drift-safe three-way restoration. A difference only in ug's
     User-Agent versions counts as unchanged (see ``mask_user_agent_versions``).
     """
+    return _reconcile_managed_file(
+        path,
+        desired_text,
+        tool=tool,
+        display=display,
+        owned_paths=owned_paths,
+        parser=parser,
+        dumper=None,
+        expected_current_text=None,
+        quiet=quiet,
+    )
+
+
+def _reconcile_managed_file(
+    path: Path,
+    desired_text: str,
+    *,
+    tool: str,
+    display: str,
+    owned_paths: list[list[str]],
+    parser: ManagedParser,
+    dumper: ManagedDumper | None,
+    expected_current_text: str | None,
+    quiet: bool,
+) -> str:
     if not managed_files_supported():
         print_warning(
             f"{display}: OS-managed settings aren't supported on this platform; skipped {path}."
@@ -1080,6 +1105,11 @@ def reconcile_managed_file(
             "Replace it with a regular file or contact your administrator."
         )
     current_text = read_managed_file(path)
+    if expected_current_text is not None and current_text != expected_current_text:
+        raise RuntimeError(
+            f"{display} managed settings changed while preparing the update at {path}. "
+            "Run the command again."
+        )
     if not managed_writes_allowed(repair_existing=current_text is not None) and not is_dry_run():
         if current_os() is not OS.WINDOWS:
             raise RuntimeError(
@@ -1106,6 +1136,24 @@ def reconcile_managed_file(
 
     created = current_text is None
     _ensure_backup(tool, path, current_text)
+    snapshot_text = desired_text
+    if dumper is not None and current_text is not None:
+        entry = _manifest_files(_load_manifest())[tool]
+        last_text = _snapshot_text(entry, "last_applied_file")
+        if last_text is not None:
+            last = parser(last_text)
+            before = {tuple(key): value for key, value in _leaf_paths(parser(current_text), [])}
+            desired = parser(desired_text)
+            after = {tuple(key): value for key, value in _leaf_paths(desired, [])}
+            # Retained external edits are not ug writes and must stay out of its revert snapshot.
+            for key in dict.fromkeys([*before, *after]):
+                if before.get(key, _MISSING) != after.get(key, _MISSING):
+                    if key in after:
+                        _set_path_value(last, list(key), after[key])
+                    else:
+                        _delete_path_value(last, list(key))
+            if not is_semantically_equal(last, desired):
+                snapshot_text = dumper(last)
     if _sudo_may_prompt():
         _print_managed_write_permission(display)
     if read_managed_file(path) != current_text:
@@ -1161,10 +1209,65 @@ def reconcile_managed_file(
             f"{display} managed settings changed concurrently at {path}. ucode will not overwrite "
             "the newer policy; run the command again or contact your administrator."
         )
-    _record_last_applied(tool, path, desired_text, owned_paths)
+    _record_last_applied(tool, path, snapshot_text, owned_paths)
     if not _managed_write_batch and not quiet:
         print_success(f"Settings configured for {display}")
     return "created" if created else "written"
+
+
+def withdraw_ug_managed_paths(
+    tool: str,
+    path: Path,
+    paths: list[list[str]],
+    *,
+    display: str,
+    parser: ManagedParser,
+    dumper: ManagedDumper,
+    apply: bool,
+) -> bool:
+    """Withdraw unchanged settings introduced by ug, retaining its baseline for later revert."""
+    if not paths or not managed_files_supported():
+        return False
+    entry = _manifest_files(_load_manifest()).get(tool)
+    if (
+        not isinstance(entry, dict)
+        or entry.get("path") != str(path)
+        or not isinstance(entry.get("original_existed"), bool)
+        or not isinstance(entry.get("owned_paths"), list)
+    ):
+        return False
+    current_text = read_managed_file(path)
+    last_text = _snapshot_text(entry, "last_applied_file")
+    if current_text is None or last_text is None:
+        return False
+    current, last = parser(current_text), parser(last_text)
+    original_text = _original_text(entry)
+    if entry.get("original_existed") and original_text is None:
+        return False
+    original = parser(original_text) if original_text is not None else {}
+    owned = [owner for raw in entry.get("owned_paths", []) if (owner := _owned_path(raw))]
+    for key in paths:
+        if (
+            not any(key[: len(owner)] == owner for owner in owned)
+            or _path_value(original, key) is not _MISSING
+            or _path_value(current, key) != _path_value(last, key)
+        ):
+            return False
+    if not apply:
+        return True
+    desired = _three_way_revert(current, original, last, paths)
+    _reconcile_managed_file(
+        path,
+        dumper(desired),
+        tool=tool,
+        display=display,
+        owned_paths=paths,
+        parser=parser,
+        dumper=dumper,
+        expected_current_text=current_text,
+        quiet=False,
+    )
+    return True
 
 
 def revert_managed_file(
