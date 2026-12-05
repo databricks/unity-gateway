@@ -549,9 +549,9 @@ default, relay-only token forwarding, explicit expected-model forwarding through
 and rejection of wrong/partial/unfinished responses. Forwarding checks cover present and absent
 model expectations and exclude unrelated secrets. Navigation coverage includes the
 Cowork tab, the task screen under Claude, sidebar auto-opening, and refusal to proceed
-without Scheduled, the prompt field, and Start task together. A completed task's routing-live
-or response snapshot can recover once after a recorded VM reinstall without replay; pending tasks and
-unrelated UI failures still fail. Failure-path component tests cover launch, cleanup, and
+without Scheduled, the prompt field, and Start task together. Pending/completed task UI observations can recover after a recorded VM reinstall without replay,
+within the original budget and on an identified task page. Missing context, post-recovery failure without
+a fresh marker and unrelated UI failures still fail. Failure-path component tests cover launch, cleanup, and
 evidence-write errors, signal-handler restoration, temporary credential
 removal, invalid UTF-8 in diagnostic transcript copies, separate UI/session capture errors,
 and graceful timeout termination of a real isolated subprocess. Denied process-group signals
@@ -2972,5 +2972,17 @@ capability probe have been removed. No live Desktop inference is claimed by thes
 
 macOS Cowork local-command component cases cover window loss after a validated receipt during
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
-reopen is bounded to once without command replay; invalid output, inference, unrelated errors
-and repeated loss still fail. Native macOS verification is outstanding.
+reopen starts only with a new marker and allows transient read/navigation failures to settle
+within the original deadline without command replay. Invalid output, inference, unrelated errors
+and a separate post-recovery loss without a fresh marker still fail. Native macOS verification is outstanding.
+
+macOS lifecycle-restart component tests inject failures in navigation/model selection,
+composer readiness/focus/partial input, pre-send reads, ambiguous single-shot submission,
+pending/result observation, activity details and card display. They require exact recovered
+input/context, one submission, valid original completion, a fresh marker per recovery episode and
+unchanged deadlines. Unknown initial task context, absent/wrong receipts, inference in local
+commands, ambiguous folder permission without a confirmed Allow receipt, post-recovery failure
+without a fresh marker and expired budgets still fail. Initial task UI cannot bypass the mandatory
+gateway Continue screen. Recovery events
+contain no prompt text. Linux fault injection does not establish native macOS restart behavior;
+Windows keeps its distinct fresh-VM-ready gate.
