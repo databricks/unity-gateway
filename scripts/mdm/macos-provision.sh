@@ -24,6 +24,7 @@ PREFIX=/usr/local/unity-gateway
 NODE_VERSION=22.23.5
 NODE_SHA256=89fadefd7798158d8990ca9ed7dbb58f8ca7593adb92fe3da8a445db99415533
 UG_REPO=https://github.com/databricks/unity-gateway
+UG_REF="${UG_REF:-main}"
 UV_URL=https://astral.sh/uv/install.sh
 CLI_URL=https://raw.githubusercontent.com
 CLI_URL="$CLI_URL/databricks/setup-cli/main/install.sh"
@@ -54,7 +55,7 @@ if ! command -v uv >/dev/null; then
   curl -LsSf "$UV_URL" \
     | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
 fi
-uv tool install --force "git+$UG_REPO"
+uv tool install --force "git+$UG_REPO@$UG_REF"
 
 if [ ! -x /usr/local/bin/databricks ]; then
   curl -fsSL "$CLI_URL" | sh
