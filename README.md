@@ -214,6 +214,12 @@ With both flags, `--workspace` is the target UG saves and uses; `--profile` sele
 An existing profile must belong to the same host. Login preserves the profile's saved workspace;
 `--use-pat` also rejects a profile that specifies a different workspace ID.
 
+When a workspace publishes a coding agent config, `--agents` configures only the listed agents the
+admin enabled. It warns about agents the admin did not enable; if none remain, it reconciles the
+shared workspace settings and exits with an error without configuring agents. Without `--agents`,
+configure applies the config to every enabled agent. Managed MCP servers and skills are reconciled
+using the full published config, including agents not selected. Skills use shared directories.
+
 `--model-location <catalog>.<schema>` and `--provider <catalog>.<schema>.<name>` pick the model
 source without the interactive picker, so a script can configure it. `--model-location` applies to
 Claude Code, Codex, and Copilot (CLI, VS Code and app); `--provider` also applies to Gemini CLI. Either
