@@ -297,3 +297,87 @@ def test_session_controls_reply_with_the_session_state(tmp_path, agent):
         "✔ Smart Router is on for this session",
         "✔ Smart Router is already on for this session",
     ]
+
+
+def test_subagent_router_failure_reports_safe_http_status(caplog):
+    from ucode.smart_routing import routing
+
+    result = routing.resolve_spawn_route(
+        {"tool_name": "Agent", "tool_input": {"prompt": "private task"}},
+        is_spawn_agent=lambda name: name == "Agent",
+        decision_fn=lambda task: (None, "router returned HTTP 503: private server detail"),
+        model_id_mapper=lambda model: model,
+    )
+    assert result is None
+    assert "router returned HTTP 503" in caplog.text
+    assert "private server detail" not in caplog.text
+    assert "private task" not in caplog.text
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_router_hook_reports_http_failure_on_stderr(agent, tmp_path):
+    import http.server
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(503)
+            self.end_headers()
+            self.wfile.write(b"private server detail")
+
+        def log_message(self, format, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    payload = {
+        "tool_name": "Agent" if agent == "claude" else "spawn_agent",
+        "tool_input": {
+            "prompt" if agent == "claude" else "message": "private task",
+            "task_name": "check",
+            "model": "original-model",
+        },
+    }
+    environment: dict[str, str] = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "DATABRICKS_BEARER": "private-bearer",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+    }
+    environment.pop("UCODE_SESSION_ENV_FILE", None)
+    environment.pop("SMART_ROUTER_CONFIG_VERSION", None)
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "ucode.cli",
+                f"{agent}-router-hook",
+                "route-subagent-mod" if agent == "claude" else "route-subagent",
+                "--host",
+                f"http://127.0.0.1:{server.server_port}",
+                "--model",
+                "system.ai.claude-sonnet-5-5" if agent == "claude" else "system.ai.gpt-6-luna",
+            ],
+            env=environment,
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert result.returncode == 0, result.stderr
+    assert "router returned HTTP 503" in result.stderr
+    assert "private server detail" not in result.stderr
+    assert "private task" not in result.stderr
+    assert "private-bearer" not in result.stderr
+    if agent == "claude":
+        assert result.stdout == ""
+    else:
+        updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+        assert updated["message"] == "private task"
+        assert updated["model"] == "original-model"

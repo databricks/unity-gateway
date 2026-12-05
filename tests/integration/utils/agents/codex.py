@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 
 from ..model_discovery import codex_model_in_picker as model_in_picker
 from . import _evidence_id
@@ -15,10 +16,32 @@ __all__ = [
     "completed_smart_router_results",
     "routed_assignment_digests",
     "model_in_picker",
+    "routing_native_slugs",
 ]
 
 SESSION_DIRECTORY = ".codex/sessions"
 EVIDENCE_KIND = "client-selected model"
+
+
+def routing_native_slugs(models: list[str]) -> set[str]:
+    """The native slugs ug's Codex mapper emits for the offered gateway models.
+
+    The runner's installed codex bundle is not the source of truth: CI installs
+    codex versions whose bundled catalog predates the offered family, while the
+    gateway resolves whatever slug ug emits. Mirror the mapper's dashed-to-dotted
+    version rule (pinned by tests/test_codex_routing.py) as this journey's oracle.
+    """
+    slugs = set()
+    for model in models:
+        bare = model.rsplit("/", 1)[-1].removeprefix("system.ai.")
+        match = re.fullmatch(r"gpt-(\d+)(?:[.-](\d+))?(?:[.-](\d+))?(-.+|[a-z].*)?", bare)
+        if not match:
+            slugs.add(model)
+            continue
+        major, minor, revision, suffix = match.groups()
+        version = major + (f".{minor}" if minor else "") + (f".{revision}" if revision else "")
+        slugs.add(f"gpt-{version}{suffix or ''}")
+    return slugs
 
 
 def routed_assignment_digests(sessions: dict[str, list[dict]], marker: str) -> set[str]:

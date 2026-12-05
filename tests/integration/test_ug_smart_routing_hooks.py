@@ -24,7 +24,11 @@ from utils.agents.claude import (
     claude_delivered_child_answers,
     parent_tool_calls,
 )
-from utils.agents.codex import completed_smart_router_results, routed_assignment_digests
+from utils.agents.codex import (
+    completed_smart_router_results,
+    routed_assignment_digests,
+    routing_native_slugs,
+)
 from utils.evidence import (
     FileTask,
     SubagentCalculation,
@@ -62,8 +66,6 @@ def _fixture_routing_models(agent: str) -> list[str]:
 
 CLAUDE_MODELS = _fixture_routing_models("claude")
 CODEX_MODELS = _fixture_routing_models("codex")
-# Expected native Codex slugs, independently of the application's model mapper.
-CODEX_MODEL_SLUGS = {"gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna"}
 SKILL_ROOTS = {"claude": ".claude/skills", "codex": ".codex/skills"}
 
 
@@ -353,11 +355,15 @@ def test_smart_routing_codex_route_subagent_hook(
     for a spawn_agent call, piping the payload to ``ug codex-router-hook route-subagent``.
 
     Expected: the hook allows the call against the real workspace router, rewrites the
-    requested model to the bundled catalog slug of an offered model while preserving the
-    task message, and audits one decision matching the response for the session. Only the
-    hook contract is asserted; no agent decides to spawn.
+    requested model to the native slug ug's mapper emits for an offered model while
+    preserving the task message, and audits one decision matching the response for the
+    session. Only the hook contract is asserted; no agent decides to spawn.
     """
     session = live_session
+    # The runner's codex bundle may predate the offered family, so the expected slugs
+    # follow ug's dashed-to-dotted mapping instead of any installed catalog.
+    native_slugs = routing_native_slugs(CODEX_MODELS)
+    assert native_slugs, CODEX_MODELS
     session.env["SMART_ROUTER_CONFIG_VERSION"] = SMART_ROUTER_CONFIG_VERSION
     payload = {
         "session_id": "codex-route-subagent-hook",
@@ -384,7 +390,7 @@ def test_smart_routing_codex_route_subagent_hook(
     assert hook["permissionDecision"] == "allow", output
     assert SMART_ROUTING_SUBAGENT_NOTICE in output["systemMessage"], output
     updated = hook["updatedInput"]
-    assert updated["model"] in CODEX_MODEL_SLUGS, updated
+    assert updated["model"] in native_slugs, updated
     assert updated["message"] == payload["tool_input"]["message"], updated
     assert updated["task_name"] == payload["tool_input"]["task_name"] + "__sr_on", updated
 

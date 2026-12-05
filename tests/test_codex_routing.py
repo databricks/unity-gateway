@@ -285,6 +285,7 @@ def test_codex_model_id_maps_uc_gpt_models_to_codex_slugs():
         "system.ai.gpt-5-6-luna": "gpt-5.6-luna",
         "system.ai.gpt-5-6-sol": "gpt-5.6-sol",
         "system.ai.gpt-5-6-terra": "gpt-5.6-terra",
+        "system.ai.gpt-6-1-sol": "gpt-6.1-sol",
     }
     assert {model: codex_routing.codex_model_id(model) for model in expected} == expected
     assert codex_routing.codex_model_id("system.ai.gpt-5-6-experimental") == "gpt-5.6-experimental"
@@ -531,7 +532,9 @@ def test_failed_subagent_routing_reports_reason_without_hook_response(monkeypatc
         available_models=["system.ai.gpt-5-6-sol"],
     )
     assert output is None
-    assert all(record.levelname == "DEBUG" for record in caplog.records)
+    assert any(
+        record.levelname == "WARNING" and "HTTP 400" in record.message for record in caplog.records
+    )
     assert "router returned HTTP 400: unsupported model" in caplog.text
     assert "private-bearer" not in caplog.text
     assert "Review the parser" not in caplog.text

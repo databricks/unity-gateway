@@ -369,6 +369,10 @@ async function routeCall($: any, e: any): Promise<void> {
     if (result.exitCode !== 0) throw new Error('Router command failed')
     // An empty response means routing is disabled or no model could be selected.
     route = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+    if (!route) {
+      const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
+      if (warning) $.ui.log(warning[0])
+    }
     if (route !== undefined && (
         typeof route?.model !== 'string' || !route.model ||
         typeof route.rationale !== 'string')) {

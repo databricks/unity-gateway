@@ -1629,3 +1629,10 @@ def test_wrong_final_answer_ignores_a_child_session(monkeypatch):
     ]
     monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"child.jsonl": child})
     assert task.wrong_final_answer(None, "codex") is None
+
+
+def test_codex_routing_slugs_follow_the_mapper_contract():
+    offered = ["system.ai.gpt-6-sol", "system.ai.gpt-6-1-sol", "system.ai.gpt-6-luna"]
+    assert codex.routing_native_slugs(offered) == {"gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna"}
+    # Non-GPT gateway models keep their id: ug's mapper leaves them unchanged.
+    assert codex.routing_native_slugs(["system.ai.glm-5-2"]) == {"system.ai.glm-5-2"}

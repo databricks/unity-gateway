@@ -683,6 +683,20 @@ def resolve_spawn_route(
         logging.getLogger(__name__).debug(
             "Smart Router could not route subagent: %s", reason or "no routing decision"
         )
+        http_status = re.match(r"router returned HTTP ([1-5]\d\d)(?::|$)", reason or "")
+        if http_status:
+            safe_reason = f"router returned HTTP {http_status[1]}"
+        elif reason and reason.startswith("router request failed:"):
+            safe_reason = "router request failed"
+        elif reason == "router returned no model selection":
+            safe_reason = reason
+        elif reason and reason.startswith("router selected a model it was not offered:"):
+            safe_reason = "router selected a model it was not offered"
+        else:
+            safe_reason = "routing failed"
+        logging.getLogger(__name__).warning(
+            "Smart Router could not route subagent: %s; using the original model", safe_reason
+        )
         return None
     if decision.explanation is not None and not _explanation_matches_request_ids(
         decision.explanation, payload

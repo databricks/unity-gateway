@@ -1660,6 +1660,7 @@ plus normal TUI exit. Codex evidence requires its task-complete event.
 Interactive first-prompt routing through `first_prompt_and_subagent_no_orch_v0` is covered by
 the managed_fixture smart-routing banner journeys below for both agents. The subagent routing command journeys drive the real
 installed Claude mod command and Codex hook with native payloads against the live router. The
+Codex hook checks the offered model slugs against ug's dashed-to-dotted native slug mapping. The
 subagent-only TUI journeys additionally spawn three native children in one real session,
 invoke the installed Smart Router skill to turn routing off and back on, and require the
 native model/rationale row (Claude) or subagent banner (Codex), plus a correlated

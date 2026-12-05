@@ -551,6 +551,7 @@ test('the router hears which subagent made the call, and nothing for the main lo
 
 for (const [name, result, warningCount] of [
   ['disabled', { value: { exitCode: 0, stdout: '', stderr: '' } }, 0],
+  ['router 503', { value: { exitCode: 0, stdout: '', stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model\nprivate server detail' } }, 1],
   ['command failure', { value: { exitCode: 1, stdout: '', stderr: 'failure' } }, 1],
   ['invalid JSON', { value: { exitCode: 0, stdout: 'invalid', stderr: '' } }, 1],
   ['missing model', { value: { exitCode: 0, stdout: JSON.stringify({ rationale: 'Selected' }), stderr: '' } }, 1],
@@ -573,6 +574,10 @@ for (const [name, result, warningCount] of [
     expect(calls[0].subagent_type).toBe(originalInput.subagent_type);
     expect(calls[0].model).toBe(originalInput.model);
     expect(warnings.length).toBe(warningCount);
+    if (name === 'router 503') {
+      expect(warnings[0]).toContain('router returned HTTP 503');
+      expect(warnings[0]).not.toContain('private server detail');
+    }
     for (const mount of [row('call-a'), reply('after')]) {
       const ui = await $.ui.mount(mount);
       expect(await ui.find({ type: 'Text', text: 'original Agent row' })).toBeDefined();

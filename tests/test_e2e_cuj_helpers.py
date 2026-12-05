@@ -1319,3 +1319,57 @@ def test_codex_exec_final_answer_is_empty_without_a_completed_turn():
         {"type": "turn.failed", "error": {"message": "boom"}},
     )
     assert codex_exec_final_answer(stdout) == ""
+
+
+@pytest.mark.parametrize("title_first", [True, False])
+def test_cuj2_marker_request_ignores_title_generation(title_first):
+    from tests.integration.utils.request_recorder import RecordedRequest, RecordedResponse
+
+    marker = "CUJ2-CLAUDE-ROUTER-e11989dde085"
+    prompt = cuj2._agent_prompt(marker)
+    title = {
+        "model": "claude-haiku-5-5",
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            f"<session>\n{prompt}\n</session>\n\n"
+                            "Write the title in the predominant language of the session — a stray word or "
+                            "code token in another language doesn't change it, and neither does the English "
+                            "of these instructions."
+                        ),
+                    }
+                ],
+            }
+        ],
+        "output_config": {
+            "effort": "high",
+            "format": {
+                "type": "json_schema",
+                "schema": {
+                    "type": "object",
+                    "properties": {"title": {"type": "string"}},
+                    "required": ["title"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+    }
+    primary = {
+        "model": "claude-sonnet-5-5[1m]",
+        "tools": [{"name": "read_file"}],
+        "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}]}],
+    }
+    requests = [
+        RecordedRequest(i, "POST", INFERENCE_PATHS[CLAUDE], {}, json.dumps(payload).encode())
+        for i, payload in enumerate([title, primary] if title_first else [primary, title], 1)
+    ]
+    recorder = SimpleNamespace(
+        requests_after=lambda checkpoint: requests,
+        response_for=lambda request, timeout: RecordedResponse(200, {}, b"response"),
+    )
+    request = cuj2._served_marker_request(recorder, 0, CLAUDE, marker)
+    assert request.payload["model"] == "claude-sonnet-5-5[1m]"
