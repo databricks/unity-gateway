@@ -909,9 +909,12 @@ def test_probe_failures_preserve_evidence_and_restore_signals(harness, monkeypat
         harness.probe, "process", SimpleNamespace(run=run_native, popen=launch_native)
     )
     monkeypatch.setattr(
-        harness.probe, "sys", SimpleNamespace(platform="darwin", executable=sys.executable)
+        harness.probe,
+        "sys",
+        SimpleNamespace(platform="darwin", executable=sys.executable, modules=sys.modules),
     )
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
+    monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
     handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGALRM)}
     if failure == "result":
         with pytest.raises(OSError):
@@ -1412,10 +1415,10 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
         ),
         ("during", (2,), "Accessibility service is unavailable", "passed", None, False),
         ("submit", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", True),
-        ("prior", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", False),
+        ("prior", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", True),
         ("none", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", False),
         ("none", (3,), "Claude process is unavailable", "passed", "Invoice - Claude", False),
-        ("during", (2,), "Claude window is unavailable", "pending", "Invoice - Claude", False),
+        ("during", (2,), "Claude window is unavailable", "pending", "Invoice - Claude", True),
         ("during", (2,), "Accessibility permission denied", "passed", "Invoice - Claude", False),
         (
             "during",
@@ -1447,7 +1450,7 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
             "Claude window is unavailable (AX error -25204)",
             "pending",
             "Invoice - Claude",
-            False,
+            True,
         ),
         ("during", (2,), "Claude window is unavailable", "passed", None, False),
         ("during", (2,), "Claude window is unavailable (AX error -25204)", "passed", None, False),
@@ -1463,13 +1466,20 @@ def test_completed_followup_recovers_a_snapshot_only_after_vm_restart(
     router.mkdir()
     (router / "cowork-session.jsonl").write_text("{}\n")
     page = "Invoice - Claude"
-    snapshot = json.dumps([["AXWebArea", page, "", "", "", "1", "0"]])
+    snapshot = json.dumps(
+        [
+            ["AXWebArea", page, "", "", "", "1", "0"],
+            ["AXTextArea", "", "Write your prompt to Claude", "read once", "", "1", "0"],
+        ]
+    )
     submitted = []
     snapshots = []
     display_checks = []
     restart_count = [0]
 
     def ui(operation, *args, **kwargs):
+        if operation == "pid":
+            return "123"
         assert operation == "snapshot"
         snapshots.append(operation)
         if len(snapshots) in failures:
@@ -1506,8 +1516,11 @@ def test_completed_followup_recovers_a_snapshot_only_after_vm_restart(
     monkeypatch.setattr(tasks, "type_followup", type_followup)
     monkeypatch.setattr(tasks, "pointer_click", pointer_click)
     monkeypatch.setattr(tasks, "runtime_task", lambda *args: object())
+    statuses = iter([status, "passed"])
     monkeypatch.setattr(
-        tasks, "inspect_sessions", lambda *args: {"status": status, "transcript": str(transcript)}
+        tasks,
+        "inspect_sessions",
+        lambda *args: {"status": next(statuses, "passed"), "transcript": str(transcript)},
     )
     monkeypatch.setattr(tasks, "capture_routing_activity", lambda *args: None)
     monkeypatch.setattr(tasks, "assert_routing_display", lambda *args: display_checks.append(True))
@@ -1592,6 +1605,7 @@ def test_task_timing_does_not_change_success(
     if initial_session:
         task["sessionId"] = session_id
     desktop = SimpleNamespace(
+        wait_for=lambda *args, **kwargs: None,
         EVIDENCE=harness.probe.EVIDENCE,
         ui=lambda *args, **kwargs: "[]",
         save=harness.probe.save,
@@ -1728,6 +1742,7 @@ def test_session_command_timing_is_correlated_without_recording_arguments(
     monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
     monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: None)
     desktop = SimpleNamespace(
+        wait_for=lambda *args, **kwargs: None,
         EVIDENCE=harness.probe.EVIDENCE,
         ui=lambda *args, **kwargs: json.dumps([["AXStaticText", "complete", "", "", ""]]),
         save=harness.probe.save,
@@ -1779,9 +1794,10 @@ def test_session_command_checks_rendered_markdown_without_accepting_wrong_output
     monkeypatch.setattr(
         tasks,
         "pointer_click",
-        lambda *args: transcript.write_text("\n".join(map(json.dumps, records)) + "\n"),
+        lambda *args, **kwargs: transcript.write_text("\n".join(map(json.dumps, records)) + "\n"),
     )
     desktop = SimpleNamespace(
+        wait_for=lambda *args, **kwargs: None,
         ui=lambda *args: json.dumps(
             [["AXStaticText", f"Routing decision abcd1234 {model}", "", "", ""]]
         ),
@@ -2155,7 +2171,10 @@ def test_folder_selection_handles_recent_menu_before_native_picker(
     folder = str(harness.root / "Documents/CoworkProbe")
 
     def snapshot():
-        return json.dumps([["AXStaticText", label, "", "", "", "1", "0"] for label in labels])
+        rows = [["AXStaticText", label, "", "", "", "1", "0"] for label in labels]
+        if "CoworkProbe selected" in labels:
+            rows.append(["AXPopUpButton", "CoworkProbe", "", "", "", "1", "0"])
+        return json.dumps(rows)
 
     def wait_for(expected, **kwargs):
         assert matches_labels(snapshot(), expected, **kwargs)
@@ -3633,6 +3652,7 @@ def test_initial_cowork_input_requires_the_new_task_web_area(harness, tasks, mon
             return subprocess.CompletedProcess(args, 0, stdout=snapshot)
         assert args[1:] == ["type", "Write your prompt to Claude", "Read the task file"]
         delivered.append(args[-1])
+        now[0] = 2
         return subprocess.CompletedProcess(args, 0, stdout="typed")
 
     def advance(seconds):
@@ -3649,7 +3669,7 @@ def test_initial_cowork_input_requires_the_new_task_web_area(harness, tasks, mon
                 harness.probe,
                 {"capability": "skill", "prompt": "Read the task file"},
                 {},
-                deadline=0,
+                deadline=1,
             )
         assert delivered == ["Read the task file"]
     else:
@@ -3658,9 +3678,885 @@ def test_initial_cowork_input_requires_the_new_task_web_area(harness, tasks, mon
                 harness.probe,
                 {"capability": "skill", "prompt": "Read the task file"},
                 {},
-                deadline=0,
+                deadline=1,
             )
         assert not delivered
+
+
+@pytest.mark.parametrize(
+    "stage", ["navigation", "readiness", "focus", "input", "pre-send", "send", "output"]
+)
+def test_command_survives_restart_without_duplicate_submission(harness, tasks, monkeypatch, stage):
+    _exercise_lifecycle_command(harness, tasks, monkeypatch, stage)
+
+
+@pytest.mark.parametrize(
+    "defect",
+    ["partial-input", "wrong-page", "no-receipt", "wrong-receipt", "wrong-output", "inference"],
+)
+def test_restart_cannot_substitute_input_context_or_completion(harness, tasks, monkeypatch, defect):
+    _exercise_lifecycle_command(
+        harness,
+        tasks,
+        monkeypatch,
+        "input" if defect in {"partial-input", "wrong-page"} else "send",
+        defect,
+    )
+
+
+def _exercise_lifecycle_command(harness, tasks, monkeypatch, stage, defect=None):
+    page = "Invoice - Claude"
+    text = "/smart-router logs"
+    transcript = harness.root / "session.jsonl"
+    transcript.write_text("")
+    state = {"markers": 0, "faulted": False, "input": "", "sends": 0, "now": 0.0}
+    output = "local logs complete"
+
+    def fail(boundary):
+        if stage == boundary and not state["faulted"]:
+            state["markers"] += 1
+            state["faulted"] = True
+            raise RuntimeError("Claude window is unavailable")
+
+    def snapshot():
+        return json.dumps(
+            [
+                [
+                    "AXWebArea",
+                    "New task - Claude" if defect == "wrong-page" and state["faulted"] else page,
+                    "",
+                    "",
+                    "",
+                    "1",
+                    "0",
+                ],
+                ["AXTextArea", "", "Write your prompt to Claude", state["input"], "", "1", "0"],
+                ["AXStaticText", output, "", "", "", "1", "0"],
+                ["AXButton", "Send message", "", "", "", "1", "0"],
+            ]
+        )
+
+    def wait_for(*args, **kwargs):
+        fail("navigation")
+        return snapshot()
+
+    def ready(**kwargs):
+        assert kwargs["task_page"] == page
+        fail("readiness")
+
+    def native_input(args, **kwargs):
+        if Path(args[0]).name == "desktop-pointer":
+            if args[3] == "AXTextArea":
+                fail("focus")
+            else:
+                state["sends"] += 1
+                if defect != "no-receipt":
+                    receipt = {
+                        "type": "system",
+                        "subtype": "local_command",
+                        "commandRun": {
+                            "command": "ug:smart-router",
+                            "args": "on" if defect == "wrong-receipt" else "logs",
+                        },
+                        "content": f"<local-command-stdout>{'wrong' if defect == 'wrong-output' else output}</local-command-stdout>",
+                    }
+                    rows = [receipt]
+                    if defect == "inference":
+                        rows.append({"message": {"model": "real-model"}})
+                    transcript.write_text("\n".join(map(json.dumps, rows)) + "\n")
+                fail("send")
+        else:
+            assert args[0] == "/usr/bin/osascript"
+            assert 'keystroke "a" using {command down}' in args[2]
+            assert "key code 51" in args[2]
+            state["input"] = text[:4] if not state["faulted"] or defect == "partial-input" else text
+            fail("input")
+            if defect != "partial-input":
+                state["input"] = text
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    def ui(operation, **kwargs):
+        if operation == "pid":
+            return "123"
+        assert operation == "snapshot"
+        fail("output" if state["sends"] else "pre-send")
+        return snapshot()
+
+    def sleep(seconds):
+        state["now"] += seconds
+
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_input))
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=lambda: state["now"], sleep=sleep))
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        TEMP=harness.root,
+        ui=ui,
+        wait_for=wait_for,
+        wait_for_followup_prompt=ready,
+        vm_restarts=lambda: state["markers"],
+        save=harness.probe.save,
+    )
+    if defect:
+        with pytest.raises(RuntimeError):
+            tasks.run_session_command(desktop, transcript, "logs", [output], task_page=page)
+        assert state["sends"] == (0 if defect in {"partial-input", "wrong-page"} else 1)
+    else:
+        tasks.run_session_command(desktop, transcript, "logs", [output], task_page=page)
+        assert state["sends"] == 1 and state["input"] == text
+        events = (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
+        assert text not in events and output not in events
+
+
+@pytest.mark.parametrize("new_markers", [True, False])
+def test_recovery_consumes_each_restart_marker_once_with_fixed_deadline(
+    harness, tasks, monkeypatch, new_markers
+):
+    now = [0]
+    state = {"markers": 0, "reads": 0}
+    page = "Invoice - Claude"
+    snapshot = json.dumps([["AXWebArea", page, "", "", "", "1", "0"]])
+
+    def read(*args):
+        state["reads"] += 1
+        if state["reads"] <= 2:
+            if new_markers or state["markers"] == 0:
+                state["markers"] += 1
+            raise RuntimeError("Claude window is unavailable")
+        return snapshot
+
+    def wait(*args, **kwargs):
+        now[0] += 1
+        return snapshot
+
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=read,
+        wait_for=wait,
+        vm_restarts=lambda: state["markers"],
+    )
+    recovery = tasks.VmRestartRecovery(desktop, deadline=10, page=page)
+    assert recovery.snapshot() == snapshot
+    if new_markers:
+        assert recovery.snapshot() == snapshot
+        assert recovery.recoveries == 2
+    else:
+        with pytest.raises(RuntimeError, match="window is unavailable"):
+            recovery.snapshot()
+        assert recovery.recoveries == 1
+    assert recovery.deadline == 10
+    now[0] = 10
+    state["markers"] += 1
+    with pytest.raises(RuntimeError, match="deadline"):
+        recovery.reopen(RuntimeError("Claude window is unavailable"))
+
+
+@pytest.mark.parametrize("capability", ["file", "skill", "mcp", "routing"])
+@pytest.mark.parametrize("fault", ["submission", "pending", "response"])
+def test_task_restart_keeps_original_execution(harness, tasks, monkeypatch, capability, fault):
+    page = "Invoice - Claude"
+    transcript = harness.root / "session.jsonl"
+    transcript.write_text("{}\n")
+    router = harness.root / "router"
+    router.mkdir()
+    (router / "cowork-session.jsonl").write_text("{}\n")
+    state = {"markers": 0, "submitted": 0, "polls": 0, "faulted": False, "now": 0.0}
+    snapshot = json.dumps([["AXWebArea", page, "", "", "", "1", "0"]])
+
+    def fail_once():
+        state["markers"] += 1
+        state["faulted"] = True
+        raise RuntimeError("Claude window is unavailable")
+
+    def ui(operation, *args, **kwargs):
+        if operation == "click":
+            state["submitted"] += 1
+            if fault == "submission":
+                fail_once()
+        if operation == "snapshot" and state["polls"] and not state["faulted"]:
+            if fault == "pending" or state["polls"] > 1:
+                fail_once()
+        return snapshot
+
+    def inspect(*args):
+        assert state["submitted"] == 1
+        state["polls"] += 1
+        return {
+            "status": "pending" if state["polls"] == 1 else "passed",
+            "transcript": str(transcript),
+        }
+
+    monkeypatch.setattr(
+        tasks,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: state["now"],
+            sleep=lambda seconds: state.update(now=state["now"] + seconds),
+        ),
+    )
+    monkeypatch.setattr(tasks, "select_folder", lambda *args: None)
+    monkeypatch.setattr(tasks, "runtime_task", lambda task, root: task)
+    monkeypatch.setattr(tasks, "inspect_sessions", inspect)
+    monkeypatch.setattr(tasks, "capture_routing_activity", lambda *args: None)
+    monkeypatch.setattr(tasks, "assert_routing_display", lambda *args: None)
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=ui,
+        wait_for=lambda *args, **kwargs: snapshot,
+        vm_restarts=lambda: state["markers"],
+        save=harness.probe.save,
+    )
+    task = {
+        "capability": capability,
+        "prompt": "private task",
+        "routingEnabled": True,
+        "routerLogDirectory": str(router),
+    }
+    if fault == "submission" and capability == "routing":
+        task.update(followup=True, taskPage=page)
+        monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
+        monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: ui("click"))
+    report = {}
+    if fault == "submission" and capability != "routing":
+        with pytest.raises(RuntimeError, match="not identified"):
+            tasks.run_task(desktop, task, report, deadline=50)
+        assert state["submitted"] == 1 and state["polls"] == 2
+        return
+    tasks.run_task(desktop, task, report, deadline=50)
+    assert state["submitted"] == 1 and report["passed"]
+    assert report["session"]["transcript"] == str(transcript)
+    assert "private task" not in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
+
+
+@pytest.mark.parametrize("phase", ["group", "detail"])
+def test_routing_activity_restarts_only_its_read_only_navigation(
+    harness, tasks, monkeypatch, phase
+):
+    page = "Invoice - Claude"
+    transcript = harness.root / "session.jsonl"
+    transcript.write_text(
+        json.dumps(
+            {"message": {"content": [{"name": "Agent", "input": {"description": "greeting"}}]}}
+        )
+    )
+    state = {"markers": 0, "faulted": False, "clicks": [], "expanded": False}
+    snapshot = json.dumps(
+        [
+            ["AXWebArea", page, "", "", "", "1", "0"],
+            ["AXButton", "Ran 1 agent", "", "", "", "1", "0"],
+            ["AXButton", "greeting", "", "", "", "1", "0"],
+        ]
+    )
+
+    def ui(operation, *args, **kwargs):
+        if operation.startswith("click"):
+            state["clicks"].append(args[0])
+            if args[0] == "Ran 1 agent":
+                state["expanded"] = True
+            if not state["faulted"] and args[0] == (
+                "Ran 1 agent" if phase == "group" else "greeting"
+            ):
+                state.update(markers=1, faulted=True)
+                raise RuntimeError("Claude window is unavailable")
+        rows = json.loads(snapshot)
+        if not state["expanded"]:
+            rows = [row for row in rows if row[1] != "greeting"]
+        return json.dumps(rows)
+
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=lambda *args, **kwargs: None))
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=ui,
+        wait_for=lambda *args, **kwargs: snapshot,
+        vm_restarts=lambda: state["markers"],
+        save=harness.probe.save,
+    )
+    recovery = tasks.VmRestartRecovery(desktop, page=page)
+    tasks.capture_routing_activity(desktop, {"transcript": str(transcript)}, recovery)
+    assert recovery.recoveries == 1
+    assert set(state["clicks"]) <= {"Ran 1 agent", "greeting"}
+    assert (harness.probe.EVIDENCE / "agent-activity-ui.json").exists()
+
+
+@pytest.mark.parametrize("inference", [True, False])
+@pytest.mark.parametrize("stage", ["navigation", "model"])
+def test_initial_navigation_and_model_selection_restart_before_input(
+    harness, tasks, monkeypatch, inference, stage
+):
+    state = {"markers": 0, "faulted": False, "models": []}
+    snapshot = json.dumps([["AXWebArea", "New task - Claude", "", "", "", "1", "0"]])
+
+    def fail(boundary):
+        if stage == boundary and not state["faulted"]:
+            state.update(markers=1, faulted=True)
+            raise RuntimeError("Claude window is unavailable")
+
+    def navigate(*args, **kwargs):
+        fail("navigation")
+        return snapshot
+
+    def select(snapshot, label):
+        state["models"].append(label)
+        fail("model")
+        return "original picker"
+
+    monkeypatch.setattr(tasks, "new_task", navigate)
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        wait_for=lambda *args, **kwargs: snapshot,
+        open_cowork=navigate,
+        select_model=select,
+        vm_restarts=lambda: state["markers"],
+        save=harness.probe.save,
+    )
+    report = {}
+    tasks.prepare_desktop(desktop, report, "expected provider model", inference)
+    assert report["initialModel"] == "original picker"
+    assert set(state["models"]) == {"expected provider model"}
+    assert "vm-navigation-restart" in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
+
+
+def test_inference_recovers_known_task_without_repeating_start(harness, tasks, monkeypatch):
+    page = "Invoice - Claude"
+    state = {"markers": 0, "reads": 0, "now": 0.0}
+    initial = json.dumps([["AXWebArea", page, "", "", "", "1", "0"]])
+    completed = json.dumps(
+        [
+            ["AXWebArea", page, "", "", "", "1", "0"],
+            ["AXStaticText", "Claude responded: 48213", "", "", "", "1", "0"],
+            ["AXStaticText", "Claude finished the response", "", "", "", "1", "0"],
+        ]
+    )
+
+    def read(*args, **kwargs):
+        state["reads"] += 1
+        if state["reads"] == 1:
+            return initial
+        if state["reads"] == 2:
+            state["markers"] = 1
+            raise RuntimeError("Claude window is unavailable")
+        return completed
+
+    monkeypatch.setattr(
+        tasks,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: state["now"],
+            sleep=lambda seconds: state.update(now=state["now"] + seconds),
+        ),
+    )
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=read,
+        wait_for=lambda *args, **kwargs: initial,
+        vm_restarts=lambda: state["markers"],
+        save=harness.probe.save,
+    )
+    report = {}
+    recovery = tasks.VmRestartRecovery(desktop, deadline=240)
+    assert tasks.wait_for_inference(desktop, report, recovery) == completed
+    assert report["vmRecoveries"] == 1
+    assert report["taskPage"] == page
+
+
+def test_native_wait_and_transport_are_clamped_to_recovery_deadline(harness, tasks, monkeypatch):
+    now = [0.0]
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(kwargs["timeout"])
+        now[0] += kwargs["timeout"]
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+
+    clock = SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)
+    )
+    monkeypatch.setattr(harness.probe, "time", clock)
+    monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=run))
+    recovery = tasks.VmRestartRecovery(harness.probe, deadline=1)
+    with recovery.budget(), pytest.raises(RuntimeError, match="Timed out"):
+        harness.probe.wait_for("Ready", timeout=60)
+    assert calls == [1]
+    assert now[0] == 1
+    assert not hasattr(harness.probe, "ui_deadline")
+
+
+def test_card_assertion_rebuilds_read_only_activity_after_restart(harness, tasks, monkeypatch):
+    page = "Invoice - Claude"
+    label = "greeting · selected-model"
+    transcript = harness.root / "session.jsonl"
+    transcript.write_text(
+        json.dumps(
+            {
+                "message": {
+                    "content": [{"id": "tool-1", "name": "Agent", "input": {"description": label}}]
+                }
+            }
+        )
+    )
+    rows = [["AXWebArea", page, "", "", "", "1", "0"], ["AXButton", label, "", "", "", "1", "0"]]
+    state = {"reads": 0, "markers": 0, "clicks": []}
+
+    def ui(operation, *args, **kwargs):
+        if operation == "snapshot":
+            state["reads"] += 1
+            if state["reads"] == 1:
+                state["markers"] = 1
+                raise RuntimeError("Claude window is unavailable")
+        else:
+            state["clicks"].append(args[0])
+        return json.dumps(rows)
+
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=lambda *args, **kwargs: None))
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=ui,
+        wait_for=lambda *args, **kwargs: json.dumps(rows),
+        vm_restarts=lambda: state["markers"],
+        save=harness.probe.save,
+    )
+    recovery = tasks.VmRestartRecovery(desktop, page=page)
+    result = {
+        "transcript": str(transcript),
+        "routingDecisions": [{"tool_use_id": "tool-1", "selected_model": "selected-model"}],
+    }
+    tasks.assert_routing_display(desktop, result, recovery, timeout=3)
+    assert recovery.recoveries == 1
+    assert set(state["clicks"]) == {label}
+
+
+def test_recovered_preparation_restores_new_task_model(harness, tasks, monkeypatch):
+    page = "New task - Claude"
+    state = {"markers": 0, "typed": 0, "input": "", "models": []}
+
+    def ui(operation, *args, **kwargs):
+        if operation == "type":
+            state["typed"] += 1
+            if state["typed"] == 1:
+                state["markers"] = 1
+                raise RuntimeError("Claude window is unavailable")
+            state["input"] = args[1]
+        return json.dumps(
+            [
+                ["AXWebArea", page, "", "", "", "1", "0"],
+                ["AXTextArea", "", "Write your prompt to Claude", state["input"], "", "1", "0"],
+            ]
+        )
+
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=ui,
+        wait_for=lambda *args, **kwargs: ui("snapshot"),
+        select_model=lambda snapshot, model: state["models"].append(model),
+        vm_restarts=lambda: state["markers"],
+        save=harness.probe.save,
+    )
+    task = {"capability": "skill", "prompt": "private task", "modelLabel": "expected model"}
+    recovery = tasks.VmRestartRecovery(desktop, page=page)
+    tasks.prepare_task_input(desktop, task, {}, recovery)
+    assert state["models"] == ["expected model"]
+    assert state["input"] == task["prompt"]
+
+
+@pytest.mark.parametrize("stage", ["sidebar", "recents", "page"])
+@pytest.mark.parametrize(
+    "restart_state", ["new-marker", "same-marker", "never-settles", "unrelated"]
+)
+def test_restart_during_reopen_keeps_marker_and_deadline_contract(
+    harness, tasks, monkeypatch, stage, restart_state
+):
+    page = "Invoice - Claude"
+    state = {"markers": 0, "reads": 0, "nested": False, "opened": False, "now": 0.0, "clicks": []}
+    original = json.dumps([["AXWebArea", page, "", "", "", "1", "0"]])
+    home = json.dumps(
+        [
+            ["AXWebArea", "New task - Claude", "", "", "", "1", "0"],
+            ["AXButton", "Show sidebar", "", "", "", "1", "0"],
+            ["AXButton", "Invoice", "", "", "", "1", "0"],
+        ]
+    )
+
+    def ui(operation, *args):
+        if operation == "pid":
+            return "123"
+        state["reads"] += 1
+        if state["reads"] == 1:
+            state["markers"] = 1
+            raise RuntimeError("Claude window is unavailable")
+        return original
+
+    def wait(labels, **kwargs):
+        state["now"] += min(0.1, max(0, desktop.ui_deadline - state["now"]))
+        boundary = (
+            "sidebar"
+            if labels == "Show sidebar"
+            else "recents"
+            if labels == "Invoice"
+            else "page"
+            if labels == page
+            else None
+        )
+        if boundary == stage and (not state["nested"] or restart_state == "never-settles"):
+            state.update(nested=True, opened=False)
+            if restart_state == "new-marker":
+                state["markers"] += 1
+            raise RuntimeError(
+                "Unrelated AX error"
+                if restart_state == "unrelated"
+                else "Claude window is unavailable"
+            )
+        return original if state["opened"] or labels == page else home
+
+    def native(args, **kwargs):
+        state["clicks"].append(args[4])
+        if args[4] == "Invoice":
+            state["opened"] = True
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(
+        tasks,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: state["now"],
+            sleep=lambda seconds: state.__setitem__("now", state["now"] + seconds),
+        ),
+    )
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native))
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        TEMP=harness.root,
+        ui=ui,
+        wait_for=wait,
+        vm_restarts=lambda: state["markers"],
+    )
+    recovery = tasks.VmRestartRecovery(desktop, deadline=10, page=page)
+    if restart_state in {"new-marker", "same-marker"}:
+        assert recovery.snapshot() == original
+        assert recovery.recoveries == 1
+        assert state["markers"] == (2 if restart_state == "new-marker" else 1)
+        # A completed episode cannot authorize another failure without fresh evidence.
+        with pytest.raises(RuntimeError, match="window is unavailable"):
+            recovery.reopen(RuntimeError("Claude window is unavailable"))
+    elif restart_state == "never-settles":
+        with pytest.raises(RuntimeError, match="operation deadline"):
+            recovery.snapshot()
+        assert state["now"] == 10
+    else:
+        with pytest.raises(RuntimeError, match="Unrelated AX error"):
+            recovery.snapshot()
+    assert recovery.deadline == 10
+    assert set(state["clicks"]) <= {"Show sidebar", "Invoice"}
+
+
+@pytest.mark.parametrize("visible_page", ["New task - Claude", "Unrelated task - Claude"])
+@pytest.mark.parametrize("original_available", [True, False])
+def test_successful_snapshot_after_restart_cannot_change_task_identity(
+    harness, tasks, visible_page, original_available
+):
+    page = "Invoice - Claude"
+    state = {"markers": 0, "reads": 0, "restored": False}
+    original = json.dumps([["AXWebArea", page, "", "", "", "1", "0"]])
+
+    def snapshot(*args):
+        state["markers"] = 1
+        state["reads"] += 1
+        return (
+            original
+            if state["restored"]
+            else json.dumps([["AXWebArea", visible_page, "", "", "", "1", "0"]])
+        )
+
+    def wait(labels, **kwargs):
+        if not original_available:
+            raise RuntimeError("Original task is unavailable")
+        state["restored"] = True
+        return original
+
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=snapshot,
+        wait_for=wait,
+        vm_restarts=lambda: state["markers"],
+    )
+    recovery = tasks.VmRestartRecovery(desktop, page=page)
+    if original_available:
+        assert recovery.snapshot() == original
+        assert recovery.recoveries == 1
+    else:
+        with pytest.raises(RuntimeError, match="Original task"):
+            recovery.snapshot()
+    assert recovery.page == page
+
+
+@pytest.mark.parametrize("stage", ["after-allow", "selected-snapshot", "wrong-folder"])
+def test_file_preparation_handles_persisted_permission_without_regrant(
+    harness, tasks, monkeypatch, stage
+):
+    folder = str(harness.root / "Documents/CoworkProbe")
+    state = {
+        "selected": stage == "wrong-folder",
+        "permission": False,
+        "granted": stage == "wrong-folder",
+        "menu": False,
+        "markers": 0,
+        "faulted": False,
+        "allows": 0,
+        "input": "",
+        "paths": [],
+    }
+
+    def snapshot():
+        rows = [
+            ["AXWebArea", "New task - Claude", "", "", "", "1", "0"],
+            ["AXTextArea", "", "Write your prompt to Claude", state["input"], "", "1", "0"],
+            ["AXButton", "Start task", "", "", "", "1", "0"],
+        ]
+        if state["permission"]:
+            rows += [
+                ["AXHeading", "Allow Claude to access “CoworkProbe”?", "", "", "", "1", "0"],
+                ["AXButton", "Allow", "", "", "", "1", "0"],
+            ]
+        elif state["menu"]:
+            rows += (
+                [
+                    ["AXButton", "Add folder", "", "", "", "1", "0"],
+                    ["AXStaticText", folder, "", "", "", "1", "0"],
+                ]
+                if stage != "wrong-folder"
+                else [["AXStaticText", "/Other/CoworkProbe", "", "", "", "1", "0"]]
+            )
+        elif state["selected"]:
+            rows += [["AXPopUpButton", "CoworkProbe", "", "", "", "1", "0"]]
+        else:
+            rows += [["AXButton", "Project or folder", "", "", "", "1", "0"]]
+        return json.dumps(rows)
+
+    def fault():
+        state.update(markers=1, faulted=True)
+        raise RuntimeError("Claude window is unavailable")
+
+    def wait(labels, **kwargs):
+        if (
+            stage == "selected-snapshot"
+            and state["granted"]
+            and not state["faulted"]
+            and kwargs.get("role") == "AXPopUpButton"
+        ):
+            fault()
+        if not matches_labels(snapshot(), labels, **kwargs):
+            raise RuntimeError("Expected folder UI is unavailable")
+        return snapshot()
+
+    def ui(operation, *args):
+        if operation == "pid":
+            return "123"
+        if operation == "click":
+            if args[0] == "Project or folder":
+                state["menu"] = True
+            elif args[0] == "Allow":
+                state.update(
+                    granted=True, permission=False, selected=True, allows=state["allows"] + 1
+                )
+                if stage == "after-allow" and not state["faulted"]:
+                    fault()
+        elif operation == "type":
+            state["input"] = args[1]
+        return snapshot()
+
+    def native(args, **kwargs):
+        if args[3] == "AXPopUpButton":
+            state["menu"] = True
+        else:
+            assert args[4] == folder
+            state["paths"].append(folder)
+            state.update(menu=False, selected=state["granted"], permission=not state["granted"])
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native))
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        TEMP=harness.root,
+        ui=ui,
+        wait_for=wait,
+        vm_restarts=lambda: state["markers"],
+        save=harness.probe.save,
+    )
+    task = {"capability": "file", "folder": folder, "prompt": "private file task"}
+    recovery = tasks.VmRestartRecovery(desktop, page="New task - Claude")
+    if stage == "wrong-folder":
+        with pytest.raises(RuntimeError, match="folder UI"):
+            tasks.prepare_task_input(desktop, task, {}, recovery)
+        assert not state["input"] and state["allows"] == 0
+    else:
+        tasks.prepare_task_input(desktop, task, {}, recovery)
+        assert state["allows"] == 1 and len(state["paths"]) == 2
+        assert state["input"] == task["prompt"]
+
+
+@pytest.mark.parametrize("operation", ["task", "command", "cards"])
+def test_probe_deadline_is_authoritative_without_signal(harness, tasks, monkeypatch, operation):
+    now = [0.0]
+    submissions = []
+    transcript = harness.root / "session.jsonl"
+    transcript.write_text(
+        json.dumps(
+            {
+                "message": {
+                    "content": [
+                        {
+                            "id": "tool-1",
+                            "name": "Agent",
+                            "input": {"description": "greeting · selected-model"},
+                        }
+                    ]
+                }
+            }
+        )
+    )
+    snapshot = json.dumps([["AXWebArea", "Invoice - Claude", "", "", "", "1", "0"]])
+    clock = SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)
+    )
+    monkeypatch.setattr(tasks, "time", clock)
+    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: submissions.append(True))
+    monkeypatch.setattr(tasks, "runtime_task", lambda task, root: task)
+    monkeypatch.setattr(tasks, "inspect_sessions", lambda *args: {"status": "pending"})
+    desktop = SimpleNamespace(
+        probe_deadline=0.5,
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=lambda *args, **kwargs: snapshot,
+        wait_for=lambda *args, **kwargs: snapshot,
+        vm_restarts=lambda: 0,
+        save=harness.probe.save,
+        record_wait=lambda *args: None,
+    )
+    if operation == "task":
+        with pytest.raises(RuntimeError, match="No completed"):
+            tasks.run_task(desktop, {"capability": "skill", "prompt": "private"}, {}, deadline=50)
+    elif operation == "command":
+        transcript.write_text("")
+        with pytest.raises(RuntimeError, match="did not complete locally"):
+            tasks.run_session_command(
+                desktop, transcript, "logs", ["expected"], task_page="Invoice - Claude"
+            )
+        assert submissions == [True]
+    else:
+        recovery = tasks.VmRestartRecovery(desktop, page="Invoice - Claude")
+        with pytest.raises(RuntimeError, match="deadline expired"):
+            tasks.assert_routing_display(
+                desktop,
+                {
+                    "transcript": str(transcript),
+                    "routingDecisions": [
+                        {"tool_use_id": "tool-1", "selected_model": "selected-model"}
+                    ],
+                },
+                recovery,
+                timeout=30,
+            )
+        assert not (harness.probe.EVIDENCE / "agent-display-error.txt").exists()
+    assert now[0] == 0.5
+
+
+def test_clipboard_input_uses_remaining_owner_budget(harness, tasks, monkeypatch):
+    now = [0.0]
+    calls = []
+    snapshot = json.dumps([["AXWebArea", "Invoice - Claude", "", "", "", "1", "0"]])
+
+    def native(args, **kwargs):
+        calls.append((Path(args[0]).name, kwargs["timeout"]))
+        if args[0] == "/usr/bin/pbcopy":
+            now[0] += kwargs["timeout"]
+            raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native))
+    desktop = SimpleNamespace(
+        TEMP=harness.root,
+        ui=lambda *args, **kwargs: "123",
+        wait_for=lambda *args, **kwargs: snapshot,
+        wait_for_followup_prompt=lambda **kwargs: None,
+    )
+    recovery = tasks.VmRestartRecovery(desktop, deadline=0.5, page="Invoice - Claude")
+    with recovery.budget(), pytest.raises(subprocess.TimeoutExpired):
+        tasks.type_followup(desktop, "private task", task_page="Invoice - Claude")
+    assert ("pbcopy", 0.5) in calls
+    assert all(seconds <= 0.5 for _, seconds in calls)
+    assert now[0] == 0.5
+
+
+def test_activity_recovery_preserves_an_already_expanded_group(harness, tasks, monkeypatch):
+    page = "Invoice - Claude"
+    label = "greeting · selected-model"
+    transcript = harness.root / "session.jsonl"
+    transcript.write_text(
+        json.dumps({"message": {"content": [{"name": "Agent", "input": {"description": label}}]}})
+    )
+    state = {"markers": 0, "failed": False, "groups": 0, "details": 0}
+    rows = [
+        ["AXWebArea", page, "", "", "", "1", "0"],
+        ["AXButton", "Ran 1 agent", "", "", "", "1", "0"],
+        ["AXButton", label, "", "", "", "1", "0"],
+    ]
+
+    def ui(operation, *args, **kwargs):
+        if operation.startswith("click"):
+            if args[0] == "Ran 1 agent":
+                state["groups"] += 1
+                raise AssertionError("Expanded group must not be collapsed")
+            state["details"] += 1
+            if not state["failed"]:
+                state.update(markers=1, failed=True)
+                raise RuntimeError("Claude window is unavailable")
+        return json.dumps(rows)
+
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=lambda *args, **kwargs: None))
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=ui,
+        wait_for=lambda *args, **kwargs: json.dumps(rows),
+        vm_restarts=lambda: state["markers"],
+        save=harness.probe.save,
+    )
+    recovery = tasks.VmRestartRecovery(desktop, page=page)
+    tasks.capture_routing_activity(desktop, {"transcript": str(transcript)}, recovery)
+    assert recovery.recoveries == 1 and state["groups"] == 0 and state["details"] > 1
+    saved = json.loads((harness.probe.EVIDENCE / "agent-activity-ui.json").read_text())
+    assert any(row[0] == "AXButton" and row[1] == label for row in saved)
+
+
+def test_restart_checkpoint_survives_log_rotation_without_reusing_old_marker(
+    harness, tasks, monkeypatch
+):
+    log = harness.root / harness.probe.VM_LOG
+    log.parent.mkdir(parents=True)
+    marker = harness.probe.VM_RESTART_MARKER
+    log.write_text(f"00:00:01 {marker}\n00:00:02 {marker}\n")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
+    recovery = tasks.VmRestartRecovery(harness.probe)
+    assert not recovery.new_restart()
+    log.write_text(f"00:00:03 {marker}\n")
+    assert harness.probe.vm_restarts() == 1
+    assert recovery.new_restart()
+    recovery.consume_restart(RuntimeError("Claude window is unavailable"))
+    assert not recovery.new_restart()
+
+
+def test_restart_between_lifecycle_stages_is_not_lost_or_consumed_twice(harness, tasks):
+    state = {"markers": 0}
+    desktop = SimpleNamespace(
+        vm_recovery_ledger={"markers": 0, "checkpoint": None}, vm_restarts=lambda: state["markers"]
+    )
+    navigation = tasks.VmRestartRecovery(desktop)
+    state["markers"] = 1
+    preparation = tasks.VmRestartRecovery(desktop)
+    assert preparation.new_restart()
+    preparation.consume_restart(RuntimeError("Claude window is unavailable"))
+    command = tasks.VmRestartRecovery(desktop)
+    assert not command.new_restart()
+    assert navigation.markers == 0
 
 
 @pytest.mark.parametrize("action", ["off", "on", "logs", "logs --id abcd1234"])
@@ -3716,14 +4612,15 @@ def _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_w
             return "[]"
         state["reads"] += 1
         if lost_window == "visibility-poll" and state["reads"] == 1:
-            return "[]"
+            return json.dumps([["AXWebArea", page, "", "", "", "1", "0"]])
         raise RuntimeError(
             "Unrelated AX error" if defect == "other-error" else "Claude window is unavailable"
         )
 
     def wait_for(labels, **kwargs):
-        recoveries.append(labels)
-        if defect == "wrong-page":
+        if state["submitted"]:
+            recoveries.append(labels)
+        if defect == "wrong-page" and state["submitted"]:
             raise RuntimeError("Timed out waiting for original page")
         return (
             json.dumps([["AXWebArea", page, "", "", "", "1", "0"]])

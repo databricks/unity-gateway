@@ -276,7 +276,7 @@ after three days.
 The named `desktop-ci` Databricks profile contains host/auth metadata, not a
 token. No Claude.ai login is used. The test verifies the configured provider/model
 and desktop response; it does not independently trace gateway HTTP requests.
-Code-tab, MCP services other than `system.ai.web_search`, file writes, and Cowork VM readiness are
+Code-tab, MCP services other than `system.ai.web_search`, file writes, and macOS Cowork VM readiness are
 outside these tests.
 
 ## macOS
@@ -319,13 +319,33 @@ tasks are not guessed. Windows currently runs only independent new-task cases th
 own visible-control checks; it has no corresponding same-task restore path.
 JSON snapshots preserve multiline control values. Controls wait for an enabled exact label;
 individual Accessibility timeouts retry only within the current wait's remaining budget.
-If a completed task's routing-live or response snapshot loses its window during a recorded VM
-reinstall, the harness waits for Desktop and reopens the original task page once without
-resubmitting. It still requires the correlated transcript and routing display; an unfinished
-task, unavailable task page, later activity interaction, or another UI error fails.
-Native command output snapshots also allow one original-task reopen after a new VM reinstall
-marker, only after validating the matching local receipt and absence of inference. The
-command is never replayed; visible output is still required, and a second window loss fails.
+macOS restart handling follows the operation's delivery boundary:
+
+| Stage | Recovery contract |
+| --- | --- |
+| Onboarding, navigation, model selection | Re-read visible state and repeat only these pre-task UI operations after a new VM reinstall marker. |
+| Input preparation and Send readiness | Reopen the exact page, replace input using the existing native input path, and require its full value on that page before dispatch. New-task model/folder preparation is restored too; exact folder paths are reselected and a persisted grant is not repeated. |
+| Start/Send dispatch | Attempt once. A native transport error after a new restart marker leads to observation of the original nonce/session/checkpoint or local-command receipt, never a second click. |
+| Pending/completed task and command output | Continue observing the original execution and reopen only an already-identified task page. Completion, model, routing, output and context assertions remain mandatory. |
+| Routing activity and model cards | Restart only read-only activity navigation from the original page, preserve already-visible groups, then recheck the required cards. |
+| Final diagnostics/cleanup | Preserve the existing best-effort capture behavior and cleanup failures; a late screenshot failure does not erase assertions already observed. |
+
+Shared recovery tracks marker checkpoints across log rotation and consumes each new reinstall
+marker once across the capability lifecycle. It clamps nested waits and native
+transport to the owning deadline. Once a fresh marker authorizes reopening, classified transient
+read/navigation failures may settle within that same deadline. A new episode after successful
+restoration needs a fresh marker; another distinct restart during reopening is tracked too. `phase-timing.jsonl` records fixed
+`vm-recovery`, `vm-navigation-restart` and `submission-uncertain` events without input text.
+Task results also report the number of successful UI reopens.
+
+Missing/ambiguous original pages, unverifiable input, absent or invalid completion evidence,
+unrelated errors and exhausted deadlines fail. A fresh Start whose window disappears before
+its task page was identified cannot be safely mapped back to a conversation: its original
+execution is still inspected, but the UI assertion fails rather than guessing a Recents entry.
+Initial inference has a UI oracle and likewise fails when original context/delivery cannot be
+proved. These are transient-UI recovery rules, not a guarantee that every VM restart succeeds
+or that a passed macOS test established VM readiness. Windows retains its separate VM-readiness
+and UIAutomation checks.
 Response assertions wait up to four minutes. The target model must have a unique display
 label in the generated profile so another model cannot satisfy the selection check.
 There are no whole-test retries.

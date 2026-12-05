@@ -377,9 +377,9 @@ Malformed UTF-8 in diagnostic transcript copies does not lose the result report;
 session capture errors remain separate. Shared transcript-parser component tests reject
 malformed tool inputs, paths, and IDs without crashing or accepting invalid evidence.
 Navigation checks cover both Cowork and Claude task layouts, sidebar auto-opening,
-and failure when any required task control is missing. Completed task routing-live and response
-snapshots recover once after a recorded VM reinstall without resubmitting; pending tasks and unrelated UI
-errors remain failures.
+and failure when any required task control is missing. Pending/completed task UI observations can recover after a recorded VM reinstall without
+resubmitting, within the original budget and on an identified task page. Missing context, repeated
+failure for the same marker and unrelated UI errors remain failures.
 Those component tests control native boundaries and use an isolated subprocess for
 termination checks; they do not replace the native desktop inference jobs. Cleanup checks
 cover denied signals for vanished/zombie-only groups, rejection of live members, and
@@ -3101,5 +3101,15 @@ Desktop relay and its authentication settings, followed by a successful configur
 
 macOS Cowork local-command component cases cover window loss after a validated receipt during
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
-reopen is bounded to once without command replay; invalid output, inference, unrelated errors
-and repeated loss still fail. Native macOS verification is outstanding.
+reopen starts only with a new marker and allows transient read/navigation failures to settle
+within the original deadline without command replay. Invalid output, inference, unrelated errors
+and a separate post-recovery loss without a fresh marker still fail. Native macOS verification is outstanding.
+
+macOS lifecycle-restart component tests inject failures in navigation/model selection,
+composer readiness/focus/partial input, pre-send reads, ambiguous single-shot submission,
+pending/result observation, activity details and card display. They require exact recovered
+input/context, one submission, valid original completion, a fresh marker per recovery episode and
+unchanged deadlines. Unknown initial task context, absent/wrong receipts, inference in local
+commands, post-recovery failure without a fresh marker and expired budgets still fail. Recovery events
+contain no prompt text. Linux fault injection does not establish native macOS restart behavior;
+Windows keeps its distinct fresh-VM-ready gate.

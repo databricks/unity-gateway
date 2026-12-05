@@ -64,6 +64,12 @@ def save(name, text):
 def ui(*args, wait_until_enabled=True, timeout=45):
     if wait_until_enabled and args[0] in ("click", "type"):
         wait_for(args[1], enabled=True)
+    deadline = globals().get("ui_deadline")
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("UI operation deadline expired")
+        timeout = min(timeout, remaining)
     result = process.run(
         [str(TEMP / "desktop-ui"), *args],
         capture_output=True,
@@ -102,6 +108,9 @@ def ui(*args, wait_until_enabled=True, timeout=45):
             raise
         except (OSError, RuntimeError) as exc:
             raise RuntimeError(error) from exc
+    recovery = globals().get("ui_recovery")
+    if recovery and args == ("snapshot",):
+        recovery.check_snapshot_context(result.stdout)
     return result.stdout
 
 
@@ -135,6 +144,14 @@ def record_wait(condition, started, observation):
     print("Cowork wait: " + json.dumps(state)[:1000], flush=True)
 
 
+def vm_restart_checkpoint():
+    try:
+        lines = (Path.home() / VM_LOG).read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    return next((line for line in reversed(lines) if VM_RESTART_MARKER in line), None)
+
+
 def vm_restarts():
     try:
         return (Path.home() / VM_LOG).read_text(errors="replace").count(VM_RESTART_MARKER)
@@ -149,7 +166,7 @@ handled_vm_restarts = vm_restarts()
 def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
     global handled_vm_restarts
     started = time.monotonic()
-    deadline = started + timeout
+    deadline = min(started + timeout, globals().get("ui_deadline", float("inf")))
     next_log = started + 30
     condition = {
         "labels": sorted(label) if not isinstance(label, str) else label,
@@ -164,7 +181,11 @@ def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
             last = ui("snapshot", timeout=min(45, remaining))
             if matches_labels(last, label, require_all=require_all, enabled=enabled, role=role):
                 return last
+            if recovery := globals().get("ui_recovery"):
+                recovery.readiness_interrupted()
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            if (recovery := globals().get("ui_recovery")) and recovery.transient(exc):
+                raise
             last = str(exc)
         count = vm_restarts()
         restarted = count > handled_vm_restarts
@@ -175,7 +196,7 @@ def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
             # One grace period per wait, even if Desktop keeps failing VM startup.
             extended = min(time.monotonic() + grace, started + timeout + grace)
             if extended > deadline:
-                deadline = extended
+                deadline = min(extended, globals().get("ui_deadline", float("inf")))
                 print(
                     "Cowork wait extended: Desktop is relaunching after a VM startup failure",
                     flush=True,
@@ -221,14 +242,18 @@ def select_model(snapshot, label):
 
 
 def wait_for_model_option(label, timeout=60):
-    deadline = time.monotonic() + timeout
+    deadline = min(time.monotonic() + timeout, globals().get("ui_deadline", float("inf")))
     snapshot = ""
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             snapshot = ui("snapshot", timeout=min(45, remaining))
             if option := model_option_label(snapshot, label):
                 return option
+            if recovery := globals().get("ui_recovery"):
+                recovery.readiness_interrupted()
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            if (recovery := globals().get("ui_recovery")) and recovery.transient(exc):
+                raise
             snapshot = str(exc)
         time.sleep(min(2, max(0, deadline - time.monotonic())))
     save("last-ui.json", snapshot)
@@ -237,13 +262,15 @@ def wait_for_model_option(label, timeout=60):
 
 def wait_for_followup_prompt(*, task_page=None):
     label = "Write your prompt to Claude"
-    deadline = time.monotonic() + 60
+    deadline = min(time.monotonic() + 60, globals().get("ui_deadline", float("inf")))
     busy_started = None
     busy_elapsed = 0.0
     busy_snapshot = last = ""
     next_busy_log = 0.0
     while True:
         now = time.monotonic()
+        if now >= globals().get("ui_deadline", float("inf")):
+            raise RuntimeError("Composer readiness deadline expired")
         remaining = (
             EXIT_BUSY_TIMEOUT_SECONDS - busy_elapsed - (now - busy_started)
             if busy_started is not None
@@ -297,7 +324,11 @@ def wait_for_followup_prompt(*, task_page=None):
                 and (task_page is None or matches_labels(last, task_page, role="AXWebArea"))
             ):
                 return last
+            if recovery := globals().get("ui_recovery"):
+                recovery.readiness_interrupted()
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            if (recovery := globals().get("ui_recovery")) and recovery.transient(exc):
+                raise
             last = str(exc)
             if (
                 busy_started is not None or busy_elapsed
@@ -443,9 +474,11 @@ def stop_probe(signum, _frame):
 
 
 def main(private, capability="inference"):
-    global EVIDENCE
+    global EVIDENCE, probe_deadline, vm_recovery_ledger
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
+    probe_deadline = time.monotonic() + PROBE_TIMEOUT_SECONDS
+    vm_recovery_ledger = {"markers": vm_restarts(), "checkpoint": vm_restart_checkpoint()}
     baseline_evidence = EVIDENCE
     if capability != "inference":
         EVIDENCE = baseline_evidence / capability
@@ -488,6 +521,7 @@ def main(private, capability="inference"):
                     check=True,
                 )
             task = tasks.prepare_task(capability, sys.modules[__name__])
+            task["modelLabel"] = model_label
             save("task.json", json.dumps(task, indent=2))
             report.update(capability=capability, passed=False, submitted=False)
         if capability == "mcp":
@@ -503,24 +537,14 @@ def main(private, capability="inference"):
                 stdout=log,
                 stderr=log,
             )
-        if capability == "inference":
-            snapshot = wait_for(("Get started", "Continue"), timeout=60)
-            save("initial-ui.json", snapshot)
-            if matches_labels(snapshot, "Get started"):
-                ui("click", "Get started")
-            wait_for("Continue")
-            ui("click", "Continue")
-            print("Gateway onboarding accepted", flush=True)
-            snapshot = open_cowork()
-        else:
-            if capability == "mcp":
-                deadline = time.monotonic() + 300
-                tasks.wait_for_connector(desktop_log, log_offset, log_prefix, deadline)
-            snapshot = tasks.new_task(sys.modules[__name__])
+        import tasks
+
+        if capability == "mcp":
+            deadline = time.monotonic() + 300
+            tasks.wait_for_connector(desktop_log, log_offset, log_prefix, deadline)
+        tasks.prepare_desktop(sys.modules[__name__], report, model_label, capability == "inference")
         report["coworkActivated"] = True
         print("Cowork task screen ready", flush=True)
-        save("cowork-ui.json", snapshot)
-        report["initialModel"] = select_model(snapshot, model_label)
         print("Cowork model selected", flush=True)
         if task:
             tasks.run_task(
@@ -529,15 +553,9 @@ def main(private, capability="inference"):
             if capability == "routing-on":
                 tasks.run_session_toggles(sys.modules[__name__], task, report)
         else:
-            wait_for(NEW_TASK_PAGE, role="AXWebArea")
-            ui("type", "Write your prompt to Claude", PROMPT)
-            ui("click", "Start task")
-            print("Start task requested", flush=True)
-            snapshot = wait_for(
-                ("Claude responded: 48213", "Claude finished the response"),
-                timeout=240,
-                require_all=True,
-            )
+            import tasks
+
+            snapshot = tasks.run_inference(sys.modules[__name__], report, model_label)
             save("response-ui.json", snapshot)
             report.update(responseAsserted=True, responseFinished=True, expectedResponse="48213")
     except Exception as exc:
