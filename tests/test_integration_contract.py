@@ -4387,6 +4387,13 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
     inference = job.index("      - name: Configure and assert Cowork inference")
     assert cli_restore < cli_install < cli_save < inference
     assert runtime_restore < runtime_install < runtime_save < checkout_install < inference
+    checkout_step = job.split("      - name: Install UG checkout\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert (
+        "COWORK_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-cache.outputs.cache-hit }}"
+        in checkout_step
+    )
     for name in ("Restore pinned Claude CLI", "Restore desktop runtime dependencies"):
         step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
         assert "inputs.ref == ''" in step
@@ -4447,7 +4454,19 @@ def test_macos_cowork_setup_reuses_exact_trusted_caches():
     assert "steps.cowork-runtime-cache.outputs.cache-matched-key != ''" in job
     assert "steps.cowork-runtime-legacy-cache.outputs.cache-matched-key != ''" in job
     assert job.index("Restore verified Claude app") < job.index("Discard partial Claude app")
-    assert job.index("Discard partial Claude app") < job.index("Cache the pinned Claude app")
+    assert job.index("Discard partial Claude app") < job.index("Restore pinned Claude archive")
+    archive_restore = job.split("      - name: Restore pinned Claude archive\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "actions/cache/restore@" in archive_restore
+    archive_save = job.split("      - name: Save pinned Claude archive\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "actions/cache/save@" in archive_save
+    assert "github.event_name == 'push'" in archive_save
+    assert "github.ref == 'refs/heads/main'" in archive_save
+    assert "inputs.ref == ''" in archive_save
+    assert job.index("Install and verify Claude Desktop") < job.index("Save pinned Claude archive")
     assert "steps.cowork-app-cache.outputs.cache-matched-key != ''" in job
     assert "steps.cowork-app-cache.outputs.cache-hit != 'true'" in job
     assert job.index("Install and verify Claude Desktop") < job.index("Save verified Claude app")
