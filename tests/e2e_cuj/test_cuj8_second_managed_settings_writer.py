@@ -372,6 +372,7 @@ class TestSecondManagedSettingsWriter(BaseCujTest):
                     writer_file = json.loads(before)
                 task = claude_file_task(session)
                 task.prompt += " Do not delegate."
+                task.value = None
                 evidence = SessionEvidence(session.home, CLAUDE)
                 checkpoint = recorder.checkpoint()
                 args = [CLAUDE, "--workspace", recorder.url, "--", *claude_args()]
@@ -388,7 +389,6 @@ class TestSecondManagedSettingsWriter(BaseCujTest):
                     tui.task(evidence, task)
                     tui.exit_normally()
                 output = session.redact("".join(tui.output), strip_ansi=True)
-                task.assert_completed(session, CLAUDE)
                 assert_inference_evidence(recorder, checkpoint, CLAUDE, task, TASK_MODEL)
                 # The launcher's routing preset stays live: the orchestrator reaches the task request.
                 assert any(

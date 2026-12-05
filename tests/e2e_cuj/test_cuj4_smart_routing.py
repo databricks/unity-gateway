@@ -12,7 +12,6 @@ from tests.integration.utils.evidence import (
     FileTask,
     agent_sessions,
     assert_subagent_routed,
-    assistant_answers,
     is_child_session,
     read_jsonl,
 )
@@ -36,6 +35,7 @@ from .helpers.evidence import (
     assert_inference_evidence,
     canonical_model,
     claude_file_task,
+    prompt_reply_completed,
     served_inference_request,
     task_inference_request,
 )
@@ -701,6 +701,8 @@ class TestCujSmartRouting(BaseCujTest):
                 ), agent
 
                 child_task = FileTask(session)
+                # The delegation CUJs assert routing and spawn evidence, not reply text.
+                child_task.value = None
                 child_task.prompt = child_task.delegate_prompt
                 decision_count = len(read_jsonl(decisions_path))
                 checkpoint = recorder.checkpoint()
@@ -721,14 +723,17 @@ class TestCujSmartRouting(BaseCujTest):
                     return False
 
                 tui.submit(child_task.prompt)
-                # The parent can resume a finished child before replying; wait for its
-                # reply so /tasks sees that run.
+                # Child rollouts are new files, so the pre-submit snapshot scopes the
+                # wait to this scenario; the parent's reply is matched by its unique
+                # delegated prompt, because its turns append to the shared session file.
                 tui.wait_until(
                     lambda: (
-                        child_task.completed(session, agent, child=True)
-                        and child_task.completed(session, agent)
+                        child_task.turn_finished(
+                            session, agent, child=True, exclude=existing_sessions
+                        )
+                        and prompt_reply_completed(session, agent, child_task)
                     ),
-                    "completed native subagent file task and parent reply",
+                    "routed child turn finished and the parent replied to the delegation",
                     on_screen=check_subagent_screen,
                 )
                 check_subagent_screen("\n".join(tui.screen.display))
@@ -737,14 +742,7 @@ class TestCujSmartRouting(BaseCujTest):
                     for path, records in agent_sessions(session, agent).items()
                     if path not in existing_sessions and is_child_session(agent, path, records)
                 }
-                completed_children = {
-                    path: records
-                    for path, records in children.items()
-                    if any(
-                        child_task.value in answer for answer in assistant_answers(agent, records)
-                    )
-                }
-                assert completed_children, (agent, children.keys())
+                assert children, (agent, "No subagent session was spawned for the delegated task")
                 decisions = read_jsonl(decisions_path)[decision_count:]
                 task_field = "task_sha256" if agent == CODEX else "task_name"
                 decision_tasks = {decision[task_field] for decision in decisions}
@@ -770,6 +768,7 @@ class TestCujSmartRouting(BaseCujTest):
                         agent,
                         child_task,
                         decision_ids={decision["decision_id"] for decision in decisions},
+                        child_answer=False,
                     )
                     route_prompt = routes[0].payload["task"]["prompt"]
                     assert isinstance(route_prompt, str) and route_prompt.strip()

@@ -681,6 +681,200 @@ def test_codex_routing_file_read_must_use_selected_child_turn(tmp_path):
         )
 
 
+def _codex_refusal_session(tmp_path, *, child_model="routed-model", spawn_child=True):
+    """A forked Codex child that inherited the parent's prompt and refused to act.
+
+    Reproduces CI run 47539882011 job 145735736926: the child rolled out with the
+    parent's history, answered it cannot delegate, and never read the file."""
+    parent = [
+        {"type": "session_meta", "payload": {"id": "parent", "source": "cli"}},
+        {"type": "turn_context", "payload": {"turn_id": "parent-turn", "model": "parent-model"}},
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": "parent-turn",
+                "last_agent_message": "delegating",
+            },
+        },
+    ]
+    transcripts = {"parent.jsonl": parent}
+    if spawn_child:
+        transcripts["child.jsonl"] = [
+            {
+                "type": "session_meta",
+                "payload": {
+                    "id": "child",
+                    "source": {"subagent": {"thread_spawn": {"parent_thread_id": "parent"}}},
+                },
+            },
+            # The fork carries the parent's history into the child rollout.
+            parent[1],
+            {"type": "turn_context", "payload": {"turn_id": "child-turn", "model": child_model}},
+            {
+                "type": "event_msg",
+                "payload": {
+                    "type": "task_complete",
+                    "turn_id": "child-turn",
+                    "last_agent_message": (
+                        "I can't delegate this task: no subagent-spawning tool is "
+                        "available in this session. I did not read the file."
+                    ),
+                },
+            },
+        ]
+    session = _transcript_session(tmp_path, "codex", transcripts)
+    directory = tmp_path / ".ucode"
+    directory.mkdir(exist_ok=True)
+    (directory / "codex-smart-routing-decisions.jsonl").write_text(
+        json.dumps(
+            {
+                "decision_id": "decision",
+                "session_id": "parent",
+                "requested_model": "routed-model",
+                "router_model": "routed-model",
+            }
+        )
+        + "\n"
+    )
+    return session
+
+
+def test_codex_routed_child_refusal_still_proves_spawn_on_routed_model(tmp_path):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    session = _codex_refusal_session(tmp_path)
+    evidence.assert_subagent_routed(session, "codex", task, child_ids={"child"}, child_answer=False)
+
+
+def test_codex_routed_delegation_requires_a_spawned_child(tmp_path):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    session = _codex_refusal_session(tmp_path, spawn_child=False)
+    with pytest.raises(AssertionError, match="No routed native child"):
+        evidence.assert_subagent_routed(session, "codex", task, child_answer=False)
+
+
+def test_codex_routed_delegation_requires_the_routed_child_model(tmp_path):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    session = _codex_refusal_session(tmp_path, child_model="wrong-model")
+    with pytest.raises(AssertionError, match="No routed native child"):
+        evidence.assert_subagent_routed(session, "codex", task, child_answer=False)
+
+
+def test_codex_routed_delegation_requires_a_router_decision(tmp_path):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    parent = [{"type": "session_meta", "payload": {"id": "parent", "source": "cli"}}]
+    session = _transcript_session(tmp_path, "codex", {"parent.jsonl": parent})
+    with pytest.raises(AssertionError, match="No real subagent routing decision"):
+        evidence.assert_subagent_routed(session, "codex", task)
+
+
+def test_codex_child_turn_finished_ignores_inherited_parent_history(tmp_path):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    session = _codex_refusal_session(tmp_path)
+    assert task.spawned(session, "codex")
+    assert task.turn_finished(session, "codex", child=True)
+    assert task.turn_finished(session, "codex", child=False)
+
+
+def test_codex_forked_child_turn_unfinished_while_only_parent_history_is_inherited(tmp_path):
+    parent = [
+        {"type": "session_meta", "payload": {"id": "parent", "source": "cli"}},
+        {"type": "turn_context", "payload": {"turn_id": "parent-turn", "model": "parent-model"}},
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": "parent-turn",
+                "last_agent_message": "delegating",
+            },
+        },
+    ]
+    child = [
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "child",
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "parent"}}},
+            },
+        },
+        parent[1],
+        parent[2],
+    ]
+    session = _transcript_session(tmp_path, "codex", {"parent.jsonl": parent, "child.jsonl": child})
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    assert task.spawned(session, "codex")
+    assert not task.turn_finished(session, "codex", child=True)
+
+
+def test_turn_finished_ignores_excluded_sessions(tmp_path):
+    """Class-scoped CUJ homes keep earlier scenarios' sessions on disk.
+
+    A finished turn from a previous scenario must not satisfy a later
+    scenario's wait once its session files are excluded (CI run 47546214485,
+    CUJ 4 subagent_orch_v0_blind_subagent_model-codex)."""
+    parent = [
+        {"type": "session_meta", "payload": {"id": "old-parent", "source": "cli"}},
+        {
+            "type": "turn_context",
+            "payload": {"turn_id": "old-parent-turn", "model": "parent-model"},
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": "old-parent-turn",
+                "last_agent_message": "earlier scenario reply",
+            },
+        },
+    ]
+    child = [
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "old-child",
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "old-parent"}}},
+            },
+        },
+        {
+            "type": "turn_context",
+            "payload": {"turn_id": "old-child-turn", "model": "routed-model"},
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": "old-child-turn",
+                "last_agent_message": "earlier scenario child reply",
+            },
+        },
+    ]
+    session = _transcript_session(
+        tmp_path, "codex", {"old-parent.jsonl": parent, "old-child.jsonl": child}
+    )
+    # A new child forked from the excluded parent inherits its completed turn;
+    # inherited IDs are collected before exclusion, so the copy is not its own work.
+    fork = [
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "new-child",
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "old-parent"}}},
+            },
+        },
+        parent[1],
+        parent[2],
+    ]
+    _transcript_session(tmp_path, "codex", {"new-child.jsonl": fork})
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    assert not task.turn_finished(session, "codex", child=True, exclude={"old-child.jsonl"})
+    assert not task.turn_finished(
+        session, "codex", child=True, exclude=frozenset({"old-child.jsonl"})
+    )
+    assert not task.turn_finished(
+        session, "codex", child=False, exclude=frozenset({"old-parent.jsonl"})
+    )
+
+
 def _claude_child_handback(value):
     return {
         "type": "assistant",

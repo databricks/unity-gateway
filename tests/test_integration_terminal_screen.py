@@ -184,6 +184,7 @@ class _TaskWaitTerminal:
 
 class _Task:
     filename = "input.txt"
+    value = "file-value"
 
     def __init__(self):
         self.asserted = False

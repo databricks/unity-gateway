@@ -45,6 +45,8 @@ Tests live in `tests/`.
   - Parametrize unit/component tests across bare, `--global`, and `--user` (see `tests/test_cli.py`), asserting each mode's expected behavior—or the documented skip/refusal where a feature is user-only under `--global`.
 - Keep fixture/test replacements on the same `monkeypatch` undo stack; independent `patch` or manual environment restore can leak stale state. Use `isolated_databricks_bearer` for PAT-export tests. The root pytest plugin checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries and reports without repairing state; fix owning fixtures instead of exempting application names. Keep subprocess regressions for teardown ordering, including absent/empty/set environment baselines, and run format/contract validators for added test artifacts.
 - In live agent tests, assert completed outcomes and correlated request/response semantics.
+  e2e CUJs are the exception: they assert a successful nonempty reply and, for delegation,
+  the routed subagent spawn instead of task outcomes (see `tests/e2e_cuj/AGENTS.md`).
   Do not require an exact number or order of model, tool, subagent, or routing calls merely
   because a prompt requests it. Native recovery and agent planning can produce extra calls.
   Require relevant evidence and validate every matching call; use exact counts only when

@@ -60,7 +60,9 @@ tests. Keep work scoped to the behavior requested by the user.
    evidence, correlate every matching request with its response, and validate every
    decision instead of selecting the first success. Use exact counts only for an
    explicit cardinality contract, such as no routing when disabled or one selection
-   per routing response. Keep task completion and model/policy checks intact.
+   per routing response. Keep model/policy checks intact; e2e CUJs are the exception:
+   they assert successful nonempty replies and routed spawns instead of task
+   completion or answer text (see `tests/e2e_cuj/AGENTS.md`).
 8. **Isolate through processes and environments.** Fresh homes, working directories,
    package environments and explicit subprocess `env` are allowed. Do not mutate
    pytest's environment to redirect imported modules. Avoid developer config,

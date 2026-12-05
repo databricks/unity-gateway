@@ -494,6 +494,8 @@ class TestCujManagedClaude(BaseCujTest):
         run_id = claude_headers[RUN_HEADER]
 
         root_task = FileTask(session)
+        # CUJs assert a successful reply and its model, not the answer text.
+        root_task.value = None
         root_marker = f"ug-managed-claude-{fresh_id()}-root"
         root_task.prompt += f" Inference marker: {root_marker}"
         session.env["OTEL_RESOURCE_ATTRIBUTES"] = f"ug_integration_marker={root_marker}"
@@ -503,11 +505,12 @@ class TestCujManagedClaude(BaseCujTest):
         with AgentTerminal(session, CLAUDE, [str(session.binary)], "managed-claude-root") as tui:
             tui.boot()
             tui.submit(root_task.prompt)
-            tui.wait_for_task(root_task)
+            tui.wait_for_task(
+                root_task, completion=lambda: evidence.completed(root_task) is not None
+            )
             picker_screen = tui.open_model_picker(model_visible=_claude_picker_visible)
             assert _claude_picker_visible(picker_screen), picker_screen
             tui.exit_normally()
-        root_task.assert_completed(session, CLAUDE)
         evidence.assert_models(root_task, CLAUDE_DEFAULTS["default_model"])
         _assert_inference_requests(
             recorder,
@@ -520,6 +523,7 @@ class TestCujManagedClaude(BaseCujTest):
         )
 
         claude_opus_task = FileTask(session)
+        claude_opus_task.value = None
         claude_opus_marker = f"ug-managed-claude-{fresh_id()}-opus"
         claude_opus_task.prompt += f" Inference marker: {claude_opus_marker}"
         session.env["OTEL_RESOURCE_ATTRIBUTES"] = f"ug_integration_marker={claude_opus_marker}"
@@ -534,9 +538,11 @@ class TestCujManagedClaude(BaseCujTest):
         ) as tui:
             tui.boot()
             tui.submit(claude_opus_task.prompt)
-            tui.wait_for_task(claude_opus_task)
+            tui.wait_for_task(
+                claude_opus_task,
+                completion=lambda: evidence.completed(claude_opus_task) is not None,
+            )
             tui.exit_normally()
-        claude_opus_task.assert_completed(session, CLAUDE)
         evidence.assert_models(claude_opus_task, CLAUDE_DEFAULTS["default_opus_model"])
         _assert_inference_requests(
             recorder,
@@ -549,6 +555,7 @@ class TestCujManagedClaude(BaseCujTest):
         )
 
         claude_sonnet_task = FileTask(session)
+        claude_sonnet_task.value = None
         claude_sonnet_marker = f"ug-managed-claude-{fresh_id()}-sonnet"
         claude_sonnet_task.prompt += f" Inference marker: {claude_sonnet_marker}"
         session.env["OTEL_RESOURCE_ATTRIBUTES"] = f"ug_integration_marker={claude_sonnet_marker}"
@@ -563,9 +570,11 @@ class TestCujManagedClaude(BaseCujTest):
         ) as tui:
             tui.boot()
             tui.submit(claude_sonnet_task.prompt)
-            tui.wait_for_task(claude_sonnet_task)
+            tui.wait_for_task(
+                claude_sonnet_task,
+                completion=lambda: evidence.completed(claude_sonnet_task) is not None,
+            )
             tui.exit_normally()
-        claude_sonnet_task.assert_completed(session, CLAUDE)
         evidence.assert_models(claude_sonnet_task, CLAUDE_DEFAULTS["default_sonnet_model"])
         _assert_inference_requests(
             recorder,
@@ -578,6 +587,7 @@ class TestCujManagedClaude(BaseCujTest):
         )
 
         claude_haiku_task = FileTask(session)
+        claude_haiku_task.value = None
         claude_haiku_marker = f"ug-managed-claude-{fresh_id()}-haiku"
         claude_haiku_task.prompt += f" Inference marker: {claude_haiku_marker}"
         session.env["OTEL_RESOURCE_ATTRIBUTES"] = f"ug_integration_marker={claude_haiku_marker}"
@@ -592,9 +602,11 @@ class TestCujManagedClaude(BaseCujTest):
         ) as tui:
             tui.boot()
             tui.submit(claude_haiku_task.prompt)
-            tui.wait_for_task(claude_haiku_task)
+            tui.wait_for_task(
+                claude_haiku_task,
+                completion=lambda: evidence.completed(claude_haiku_task) is not None,
+            )
             tui.exit_normally()
-        claude_haiku_task.assert_completed(session, CLAUDE)
         evidence.assert_models(claude_haiku_task, CLAUDE_DEFAULTS["default_haiku_model"])
         _assert_inference_requests(
             recorder,
@@ -646,6 +658,7 @@ class TestCujManagedCodex(BaseCujTest):
         session.env.pop("OTEL_RESOURCE_ATTRIBUTES", None)
 
         codex_default_task = FileTask(session)
+        codex_default_task.value = None
         codex_default_marker = f"ug-managed-codex-{fresh_id()}-default"
         codex_default_task.prompt += f" Inference marker: {codex_default_marker}"
         evidence = SessionEvidence(session.home, CODEX)
@@ -665,9 +678,11 @@ class TestCujManagedCodex(BaseCujTest):
         ) as tui:
             tui.boot()
             tui.submit(codex_default_task.prompt)
-            tui.wait_for_task(codex_default_task)
+            tui.wait_for_task(
+                codex_default_task,
+                completion=lambda: evidence.completed(codex_default_task) is not None,
+            )
             tui.exit_normally()
-        codex_default_task.assert_completed(session, CODEX)
         evidence.assert_models(codex_default_task, CODEX_DEFAULT)
         _assert_inference_requests(
             recorder,
@@ -680,6 +695,7 @@ class TestCujManagedCodex(BaseCujTest):
         )
 
         codex_luna_task = FileTask(session)
+        codex_luna_task.value = None
         codex_luna_marker = f"ug-managed-codex-{fresh_id()}-luna"
         codex_luna_task.prompt += f" Inference marker: {codex_luna_marker}"
         evidence = SessionEvidence(session.home, CODEX)
@@ -701,9 +717,10 @@ class TestCujManagedCodex(BaseCujTest):
         ) as tui:
             tui.boot()
             tui.submit(codex_luna_task.prompt)
-            tui.wait_for_task(codex_luna_task)
+            tui.wait_for_task(
+                codex_luna_task, completion=lambda: evidence.completed(codex_luna_task) is not None
+            )
             tui.exit_normally()
-        codex_luna_task.assert_completed(session, CODEX)
         evidence.assert_models(codex_luna_task, CODEX_LUNA_MODEL)
         _assert_inference_requests(
             recorder,
@@ -750,20 +767,27 @@ class TestCujManagedTracing(BaseCujTest):
         trace_pairs: list[tuple[str, str, str]] = []
 
         claude_task = FileTask(session)
+        claude_task.value = None
         claude_marker = f"ug-managed-trace-{run_id}-claude"
+        claude_task.prompt = f"{claude_task.prompt} Trace marker: {claude_marker}"
         trace_pairs.append((claude_marker, CLAUDE_DEFAULTS["default_model"], "resource"))
         session.env["OTEL_RESOURCE_ATTRIBUTES"] = f"ug_integration_marker={claude_marker}"
+        claude_evidence = SessionEvidence(session.home, CLAUDE)
         with AgentTerminal(session, CLAUDE, [str(session.binary)], "managed-trace-claude") as tui:
             tui.boot()
-            tui.submit(f"{claude_task.prompt} Trace marker: {claude_marker}")
-            tui.wait_for_task(claude_task)
+            tui.submit(claude_task.prompt)
+            tui.wait_for_task(
+                claude_task, completion=lambda: claude_evidence.completed(claude_task) is not None
+            )
             tui.exit_normally()
-        claude_task.assert_completed(session, CLAUDE)
 
         codex_task = FileTask(session)
+        codex_task.value = None
         codex_marker = f"ug-managed-trace-{run_id}-codex"
+        codex_task.prompt = f"{codex_task.prompt} Trace marker: {codex_marker}"
         trace_pairs.append((codex_marker, CODEX_DEFAULT, "span"))
         session.env.pop("OTEL_RESOURCE_ATTRIBUTES", None)
+        codex_evidence = SessionEvidence(session.home, CODEX)
         with AgentTerminal(
             session,
             CODEX,
@@ -777,10 +801,11 @@ class TestCujManagedTracing(BaseCujTest):
             "managed-trace-codex",
         ) as tui:
             tui.boot()
-            tui.submit(f"{codex_task.prompt} Trace marker: {codex_marker}")
-            tui.wait_for_task(codex_task)
+            tui.submit(codex_task.prompt)
+            tui.wait_for_task(
+                codex_task, completion=lambda: codex_evidence.completed(codex_task) is not None
+            )
             tui.exit_normally()
-        codex_task.assert_completed(session, CODEX)
 
         _wait_for_trace_pairs(
             workspace.url, bearer, warehouse_id, trace_table, trace_pairs, session

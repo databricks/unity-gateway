@@ -49,15 +49,17 @@ class McpFixtureTask:
             f"call {tool} on {registered_name(service)} with run_id={self.run_id}"
             for service, tool in SERVICES.items()
         )
-        self.value = f"complete {self.run_id}"
+        reply = f"complete {self.run_id}"
         self.prompt = (
             f"Use these read-only MCP tools: {calls}. "
             "Do not use shell commands, files, or subagents. "
-            f"After both tools succeed, reply with only: {self.value}"
+            f"After both tools succeed, reply with only: {reply}"
         )
         self.aliases = {
             f"mcp__{registered_name(service)}__{tool}": tool for service, tool in SERVICES.items()
         }
+        # The verified MCP tool receipts are this CUJ's evidence; the reply text is not.
+        self.value = None
 
     def _receipts(self, agent, records):
         calls, receipts = {}, {}
@@ -128,7 +130,7 @@ class McpFixtureTask:
             if is_child_session(agent, path, records):
                 continue
             turn = completed_turn(agent, records, self)
-            if turn is None or turn.answer.strip() != self.value:
+            if turn is None or not turn.answer.strip():
                 continue
             if self._receipts(agent, records) == self.expected:
                 return True

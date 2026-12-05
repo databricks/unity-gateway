@@ -170,10 +170,12 @@ def assert_follow_ups_resumed(calls: list[dict], records: list[dict]) -> str:
     return agent_id
 
 
-def completed_task_models(records: list[dict], answer_value: str) -> set[str]:
-    """Parse Claude's response-reported model on the assistant's matching answer."""
-    assert isinstance(answer_value, str) and answer_value.strip(), (
-        "Expected a nonempty answer value"
+def completed_task_models(records: list[dict], answer_value: str | None) -> set[str]:
+    """Parse Claude's response-reported model on the assistant's matching answer.
+
+    ``answer_value=None`` accepts any nonempty assistant text."""
+    assert answer_value is None or (isinstance(answer_value, str) and answer_value.strip()), (
+        "Expected a nonempty answer value or None"
     )
     found: set[str] = set()
     for record in records:
@@ -190,7 +192,8 @@ def completed_task_models(records: list[dict], answer_value: str) -> set[str]:
                 continue
             text = part.get("text")
             assert isinstance(text, str), "Malformed Claude assistant text"
-            if answer_value in text:
+            matches = text.strip() if answer_value is None else answer_value in text
+            if matches:
                 model = _evidence_id(message.get("model"), "model")
                 found.add(_evidence_id(model.removesuffix("[1m]"), "model"))
     return found

@@ -778,9 +778,15 @@ class AgentTerminal(TerminalProcess):
         """Wait for task evidence while handling the usual permissions and API errors.
 
         A caller may supply a different evidence predicate for a specific journey;
-        the default still requires and asserts the parent's completed answer.
+        the default still requires and asserts the parent's completed answer. Relaxed
+        tasks (``value=None``) must supply a ``completion`` predicate: answer text is
+        not asserted for them.
         """
         permission_in_progress = False
+        assert getattr(task, "value", None) is not None or completion is not None, (
+            "A relaxed task (value=None) must supply a completion predicate; "
+            "its completed-reply check cannot use the file's value."
+        )
 
         def completed(screen):
             nonlocal permission_in_progress

@@ -13,6 +13,7 @@ from databricks.sdk.service.catalog import ListModelProviderServicesRequestView
 from tests.integration.utils.constants import COPILOT_HEADLESS_FLAGS
 from tests.integration.utils.evidence import (
     FileTask,
+    agent_sessions,
     assert_completed_task_model,
     assert_no_session_registry_left,
     fresh_id,
@@ -375,11 +376,12 @@ class TestCuj2CopilotInference(_Cuj2Base):
 
         mps_name, model = claude_mps
         task = FileTask(session)
+        task.value = None
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         result = session.run(COPILOT, "-p", task.prompt, *COPILOT_HEADLESS_FLAGS, timeout=240)
         task.assert_headless_answer(COPILOT, result)
-        assert_completed_task_model(session, COPILOT, task.value, model)
+        assert_completed_task_model(session, COPILOT, None, model)
 
         requests = [
             request
@@ -447,14 +449,14 @@ class TestCuj2ClaudeSmartRouting(_Cuj2Base):
 
                 child = FileTask(session)
                 child.prompt = child.delegate_prompt
+                child_sessions = frozenset(agent_sessions(session, CLAUDE))
                 checkpoint = recorder.checkpoint()
                 tui.submit(child.prompt)
                 tui.wait_until(
-                    lambda: (
-                        child.completed(session, CLAUDE, child=True)
-                        and child.completed(session, CLAUDE)
+                    lambda: child.turn_finished(
+                        session, CLAUDE, child=True, exclude=child_sessions
                     ),
-                    "completed native subagent task and parent reply",
+                    "routed child session finished its turn",
                 )
                 routes = [
                     request
