@@ -2055,6 +2055,9 @@ agents are outside this focused revision.
 Custom OAuth search dispatch and refresh are covered by component tests in
 `../test_mcp_web_search.py`; no live search request, delegated search, or classifier
 permission decision is asserted by those tests or this integration suite.
+`../test_agent_claude.py::TestRegisterWebSearchMcp` checks absent-entry removal
+skipping, stale generated-entry replacement, and registration after removal errors
+with replaced Claude MCP helpers; these are component checks, not live CLI evidence.
 `../test_mcp_web_search_concurrency.py` separately covers stdio search concurrency,
 the four-worker limit, cancellation, worker errors, EOF draining, and interrupted
 input cleanup with controlled auth/HTTP boundaries. It does not establish live

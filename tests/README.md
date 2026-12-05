@@ -1560,6 +1560,10 @@ selection, and errors without browser consent through the MCP handler. These
 component checks replace external auth/network boundaries; they do not establish
 live search, parent/child discovery, or classifier permission behavior.
 
+`TestRegisterWebSearchMcp` also checks that an absent user entry skips removal,
+a stale generated entry is removed before replacement, and removal errors still
+allow registration. These component tests replace the Claude MCP helpers.
+
 `test_databricks.py` also covers process-local CLI token memoization, expiry
 margins on both wall and monotonic clocks (including suspend and clock rollback),
 short-lived failure entries only for confirmed invalid/missing credentials,
