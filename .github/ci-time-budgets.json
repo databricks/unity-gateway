@@ -843,6 +843,25 @@
         "total": 1095
       }
     },
+    "mdm-plan": {
+      "Plan MDM provisioning": {
+        "setup": 10,
+        "run": 15,
+        "total": 20
+      }
+    },
+    "mdm-provision": {
+      "MDM provisioning · Linux": {
+        "setup": 60,
+        "run": 480,
+        "total": 540
+      },
+      "MDM provisioning · macOS": {
+        "setup": 120,
+        "run": 540,
+        "total": 660
+      }
+    },
     "managed-opencode": {
       "Managed OpenCode self-managed": {
         "setup": 35,
@@ -2942,6 +2961,42 @@
           "total": 136.0
         },
         "limited_sample": false,
+        "total_only": 0
+      },
+      "integration/mdm-plan/Plan MDM provisioning": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C54",
+        "run_ids": [47361021798, 47361549112, 47364208110],
+        "p50": { "setup": 2, "run": 0, "total": 2 },
+        "p95": { "setup": 2, "run": 0, "total": 2 },
+        "p99": { "setup": 2, "run": 0, "total": 2 },
+        "observed_max": { "setup": 2, "run": 0, "total": 2 },
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "integration/mdm-provision/MDM provisioning · Linux": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C54",
+        "run_ids": [47361021798, 47361549112, 47364208110],
+        "p50": { "setup": 3, "run": 53, "total": 56 },
+        "p95": { "setup": 3, "run": 55, "total": 58 },
+        "p99": { "setup": 3, "run": 55, "total": 58 },
+        "observed_max": { "setup": 3, "run": 55, "total": 58 },
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "integration/mdm-provision/MDM provisioning · macOS": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C54",
+        "run_ids": [47361021798, 47361549112, 47364208110],
+        "p50": { "setup": 5, "run": 55, "total": 60 },
+        "p95": { "setup": 5, "run": 56, "total": 61 },
+        "p99": { "setup": 5, "run": 56, "total": 61 },
+        "observed_max": { "setup": 5, "run": 56, "total": 61 },
+        "limited_sample": true,
         "total_only": 0
       },
       "integration/opencode/Full journeys · OpenCode · Linux": {
