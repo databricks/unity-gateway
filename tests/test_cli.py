@@ -204,7 +204,7 @@ class TestHelp:
             "codex-router-hook",
             "claude-router-hook",
             "smart-router-describe",
-            "smart-router-route",
+            "smart-router-first-prompt-route",
         ):
             assert command not in output
 

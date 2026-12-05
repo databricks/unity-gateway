@@ -7,7 +7,8 @@ launch routes Codex's first prompt, ug writes this JSON to that path, as a file 
 read or write (mode 0600), so a client can refuse to run any other::
 
     {"version": 1,
-     "command": ["<ug's python>", "-P", "-m", "ucode.entrypoint", "smart-router-route", ...],
+     "command": ["<ug's python>", "-P", "-m", "ucode.entrypoint",
+                 "smart-router-first-prompt-route", ...],
      "env": {"SMART_ROUTER_NAME": "...", "UCODE_SESSION_ENV_FILE": "...", ...}}
 
 The client runs ``command`` with ``env`` added to its own environment and the prompt on stdin.
@@ -35,7 +36,7 @@ from ucode.ui import print_warning_err
 ROUTING_FILE_ENV_VAR = "UG_CODEX_FIRST_PROMPT_ROUTING_FILE"
 # Bump on any incompatible change: clients parse the file.
 ROUTING_FILE_VERSION = 1
-ROUTE_COMMAND = "smart-router-route"
+ROUTE_COMMAND = "smart-router-first-prompt-route"
 # The launch's environment the command needs, since the client's own lacks it.
 _ROUTE_ENV_KEYS = (
     *SMART_ROUTING_ENV_KEYS,

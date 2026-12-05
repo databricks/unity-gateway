@@ -806,7 +806,7 @@ class TestLaunchCodex:
             "-P",
             "-m",
             "ucode.entrypoint",
-            "smart-router-route",
+            "smart-router-first-prompt-route",
             "--host",
             WS,
             "--profile",

@@ -141,7 +141,7 @@ _AGENT_SESSION_COMMANDS = frozenset(
         "claude-desktop-auth",
         "smart-router-describe",
         "smart-router-logs",
-        "smart-router-route",
+        "smart-router-first-prompt-route",
     }
 )
 

@@ -3803,7 +3803,7 @@ def smart_router_describe_cmd() -> None:
 
 
 @app.command(codex_first_prompt_util.ROUTE_COMMAND, hidden=True)
-def smart_router_route_cmd(
+def smart_router_first_prompt_route_cmd(
     host: Annotated[str, typer.Option("--host")],
     profile: Annotated[str | None, typer.Option("--profile")] = None,
     use_pat: Annotated[bool, typer.Option("--use-pat")] = False,

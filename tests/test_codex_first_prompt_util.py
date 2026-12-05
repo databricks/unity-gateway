@@ -51,7 +51,7 @@ def session_controls(tmp_path, monkeypatch):
 
 
 def _route(prompt: str = PROMPT):
-    args = ["smart-router-route", "--host", WS]
+    args = ["smart-router-first-prompt-route", "--host", WS]
     for model in MODELS:
         args += ["--model", model]
     return CliRunner().invoke(cli.app, args, input=prompt)
