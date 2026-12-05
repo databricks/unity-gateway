@@ -411,6 +411,7 @@ def hook_output(payload: object, config: dict) -> dict:
         route.routed_model,
         routing_ms=round((time.monotonic() - started) * 1000),
         display_model=display_model,
+        candidate_display_names=config.get("model_display_names"),
     )
     session_log.append_cowork_display(payload)
     return {

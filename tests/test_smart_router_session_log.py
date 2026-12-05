@@ -209,6 +209,26 @@ def test_render_table_formats_age_and_collapses_whitespace():
     )
 
 
+def test_render_table_decodes_desktop_and_legacy_model_aliases():
+    rows = [
+        listed(
+            decision_id="desktop",
+            selected_model="anthropic-aigw-115121115116101109.097105.103108109045053045051",
+        ),
+        listed(
+            decision_id="legacy",
+            selected_model="anthropic-aigw-12345678-system.ai.databricks-gpt-5-6-sol",
+        ),
+    ]
+
+    text = session_log.render_table(rows, now=1000.0)
+
+    assert "glm-5-3" in text
+    assert "gpt-5-6-sol" in text
+    assert "anthropic-aigw-115121" not in text
+    assert "anthropic-aigw-12345678" not in text
+
+
 def test_render_table_with_no_listable_records_is_boxed_empty_message():
     text = session_log.render_table([{"v": 1, "type": "decision"}])
     assert text.splitlines() == box("No routed subagents recorded this session yet.")
@@ -314,3 +334,20 @@ def test_render_detail_collapses_whitespace_in_preview_and_rationale():
 def test_render_detail_keeps_the_label_for_an_empty_value():
     out = session_log.render_detail(_detail_record(prompt={"preview": "   "}), now=2_000.0)
     assert "Prompt preview:" in out
+
+
+def test_render_detail_decodes_model_aliases_and_preserves_malformed_aliases():
+    record = _detail_record(
+        selected_model="anthropic-aigw-115121115116101109.097105.103108109045053045051",
+        candidates=[
+            {"model": "anthropic-aigw-115121115116101109.097105.103108109045053045051"},
+            {"model": "anthropic-aigw-999"},
+        ],
+    )
+
+    output = session_log.render_detail(record, now=2_000.0)
+
+    assert "Selected:        glm-5-3" in output
+    assert "● glm-5-3  (selected)" in output
+    assert "○ anthropic-aigw-999" in output
+    assert "anthropic-aigw-115121" not in output

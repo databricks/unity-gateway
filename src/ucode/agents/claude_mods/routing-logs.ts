@@ -63,7 +63,35 @@ type Detail = {
   showNumbers?: boolean;
 };
 
-const shortModel = (model: string): string => model.replace(/^system\.ai\./, '').replace(/^databricks-/, '');
+function readableModel(model: string): string {
+  const desktopAlias = /^anthropic-aigw-([0-9]+(?:\.[0-9]+)*)(\[(?:1m|200k)\])?$/.exec(model);
+  if (desktopAlias) {
+    const decodedParts: string[] = [];
+    for (const part of desktopAlias[1].split('.')) {
+      if (part.length % 3 !== 0) return model;
+      const bytes: number[] = [];
+      for (let index = 0; index < part.length; index += 3) {
+        const byte = Number(part.slice(index, index + 3));
+        if (byte > 255) return model;
+        bytes.push(byte);
+      }
+      try {
+        decodedParts.push(decodeURIComponent(bytes.map(byte => `%${byte.toString(16).padStart(2, '0')}`).join('')));
+      } catch {
+        return model;
+      }
+    }
+    const decoded = decodedParts.join('.');
+    if (!decoded || /[\p{C}\s]/u.test(decoded)) return model;
+    model = decoded.startsWith('system.ai.') ? decoded + (desktopAlias[2] ?? '') : decoded;
+  } else {
+    const legacyAlias = /^anthropic-aigw-[0-9a-fA-F]{7,8}-(.+)$/.exec(model);
+    if (legacyAlias) model = legacyAlias[1];
+  }
+  return model.replace(/^system\.ai\./, '').replace(/^databricks-/, '');
+}
+
+const shortModel = (model: string): string => readableModel(model);
 
 const isDecision = (d: Decision): boolean =>
   Boolean(d) && typeof d.decision_id === 'string' && Boolean(d.decision_id) &&
