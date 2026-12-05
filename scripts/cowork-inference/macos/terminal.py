@@ -30,6 +30,13 @@ OPTIONAL_PROBE_ENVIRONMENT = (
     "UG_COWORK_RELAY",
     "UG_COWORK_MCP",
     "CLAUDE_CODE_OAUTH_TOKEN",
+    "UG_MOCK_LLM_URL",
+    "UG_MOCK_LLM_MODE",
+    "UG_MOCK_LLM_STATE_DIR",
+    "UG_MOCK_OFFLINE",
+    "UG_MOCK_CA_CERT",
+    "UG_MOCK_CA_BUNDLE",
+    "UG_MOCK_CA_SPKI",
 )
 TERMINAL_TIMEOUT_SECONDS = PROBE_TIMEOUT_SECONDS + PROBE_CLEANUP_SECONDS + 30
 
@@ -133,6 +140,29 @@ def main():
         environment = args.child
         os.environ.update(json.loads(environment.read_text()))
         environment.unlink()
+        mock_url = os.environ.get("UG_MOCK_LLM_URL", "").strip()
+        if mock_url:
+            os.environ["HTTP_PROXY"] = mock_url
+            os.environ["HTTPS_PROXY"] = mock_url
+            os.environ["ALL_PROXY"] = mock_url
+            os.environ["http_proxy"] = mock_url
+            os.environ["https_proxy"] = mock_url
+            os.environ["NO_PROXY"] = "127.0.0.1,localhost,::1"
+            os.environ["no_proxy"] = "127.0.0.1,localhost,::1"
+            os.environ["UG_TLS_TRUST_STORE"] = "python"
+            if ca_bundle := os.environ.get("UG_MOCK_CA_BUNDLE", "").strip():
+                os.environ["SSL_CERT_FILE"] = ca_bundle
+                os.environ["REQUESTS_CA_BUNDLE"] = ca_bundle
+            if ca_cert := os.environ.get("UG_MOCK_CA_CERT", "").strip():
+                os.environ["NODE_EXTRA_CA_CERTS"] = ca_cert
+            if os.environ.get("UG_MOCK_OFFLINE", "").strip() == "1":
+                os.environ["UG_MOCK_BLOCK_OUTBOUND"] = "1"
+                repo_root = Path(__file__).resolve().parents[3]
+                site_dir = repo_root / "scripts/mock_llm/offline_site"
+                existing_pp = os.environ.get("PYTHONPATH", "")
+                os.environ["PYTHONPATH"] = os.pathsep.join(
+                    p for p in (str(site_dir), str(repo_root), existing_pp) if p
+                )
         if os.getpgrp() != os.getpid():
             os.setsid()
         (environment.parent / "pid.txt").write_text(str(os.getpid()))

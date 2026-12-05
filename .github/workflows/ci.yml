@@ -699,6 +699,11 @@ jobs:
             exit 1
           fi
           echo "Gemini CLI $target is below the supported ceiling (<$ceiling); per-model launch tests will run."
+      - name: Start loopback Mock LLM server
+        uses: ./.github/actions/start-mock-llm
+        with:
+          upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - *quarantine-download
       # Redirect stdin so any interactive `databricks auth login --no-browser`
@@ -712,6 +717,14 @@ jobs:
           if [ "$AGENT_BINARY" = opencode ] && [ -n "$UG_INTEGRATION_NPM_CACHE" ]; then
             export NPM_CONFIG_CACHE="$UG_INTEGRATION_NPM_CACHE"
           fi
+          export HTTP_PROXY="$UG_MOCK_LLM_URL" HTTPS_PROXY="$UG_MOCK_LLM_URL" ALL_PROXY="$UG_MOCK_LLM_URL"
+          export http_proxy="$UG_MOCK_LLM_URL" https_proxy="$UG_MOCK_LLM_URL"
+          export NO_PROXY="127.0.0.1,localhost,::1" no_proxy="127.0.0.1,localhost,::1"
+          export UG_TLS_TRUST_STORE="python"
+          export SSL_CERT_FILE="$UG_MOCK_CA_BUNDLE" REQUESTS_CA_BUNDLE="$UG_MOCK_CA_BUNDLE"
+          export NODE_EXTRA_CA_CERTS="$UG_MOCK_CA_CERT"
+          export UG_MOCK_BLOCK_OUTBOUND="1"
+          export PYTHONPATH="$PWD/scripts/mock_llm/offline_site:$PWD${PYTHONPATH:+:$PYTHONPATH}"
           selection=(tests/test_e2e.py)
           if [ -n "$TEST_TARGET" ]; then selection=($TEST_TARGET); elif [ -n "$TEST_KEYWORD" ]; then selection+=(-k "$TEST_KEYWORD"); fi
           UG_E2E_SHARD_REPORT="$RUNNER_TEMP/e2e-shard-report.json" \

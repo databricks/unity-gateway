@@ -21,6 +21,28 @@ from ucode.ui import normalize_workspace_url
 collect_ignore = ["integration", "e2e_cuj", "native_claude", "connector_behavior"]
 
 
+def pytest_configure(config):
+    from scripts.mock_llm.network_guard import install_if_enabled
+
+    install_if_enabled()
+
+
+@pytest.fixture
+def mock_llm():
+    """Declarative per-test MockLlmClient fixture (auto-resets per-test rules on teardown)."""
+    url = os.environ.get("UG_MOCK_LLM_URL", "").strip()
+    if not url:
+        pytest.skip("UG_MOCK_LLM_URL is not set")
+    from scripts.mock_llm.client import MockLlmClient
+
+    client = MockLlmClient(url)
+    client.reset()
+    try:
+        yield client
+    finally:
+        client.reset()
+
+
 def pytest_collection_modifyitems(config, items):
     """Under UG_TEST_SHARD=<index>/<total>, keep only this CI shard's files and chunks."""
     spec = os.environ.get("UG_TEST_SHARD")

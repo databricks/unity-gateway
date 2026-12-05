@@ -457,11 +457,21 @@ def main(private, capability="inference"):
             desktop_log = Path.home() / "Library/Logs/Claude-3p/main.log"
             log_offset, log_prefix = tasks.log_checkpoint(desktop_log)
         with os.fdopen(os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as log:
+            claude_cmd = [
+                "/Applications/Claude.app/Contents/MacOS/Claude",
+                "--force-renderer-accessibility",
+            ]
+            mock_url = os.environ.get("UG_MOCK_LLM_URL", "").strip()
+            mock_spki = os.environ.get("UG_MOCK_CA_SPKI", "").strip()
+            if mock_url and mock_spki:
+                claude_cmd.extend(
+                    [
+                        f"--proxy-server={mock_url}",
+                        f"--ignore-certificate-errors-spki-list={mock_spki}",
+                    ]
+                )
             app = process.popen(
-                [
-                    "/Applications/Claude.app/Contents/MacOS/Claude",
-                    "--force-renderer-accessibility",
-                ],
+                claude_cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=log,

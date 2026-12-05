@@ -989,12 +989,28 @@ def isolated_base_environment(environment: Mapping[str, str]) -> dict[str, str]:
         "NODE_EXTRA_CA_CERTS",
         "HTTPS_PROXY",
         "HTTP_PROXY",
+        "ALL_PROXY",
         "NO_PROXY",
+        "https_proxy",
+        "http_proxy",
+        "no_proxy",
+        "UG_TLS_TRUST_STORE",
+        "PYTHONPATH",
         "UG_UIA_BASELINE_SAMPLE",
         "UG_UIA_PROBE_ASSEMBLY",
         "UG_MODEL_LEDGER",
         "UG_INTEGRATION_OLD_CODEX_BIN_DIR",
         "UG_INTEGRATION_NPM_CACHE",
+        "UG_MOCK_LLM_URL",
+        "UG_MOCK_LLM_MODE",
+        "UG_MOCK_LLM_STATE_DIR",
+        "UG_MOCK_WHITELIST",
+        "UG_MOCK_STRICT",
+        "UG_MOCK_OFFLINE",
+        "UG_MOCK_BLOCK_OUTBOUND",
+        "UG_MOCK_CA_CERT",
+        "UG_MOCK_CA_BUNDLE",
+        "UG_MOCK_CA_SPKI",
     )
     return {key: environment[key] for key in keep if key in environment}
 
@@ -1533,6 +1549,33 @@ def main() -> int:
         extra = args.pytest_args
         report["pytest_args"] = extra
         manifest.write_text(redact(json.dumps(report, indent=2)) + "\n")
+        # Activate transparent HTTPS proxy + offline outbound blocker strictly for the test phase
+        # (after all wheels and pinned agent binaries have finished downloading).
+        mock_url = os.environ.get("UG_MOCK_LLM_URL", "").strip()
+        if mock_url:
+            ca_bundle = os.environ.get("UG_MOCK_CA_BUNDLE", "").strip()
+            ca_cert = os.environ.get("UG_MOCK_CA_CERT", "").strip()
+            runtime_env["HTTP_PROXY"] = mock_url
+            runtime_env["HTTPS_PROXY"] = mock_url
+            runtime_env["ALL_PROXY"] = mock_url
+            runtime_env["http_proxy"] = mock_url
+            runtime_env["https_proxy"] = mock_url
+            runtime_env["NO_PROXY"] = "127.0.0.1,localhost,::1"
+            runtime_env["no_proxy"] = "127.0.0.1,localhost,::1"
+            runtime_env["UG_TLS_TRUST_STORE"] = "python"
+            if ca_bundle:
+                runtime_env["SSL_CERT_FILE"] = ca_bundle
+                runtime_env["REQUESTS_CA_BUNDLE"] = ca_bundle
+            if ca_cert:
+                runtime_env["NODE_EXTRA_CA_CERTS"] = ca_cert
+            if os.environ.get("UG_MOCK_OFFLINE", "").strip() == "1":
+                runtime_env["UG_MOCK_BLOCK_OUTBOUND"] = "1"
+                site_dir = str(ROOT / "scripts/mock_llm/offline_site")
+                existing_pp = runtime_env.get("PYTHONPATH", "")
+                pp_parts = [site_dir, str(ROOT)]
+                if existing_pp:
+                    pp_parts.append(existing_pp)
+                runtime_env["PYTHONPATH"] = os.pathsep.join(pp_parts)
         print("Running integration tests against the installed package.", flush=True)
         test_targets = integration_test_targets(
             suite,

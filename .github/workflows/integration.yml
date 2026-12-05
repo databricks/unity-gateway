@@ -313,6 +313,11 @@ jobs:
       - name: Install UG checkout and pinned Claude CLI
         shell: pwsh
         run: ./scripts/cowork-inference/install-dependencies.ps1
+      - name: Start loopback Mock LLM server
+        uses: ./.github/actions/start-mock-llm
+        with:
+          upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - name: Configure Desktop with existing CI credentials
         shell: pwsh
@@ -630,6 +635,11 @@ jobs:
           key: cowork-runtime-v2-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
       - name: Install UG checkout
         run: bash scripts/cowork-inference/macos/install-dependencies.sh
+      - name: Start loopback Mock LLM server
+        uses: ./.github/actions/start-mock-llm
+        with:
+          upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - name: Configure and assert Cowork inference through macOS Accessibility
         id: cowork-inference
@@ -920,6 +930,11 @@ jobs:
           $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
           $mint = Join-Path $env:GITHUB_WORKSPACE 'scripts/cowork-inference/bearer-token.py'
           "DATABRICKS_BEARER_COMMAND=`"$python`" `"$mint`"" | Add-Content $env:GITHUB_ENV
+      - name: Start loopback Mock LLM server
+        uses: ./.github/actions/start-mock-llm
+        with:
+          upstream: ${{ env.UCODE_TEST_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - name: Inspect staging provider rate limits
         if: ${{ !cancelled() }}
@@ -1234,6 +1249,11 @@ jobs:
             Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & $databricks version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Start loopback Mock LLM server
+        uses: ./.github/actions/start-mock-llm
+        with:
+          upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - *quarantine-download
       - name: Configure and complete a real headless gateway task
@@ -1617,6 +1637,11 @@ jobs:
           old_bin="$RUNNER_TEMP/codex-0.156.0/node_modules/.bin"
           "$old_bin/codex" --version | grep -Eq '(^|[^0-9.])0\.156\.0([^0-9.]|$)'
           echo "UG_INTEGRATION_OLD_CODEX_BIN_DIR=$old_bin" >> "$GITHUB_ENV"
+      - name: Start loopback Mock LLM server
+        uses: ./.github/actions/start-mock-llm
+        with:
+          upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - *quarantine-download
       - name: Run the managed cases against the managed e2e workspace
@@ -1739,6 +1764,11 @@ jobs:
         uses: ./.ug-ci-trusted/.github/actions/opencode-dependencies
         with:
           version: ${{ env.OPENCODE_VERSION }}
+      - name: Start loopback Mock LLM server
+        uses: ./.github/actions/start-mock-llm
+        with:
+          upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - *quarantine-download
       - name: Run the self-managed OpenCode journey against the managed workspace
@@ -1849,6 +1879,7 @@ jobs:
       # Sharded CUJ files: the conftest keeps only this shard's cases and writes the report.
       UG_LIVE_SHARD: ${{ matrix.shard || '' }}
       UG_LIVE_SHARD_LANE: ${{ matrix.shard && format('cuj-{0}', matrix.test) || '' }}
+      UG_MOCK_LLM_MODE: mock
     steps:
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -1870,20 +1901,34 @@ jobs:
         run: |
           uv lock
           uv tool install .
+          uv run --with pexpect==4.9.0 --with pyte==0.8.2 python -c "import pexpect, pyte"
           npm install -g \
             "@anthropic-ai/claude-code@$CLAUDE_VERSION" \
             "@openai/codex@$CODEX_VERSION" \
             "@github/copilot@$COPILOT_VERSION"
+      - name: Start loopback Mock LLM server
+        uses: ./.github/actions/start-mock-llm
+        with:
+          offline: 'true'
       - *budget-setup-done
       - *quarantine-download
       - name: Run ${{ matrix.test }}
         run: |
-          uv run --with pexpect==4.9.0 --with pyte==0.8.2 \
+          export HTTP_PROXY="$UG_MOCK_LLM_URL" HTTPS_PROXY="$UG_MOCK_LLM_URL" ALL_PROXY="$UG_MOCK_LLM_URL"
+          export http_proxy="$UG_MOCK_LLM_URL" https_proxy="$UG_MOCK_LLM_URL"
+          export NO_PROXY="127.0.0.1,localhost,::1" no_proxy="127.0.0.1,localhost,::1"
+          export UG_TLS_TRUST_STORE="python"
+          export SSL_CERT_FILE="$UG_MOCK_CA_BUNDLE" REQUESTS_CA_BUNDLE="$UG_MOCK_CA_BUNDLE"
+          export NODE_EXTRA_CA_CERTS="$UG_MOCK_CA_CERT"
+          export UG_MOCK_BLOCK_OUTBOUND="1"
+          export PYTHONPATH="$PWD/scripts/mock_llm/offline_site:$PWD${PYTHONPATH:+:$PYTHONPATH}"
+          uv run --offline --with pexpect==4.9.0 --with pyte==0.8.2 \
             pytest --confcutdir=tests/e2e_cuj "tests/e2e_cuj/${{ matrix.test }}" -v \
             --basetemp "$RUNNER_TEMP/cuj" --junitxml="$RUNNER_TEMP/cuj-junit.xml"
         env:
           # The runner context is not available in a job-level env, only in steps.
           UG_LIVE_SHARD_REPORT: ${{ runner.temp }}/cuj-shard-report.json
+          UG_MOCK_LLM_STATE_DIR: ${{ runner.temp }}/ug-mock-llm
       - name: Upload CUJ evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -1895,6 +1940,7 @@ jobs:
             ${{ runner.temp }}/cuj/*/artifacts/
             ${{ runner.temp }}/cuj-junit.xml
             ${{ runner.temp }}/cuj-shard-report.json
+            ${{ runner.temp }}/ug-mock-llm/network-calls.jsonl
       - *budget-check
 
   # Checks the live lanes' shards together ran every case exactly once, and records fresh
@@ -2074,6 +2120,11 @@ jobs:
           fi
           echo "$CHATGPT_APP_SHA256  $zip" | shasum -a 256 -c
           ditto -x -k "$zip" /Applications
+      - name: Start loopback Mock LLM server
+        uses: ./.github/actions/start-mock-llm
+        with:
+          upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - *quarantine-download
       - name: Complete a Codex turn in the desktop app against the managed e2e workspace
@@ -2185,6 +2236,11 @@ jobs:
           if (Test-Path -LiteralPath $observer) {
             "UG_UIA_PROBE_ASSEMBLY=$observer" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           }
+      - name: Start loopback Mock LLM server
+        uses: ./.github/actions/start-mock-llm
+        with:
+          upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - *quarantine-download
       - name: Complete a Codex turn in the desktop app against the managed e2e workspace
