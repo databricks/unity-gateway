@@ -8,11 +8,21 @@ from pathlib import Path
 import pytest
 from databricks.sdk.errors import DatabricksError, NotFound
 
-from tests.integration.utils.evidence import FileTask, assert_subagent_routed
+from tests.integration.utils.agents.claude import parent_tool_calls
+from tests.integration.utils.evidence import (
+    FileTask,
+    agent_sessions,
+    assert_subagent_routed,
+)
 from tests.integration.utils.managed import MANAGED_CONFIGS_PATH, assert_no_managed_config
 from tests.integration.utils.model_discovery import (
     assert_claude_system_models_in_picker,
     assert_codex_default_models,
+    claude_discovery_model_id,
+)
+from tests.integration.utils.provider_catalog import (
+    MODEL_SERVICE_PARENT_SCHEMA_HEADER,
+    parse_anthropic_provider_page,
 )
 from tests.integration.utils.terminal import TerminalProcess
 from ucode.smart_routing.config import SUBAGENT_AUTO_V0_CLAUDE_ONLY
@@ -37,6 +47,7 @@ from .helpers.evidence import (
     assert_inference_evidence,
     canonical_model,
     claude_file_task,
+    message_text,
     served_inference_request,
     task_inference_request,
 )
@@ -108,8 +119,16 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
 
     @pytest.fixture
     def request_recorder(self, live_session):
-        with TuiRequestRecorder(self.workspace.config.host) as recorder:
-            yield recorder
+        recorder = TuiRequestRecorder(self.workspace.config.host)
+        failure = None
+        try:
+            with recorder:
+                yield recorder
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            recorder.record_evidence(live_session, failure)
 
     @pytest.fixture
     def family_defaults(self, live_session):
@@ -341,6 +360,96 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                 session, request_recorder, checkpoint, CODEX, provider, task
             )
             tui.exit_normally()
+
+    @pytest.mark.claude
+    def test_ug_claude_gemini_messages_completes_file_task(self, live_session, request_recorder):
+        """Scenario: discover a Messages-compatible Gemini and run a Claude Code file task.
+
+        Expected: discovery must offer Gemini; the selected native model reads the hidden
+        file value and returns it, with paired successful Messages inference and no routing.
+        The unsupported scoped Gemini fixture in CUJ3 remains excluded.
+        """
+        session = live_session
+        payload = self.workspace.api_client.do(
+            "GET",
+            "/ai-gateway/anthropic/v1/models",
+            headers={
+                "Anthropic-Version": "2023-06-01",
+                MODEL_SERVICE_PARENT_SCHEMA_HEADER: "system.ai",
+            },
+            query={"limit": 1000},
+        )
+        catalog = parse_anthropic_provider_page(payload)
+        assert not catalog.has_more, "Messages catalog exceeded the test page size"
+        gemini_models = {
+            canonical_model(model): model
+            for model, _ in catalog.models
+            if canonical_model(model).startswith("system.ai.gemini-")
+        }
+        assert gemini_models, "The system.ai Messages catalog must advertise an eligible Gemini"
+        model = sorted(gemini_models)[-1]
+        native_model = claude_discovery_model_id(gemini_models[model])
+        session.record(
+            "gemini-messages-model.json",
+            {"model": model, "catalog_id": gemini_models[model], "native_model": native_model},
+        )
+        request_recorder.configure_session(
+            session,
+            [
+                "configure",
+                "--agents",
+                CLAUDE,
+                "--model-location",
+                "system.ai",
+                "--skip-upgrade",
+                "--disable-databricks-ai-tools",
+            ],
+        )
+        task = claude_file_task(session)
+        evidence = SessionEvidence(session.home, CLAUDE)
+        checkpoint = request_recorder.checkpoint()
+        request_recorder.prepare_launch()
+        result = session.run(
+            CLAUDE,
+            "--",
+            "-p",
+            task.prompt,
+            "--output-format",
+            "json",
+            "--allowedTools",
+            "Read",
+            "--model",
+            native_model,
+            timeout=240,
+        )
+        task.assert_headless_answer(CLAUDE, result)
+        assert evidence.completed(task), "No completed native turn matched the Gemini file task"
+        assert_claude_headless_model(result, native_model)
+        sessions = agent_sessions(session, CLAUDE)
+        session.record("gemini-messages-native.json", sessions)
+        reads = parent_tool_calls(sessions, {"Read"})
+        file_reads = {
+            call_id
+            for call_id, call in reads.items()
+            if call.get("input", {}).get("file_path") == str(session.cwd / task.filename)
+        }
+        assert file_reads, reads
+        assert any(
+            part.get("type") == "tool_result"
+            and part.get("tool_use_id") in file_reads
+            and not part.get("is_error")
+            and task.value in message_text(part.get("content"))
+            for path, records in sessions.items()
+            if "/subagents/" not in path
+            for record in records
+            if record.get("type") == "user"
+            and isinstance(record.get("message", {}).get("content"), list)
+            for part in record["message"]["content"]
+        ), "No successful native Read result contained the hidden file value"
+        assert_inference_evidence(
+            request_recorder, checkpoint, CLAUDE, task, native_model, parent_schema="system.ai"
+        )
+        session.assert_not_routed()
 
     @pytest.mark.claude
     @pytest.mark.parametrize("model_owner", ["ug", "claude"])
