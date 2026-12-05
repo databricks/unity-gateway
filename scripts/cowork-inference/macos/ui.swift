@@ -39,7 +39,6 @@ let windowStatus = AXUIElementCopyAttributeValue(application, "AXWindows" as CFS
 guard windowStatus == .success else { fail("Claude window is unavailable (AX error \(windowStatus.rawValue))") }
 let windows = windowValue as? [AXUIElement] ?? []
 guard !windows.isEmpty else { fail("Claude window is unavailable") }
-let controls = windows.flatMap { descendants($0) }
 let arguments = Array(CommandLine.arguments.dropFirst())
 let labelAttributes = ["AXTitle", "AXDescription", "AXValue", "AXHelp"]
 guard let operation = arguments.first else { fail("Expected snapshot, click, or type") }
@@ -49,6 +48,7 @@ if operation == "pid" {
     exit(0)
 }
 
+let controls = windows.flatMap { descendants($0) }
 let sheets = controls.filter { field($0, "AXRole") == "AXSheet" }
 let activeControls = sheets.last.map { descendants($0) } ?? controls
 

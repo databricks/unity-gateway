@@ -77,7 +77,10 @@ page before typing. All initial macOS Cowork input requires the new-task AXWebAr
 same-task recovery refuses duplicate Recents titles. Component checks cover returning through
 Recents and failure before input if the original task is unavailable or ambiguous. An exact
 window/process matcher distinguishes kinds, covers bare and AX-annotated errors, and rejects
-unrelated errors. This does not establish fresh macOS UI coverage.
+unrelated errors. This does not establish fresh macOS UI coverage. Follow-up timing component
+checks distinguish navigation,
+composer readiness/focus and keyboard input without recording prompts; command checks retain
+snapshot/Send boundaries. The already-open-page fast path still requires composer/page readiness.
 
 Claude Desktop's shared macOS and Windows CI installers disable automatic updates through
 the documented managed policy before any launch, preserving other policy values and

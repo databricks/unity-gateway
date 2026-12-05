@@ -301,27 +301,33 @@ end run"""
 def open_task_page(desktop, task_page):
     task_label = task_page.removesuffix(" - Claude")
     snapshot = desktop.wait_for((task_page, task_label, NEW_TASK_PAGE, "Show sidebar"))
-    on_task = matches_labels(snapshot, task_page, role="AXWebArea")
-    if not on_task:
-        if matches_labels(snapshot, "Show sidebar", enabled=True, role="AXButton"):
-            pointer_click(desktop, "AXButton", "Show sidebar")
-        snapshot = desktop.wait_for(task_label, enabled=True, role="AXButton")
-        candidates = [
-            row
-            for row in json.loads(snapshot)
-            if len(row) == 7 and row[0] == "AXButton" and row[-2] == "1" and task_label in row[1:5]
-        ]
-        if len(candidates) != 1:
-            raise RuntimeError("Could not uniquely identify the original Cowork task")
-        pointer_click(desktop, "AXButton", task_label)
+    if matches_labels(snapshot, task_page, role="AXWebArea"):
+        return snapshot
+    if matches_labels(snapshot, "Show sidebar", enabled=True, role="AXButton"):
+        pointer_click(desktop, "AXButton", "Show sidebar")
+    snapshot = desktop.wait_for(task_label, enabled=True, role="AXButton")
+    candidates = [
+        row
+        for row in json.loads(snapshot)
+        if len(row) == 7 and row[0] == "AXButton" and row[-2] == "1" and task_label in row[1:5]
+    ]
+    if len(candidates) != 1:
+        raise RuntimeError("Could not uniquely identify the original Cowork task")
+    pointer_click(desktop, "AXButton", task_label)
     return desktop.wait_for(task_page, role="AXWebArea")
 
 
-def type_followup(desktop, text, *, task_page):
+def type_followup(desktop, text, *, task_page, record=lambda boundary: None):
+    record("navigation-start")
     open_task_page(desktop, task_page)
-    pointer_click(desktop, "AXTextArea", "Write your prompt to Claude", task_page=task_page)
+    record("navigation-ready")
+    pointer_click(
+        desktop, "AXTextArea", "Write your prompt to Claude", task_page=task_page, record=record
+    )
+    record("input-start")
     if text.startswith("/"):
         keyboard(desktop, "text", text)
+        record("input-entered")
         return
     result = process.run(
         ["/usr/bin/pbcopy"], input=text, capture_output=True, text=True, timeout=30
@@ -329,13 +335,16 @@ def type_followup(desktop, text, *, task_page):
     if result.returncode:
         raise RuntimeError("Could not copy the follow-up prompt: " + result.stderr.strip())
     keyboard(desktop, "paste")
+    record("input-entered")
 
 
-def pointer_click(desktop, role, label, *, task_page=None):
+def pointer_click(desktop, role, label, *, task_page=None, record=lambda boundary: None):
+    record("readiness-start")
     if role == "AXTextArea" and label == "Write your prompt to Claude":
         desktop.wait_for_followup_prompt(task_page=task_page)
     else:
         desktop.wait_for(label, enabled=True)
+    record("composer-ready")
     result = process.run(
         [
             str(desktop.TEMP / "desktop-pointer"),
@@ -352,6 +361,7 @@ def pointer_click(desktop, role, label, *, task_page=None):
     )
     if result.returncode:
         raise RuntimeError("Native mouse click failed: " + result.stderr.strip())
+    record("composer-focused")
 
 
 def select_folder(desktop, task):
@@ -506,7 +516,7 @@ def _run_task(desktop, task, report, deadline, record):
         select_folder(desktop, task)
         report["folderSelected"] = True
     if task.get("followup"):
-        type_followup(desktop, task["prompt"], task_page=task["taskPage"])
+        type_followup(desktop, task["prompt"], task_page=task["taskPage"], record=record)
     else:
         desktop.wait_for(NEW_TASK_PAGE, role="AXWebArea")
         desktop.ui("type", "Write your prompt to Claude", task["prompt"])
@@ -622,10 +632,13 @@ def run_session_command(desktop, transcript, action, expected, name="command", *
 
 def _run_session_command(desktop, transcript, action, expected, name, task_page, record):
     before = session_evidence["read_records"](transcript)
-    type_followup(desktop, f"/smart-router {action}", task_page=task_page)
+    type_followup(desktop, f"/smart-router {action}", task_page=task_page, record=record)
+    record("snapshot-start")
     desktop.save(f"{name}-before-ui.json", desktop.ui("snapshot"))
+    record("snapshot-finish")
     vm_restarts = getattr(desktop, "vm_restarts", lambda: 0)
     restart_count = vm_restarts()
+    record("send-start")
     pointer_click(desktop, "AXButton", "Send message")
     deadline = time.monotonic() + 60
     record("submitted")

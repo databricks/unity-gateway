@@ -3099,6 +3099,11 @@ checks are component-level only; schema relay configuration retains unrelated re
 Component checks also cover token, discovery and validation failures preserving an installed
 Desktop relay and its authentication settings, followed by a successful configure retry.
 
+The macOS Cowork harness records follow-up navigation, composer readiness/focus, input and
+command snapshot/Send boundaries in its timing artifact. Component coverage is in
+`../test_macos_cowork_harness.py`; timing and reduced Accessibility traversal still require
+a native macOS run to establish a speed improvement.
+
 macOS Cowork local-command component cases cover window loss after a validated receipt during
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors

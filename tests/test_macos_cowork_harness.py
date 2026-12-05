@@ -1722,21 +1722,59 @@ def test_session_command_timing_is_correlated_without_recording_arguments(
     session_id = "12345678-1234-1234-1234-123456789abc"
     transcript = harness.root / f"{session_id}.jsonl"
     transcript.write_text("")
+    now = [0.0]
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=lambda: now[0]))
     calls = iter([[], [{"message": {}}]])
-    monkeypatch.setitem(tasks.session_evidence, "read_records", lambda path: next(calls))
+
+    def read_records(path):
+        rows = next(calls)
+        if rows:
+            now[0] += 2
+        return rows
+
+    monkeypatch.setitem(tasks.session_evidence, "read_records", read_records)
     monkeypatch.setitem(tasks.session_evidence, "command_output", lambda *args: "complete")
-    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
-    monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: None)
+
+    def followup(*args, record, **kwargs):
+        record("navigation-start")
+
+    monkeypatch.setattr(tasks, "type_followup", followup)
+
+    def send(*args, **kwargs):
+        now[0] += 5
+
+    def snapshot(*args, **kwargs):
+        now[0] += 3
+        return json.dumps([["AXStaticText", "complete", "", "", ""]])
+
+    monkeypatch.setattr(tasks, "pointer_click", send)
     desktop = SimpleNamespace(
         EVIDENCE=harness.probe.EVIDENCE,
-        ui=lambda *args, **kwargs: json.dumps([["AXStaticText", "complete", "", "", ""]]),
+        ui=snapshot,
         save=harness.probe.save,
     )
     tasks.run_session_command(desktop, transcript, action, ["complete"], name, task_page="page")
     text = (desktop.EVIDENCE / "phase-timing.jsonl").read_text()
     events = [json.loads(line) for line in text.splitlines()]
-    assert [event["boundary"] for event in events] == ["start", "submitted", "observed", "finish"]
+    assert [event["boundary"] for event in events] == [
+        "start",
+        "navigation-start",
+        "snapshot-start",
+        "snapshot-finish",
+        "send-start",
+        "submitted",
+        "observed",
+        "finish",
+    ]
     assert all(event["phase"] == phase and event["session_id"] == session_id for event in events)
+    elapsed = {event["boundary"]: event["elapsed_seconds"] for event in events}
+    for start, end, minimum in [
+        ("snapshot-start", "snapshot-finish", 3),
+        ("send-start", "submitted", 5),
+        ("submitted", "observed", 2),
+        ("observed", "finish", 3),
+    ]:
+        assert elapsed[end] - elapsed[start] >= minimum
     assert "private-id" not in text
 
 
@@ -3587,7 +3625,7 @@ def test_followup_does_not_type_when_desktop_returns_home_during_composer_readin
         nonlocal snapshots
         if Path(args[0]).name == "desktop-ui" and args[1] == "snapshot":
             snapshots += 1
-            page = "Invoice - Claude" if snapshots <= 2 else "New task - Claude"
+            page = "Invoice - Claude" if snapshots == 1 else "New task - Claude"
             return subprocess.CompletedProcess(
                 args,
                 0,
@@ -3661,6 +3699,74 @@ def test_initial_cowork_input_requires_the_new_task_web_area(harness, tasks, mon
                 deadline=0,
             )
         assert not delivered
+
+
+def test_open_task_page_reuses_the_matching_snapshot(tasks):
+    snapshot = json.dumps([["AXWebArea", "Invoice - Claude", "", "", "", "1", "0"]])
+    snapshots = iter([snapshot])
+    desktop = SimpleNamespace(wait_for=lambda *args, **kwargs: next(snapshots))
+    assert tasks.open_task_page(desktop, "Invoice - Claude") == snapshot
+
+
+@pytest.mark.parametrize("prompt", ["/smart-router logs", "Follow-up task"])
+def test_followup_timing_separates_navigation_readiness_focus_and_input(
+    harness, tasks, monkeypatch, prompt
+):
+    now = [0.0]
+    page = "Invoice - Claude"
+    snapshot = json.dumps(
+        [
+            ["AXWebArea", page, "", "", "", "1", "0"],
+            ["AXTextArea", "", "Write your prompt to Claude", "", "", "1", "0"],
+        ]
+    )
+
+    def native_process(args, **kwargs):
+        # Only native macOS transport is external; orchestration and timing remain real.
+        operation = Path(args[0]).name
+        # Distinct native-operation delays expose misplaced boundaries without fixing call counts.
+        now[0] += (
+            2
+            if operation == "desktop-ui" and args[1] == "snapshot"
+            else 5
+            if operation == "desktop-pointer"
+            else 7
+            if operation == "osascript"
+            else 0
+        )
+        output = snapshot if Path(args[0]).name == "desktop-ui" and args[1] == "snapshot" else "123"
+        return subprocess.CompletedProcess(args, 0, stdout=output, stderr="")
+
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_process))
+    monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=native_process))
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    with tasks.phase_timing(harness.probe, "logs", "routing") as record:
+        tasks.type_followup(harness.probe, prompt, task_page=page, record=record)
+    events = [
+        json.loads(line)
+        for line in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text().splitlines()
+    ]
+    elapsed = {event["boundary"]: event["elapsed_seconds"] for event in events}
+    boundaries = [
+        "navigation-start",
+        "navigation-ready",
+        "readiness-start",
+        "composer-ready",
+        "composer-focused",
+        "input-start",
+        "input-entered",
+    ]
+    timings = [elapsed[boundary] for boundary in boundaries]
+    assert timings == sorted(timings)
+    assert all(value >= 0 for value in timings)
+    for start, end, minimum in [
+        ("navigation-start", "navigation-ready", 2),
+        ("readiness-start", "composer-ready", 2),
+        ("composer-ready", "composer-focused", 5),
+        ("input-start", "input-entered", 7),
+    ]:
+        assert elapsed[end] - elapsed[start] >= minimum
+    assert prompt not in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
 
 
 @pytest.mark.parametrize("action", ["off", "on", "logs", "logs --id abcd1234"])
