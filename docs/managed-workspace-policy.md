@@ -5,6 +5,11 @@
 `/etc/unitygateway/managed-settings.json` on Linux/macOS or
 `%ProgramData%\UnityGateway\managed-settings.json` on Windows.
 
+When overrides are defined, a developer's `ug configure` reads
+`GET /api/ai-gateway/v2/coding-agent-configs:resolveCodingAgentConfig`, which applies the overrides
+for the signed-in user; `ug configure --principal` and `--group` resolve them for another user or
+groups, and `overrides` are never written to this file.
+
 The file contains only:
 
 ```json

@@ -27,6 +27,18 @@ function Assert-Throws($Action, $Message) {
   if (-not $caught) { throw "Expected an error containing '$Message'" }
 }
 
+# The override target is a parameter pair that defaults from the environment and is passed through
+$paramNames = $ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath }
+Assert-Equal ($paramNames -contains 'Principal') $true
+Assert-Equal ($paramNames -contains 'Group') $true
+$provisionText = Get-Content -Raw -LiteralPath $ProvisionScript
+Assert-Equal ($provisionText.Contains('$env:UG_PRINCIPAL')) $true
+Assert-Equal ($provisionText.Contains('$env:UG_GROUPS')) $true
+Assert-Equal ($provisionText -match "if \(\$Principal -and \$Group\) \{ throw") $true
+Assert-Equal ($provisionText.Contains("@('--principal', `$Principal)")) $true
+Assert-Equal ($provisionText.Contains("@('--group', `$Group)")) $true
+Write-Output 'PASS: Principal and Group parameters are exclusive and forwarded to ug configure'
+
 $dir = Join-Path ([IO.Path]::GetTempPath()) "ug-mdm-test-$([guid]::NewGuid())"
 $oldSkip = $env:UG_SKIP_OS_SETTINGS
 New-Item -ItemType Directory -Path $dir | Out-Null

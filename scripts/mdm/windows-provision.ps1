@@ -5,6 +5,8 @@ param(
   [string]$Workspace = $env:DATABRICKS_HOST,
   [string]$ClientId = $env:DATABRICKS_CLIENT_ID,
   [string]$ClientSecret = $env:DATABRICKS_CLIENT_SECRET,
+  [string]$Principal = $env:UG_PRINCIPAL,
+  [string]$Group = $env:UG_GROUPS,
   [string]$UgRef = '4504ca99115801f033149dc92d936ed80a2246f9',
   [switch]$Uninstall
 )
@@ -27,6 +29,7 @@ if (-not $Uninstall) {
   if (-not [Uri]::TryCreate($Workspace, [UriKind]::Absolute, [ref]$uri) -or
       $uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or
       $uri.AbsolutePath -ne '/') { throw 'Workspace must be an https:// workspace origin.' }
+  if ($Principal -and $Group) { throw 'Set either Principal or Group, not both.' }
   if (-not $UgRef) { throw 'Supply a ug release tag or commit with -UgRef.' }
   $Workspace = $Workspace.TrimEnd('/')
 }
@@ -229,7 +232,10 @@ try {
   if (-not $resp.access_token) { throw 'Token request returned no access_token.' }
   $env:DATABRICKS_BEARER = $resp.access_token
   $env:UG_SKIP_OS_SETTINGS = $null
-  $null | & (Join-Path $BinDir 'ug.exe') configure --global --mdm --workspace $Workspace --agents claude,codex
+  $override = @()
+  if ($Principal) { $override = @('--principal', $Principal) }
+  elseif ($Group) { $override = @('--group', $Group) }
+  $null | & (Join-Path $BinDir 'ug.exe') configure --global --mdm --workspace $Workspace --agents claude,codex @override
   if ($LASTEXITCODE -ne 0) { throw "ug configure failed: $LASTEXITCODE" }
 } finally {
   $env:DATABRICKS_BEARER = $previousBearer

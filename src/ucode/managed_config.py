@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -42,6 +42,7 @@ from ucode.databricks import (
     fetch_managed_coding_agent_configs,
     fetch_model_recommendation,
     get_databricks_token,
+    resolve_managed_coding_agent_config,
 )
 from ucode.managed_files import (
     OS,
@@ -615,6 +616,34 @@ def get_model_recommendation(workspace: str, token: str) -> tuple[dict | None, s
     }, None
 
 
+class ManagedConfigTargetError(RuntimeError):
+    """An explicit ``--principal`` / ``--group`` resolve could not be answered."""
+
+
+# The (principal, groups) an explicit ``ug configure --principal/--group`` resolves overrides for.
+_requested_target: tuple[str | None, tuple[str, ...]] | None = None
+
+
+def request_managed_config_target(
+    principal: str | None = None, groups: Sequence[str] | None = None
+) -> None:
+    """Resolve overrides for ``principal`` or ``groups`` until called with neither (the reset)."""
+    global _requested_target
+    cleaned = tuple(groups or ())
+    _requested_target = (principal, cleaned) if principal or cleaned else None
+
+
+def requested_managed_config_target() -> tuple[str | None, tuple[str, ...]] | None:
+    return _requested_target
+
+
+def strip_overrides(config: dict) -> dict:
+    """The config without ``overrides``, which are admin-only and never persisted for others."""
+    if "overrides" not in config:
+        return config
+    return {key: value for key, value in config.items() if key != "overrides"}
+
+
 class _StubUnset:
     """Sentinel type: the stub env var is unset or unreadable, so fall through to the real read."""
 
@@ -649,6 +678,21 @@ def get_managed_config(workspace: str, token: str) -> FetchedManagedConfig:
         if stub is None:
             return FetchedManagedConfig(None, None)
         return _gate_config(stub)
+    target = _requested_target
+    if target is not None:
+        return _resolve_explicit_target(workspace, token, *target)
+    if not (mdm_os_requested() or machine_wide_only()):
+        # Developer self-install: the server applies the caller's own overrides. Servers without
+        # overrides answer with a disabled feature or no such endpoint, so they list as before.
+        config, reason = resolve_managed_coding_agent_config(workspace, token)
+        if reason is None:
+            return FetchedManagedConfig(None, None) if config is None else _gate_config(config)
+        if not (
+            _is_feature_disabled(reason)
+            or _is_not_found(reason)
+            or _is_endpoint_unsupported(reason)
+        ):
+            return FetchedManagedConfig(None, reason)
     configs, reason = fetch_managed_coding_agent_configs(workspace, token)
     if reason is not None:
         if _is_feature_disabled(reason):
@@ -660,6 +704,32 @@ def get_managed_config(workspace: str, token: str) -> FetchedManagedConfig:
     if not configs:
         return FetchedManagedConfig(None, None)
     return _gate_config(configs[0])
+
+
+def _resolve_explicit_target(
+    workspace: str, token: str, principal: str | None, groups: tuple[str, ...]
+) -> FetchedManagedConfig:
+    """Resolve overrides for an explicit target; any failure but "no config" raises, never falls back."""
+    flag = "--principal" if principal else "--group"
+    config, reason = resolve_managed_coding_agent_config(
+        workspace, token, principal=principal, groups=groups
+    )
+    if reason is None:
+        return FetchedManagedConfig(None, None) if config is None else _gate_config(config)
+    if _is_feature_disabled(reason):
+        raise ManagedConfigTargetError(
+            f"{flag} needs coding agent config overrides, which are turned off for this workspace."
+        )
+    if _is_endpoint_unsupported(reason):
+        raise ManagedConfigTargetError(
+            f"{flag} needs a Unity Gateway that supports coding agent config overrides, and "
+            f"this workspace's doesn't ({_summarize_read_failure(reason)})."
+        )
+    if _is_no_config(reason):
+        return FetchedManagedConfig(None, None)
+    raise ManagedConfigTargetError(
+        f"Could not resolve the agent configuration for {flag}: {_summarize_read_failure(reason)}"
+    )
 
 
 def _stub_config() -> dict | None | _StubUnset:
@@ -703,7 +773,24 @@ def _gate_config(raw: dict) -> FetchedManagedConfig:
                 f"Your managed configuration needs a newer Unity Gateway (spec_version {spec}; "
                 f"this build supports up to {MAX_SPEC_VERSION}). Run `ug upgrade`.",
             )
-    return FetchedManagedConfig(raw, None)
+    return FetchedManagedConfig(strip_overrides(raw), None)
+
+
+_NO_CONFIG_RE = re.compile(r"(?<![a-z_])not_found(?![a-z_])|no coding[ -]agent config")
+
+
+def _is_no_config(reason: str) -> bool:
+    """True for the API's NOT_FOUND (no config defined), as opposed to a missing endpoint."""
+    return _NO_CONFIG_RE.search(reason.lower()) is not None
+
+
+def _is_endpoint_unsupported(reason: str) -> bool:
+    """True when the server lacks the resolve endpoint: a 404 or UNIMPLEMENTED that isn't the API's
+    own "no config" NOT_FOUND."""
+    lowered = reason.lower()
+    if "unimplemented" in lowered or "http 501" in lowered:
+        return True
+    return "http 404" in lowered and not _is_no_config(reason)
 
 
 def _is_not_found(reason: str) -> bool:
@@ -764,6 +851,7 @@ def save_managed_state(
     :func:`save_requested_mdm_os` changes it.
     """
     workspace = normalize_workspace_url(workspace)
+    config = strip_overrides(config)
     existing = config_io.read_json_safe(MANAGED_CONFIG_PATH)
     existing_workspace = existing.get("workspace")
     matches = (
@@ -1280,7 +1368,7 @@ def _save_user_cache(workspace: str, config: dict, *, outcome: str) -> None:
     """Persist the raw config and its read outcome to the per-user cache at mode 0600."""
     payload = {
         "workspace": workspace,
-        "config": config,
+        "config": strip_overrides(config),
         "outcome": outcome,
     }
     if config_io.is_dry_run():

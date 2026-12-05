@@ -92,7 +92,7 @@ def provision(tmp_path):
     script.write_text(text)
     env = {"PATH": str(mocks), "TMPDIR": str(downloads), "TEST_ROOT": str(tmp_path)}
 
-    def run(*, node_present=False, **overrides):
+    def run(*, node_present=False, extra=(), **overrides):
         if node_present:
             for name in ("node", "npm"):
                 (bin_dir / name).symlink_to("/usr/bin/true")
@@ -106,6 +106,7 @@ def provision(tmp_path):
                 "https://workspace.invalid/",
                 "id",
                 "secret",
+                *extra,
             ],
             env={**env, **overrides},
             stdin=subprocess.DEVNULL,
@@ -142,6 +143,36 @@ def test_provision_delegates_agents_and_marks_mdm(provision):
         assert content.startswith("# existing settings\n")
         assert "alias claude='UG_SKIP_OS_SETTINGS=1 ug claude'" in content
         assert "alias codex='UG_SKIP_OS_SETTINGS=1 ug codex'" in content
+
+
+@pytest.mark.parametrize(
+    ("extra", "flags"),
+    [
+        (("user@example.com",), ["--principal", "user@example.com"]),
+        (("", "eng,ml"), ["--group", "eng,ml"]),
+        (("", ""), []),
+    ],
+)
+def test_provision_passes_the_override_target(provision, extra, flags):
+    run, root = provision
+    result = run(extra=extra)
+    assert result.returncode == 0, result.stdout + result.stderr
+    base = ["configure", "--global", "--mdm", "--workspace", "https://workspace.invalid"]
+    assert (root / "configure-args").read_text().split() == [
+        *base,
+        "--agents",
+        "claude,codex",
+        *flags,
+    ]
+
+
+def test_provision_rejects_principal_with_groups_before_installing(provision):
+    run, root = provision
+    result = run(extra=("user@example.com", "eng"))
+    assert result.returncode == 2
+    assert "not both" in result.stderr
+    assert not (root / "node-install").exists()
+    assert not (root / "configure-args").exists()
 
 
 def test_provision_reuses_shared_node_and_rewrites_aliases(provision):

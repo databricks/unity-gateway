@@ -31,6 +31,15 @@ before checking Intune delivery.
 | Service principal client ID | Policy parameter 5 | `-ClientId` |
 | Service principal secret | Policy parameter 6 | `-ClientSecret` or process environment |
 | Installation context | root | SYSTEM, 64-bit Windows PowerShell |
+| Override user (optional) | Policy parameter 7 | `-Principal` or `UG_PRINCIPAL` |
+| Override groups (optional) | Policy parameter 8 | `-Group` or `UG_GROUPS` |
+
+Parameters 7 and 8 (`-Principal` and `-Group`) choose which of the workspace configuration's
+overrides the machine receives, as `ug configure --principal` and `--group` do. Set at most one:
+a user email or username, or a comma-separated list of group names. All matching
+overrides compose onto the base configuration in top-down priority order, and earlier
+entries win conflicts. With neither, the machine gets the base configuration.
+The provisioning fails if the gateway can't resolve the overrides.
 
 On macOS, the script authenticates `ug configure` with a short-lived token for a service principal
 whose client id and secret come in as policy parameters; neither the credentials nor the token are
@@ -95,7 +104,8 @@ For which settings a managed configure run owns, see the
 
 `linux-provision.sh` does the same as the macOS script for an MDM or configuration management tool
 that runs it as root. It takes the same arguments (`$4` workspace URL, `$5` client id, `$6` client
-secret; `$1`-`$3` are ignored), installs `ug` and the Databricks CLI under `/usr/local`, and
+secret, optional `$7` override user and `$8` override groups, mutually exclusive; `$1`-`$3` are
+ignored), installs `ug` and the Databricks CLI under `/usr/local`, and
 installs Node.js 22 (checksum-pinned, under `/usr/local/unity-gateway/node`) if `node` or `npm` is
 missing. `ug configure --global --mdm` then installs any missing Claude Code or Codex with
 `npm install -g` into `/usr/local`, and writes the machine-wide files under `/etc/unitygateway/`,

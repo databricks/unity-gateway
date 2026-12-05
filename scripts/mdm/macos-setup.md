@@ -76,7 +76,8 @@ A service principal is used only while the Jamf policy runs, to download the wor
    `pbcopy < macos-provision.sh`) rather than from a browser or chat, which can drop text from long
    lines.
 3. On the **Options** tab, label **Parameter 4** `Workspace URL`, **Parameter 5** `Client ID` and
-   **Parameter 6** `Client secret`.
+   **Parameter 6** `Client secret`. To provision a specific override, also label **Parameter 7**
+   `Override user` and **Parameter 8** `Override groups`.
 4. Save.
 
 The script reinstalls `ug` on each run and installs the Databricks CLI only when it's missing.
@@ -112,6 +113,12 @@ Go to **Computers → Policies → New**:
 | 4 | Workspace URL, starting with `https://` |
 | 5 | The service principal's client id |
 | 6 | The service principal's secret |
+| 7 | Optional: a user email or username whose workspace configuration overrides apply |
+| 8 | Optional: comma-separated group names whose overrides apply. Leave 7 empty when using 8 |
+
+Parameters 7 and 8 are mutually exclusive; the script exits 2 when both are set. With both empty,
+the Mac gets the base configuration. All matching overrides compose onto the base configuration in top-down priority order, and earlier entries win conflicts. If the gateway can't
+resolve the overrides, the policy fails rather than installing the base configuration.
 
 ## 4. Verify on a test Mac
 

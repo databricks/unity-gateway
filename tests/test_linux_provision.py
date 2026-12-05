@@ -117,6 +117,37 @@ def test_provision_installs_node_and_marks_mdm(provision):
         assert content.count("alias claude='UG_SKIP_OS_SETTINGS=1 ug claude'") == 1
 
 
+@pytest.mark.parametrize(
+    ("extra", "flags"),
+    [
+        (["user@example.com"], ["--principal", "user@example.com"]),
+        (["", "eng,ml"], ["--group", "eng,ml"]),
+        (["", ""], []),
+    ],
+)
+def test_provision_passes_the_override_target(provision, extra, flags):
+    run, root = provision
+    result = run(args=["_", "_", "_", "https://workspace.invalid", "id", "secret", *extra])
+    assert result.returncode == 0, result.stdout + result.stderr
+    base = ["configure", "--global", "--mdm", "--workspace", "https://workspace.invalid"]
+    assert (root / "configure-args").read_text().split() == [
+        *base,
+        "--agents",
+        "claude,codex",
+        *flags,
+    ]
+
+
+def test_provision_rejects_principal_with_groups_before_installing(provision):
+    run, root = provision
+    args = ["_", "_", "_", "https://workspace.invalid", "id", "secret", "user@example.com", "eng"]
+    result = run(args=args)
+    assert result.returncode == 2
+    assert "not both" in result.stderr
+    assert not (root / "node-install").exists()
+    assert not (root / "configure-args").exists()
+
+
 def test_provision_reuses_node_and_rewrites_aliases(provision):
     run, root = provision
     for _ in range(2):
