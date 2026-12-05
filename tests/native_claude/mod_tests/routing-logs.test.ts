@@ -1,7 +1,9 @@
 import { expect, test } from 'claude-code/testing';
 import {
-  AUTO_RETRY_HINT, ROUTE_VALIDATION_FAILED_REASON, ROUTE_VALIDATION_FAILED_ROW, ROUTE_VALIDATION_ON_ROW, ROUTE_VALIDATION_ROW, modelReason, routeValidationReason,
+  AUTO_RETRY_HINT, ROUTE_VALIDATION_FAILED_REASON, ROUTE_VALIDATION_FAILED_ROW, ROUTE_VALIDATION_ON_ROW, ROUTE_VALIDATION_ROW, fit, fitStart, modelId,
+  modelLabels, modelReason, routeValidationReason,
 } from '../hooks/routing-logs.ts';
+import { modelLabel } from '../hooks/subagent-routing.ts';
 
 const options = { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1', logsCommand: ['/bin/ug', 'smart-router-logs'] };
 const pane = {
@@ -69,15 +71,16 @@ test('opens and refreshes session rows newest first', { options }, async ($, on)
   expect(tree.indexOf('(prompt not recorded)')).toBeGreaterThanOrEqual(0);
   expect(tree.indexOf('older task')).toBeGreaterThanOrEqual(0);
   expect(tree.indexOf('(prompt not recorded)')).toBeLessThan(tree.indexOf('older task'));
-  expect(tree).toContain('claude-sonnet');
-  expect(tree).toContain('fast');
+  // The model column shows a readable label, not the routing ID.
+  expect(tree).toContain('Claude Sonnet');
+  expect(tree).toContain('Fast');
   expect(tree).not.toContain('1.4s');
   expect(tree).not.toContain('0.3s');
   // Rows are pressable Buttons labeled with the age, the preview, and the short model.
   expect(tree).toContain('"type":"Button"');
   // Each row fills bodyColumns exactly, so the model name is right-aligned.
-  expect(tree).toContain(`"key":"d2","label":"just now  ${'(prompt not recorded)'.padEnd(80 - 'fast'.length - 12)}  fast"`);
-  expect(tree).toContain(`"key":"d1","label":"  2h ago  ${'older task'.padEnd(80 - 'claude-sonnet'.length - 12)}  claude-sonnet"`);
+  expect(tree).toContain(`"key":"d2","label":"just now  ${'(prompt not recorded)'.padEnd(80 - 'Fast'.length - 12)}  Fast"`);
+  expect(tree).toContain(`"key":"d1","label":"  2h ago  ${'older task'.padEnd(80 - 'Claude Sonnet'.length - 12)}  Claude Sonnet"`);
   await $.command.run(command);
   expect(JSON.stringify(await ui.drawn())).toContain('No routed subagents in this session yet.');
   expect(count).toBe(2);
@@ -121,11 +124,19 @@ test('a route validation row opens its detail without another read', { options }
   expect(tree).toContain('At least two supported models are required. Please reach out to your workspace admin');
   expect(tree).toContain('"children":["Validation Time: "]');
   expect(tree).toContain('1.2s');
-  expect(tree).toContain('✓ claude-sonnet');
-  expect(tree).toContain('✗ claude-haiku-4-5  Not available in Smart Router');
-  expect(tree).toContain('"✗ gpt-x"');
-  expect(tree).toContain('✗ main.custom  Not eligible for routing');
-  expect(tree.indexOf('Supported models')).toBeLessThan(tree.indexOf('  glm-5'));
+  // Each model shows its readable label, its ID dim beside it when that adds anything, and
+  // an ineligible model's reason dim beneath it.
+  expect(tree).toContain('"props":{"color":"green"},"children":["✓ Claude Sonnet"]');
+  expect(tree).toContain('"children":["✗ Claude Haiku 4.5"]');
+  expect(tree).toContain('"props":{"dimColor":true},"children":["claude-haiku-4-5"]');
+  expect(tree.indexOf('✗ Claude Haiku 4.5')).toBeLessThan(tree.indexOf('Not available in Smart Router'));
+  // A reason with no text adds no line.
+  expect(tree.indexOf('"✗ GPT X"')).toBeLessThan(tree.indexOf('"✗ Custom"'));
+  expect(tree.slice(tree.indexOf('"✗ GPT X"'), tree.indexOf('"✗ Custom"'))).not.toContain('paddingLeft');
+  expect(tree).toContain('"props":{"dimColor":true},"children":["main.custom"]');
+  expect(tree.indexOf('✗ Custom')).toBeLessThan(tree.indexOf('Not eligible for routing'));
+  expect(tree).not.toContain('"children":["claude-sonnet"]');
+  expect(tree.indexOf('Supported models')).toBeLessThan(tree.indexOf('· GLM 5'));
   await ui.press({ key: 'back' });
   expect(JSON.stringify(await ui.drawn())).toContain('"key":"c1"');
   await ui.unmount();
@@ -223,20 +234,25 @@ test('pressing a row fetches the decision and Back returns to the list', { optio
   expect(tree.indexOf('Prompt preview: ')).toBeLessThan(tree.indexOf('Agent type: '));
   expect(tree).not.toContain('SHA-256');
   expect(tree).not.toContain('Full prompt is not stored.');
-  // The routing outcome is three labeled lines in order.
-  expect(tree.indexOf('Selected: ')).toBeGreaterThanOrEqual(0);
-  expect(tree.indexOf('Agent type: ')).toBeLessThan(tree.indexOf('Selected: '));
-  expect(tree.indexOf('Selected: ')).toBeLessThan(tree.indexOf('Routing Time: '));
+  // The routing outcome is labeled lines in order, then the routed model and the alternatives.
+  expect(tree).not.toContain('Selected: ');
+  expect(tree.indexOf('Agent type: ')).toBeLessThan(tree.indexOf('Routing Time: '));
   expect(tree.indexOf('0.8s')).toBeLessThan(tree.indexOf('Rationale: '));
   expect(tree.indexOf('Rationale: ')).toBeLessThan(tree.indexOf('Because it is a search.'));
-  expect(tree).toContain('"props":{"dimColor":true},"children":["Selected: "]');
   expect(tree).toContain('"props":{"dimColor":true},"children":["Routing Time: "]');
   expect(tree).toContain('"props":{"dimColor":true},"children":["Rationale: "]');
   // The record's requested model differs from the selection, yet no Requested line is shown.
   expect(tree).not.toContain('Requested:');
   expect(tree).toContain('Because it is a search.');
-  expect(tree).toContain('● claude-sonnet');
-  expect(tree).toContain('○ glm-5');
+  expect(tree).toContain('"props":{"bold":true},"children":["Routed to"]');
+  expect(tree).toContain('"props":{"color":"green","bold":true},"children":["● Claude Sonnet"]');
+  expect(tree).toContain('"props":{"bold":true},"children":["Other candidates (1)"]');
+  expect(tree).toContain('"children":["○ GLM 5"]');
+  expect(tree.indexOf('Rationale: ')).toBeLessThan(tree.indexOf('Routed to'));
+  expect(tree.indexOf('● Claude Sonnet')).toBeLessThan(tree.indexOf('Other candidates (1)'));
+  expect(tree.indexOf('Other candidates (1)')).toBeLessThan(tree.indexOf('○ GLM 5'));
+  // The routed model is not repeated among the alternatives.
+  expect(tree).not.toContain('○ Claude Sonnet');
   await ui.press({ key: 'back' });
   expect(JSON.stringify(await ui.drawn())).toContain('2 routed prompts this session');
   await ui.press({ key: 'd1' });
@@ -393,11 +409,8 @@ test('invalid explanation identity, selected model, catalog, or numbers keep the
     const tree = JSON.parse(JSON.stringify(await ui.drawn())) as {
       children: Array<{ props?: { flexDirection?: string } }>;
     };
-    const selectedRow = tree.children.find(row => row.props?.flexDirection === 'row'
-      && JSON.stringify(row).includes('Selected: ')
-      && JSON.stringify(row).includes('claude-sonnet'));
-    expect(selectedRow).toBeDefined();
     const rendered = JSON.stringify(tree);
+    expect(rendered).toContain('"props":{"color":"green","bold":true},"children":["● Claude Sonnet"]');
     expect(rendered).toContain('Because it is a search.');
     expect(rendered).toContain('No detailed routing explanation is available.');
     expect(rendered).not.toContain('Sonnet is the best fit for this search task.');
@@ -576,7 +589,7 @@ test('drops malformed decision rows without failing the pane', { options }, asyn
   const ui = await $.ui.mount(pane);
   const tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('1 routed prompt this session');
-  expect(tree).toContain('fast');
+  expect(tree).toContain('Fast');
   await ui.unmount();
 });
 
@@ -803,3 +816,166 @@ for (const [routingDisabled, row] of [[true, ROUTE_VALIDATION_ROW], [false, ROUT
     await ui.unmount();
   });
 }
+
+// Every string the pane draws, so a test can check that none is wider than the pane.
+const drawnStrings = (node: unknown): string[] => {
+  if (typeof node === 'string') return [node];
+  if (!node || typeof node !== 'object') return [];
+  const { props, children } = node as { props?: { label?: unknown }; children?: unknown[] };
+  return [...(typeof props?.label === 'string' ? [props.label] : []), ...(children ?? []).flatMap(drawnStrings)];
+};
+
+test('model labels read like the Desktop picker and IDs drop the gateway wrapper', () => {
+  expect(modelLabel('anthropic-aigw-77df06ea-system.ai.glm-5-3-flash')).toBe('GLM 5.3 Flash');
+  expect(modelLabel('system.ai.claude-haiku-4-5')).toBe('Claude Haiku 4.5');
+  expect(modelLabel('anthropic.claude-sonnet-4-5-20250929-v1:0')).toBe('Claude Sonnet 4.5');
+  // Bedrock inference-profile IDs are routable Claude models, labeled like Python does, however deeply nested.
+  expect(modelLabel('us.anthropic.claude-sonnet-4-5-20250929-v1:0')).toBe('Claude Sonnet 4.5');
+  expect(modelLabel('global.anthropic.claude-opus-4-8')).toBe('Claude Opus 4.8');
+  expect(modelLabel('anthropic-aigw-77df06ea-global.anthropic.claude-opus-4-8')).toBe('Claude Opus 4.8');
+  expect(modelLabel('main.default.bedrock-mps.us.anthropic.claude-sonnet-4-5-20250929-v1:0')).toBe('Claude Sonnet 4.5');
+  // Only Claude models under an anthropic schema are exempt; another model there is a custom service.
+  expect(modelLabel('main.anthropic.custom-model')).toBe('main.anthropic.custom-model');
+  expect(modelLabel('anthropic-aigw-c442a48-system.ai.databricks-gpt-5-5[1m]')).toBe('GPT 5.5');
+  expect(modelLabel('system.ai.kimi-k3-1-pro')).toBe('Kimi K3.1 Pro');
+  // Parity with Python's model_picker_label(claude_model_name(...)): provider prefixes drop and
+  // a letter after a digit is capitalized, as str.title does.
+  expect(modelLabel('databricks-deepseek-r1')).toBe('DeepSeek R1');
+  expect(modelLabel('openai/gpt-5')).toBe('GPT 5');
+  expect(modelLabel('anthropic/claude-opus-4-6')).toBe('Claude Opus 4.6');
+  expect(modelLabel('openai/gpt-4o-mini')).toBe('GPT 4O Mini');
+  expect(modelLabel('system.ai.gpt-oss-120b')).toBe('GPT Oss 120B');
+  // A custom catalog.schema.name service keeps its full name, as in Claude Desktop, so it never
+  // reads like the hosted model it is named after; a dotted version doesn't change that.
+  expect(modelLabel('main.default.claude-sonnet-4-5')).toBe('main.default.claude-sonnet-4-5');
+  expect(modelLabel('anthropic-aigw-77df06ea-main.default.claude-sonnet-4-5[1m]')).toBe('main.default.claude-sonnet-4-5[1m]');
+  expect(modelLabel('main.default.claude-sonnet-4.5')).toBe('main.default.claude-sonnet-4.5');
+  expect(modelLabel('system.ai.claude-sonnet-4-5')).toBe('Claude Sonnet 4.5');
+  expect(modelId('anthropic-aigw-77df06ea-system.ai.glm-5-3-flash')).toBe('glm-5-3-flash');
+  expect(modelId('main.default.acme.model-b[1m]')).toBe('main.default.acme.model-b[1m]');
+  // Distinct IDs that share a label show their IDs, so they never look alike.
+  expect([...modelLabels(['system.ai.claude-sonnet-4-5', 'anthropic.claude-sonnet-4-5', 'system.ai.glm-5']).values()])
+    .toEqual(['claude-sonnet-4-5', 'anthropic.claude-sonnet-4-5', 'GLM 5']);
+  // A custom service beside the hosted model it is named after: both stay distinguishable.
+  expect([...modelLabels(['system.ai.claude-sonnet-4-5', 'main.default.claude-sonnet-4-5']).values()])
+    .toEqual(['Claude Sonnet 4.5', 'main.default.claude-sonnet-4-5']);
+  // The same model behind the gateway wrapper is one model, so it keeps its label.
+  expect([...modelLabels(['system.ai.glm-5', 'anthropic-aigw-77df06ea-system.ai.glm-5']).values()]).toEqual(['GLM 5', 'GLM 5']);
+  expect(fit('abcdef', 6)).toBe('abcdef');
+  expect(fit('abcdef', 4)).toBe('abc…');
+  expect(fit('abcdef', 0)).toBe('');
+  expect(fitStart('main.default.model', 8)).toBe('…t.model');
+  expect(fitStart('abc', 3)).toBe('abc');
+});
+
+const gatewayDecision = {
+  v: 1,
+  decision: {
+    ...decision.decision,
+    prompt: { ...decision.decision.prompt, preview: 'Compute 1+1 and report the result' },
+    original: { model: null, subagent_type: 'general-purpose' },
+    selected_model: 'anthropic-aigw-77df06ea-system.ai.glm-5-3-flash',
+    candidates: [
+      { model: 'anthropic-aigw-77df06ea-system.ai.claude-sonnet-4-5', harness: 'claude' },
+      { model: 'anthropic-aigw-77df06ea-system.ai.glm-5-3-flash', harness: 'claude' },
+      { model: 'anthropic-aigw-77df06ea-main.default.a-very-long-custom-model-name-for-acme-research', harness: 'claude' },
+    ],
+    rationale: 'Simple arithmetic needs no frontier model.',
+    explanation: {
+      selected_model: 'glm-5-3-flash', session_id: 'session-one', tool_use_id: 't1',
+      summary: 'GLM 5.3 Flash handles this trivial task at the lowest cost.', task_understanding: [],
+      models: [
+        { id: 'glm-5-3-flash', name: 'GLM 5.3 Flash', selected: true, considered: true,
+          reason: 'Cheapest model that reliably handles arithmetic.' },
+        { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', selected: false, considered: true,
+          reason: 'Stronger than this task needs, at a higher cost.' },
+        { id: 'main.default.a-very-long-custom-model-name-for-acme-research', name: 'Acme', selected: false,
+          considered: false, reason: 'Not considered for general tasks.' },
+      ],
+    },
+  },
+};
+const gatewayRows = [{
+  decision_id: 'd1', at: now - 5, preview: 'Compute 1+1 and report the result',
+  selected_model: 'anthropic-aigw-77df06ea-system.ai.glm-5-3-flash', routing_ms: 840,
+}];
+
+for (const columns of [100, 80, 60, 40]) {
+  test(`gateway-routed decisions show readable labels within ${columns} columns`, { options }, async ($, on) => {
+    on('session.id', () => ({ value: 'session-one' }));
+    on('ui.open', () => ({ value: { isPlaced: true } }));
+    on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(
+      e.argv.includes('--decision') ? gatewayDecision : { v: 1, decisions: gatewayRows },
+    ) } }));
+    await $.command.run(command);
+    const ui = await $.ui.mount({ ...pane, props: { ...pane.props, bodyColumns: columns } });
+    let drawn = await ui.drawn();
+    let tree = JSON.stringify(drawn);
+    expect(tree).not.toContain('anthropic-aigw');
+    expect(tree).not.toContain('system.ai.');
+    // The list row fills the pane exactly, with the label at its right edge and the preview kept readable.
+    const row = drawnStrings(drawn).find((text) => text.startsWith('just now'))!;
+    expect(row.length).toBe(columns);
+    expect(row.endsWith('  GLM 5.3 Flash')).toBe(true);
+    expect(row).toContain(columns >= 60 ? 'Compute 1+1 and report the result' : 'Compute 1+1');
+
+    await ui.press({ key: 'd1' });
+    drawn = await ui.drawn();
+    tree = JSON.stringify(drawn);
+    expect(tree).not.toContain('anthropic-aigw');
+    expect(tree).not.toContain('system.ai.');
+    // Each model line, its label plus the ID beside it, fits on one row; values and reasons wrap in their own boxes.
+    const strings = drawnStrings(drawn);
+    for (const [index, text] of strings.entries()) {
+      if (!/^[●○] /.test(text)) continue;
+      const id = strings[index + 1] && /^[a-z]/.test(strings[index + 1]) ? strings[index + 1] : '';
+      expect(text.length + (id ? id.length + 2 : 0)).toBeLessThanOrEqual(columns);
+    }
+    // The routed model leads, green and bold, with its reason beneath; alternatives follow with theirs.
+    const routed = tree.indexOf('"children":["● GLM 5.3 Flash"]');
+    expect(routed).toBeGreaterThan(tree.indexOf('Routed to'));
+    expect(tree).toContain('"props":{"color":"green","bold":true},"children":["● GLM 5.3 Flash"]');
+    expect(tree.indexOf('Cheapest model that reliably handles arithmetic.')).toBeGreaterThan(routed);
+    expect(tree.indexOf('Other candidates (2)')).toBeGreaterThan(tree.indexOf('Cheapest model'));
+    expect(tree.indexOf('○ Claude Sonnet 4.5')).toBeGreaterThan(tree.indexOf('Other candidates (2)'));
+    expect(tree.indexOf('Stronger than this task needs')).toBeGreaterThan(tree.indexOf('○ Claude Sonnet 4.5'));
+    // A custom catalog service shows its full name, cut to the row, and no repeated ID beside it.
+    expect(tree).toContain('○ main.default.a-very-long-custom-model-name-for-acme-research'.slice(0, columns - 1));
+    expect(tree).not.toContain('"props":{"dimColor":true},"children":["main.default');
+    // The explanation opens with its summary rather than naming the routed model again.
+    expect(tree).not.toContain('Chosen:');
+    expect(tree.indexOf('Routing explanation')).toBeGreaterThan(tree.indexOf('Not considered for general tasks.'));
+    // The routing ID sits dim at the right when the pane has room for it, cut to fit.
+    if (columns >= 48) {
+      expect(tree).toContain('"props":{"dimColor":true},"children":["glm-5-3-flash"]');
+    } else {
+      expect(tree).not.toContain('"children":["glm-5-3-flash"]');
+    }
+    await ui.unmount();
+  });
+}
+
+test('a custom service named after a hosted model keeps its full name in the list and the detail', { options }, async ($, on) => {
+  const custom = 'anthropic-aigw-77df06ea-main.default.claude-sonnet-4-5';
+  const hosted = 'anthropic-aigw-77df06ea-system.ai.claude-sonnet-4-5';
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision')
+    ? { v: 1, decision: { ...decision.decision, selected_model: custom,
+      candidates: [{ model: hosted, harness: 'claude' }, { model: custom, harness: 'claude' }] } }
+    : { v: 1, decisions: [{ ...gatewayRows[0], selected_model: custom }] }) } }));
+  await $.command.run(command);
+  // Narrow enough that the detail hides IDs, so only the label tells the two models apart.
+  const ui = await $.ui.mount({ ...pane, props: { ...pane.props, bodyColumns: 44 } });
+  let tree = JSON.stringify(await ui.drawn());
+  expect(tree).not.toContain('Claude Sonnet 4.5');
+  // The list cuts a long custom name from the start, keeping the model's own name.
+  // At 44 columns the model column is 14 wide.
+  expect(tree).toContain(`  ${fitStart('main.default.claude-sonnet-4-5', 14)}"`);
+  expect(fitStart('main.default.claude-sonnet-4-5', 14)).toBe('…de-sonnet-4-5');
+  await ui.press({ key: 'd1' });
+  tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('"props":{"color":"green","bold":true},"children":["● main.default.claude-sonnet-4-5"]');
+  expect(tree).toContain('"children":["○ Claude Sonnet 4.5"]');
+  await ui.unmount();
+});

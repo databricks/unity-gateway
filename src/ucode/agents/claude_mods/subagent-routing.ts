@@ -43,10 +43,45 @@ function numericDetails(value: unknown): NumericDetails | undefined {
   return Object.fromEntries(entries as [string, number][])
 }
 
-const unwrapGatewayModel = (model: string): string =>
+export const unwrapGatewayModel = (model: string): string =>
   model.replace(/^anthropic-aigw-[0-9a-fA-F]{7,8}-(?=.)/, '')
 
-const explanationModelId = (model: string): string => {
+const LABEL_ACRONYMS = new Set(['glm', 'gpt'])
+const LABEL_WORDS: Record<string, string> = { deepseek: 'DeepSeek' }
+// Python's str.title for one lowercase token: each letter run starts uppercase (4o is 4O, k3 is K3).
+const titleToken = (token: string): string => token.replace(/[a-z]+/g, (run) => run.charAt(0).toUpperCase() + run.slice(1))
+// A readable model name, matching ug's Python model_picker_label over claude_model_name, so
+// panes read like Claude Desktop's picker: anthropic-aigw-77df06ea-system.ai.glm-5-3-flash and
+// us.anthropic.claude-sonnet-4-5-20250929-v1:0 become GLM 5.3 Flash and Claude Sonnet 4.5.
+// A custom catalog.schema.name service keeps its full name, as in Desktop, so it never reads
+// like the hosted system.ai model it may be named after. Bedrock inference-profile IDs
+// (us.anthropic.claude-…, global.anthropic.claude-…) are routable Claude models, not custom services.
+export function modelLabel(model: string): string {
+  const unwrapped = unwrapGatewayModel(model)
+  const bare = unwrapped.split('[')[0]
+  const namespaces = bare.split(/\.(?!\d)/)
+  const bedrock = namespaces[1]?.toLowerCase() === 'anthropic' && /^claude-/i.test(namespaces[2] ?? '')
+  if (namespaces.length === 3 && !bare.startsWith('system.ai.') && !bedrock && namespaces.every(Boolean)) return unwrapped
+  let stem = namespaces.pop()!.toLowerCase().replace(/^[^/.\[]+\//, '').replace(/^databricks-/, '')
+  if (stem.startsWith('claude-')) stem = stem.replace(/(?:-\d{8}|@\d{8})?(?:-v\d+(?::\d+)?)?$/, '')
+  const parts: string[] = []
+  let version: string[] = []
+  for (const token of stem.split('-').filter(Boolean)) {
+    if (/^\d+$/.test(token)) {
+      const last = parts[parts.length - 1]
+      // A short number after a word ending in a digit extends it: kimi-k3-1 is Kimi K3.1.
+      if (!version.length && token.length <= 2 && last && /\d$/.test(last)) parts[parts.length - 1] = `${last}.${token}`
+      else version.push(token)
+      continue
+    }
+    if (version.length) { parts.push(version.join('.')); version = [] }
+    parts.push(LABEL_ACRONYMS.has(token) ? token.toUpperCase() : LABEL_WORDS[token] ?? titleToken(token))
+  }
+  if (version.length) parts.push(version.join('.'))
+  return parts.join(' ') || unwrapped
+}
+
+export const explanationModelId = (model: string): string => {
   const original = unwrapGatewayModel(model)
   if (original.startsWith('system.ai.')) return original.slice('system.ai.'.length).replace(/\[1m\]$/, '')
   // Explanation IDs preserve every catalog suffix; execution matching below also accepts

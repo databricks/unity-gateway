@@ -1,5 +1,7 @@
 import type { EngineInterface, On, PluginOptions } from 'claude-code';
-import { parseRoutingExplanation, type RoutingExplanation } from './subagent-routing.ts';
+import {
+  explanationModelId, modelLabel, parseRoutingExplanation, unwrapGatewayModel, type ExplanationModel, type RoutingExplanation,
+} from './subagent-routing.ts';
 
 export const ROUTING_LOGS_PANE = 'smart-router-logs';
 export const LOGS_COMMAND_TIMEOUT_MS = 10000;
@@ -63,7 +65,35 @@ type Detail = {
   showNumbers?: boolean;
 };
 
-const shortModel = (model: string): string => model.replace(/^system\.ai\./, '').replace(/^databricks-/, '');
+// The model's routing ID without the gateway wrapper or the hosted-model prefixes, shown dim beside its label.
+export const modelId = (model: string): string =>
+  unwrapGatewayModel(model).replace(/^system\.ai\./, '').replace(/^databricks-/, '');
+
+// Readable labels for one list of models. Distinct IDs that share a label show their IDs instead,
+// as Claude Desktop's picker does, so two models never look alike.
+export function modelLabels(models: readonly string[]): Map<string, string> {
+  const ids = new Map<string, Set<string>>();
+  for (const model of models) {
+    const label = modelLabel(model);
+    ids.set(label, (ids.get(label) ?? new Set()).add(modelId(model)));
+  }
+  return new Map(models.map((model) => {
+    const label = modelLabel(model);
+    return [model, ids.get(label)!.size > 1 ? modelId(model) : label];
+  }));
+}
+
+// Shortens text to width columns, ending a cut with an ellipsis.
+export const fit = (text: string, width: number): string =>
+  text.length <= width ? text : width < 1 ? '' : text.slice(0, width - 1) + '…';
+
+// Shortens a custom service's catalog.schema.name from the start, so the cut keeps the model's own name.
+export const fitStart = (text: string, width: number): string =>
+  text.length <= width ? text : width < 1 ? '' : '…' + text.slice(text.length - width + 1);
+
+// The list row's model column: the full label when it fits in a third of the row.
+export const modelColumnWidth = (label: string, columns: number): number =>
+  Math.min(label.length, Math.max(10, Math.floor(columns / 3)));
 
 const isDecision = (d: Decision): boolean =>
   Boolean(d) && typeof d.decision_id === 'string' && Boolean(d.decision_id) &&
@@ -145,6 +175,11 @@ function parseDecision(raw: string, id: string): Detail {
     explanationModel: explanation?.selectedModel,
     showNumbers: false,
   };
+}
+
+// The router's explanation entry for one offered model, when the decision carries one.
+function modelExplanation(detail: Detail, model: string): ExplanationModel | undefined {
+  return detail.explanation?.models.find((entry) => entry.id === explanationModelId(model));
 }
 
 function failedDetail(id: string): Detail {
@@ -317,7 +352,7 @@ function explanationSection(
   onCompare: (id: string) => void, onToggleNumbers: () => void,
 ) {
   const { Box, Text, Button, Select } = $.ui.resolve(e);
-  const children = [Text({ bold: true, children: ['Routing explanation'] })];
+  const children = [Box({ marginTop: 1, children: [Text({ bold: true, children: ['Routing explanation'] })] })];
   if (!current.explanation) {
     children.push(Text({ children: ['No detailed routing explanation is available.'] }));
   } else {
@@ -337,9 +372,7 @@ function explanationSection(
         breakdownText('Vs. routed', compared.differenceFromWinner),
       ].filter((text) => text !== undefined).map((text) => Text({ dimColor: true, children: [text] })),
     ].filter(Boolean);
-    children.push(Text({ color: 'green', bold: true, children: [
-      `Chosen: ${chosen.name}`,
-    ] }));
+    // The routed model already leads the detail, so the explanation opens with its summary.
     children.push(Text({ children: [explanation.summary] }));
     if (explanation.taskUnderstanding.length) {
       children.push(Text({ bold: true, children: ['Task understanding'] }));
@@ -424,6 +457,22 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
           Box({ flexGrow: 1, children: [value] }),
         ],
       });
+    // One model line: a marker and the readable label, the routing ID dim at the right edge when
+    // the row has room, cut to fit on one row, and an optional dim note that wraps indented beneath.
+    const modelRow = (marker: string, model: string, label: string, style: Record<string, unknown> = {}, note?: string) => {
+      const id = modelId(model);
+      const body = Math.max(1, columns - marker.length - 1);
+      // The ID adds nothing when it is the label (a custom service) or spells it (claude-sonnet for Claude Sonnet).
+      const redundant = id === label || id.toLowerCase().replace(/-/g, ' ') === label.toLowerCase();
+      const idWidth = !redundant && columns >= 48 ? Math.min(id.length, Math.floor(body * 0.45)) : 0;
+      const rows = [Box({ flexDirection: 'row', children: [
+        Box({ flexGrow: 1, children: [Text({ ...style, children: [`${marker} ${fit(label, idWidth ? body - idWidth - 2 : body)}`] })] }),
+        ...(idWidth ? [Box({ flexShrink: 0, marginLeft: 2, children: [Text({ dimColor: true, children: [fit(id, idWidth)] })] })] : []),
+      ] })];
+      if (note) rows.push(Box({ paddingLeft: marker.length + 1, children: [Text({ dimColor: true, children: [note] })] }));
+      return rows;
+    };
+    const heading = (text: string) => Box({ marginTop: 1, children: [Text({ bold: true, children: [text] })] });
     const back = () => Button({
       key: 'back', plain: true, autoFocus: true, children: ['← Back'],
       onPress: () => { detailRequest++; detail = null; validationDetail = null; $.ui.invalidate('ui.render'); },
@@ -437,19 +486,17 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         labeledRow(labelWidth, 'Validation Time: ', Text({ children: [`${(validationDetail.validation_ms / 1000).toFixed(1)}s`] })),
       ];
       if (canRetryInAuto && validationDetail.validation_failed) children.push(Text({ dimColor: true, children: [AUTO_RETRY_HINT] }));
+      const labels = modelLabels([...eligible, ...ineligible, ...available].map((option) => option.model));
       if (eligible.length || ineligible.length) {
-        children.push(Text({ dimColor: true, children: ['Models'] }));
-        for (const option of eligible) {
-          children.push(Text({ children: [`✓ ${shortModel(option.model)}`] }));
-        }
+        children.push(heading('Models'));
+        for (const option of eligible) children.push(...modelRow('✓', option.model, labels.get(option.model)!, { color: 'green' }));
         for (const option of ineligible) {
-          const reason = modelReason(option.reason);
-          children.push(Text({ children: [`✗ ${shortModel(option.model)}${reason ? `  ${reason}` : ''}`] }));
+          children.push(...modelRow('✗', option.model, labels.get(option.model)!, {}, modelReason(option.reason)));
         }
       }
       if (available.length) {
-        children.push(Text({ dimColor: true, children: ['Supported models'] }));
-        for (const option of available) children.push(Text({ children: [`  ${shortModel(option.model)}`] }));
+        children.push(heading('Supported models'));
+        for (const option of available) children.push(...modelRow('·', option.model, labels.get(option.model)!));
       }
       return Box({ flexDirection: 'column', children });
     }
@@ -463,12 +510,17 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         const labelWidth = 'Prompt preview: '.length + 1;
         children.push(labeledRow(labelWidth, 'Prompt preview: ', Text({ children: [detail.preview ?? '(prompt not recorded)'] })));
         if (detail.subagent) children.push(labeledRow(labelWidth, 'Agent type: ', Text({ children: [detail.subagent] })));
-        children.push(labeledRow(labelWidth, 'Selected: ', Text({ color: 'green', bold: true, children: [shortModel(detail.selected)] })));
         children.push(labeledRow(labelWidth, 'Routing Time: ', Text({ children: [`${(detail.routing_ms / 1000).toFixed(1)}s`] })));
         children.push(labeledRow(labelWidth, 'Rationale: ', Text({ children: [detail.rationale?.trim() || 'No rationale returned.'] })));
-        children.push(Text({ dimColor: true, children: ['Candidates'] }));
-        for (const candidate of detail.candidates) {
-          children.push(Text({ children: [`${candidate === detail.selected ? '● ' : '○ '}${shortModel(candidate)}`] }));
+        // The routed model leads in green; the alternatives follow, each with the router's reason when it gave one.
+        const labels = modelLabels([detail.selected, ...detail.candidates]);
+        const reason = (model: string): string | undefined => modelExplanation(detail!, model)?.reason;
+        children.push(heading('Routed to'));
+        children.push(...modelRow('●', detail.selected, labels.get(detail.selected)!, { color: 'green', bold: true }, reason(detail.selected)));
+        const others = detail.candidates.filter((candidate) => candidate !== detail!.selected);
+        if (others.length) {
+          children.push(heading(`Other candidates (${others.length})`));
+          for (const candidate of others) children.push(...modelRow('○', candidate, labels.get(candidate)!, {}, reason(candidate)));
         }
         const detailId = detail.id;
         children.push(...explanationSection($, e, detail, (id) => {
@@ -505,16 +557,16 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         }));
         continue;
       }
-      const model = shortModel(row.selected_model);
+      const model = modelLabel(row.selected_model);
+      const modelWidth = modelColumnWidth(model, columns);
       // Age (8) + "  " + preview + "  " + model fills the row, so the model ends at the right edge.
-      const room = Math.max(1, columns - model.length - 12);
-      const preview = (row.preview || '(prompt not recorded)').replace(/\s+/g, ' ');
-      const label = preview.length > room ? preview.slice(0, Math.max(0, room - 1)) + '…' : preview;
+      const room = Math.max(1, columns - modelWidth - 12);
+      const label = fit((row.preview || '(prompt not recorded)').replace(/\s+/g, ' '), room);
       children.push(Button({
         key: row.decision_id, plain: true,
         // The label prop is the only portable form: 2.1.290 rejects mixed
         // string/Text children ("takes one string child, its label, or none").
-        label: `${age(row.at).padStart(8)}  ${label.padEnd(room)}  ${model}`,
+        label: `${age(row.at).padStart(8)}  ${label.padEnd(room)}  ${(model === modelId(row.selected_model) ? fitStart : fit)(model, modelWidth)}`,
         onPress: async () => {
           const request = ++detailRequest;
           const loaded = await openDecision($, options, row.decision_id);
