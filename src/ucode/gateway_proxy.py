@@ -323,6 +323,9 @@ def _grpc_status(http_status: int) -> str:
 
 
 class _ProxyHandler(BaseHTTPRequestHandler):
+    # Small SSE frames must not wait for a previous frame's delayed ACK.
+    disable_nagle_algorithm = True
+
     # Set by the server factory.
     cache: TokenCache
     client: httpx.Client
