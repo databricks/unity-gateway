@@ -1103,3 +1103,25 @@ def test_bad_session_does_not_stop_other_agents(clients, peer):
     bad.send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     assert bad.process.wait(timeout=8) == 2
     assert good.call("survived")["value"] == "survived"
+
+
+def test_a_completed_session_records_no_error(clients, peer, tmp_path):
+    """A session that ends normally must leave the shared backend error-free.
+
+    The session-scoped UG_HEADERS context unwinds when the session ends; if it
+    did not, every completed session would record a session_error after the
+    client disconnected and the backend would look broken to diagnostics.
+    """
+    url, _ = peer
+    client = clients(url + "/mcp", header="X-Agent: closing")
+    client.initialize()
+    assert client.call("done")["value"] == "done"
+    client.close()
+    (endpoint,) = list((tmp_path / ".ucode" / "mcp-proxy").glob("*/endpoint.json"))
+    text, events = _wait_for_diagnostic_events(
+        endpoint.parent / "transport.log",
+        lambda events: any(event["event"] == "session_end" for event in events),
+        time.monotonic() + 15,
+    )
+    errors = [event for event in events if event["event"] == "session_error"]
+    assert not errors, f"the completed session recorded errors: {errors}\n{text[-2000:]}"
