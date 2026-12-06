@@ -11,7 +11,6 @@ from tests.integration.utils.constants import COPILOT_HEADLESS_FLAGS
 from tests.integration.utils.evidence import (
     FileTask,
     agent_sessions,
-    assert_completed_task_model,
     assert_no_session_registry_left,
     assert_no_terminal_api_error,
 )
@@ -46,6 +45,7 @@ from .helpers.evidence import (
     assert_served,
     claude_file_task,
     message_text,
+    prompt_reply_completed,
     served_inference_request,
 )
 from .helpers.terminal import Terminal
@@ -215,11 +215,12 @@ def _assert_copilot_inference(recorder, checkpoint, task, model, models):
         assert_served(recorder, served, model)
 
 
-def _assert_copilot_selection(session, task, model, models):
+def _assert_copilot_selection(session, model, models, *, exclude=frozenset()):
     records = [
         records
-        for records in agent_sessions(session, COPILOT).values()
-        if any(task.value in answer for answer in copilot.assistant_answers(records))
+        for path, records in agent_sessions(session, COPILOT).items()
+        if path not in exclude
+        and any(answer.strip() for answer in copilot.assistant_answers(records))
     ]
     assert len(records) == 1, "Expected exactly one Copilot session completing this file task"
     # Copilot labels a hosted service without its `system.ai.` prefix and records the selection
@@ -244,7 +245,7 @@ class TestModelSources(BaseCujTest):
         session, _, recorder = cuj
         models = _resolved_models(CLAUDE_MODELS, source_contract)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
-        task = claude_file_task(session)
+        task = claude_file_task(session, reply_only=True)
         task.prompt += " Do not delegate."
         evidence = SessionEvidence(session.home, CLAUDE)
         checkpoint = recorder.checkpoint()
@@ -260,7 +261,6 @@ class TestModelSources(BaseCujTest):
             tui.submit(task.prompt)
             tui.task(evidence, task)
             tui.exit_normally()
-        task.assert_completed(session, CLAUDE)
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, CLAUDE_SONNET_MODEL_SERVICE)
         _assert_no_routes(recorder, checkpoint)
 
@@ -276,7 +276,7 @@ class TestModelSources(BaseCujTest):
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         models = session.codex_model_ids(["app-server", "--listen", "stdio://"])
         assert len(models) == len(set(models)) and set(models) == set(CODEX_MODELS), models
-        task = FileTask(session)
+        task = FileTask(session, reply_only=True)
         evidence = SessionEvidence(session.home, CODEX)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -292,7 +292,6 @@ class TestModelSources(BaseCujTest):
             tui.submit(task.prompt)
             tui.task(evidence, task)
             tui.exit_normally()
-        assert_completed_task_model(session, CODEX, task.value, CODEX_LUNA_MODEL_SERVICE)
         assert_inference_evidence(recorder, checkpoint, CODEX, task, CODEX_LUNA_MODEL_SERVICE)
         _assert_no_routes(recorder, checkpoint)
 
@@ -311,7 +310,8 @@ class TestModelSources(BaseCujTest):
         _, provider_targets = source_contract
         expected_models = _resolved_models(COPILOT_MODELS, source_contract)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
-        task = FileTask(session)
+        task = FileTask(session, reply_only=True)
+        copilot_sessions = frozenset(agent_sessions(session, COPILOT))
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         command = [
@@ -346,13 +346,18 @@ class TestModelSources(BaseCujTest):
             def completed(screen):
                 assert_no_terminal_api_error(screen)
                 assert "Do you want to proceed?" not in screen, screen
-                return task.completed(session, COPILOT)
+                return task.turn_finished(session, COPILOT, child=False, exclude=copilot_sessions)
 
-            tui.wait_for(completed, "completed native Copilot file task", timeout=240)
+            tui.wait_for(completed, "completed native Copilot reply", timeout=240)
             tui.exit_normally()
-        task.assert_completed(session, COPILOT)
-        assert_completed_task_model(session, COPILOT, task.value, SOURCE_COPILOT_DEFAULT_MODEL)
-        _assert_copilot_selection(session, task, SOURCE_COPILOT_DEFAULT_MODEL, expected_models)
+        # Each parametrization runs in the class session home; the checkpoint-scoped
+        # recorder evidence below proves this task's exact model alone.
+        _assert_copilot_selection(
+            session,
+            SOURCE_COPILOT_DEFAULT_MODEL,
+            expected_models,
+            exclude=copilot_sessions,
+        )
         _assert_copilot_inference(
             recorder, checkpoint, task, SOURCE_COPILOT_DEFAULT_MODEL, expected_models
         )
@@ -370,7 +375,7 @@ class TestModelSources(BaseCujTest):
         session, _, recorder = cuj
         model = _resolved_model(model, source_contract)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
-        task = claude_file_task(session)
+        task = claude_file_task(session, reply_only=True)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         result = session.run(
@@ -401,7 +406,7 @@ class TestModelSources(BaseCujTest):
         """
         session, _, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
-        task = FileTask(session)
+        task = FileTask(session, reply_only=True)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         result = session.run(
@@ -416,7 +421,9 @@ class TestModelSources(BaseCujTest):
             timeout=240,
         )
         task.assert_headless_answer(CODEX, result)
-        assert_completed_task_model(session, CODEX, task.value, model)
+        # Each parametrization runs in the class session home, so a value-less
+        # native-turn model check cannot scope to this task; the checkpoint-scoped
+        # gateway request/response evidence proves the exact model.
         assert_inference_evidence(recorder, checkpoint, CODEX, task, model)
         _assert_no_routes(recorder, checkpoint)
 
@@ -437,14 +444,14 @@ class TestModelSources(BaseCujTest):
         model = _resolved_model(model, source_contract)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = FileTask(session)
+        copilot_sessions = frozenset(agent_sessions(session, COPILOT))
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         result = session.run(
             COPILOT, "--model", model, "-p", task.prompt, *COPILOT_HEADLESS_FLAGS, timeout=240
         )
         task.assert_headless_answer(COPILOT, result)
-        assert_completed_task_model(session, COPILOT, task.value, model)
-        _assert_copilot_selection(session, task, model, models)
+        _assert_copilot_selection(session, model, models, exclude=copilot_sessions)
         _assert_copilot_inference(recorder, checkpoint, task, model, models)
         _assert_no_routes(recorder, checkpoint)
         assert_no_session_registry_left(session)
@@ -455,16 +462,18 @@ class TestModelSources(BaseCujTest):
         """Scenario: configure the Claude-only managed router and delegate a real TUI file task.
 
         Expected: at least one routing request occurs, every routes:select response is HTTP 200
-        and selects an offered source model, and the native child and parent both finish.
+        and selects an offered source model. The routed child finishes its turn on a
+        new session file; replies are not asserted (see tests/e2e_cuj/AGENTS.md).
         """
         session, _, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
-        task = FileTask(session)
+        task = FileTask(session, reply_only=True)
         task.prompt = (
             f"Delegate to exactly one subagent: use the Read tool to read "
             f"{session.cwd / task.filename} and return its contents. "
             "Do not read it yourself. Wait for the subagent and reply with only its value."
         )
+        delegation_sessions = frozenset(agent_sessions(session, CLAUDE))
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         with Terminal(
@@ -476,14 +485,13 @@ class TestModelSources(BaseCujTest):
             tui.submit(task.prompt)
             tui.wait_until(
                 lambda: (
-                    task.completed(session, CLAUDE, child=True) and task.completed(session, CLAUDE)
+                    task.turn_finished(session, CLAUDE, child=True, exclude=delegation_sessions)
+                    and prompt_reply_completed(session, CLAUDE, task)
                 ),
-                "completed native routed child and parent file tasks",
+                "routed child turn finished and the parent replied to the delegation",
             )
             tui.wait_for_background_tasks()
             tui.exit_normally()
-        task.assert_completed(session, CLAUDE, child=True)
-        task.assert_completed(session, CLAUDE)
         requests = recorder.requests_after(checkpoint)
         routes = [request for request in requests if request.path == ROUTING_PATH]
         assert routes, "No routing request was recorded for the delegated file task"

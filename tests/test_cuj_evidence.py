@@ -217,6 +217,12 @@ def test_cuj4_band_hidden_ignores_the_hint_row_and_toggle_reply(state):
     assert _smart_router_band_hidden(tui)
 
 
+_REFUSAL = (
+    "I can't delegate this task: no subagent-spawning tool is available in this session."
+    " I did not read the file."
+)
+
+
 def records(agent, task, model):
     if agent == CLAUDE:
         return [
@@ -300,7 +306,7 @@ def test_cuj_evidence_completed_native_turn(tmp_path, agent):
 
 
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
-@pytest.mark.parametrize("answer", ["Hello!", "", " \n "])
+@pytest.mark.parametrize("answer", ["Hello!", "", " \n ", _REFUSAL])
 def test_cuj_inference_requires_nonempty_final_answer(agent, answer):
     task = SimpleNamespace(prompt="Reply with a short greeting. Request ID: unique-id.", value=None)
     rows = records(agent, SimpleNamespace(prompt=task.prompt, value=answer), "model")
@@ -317,6 +323,94 @@ def test_cuj_file_task_still_requires_hidden_value(tmp_path, agent):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
     rows = records(agent, SimpleNamespace(prompt=task.prompt, value="Hello!"), "model")
     assert completed_turn(agent, rows, task) is None
+
+
+@pytest.mark.parametrize("agent", [CLAUDE, CODEX])
+def test_cuj_relaxed_task_fails_without_a_reply(agent):
+    task = SimpleNamespace(prompt="Read the fixture and return its contents", value=None)
+    rows = records(agent, SimpleNamespace(prompt=task.prompt, value="unused"), "model")
+    if agent == CLAUDE:
+        rows = [row for row in rows if row.get("type") != "assistant"]
+    else:
+        rows = [row for row in rows if row.get("payload", {}).get("type") != "task_complete"]
+    assert completed_turn(agent, rows, task) is None
+
+
+def _claude_rows(parts):
+    return [{"type": "assistant", "message": {"role": "assistant", "content": parts}}]
+
+
+@pytest.mark.parametrize(
+    "parts,stop_reason,ended",
+    [
+        ([{"type": "text", "text": "done"}], "end_turn", True),
+        (
+            [
+                {
+                    "type": "tool_use",
+                    "id": "t",
+                    "name": "SubagentHandback",
+                    "input": {"message": "x"},
+                }
+            ],
+            None,
+            True,
+        ),
+        ([{"type": "tool_use", "id": "t", "name": "Read", "input": {}}], "end_turn", False),
+        ([{"type": "text", "text": "  "}], "end_turn", False),
+        ([{"type": "text", "text": "let me delegate"}], None, False),
+    ],
+)
+def test_claude_turn_ended_requires_an_end_signal(parts, stop_reason, ended):
+    from tests.integration.utils.evidence import _claude_turn_ended
+
+    records = _claude_rows(parts)
+    records[-1]["message"]["stop_reason"] = stop_reason
+    assert _claude_turn_ended(records) is ended
+
+
+def test_headless_answer_accepts_a_refusal_reply(tmp_path):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    task.value = None
+    claude = SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps({"type": "result", "is_error": False, "result": _REFUSAL}),
+    )
+    task.assert_headless_answer("claude", claude)
+    codex = SimpleNamespace(
+        returncode=0,
+        stdout="\n".join(
+            json.dumps(row)
+            for row in [
+                {"type": "turn.completed"},
+                {"type": "item.completed", "item": {"type": "agent_message", "text": _REFUSAL}},
+            ]
+        ),
+    )
+    task.assert_headless_answer("codex", codex)
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        json.dumps({"type": "result", "is_error": True, "result": _REFUSAL}),
+        json.dumps({"type": "result", "is_error": False, "result": ""}),
+        "",
+    ],
+)
+def test_claude_headless_answer_requires_a_successful_nonempty_reply(tmp_path, stdout):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    task.value = None
+    with pytest.raises(AssertionError):
+        task.assert_headless_answer("claude", SimpleNamespace(returncode=0, stdout=stdout))
+
+
+def test_codex_headless_answer_requires_a_nonempty_reply(tmp_path):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    task.value = None
+    result = SimpleNamespace(returncode=0, stdout=json.dumps({"type": "turn.completed"}))
+    with pytest.raises(AssertionError):
+        task.assert_headless_answer("codex", result)
 
 
 def test_cuj_evidence_claude_real_user_message_ends_parent_turn():
@@ -615,6 +709,113 @@ def test_cuj_codex_plaintext_child_inference_matches_routed_task(lite):
             task_inference_request([request], CODEX, prompt, after=2)
 
 
+@pytest.mark.parametrize("stop_reason,matched", [("end_turn", True), (None, False)])
+def test_claude_completed_turn_requires_an_explicit_end_reason(stop_reason, matched):
+    from tests.e2e_cuj.helpers.evidence import ClaudeCujHelper
+
+    task = SimpleNamespace(prompt="Read the fixture", value=None)
+    rows = [
+        {"type": "user", "sessionId": "s", "message": {"content": task.prompt}},
+        {
+            "type": "assistant",
+            "sessionId": "s",
+            "message": {
+                "role": "assistant",
+                "id": "final",
+                "model": "system.ai.claude-sonnet-5-5",
+                "content": [{"type": "text", "text": "done"}],
+                "stop_reason": stop_reason,
+            },
+        },
+    ]
+    turn = ClaudeCujHelper._completed_turn(rows, task)
+    assert (turn is not None) is matched
+
+
+def test_claude_completed_turn_survives_a_meta_peer_delivery_row():
+    from tests.e2e_cuj.helpers.evidence import ClaudeCujHelper
+
+    task = SimpleNamespace(prompt="Delegate reading the fixture", value=None)
+    rows = [
+        {"type": "user", "sessionId": "s", "message": {"content": task.prompt}},
+        {
+            "type": "assistant",
+            "sessionId": "s",
+            "message": {
+                "role": "assistant",
+                "model": "system.ai.claude-sonnet-5-5",
+                "content": [{"type": "tool_use", "id": "t"}],
+            },
+        },
+        {"type": "user", "sessionId": "s", "message": {"content": [{"type": "tool_result"}]}},
+        {
+            "type": "user",
+            "isMeta": True,
+            "sessionId": "s",
+            "message": {"content": "Message from @general-purpose: done"},
+        },
+        {
+            "type": "assistant",
+            "sessionId": "s",
+            "message": {
+                "role": "assistant",
+                "id": "final",
+                "model": "system.ai.claude-sonnet-5-5",
+                "content": [{"type": "text", "text": "done"}],
+                "stop_reason": "end_turn",
+            },
+        },
+    ]
+    turn = ClaudeCujHelper._completed_turn(rows, task)
+    assert turn is not None and turn.answer == "done"
+
+
+def test_prompt_reply_completed_scopes_to_parent_sessions_and_excludes(tmp_path):
+    from tests.e2e_cuj.helpers.evidence import prompt_reply_completed
+
+    task = SimpleNamespace(prompt="Read the fixture", value=None)
+    answered_parent = records(CODEX, SimpleNamespace(prompt=task.prompt, value="done"), "model")
+    # The earlier scenario answered a different prompt, so only its exclusion
+    # from this scenario's prompt keeps the wait unsatisfied.
+    other_parent = records(
+        CODEX, SimpleNamespace(prompt="Answer a different question", value="done"), "model"
+    )
+    child = [
+        {"type": "session_meta", "payload": {"id": "c", "source": {"subagent": {}}}},
+        *answered_parent[1:],
+    ]
+    session = SimpleNamespace(home=tmp_path)
+    for name, rows in {
+        "old-parent.jsonl": other_parent,
+        "child.jsonl": child,
+        "new-parent.jsonl": answered_parent,
+    }.items():
+        write_rows(tmp_path / ".codex/sessions" / name, rows)
+    # The fresh parent's matching turn satisfies the wait.
+    assert prompt_reply_completed(session, CODEX, task)
+    # Excluding it leaves only the earlier scenario's parent, which cannot match.
+    assert (
+        prompt_reply_completed(session, CODEX, task, exclude=frozenset({"new-parent.jsonl"}))
+        is False
+    )
+    # A child session never satisfies the parent-reply wait, excluded or not.
+    assert (
+        prompt_reply_completed(
+            session, CODEX, task, exclude=frozenset({"old-parent.jsonl", "new-parent.jsonl"})
+        )
+        is False
+    )
+
+    # Claude's completed-turn matcher does not exclude children itself, so the
+    # filter is what keeps a child session from satisfying the parent wait.
+    claude_task = SimpleNamespace(prompt="Read the fixture", value=None)
+    claude_reply = records(CLAUDE, SimpleNamespace(prompt=claude_task.prompt, value="done"), "m")
+    claude_child = [dict(row, isSidechain=False) for row in claude_reply]
+    session = SimpleNamespace(home=tmp_path / "claude-home")
+    write_rows(session.home / ".claude/projects/proj/subagents/child.jsonl", claude_child)
+    assert prompt_reply_completed(session, CLAUDE, claude_task) is False
+
+
 def test_cuj_evidence_ignores_existing_session(tmp_path):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
     first = SessionEvidence(tmp_path, CLAUDE)
@@ -665,25 +866,38 @@ def test_cuj_uses_shared_file_task_without_exposing_answer(tmp_path):
     assert "Do not delegate." in task.prompt
 
 
-@pytest.mark.parametrize("answer", ["complete", "truncated", "tool-only"])
-def test_copilot_file_task_requires_complete_hidden_answer(tmp_path, answer):
+@pytest.mark.parametrize("answer", ["I can't read files without a tool grant.", "done"])
+def test_copilot_headless_accepts_any_nonempty_reply(tmp_path, answer):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
-    assert len(task.value) == 6
-    content = task.value[:-1] if answer == "truncated" else task.value
-    message = (
-        {"type": "tool.execution_complete", "data": {"result": {"content": content}}}
-        if answer == "tool-only"
-        else {"type": "assistant.message", "data": {"content": content}}
-    )
+    task.value = None
     result = SimpleNamespace(
         returncode=0,
-        stdout="\n".join(json.dumps(row) for row in [message, {"type": "assistant.turn_end"}]),
+        stdout="\n".join(
+            json.dumps(row)
+            for row in [
+                {"type": "assistant.message", "data": {"content": answer}},
+                {"type": "assistant.turn_end"},
+            ]
+        ),
     )
-    if answer == "complete":
+    task.assert_headless_answer("copilot", result)
+
+
+def test_copilot_headless_requires_an_assistant_reply(tmp_path):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    task.value = None
+    result = SimpleNamespace(
+        returncode=0,
+        stdout="\n".join(
+            json.dumps(row)
+            for row in [
+                {"type": "tool.execution_complete", "data": {"result": {"content": "42"}}},
+                {"type": "assistant.turn_end"},
+            ]
+        ),
+    )
+    with pytest.raises(AssertionError):
         task.assert_headless_answer("copilot", result)
-    else:
-        with pytest.raises(AssertionError):
-            task.assert_headless_answer("copilot", result)
 
 
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])

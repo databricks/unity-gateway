@@ -35,10 +35,11 @@ def assistant_answers(records: list[dict]) -> list[str]:
 
 def completed_task_models(records: list[dict], answer_value: str) -> set[str]:
     """The model ids Copilot sent for the assistant messages that carry ``answer_value``."""
+    assert isinstance(answer_value, str) and answer_value, "Expected a nonempty answer value"
     return {
         _evidence_id(message.get("model"), "model")
         for message in _messages(records)
-        if answer_value in (message.get("content") or "")
+        if isinstance(message.get("content"), str) and answer_value in message["content"]
     }
 
 

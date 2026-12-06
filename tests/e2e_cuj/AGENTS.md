@@ -49,8 +49,24 @@ In `helpers/evidence.py`, `ClaudeCujHelper` and `CodexCujHelper` implement
 `_completed_turn` and `_assert_applied`; `BaseCujHelper` holds common model checks.
 `get_cuj_helper` is the single agent selector and rejects unsupported agents.
 
+CUJs assert model behavior, not answers. Each model turn needs only a successful (2xx)
+non-empty reply: an API error, an empty reply, or no reply fails. Never assert answer
+text, file reads, tool output, or task completion. MCP CUJs additionally assert that the
+MCP tool was actually called (a verified tool receipt), but not the content of its
+output. Routing and delegation CUJs assert that the Smart Router call was made and that a
+subagent spawned with the router-selected model, read from UG's own records
+(`requested_model` decisions and the child's `turn_context`), never the backend response
+model name. A child that refuses or does partial work must not fail. Keep each CUJ's own
+setup checks (install/configure, model picker and discovery) and the negative controls:
+no router call, no spawned child, a model mismatch, an API error, and no reply all fail.
+Assert through the shared helpers in `tests/integration/utils/evidence.py` —
+`FileTask.turn_finished`/`spawned`, `assert_subagent_routed`,
+`assert_inference_evidence`, `assert_no_terminal_api_error` — rather than per-test
+assertions.
+
 Model evidence combines observed gateway requests/responses with native completed-turn
-records; neither routing banners nor native records alone prove an applied decision.
+records (a completed turn is any nonempty reply); neither routing banners nor native
+records alone prove an applied decision.
 `assert_models` checks a canonical native model set and `assert_served` a paired HTTP 200.
 `Workspace.agent_configs` splits a published config by agent.
 `helpers/mcp.py` names the dashed server a managed MCP service registers as.

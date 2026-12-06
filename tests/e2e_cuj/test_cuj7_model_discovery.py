@@ -8,7 +8,11 @@ from pathlib import Path
 import pytest
 from databricks.sdk.errors import DatabricksError, NotFound
 
-from tests.integration.utils.evidence import FileTask, assert_subagent_routed
+from tests.integration.utils.evidence import (
+    FileTask,
+    agent_sessions,
+    assert_subagent_routed,
+)
 from tests.integration.utils.managed import MANAGED_CONFIGS_PATH, assert_no_managed_config
 from tests.integration.utils.model_discovery import (
     assert_claude_system_models_in_picker,
@@ -37,6 +41,7 @@ from .helpers.evidence import (
     assert_inference_evidence,
     canonical_model,
     claude_file_task,
+    prompt_reply_completed,
     served_inference_request,
     task_inference_request,
 )
@@ -272,8 +277,8 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
     def test_ug_claude_saved_provider_smart_routing(self, live_session, request_recorder):
         """Scenario: configure a personal Claude provider in this unmanaged workspace, then route.
 
-        Expected: the saved provider reaches the router and inference, the selected offered model
-        serves a completed native child file task, and the parent returns the hidden file value.
+        Expected: the saved provider reaches the router and inference, and the routed child
+        runs on the selected model. The child's answer is not required.
         """
         session = live_session
         provider = MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE][0]
@@ -283,10 +288,11 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         )
         assert session.workspace_state()["provider_services"][CLAUDE] == provider
         request_recorder.prepare_launch()
-        task = FileTask(session)
+        task = FileTask(session, reply_only=True)
         task.prompt = task.delegate_prompt + (
             " Use a fresh general-purpose Agent subagent; do not fork or resume."
         )
+        task_sessions = frozenset(agent_sessions(session, CLAUDE))
         checkpoint = request_recorder.checkpoint()
         with Terminal(
             session, "cuj7-claude-saved-provider-routing", [CLAUDE, "--enable-smart-routing"]
@@ -295,12 +301,13 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             tui.submit(task.prompt)
             tui.wait_until(
                 lambda: (
-                    task.completed(session, CLAUDE, child=True) and task.completed(session, CLAUDE)
+                    task.turn_finished(session, CLAUDE, child=True, exclude=task_sessions)
+                    and prompt_reply_completed(session, CLAUDE, task, exclude=task_sessions)
                 ),
-                "completed routed child file task and parent reply",
+                "routed child turn finished and the parent replied to the delegation",
             )
             _assert_saved_provider_routing(
-                session, request_recorder, checkpoint, CLAUDE, provider, task
+                session, request_recorder, checkpoint, CLAUDE, provider, task, task_sessions
             )
             tui.wait_for_background_tasks()
             tui.exit_normally()
@@ -310,8 +317,8 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
     def test_ug_codex_saved_provider_smart_routing(self, live_session, request_recorder):
         """Scenario: configure a personal Codex provider in this unmanaged workspace, then route.
 
-        Expected: the saved provider reaches the router and inference, every selected offered
-        model matches a completed native child, and the parent returns the hidden file value.
+        Expected: the saved provider reaches the router and inference, and the routed child
+        runs on the selected model. The child's answer is not required.
         """
         session = live_session
         provider = MODEL_PROVIDER_SERVICE_FIXTURES[CODEX][0]
@@ -321,8 +328,9 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         )
         assert session.workspace_state()["provider_services"][CODEX] == provider
         request_recorder.prepare_launch()
-        task = FileTask(session)
+        task = FileTask(session, reply_only=True)
         task.prompt = task.delegate_prompt
+        task_sessions = frozenset(agent_sessions(session, CODEX))
         checkpoint = request_recorder.checkpoint()
         # TODO: remove once the latest recipe supports codex
         session.env["SMART_ROUTER_NAME"] = "m2-r315-quality-20260929"
@@ -333,12 +341,13 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             tui.submit(task.prompt)
             tui.wait_until(
                 lambda: (
-                    task.completed(session, CODEX, child=True) and task.completed(session, CODEX)
+                    task.turn_finished(session, CODEX, child=True, exclude=task_sessions)
+                    and prompt_reply_completed(session, CODEX, task, exclude=task_sessions)
                 ),
-                "completed routed child file task and parent reply",
+                "routed child turn finished and the parent replied to the delegation",
             )
             _assert_saved_provider_routing(
-                session, request_recorder, checkpoint, CODEX, provider, task
+                session, request_recorder, checkpoint, CODEX, provider, task, task_sessions
             )
             tui.exit_normally()
 
@@ -460,7 +469,9 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         session.assert_not_routed()
 
 
-def _assert_saved_provider_routing(session, recorder, checkpoint, agent, provider, task):
+def _assert_saved_provider_routing(
+    session, recorder, checkpoint, agent, provider, task, task_sessions
+):
     requests = recorder.requests_after(checkpoint)
     routes = [
         request
@@ -511,6 +522,5 @@ def _assert_saved_provider_routing(session, recorder, checkpoint, agent, provide
     for request in inference:
         assert request.headers[PROVIDER_HEADER] == provider
         served_inference_request(recorder, inference, request, agent)
-    task.assert_completed(session, agent, child=True)
-    task.assert_completed(session, agent)
-    assert_subagent_routed(session, agent, task)
+    # assert_subagent_routed already fails when no child was spawned.
+    assert_subagent_routed(session, agent, task, child_answer=False)

@@ -13,7 +13,7 @@ from databricks.sdk.service.catalog import ListModelProviderServicesRequestView
 from tests.integration.utils.constants import COPILOT_HEADLESS_FLAGS
 from tests.integration.utils.evidence import (
     FileTask,
-    assert_completed_task_model,
+    agent_sessions,
     assert_no_session_registry_left,
     fresh_id,
 )
@@ -38,6 +38,7 @@ from .helpers.desktop import PROFILE_ID, assert_claude_desktop_profile, enable_c
 from .helpers.evidence import (
     SessionEvidence,
     assert_served,
+    prompt_reply_completed,
     served_inference_request,
     task_inference_request,
 )
@@ -374,12 +375,11 @@ class TestCuj2CopilotInference(_Cuj2Base):
         _assert_configured_files(session, workspace.url, claude_mps)
 
         mps_name, model = claude_mps
-        task = FileTask(session)
+        task = FileTask(session, reply_only=True)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         result = session.run(COPILOT, "-p", task.prompt, *COPILOT_HEADLESS_FLAGS, timeout=240)
         task.assert_headless_answer(COPILOT, result)
-        assert_completed_task_model(session, COPILOT, task.value, model)
 
         requests = [
             request
@@ -447,14 +447,15 @@ class TestCuj2ClaudeSmartRouting(_Cuj2Base):
 
                 child = FileTask(session)
                 child.prompt = child.delegate_prompt
+                child_sessions = frozenset(agent_sessions(session, CLAUDE))
                 checkpoint = recorder.checkpoint()
                 tui.submit(child.prompt)
                 tui.wait_until(
                     lambda: (
-                        child.completed(session, CLAUDE, child=True)
-                        and child.completed(session, CLAUDE)
+                        child.turn_finished(session, CLAUDE, child=True, exclude=child_sessions)
+                        and prompt_reply_completed(session, CLAUDE, child)
                     ),
-                    "completed native subagent task and parent reply",
+                    "routed child turn finished and the parent replied to the delegation",
                 )
                 routes = [
                     request

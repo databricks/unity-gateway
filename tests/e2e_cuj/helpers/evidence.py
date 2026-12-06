@@ -7,7 +7,12 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 
-from tests.integration.utils.evidence import FileTask, read_jsonl
+from tests.integration.utils.evidence import (
+    FileTask,
+    agent_sessions,
+    is_child_session,
+    read_jsonl,
+)
 from tests.integration.utils.model_discovery import claude_discovery_model_id
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from tests.integration.utils.request_recorder import (
@@ -100,9 +105,9 @@ def assert_inference_evidence(recorder, checkpoint, agent, task, expected, *, pa
         assert_served(recorder, served, expected_wire_model)
 
 
-def claude_file_task(session):
+def claude_file_task(session, *, reply_only: bool = False):
     """A FileTask naming its absolute path, so Claude reads it without a `find` permission prompt."""
-    task = FileTask(session)
+    task = FileTask(session, reply_only=reply_only)
     task.prompt = (
         f"Use the Read tool to read {session.cwd / task.filename}. Reply with only its contents."
     )
@@ -185,7 +190,13 @@ class ClaudeCujHelper(BaseCujHelper):
         responses = []
         for row in records[prompts[0] + 1 :]:
             msg = row.get("message", {})
-            if row.get("type") == "user" and isinstance(msg.get("content"), str):
+            # A meta user row (local-command output, a peer's delivered message)
+            # continues this turn; the next real user prompt ends it.
+            if (
+                row.get("type") == "user"
+                and not row.get("isMeta")
+                and isinstance(msg.get("content"), str)
+            ):
                 break
             if row.get("type") == "assistant":
                 assert row.get("sessionId") == session_id and session_id
@@ -198,7 +209,7 @@ class ClaudeCujHelper(BaseCujHelper):
             not _answer_matches(task, answer)
             or not last.get("id")
             or any(part.get("type") == "tool_use" for part in last.get("content", []))
-            or last.get("stop_reason") not in (None, "end_turn", "stop_sequence")
+            or last.get("stop_reason") not in ("end_turn", "stop_sequence")
         ):
             return None
         assert all(msg.get("model") for msg in responses), "Missing inference model metadata"
@@ -298,6 +309,21 @@ def get_cuj_helper(agent):
 def completed_turn(agent, records, task):
     """Match a completed turn; task.value=None accepts any nonempty final answer."""
     return get_cuj_helper(agent)._completed_turn(records, task)
+
+
+def prompt_reply_completed(session, agent, task, *, exclude=frozenset()) -> bool:
+    """A parent session answered this exact prompt with a completed turn.
+
+    The completed answer must match the task (`_answer_matches`): any
+    nonempty reply when ``task.value`` is None, otherwise the value. The
+    prompt is unique per task, so earlier scenarios sharing the session home
+    cannot satisfy this check."""
+    return any(
+        not is_child_session(agent, path, records)
+        and completed_turn(agent, records, task) is not None
+        for path, records in agent_sessions(session, agent).items()
+        if path not in exclude
+    )
 
 
 class SessionEvidence:

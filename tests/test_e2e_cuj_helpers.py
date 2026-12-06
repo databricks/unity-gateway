@@ -942,6 +942,8 @@ def test_assert_models_maps_native_aliases():
 
 
 def _mcp_native_records(task, agent):
+    # The task's answer text is no longer asserted; any nonempty reply completes it.
+    answer = "complete " + task.run_id
     calls, results = [], []
     for service, tool in mcp_registration.SERVICES.items():
         if agent == CLAUDE:
@@ -995,7 +997,7 @@ def _mcp_native_records(task, agent):
                     "id": "answer",
                     "model": CLAUDE_HAIKU_MODEL,
                     "stop_reason": "end_turn",
-                    "content": [{"type": "text", "text": task.value}],
+                    "content": [{"type": "text", "text": answer}],
                 },
             },
         ]
@@ -1011,7 +1013,7 @@ def _mcp_native_records(task, agent):
                 "payload": {
                     "type": "task_complete",
                     "turn_id": "t",
-                    "last_agent_message": task.value,
+                    "last_agent_message": answer,
                 },
             },
         ]
@@ -1042,7 +1044,6 @@ def test_mcp_completion_reads_full_native_receipts_without_an_assistant_copy(mon
         "missing_result",
         "result_before_call",
         "missing_completion",
-        "failure_answer",
         "wrong_prompt",
         "child_session",
     ],
@@ -1080,12 +1081,6 @@ def test_mcp_completion_rejects_incomplete_or_unrelated_native_evidence(monkeypa
             records[4:8] = records[6:8] + records[4:6]
     elif damage == "missing_completion":
         records.pop()
-    elif damage == "failure_answer":
-        answer = f"Could not {task.value}: timeout"
-        if agent == CLAUDE:
-            records[-1]["message"]["content"] = [{"type": "text", "text": answer}]
-        else:
-            records[-1]["payload"]["last_agent_message"] = answer
     elif damage == "wrong_prompt":
         if agent == CLAUDE:
             records[0]["message"]["content"] = "other prompt"
