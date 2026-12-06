@@ -873,7 +873,9 @@ Record-shape assertions live here; missing/unreadable reader behavior is covered
 the CLI tests below. Filesystem failure cases cover directory creation, opening, and locking.
 `test_smart_router_logs_cli.py` covers the hidden `ug smart-router-logs` JSON reader:
 overview shape/order, malformed/foreign-version/unknown-type line skipping, missing and unreadable sessions,
-and `--decision` hit/miss; local component checks only. Native logs-pane tests cover rendering and
+and `--decision` hit/miss; local component checks only. Codex CLI and native Claude mod component
+checks cover the classifier-not-found explanation, unknown codes, empty reasons and server sentences.
+Native logs-pane tests cover rendering and
 launch gating with a fake logs reader, drill-down into preview-only decision details (metadata,
 stale-request handling, Back navigation, detail-load failures and their error envelopes), reader
 errors and recovery including truncated output, missing configuration, and refreshes on turn

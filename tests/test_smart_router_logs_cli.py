@@ -715,10 +715,27 @@ def test_codex_validation_rows_list_in_the_table(log_dir, check, task):
 @pytest.mark.parametrize(
     ("reason", "expected_reason"),
     [
+        pytest.param(None, session_log.ROUTE_VALIDATION_GENERIC_REASON, id="null-reason"),
+        pytest.param("", session_log.ROUTE_VALIDATION_GENERIC_REASON, id="empty-reason"),
+        pytest.param("  ", session_log.ROUTE_VALIDATION_GENERIC_REASON, id="blank-reason"),
         pytest.param(
-            None, "Smart Routing does not support this agent's model list.", id="null-reason"
+            "harness_not_supported",
+            session_log.ROUTE_VALIDATION_REASONS["harness_not_supported"],
+            id="reason-code",
         ),
-        pytest.param("harness_not_supported", "Harness not supported", id="reason-code"),
+        pytest.param(
+            "classifier_not_found",
+            session_log.ROUTE_VALIDATION_REASONS["classifier_not_found"],
+            id="classifier-not-found",
+        ),
+        pytest.param("some_future_reason", "Some future reason", id="unknown-code"),
+        pytest.param("toString", "ToString", id="property-name"),
+        pytest.param("SOME_NEW_CODE", "SOME NEW CODE", id="uppercase-code"),
+        pytest.param(
+            "Smart Routing supports at most 20 distinct model services",
+            "Smart Routing supports at most 20 distinct model services",
+            id="server-sentence",
+        ),
     ],
 )
 def test_codex_validation_detail_shows_models_and_reason(log_dir, reason, expected_reason):
@@ -755,7 +772,7 @@ def test_codex_validation_detail_shows_models_and_reason(log_dir, reason, expect
         ],
     )
     assert result.exit_code == 0, result.output
-    assert expected_reason in result.output
+    assert expected_reason in " ".join(result.output.replace("│", " ").split())
     for line in (
         "Validation Time: 0.1s",
         "✓ claude-sonnet",
