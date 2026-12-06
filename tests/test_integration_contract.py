@@ -4539,6 +4539,32 @@ def test_macos_cowork_setup_reuses_exact_trusted_caches():
     assert "pip install --disable-pip-version-check uv==0.13.5" not in dependencies
 
 
+def test_macos_cowork_reinstalls_an_unverifiable_app_cache():
+    installer = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-desktop.sh"
+    ).read_text()
+    cache_branch, rest = installer.split('if [ "${COWORK_VERIFIED_APP_CACHE_HIT:-}"', 1)[1].split(
+        "\nelse\n", 1
+    )
+    assert "&&" in cache_branch
+    assert (
+        "/usr/bin/codesign --verify --deep --strict /Applications/Claude.app; then" in cache_branch
+    )
+    reinstall, verify = rest.split("\nfi\n", 1)
+    assert (
+        reinstall.index("shasum -a 256 --check")
+        < reinstall.index("rm -rf /Applications/Claude.app")
+        < reinstall.index("/usr/bin/ditto -x -k")
+    )
+    for check in (
+        "/usr/bin/codesign --verify --deep --strict",
+        "TeamIdentifier=Q6L2SF6YDW",
+        "/usr/sbin/spctl --assess",
+        'test "$(cat "$evidence/version.txt")" = 4.23118.0',
+    ):
+        assert check in verify
+
+
 @pytest.mark.parametrize(
     "name",
     [

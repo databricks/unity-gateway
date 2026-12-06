@@ -11,8 +11,9 @@ pointer_pid=$!
 trap 'kill "$swift_pid" "$pointer_pid" 2>/dev/null || true' EXIT
 evidence="$RUNNER_TEMP/macos-cowork-evidence"
 mkdir -p "$evidence"
-if [ "${COWORK_VERIFIED_APP_CACHE_HIT:-}" = true ]; then
-  test -d /Applications/Claude.app
+if [ "${COWORK_VERIFIED_APP_CACHE_HIT:-}" = true ] &&
+  /usr/bin/codesign --verify --deep --strict /Applications/Claude.app; then
+  :
 else
   archive="$RUNNER_TEMP/Claude.zip"
   if [ ! -f "$archive" ]; then
@@ -21,6 +22,8 @@ else
       --output "$archive"
   fi
   echo "$CLAUDE_DESKTOP_MACOS_SHA256  $archive" | shasum -a 256 --check
+  # Extract into a clean directory when a restored app fails signature verification.
+  rm -rf /Applications/Claude.app
   /usr/bin/ditto -x -k "$archive" /Applications
 fi
 /usr/bin/codesign --verify --deep --strict /Applications/Claude.app
