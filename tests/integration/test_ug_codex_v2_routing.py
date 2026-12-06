@@ -118,6 +118,9 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         f'Delegate to one native child with task_name "{task_name}". '
         "Set message to exactly the assignment between BEGIN and END, preserving the newline.\n"
         f"BEGIN\n{requested_assignment}\nEND\n"
+        "If calling the tool through JavaScript, use this JSON string literal as the assignment "
+        "prefix without escaping it again (append any contract to its decoded value):\n"
+        f"{json.dumps(requested_assignment, ensure_ascii=False)}\n"
         "If required, append orchestration instructions after the assignment, starting with "
         '"Execution contract:" or "Delegated owner contract:" on a new line; '
         "do not append unrelated text. "
