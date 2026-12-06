@@ -5,4 +5,5 @@ pytest_plugins = [
     "tests.quarantine",
     "tests.fixture_isolation",
     "tests.retry_budget",
+    "tests.worker_diagnostics",
 ]
