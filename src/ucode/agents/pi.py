@@ -44,6 +44,7 @@ from ucode.config_io import (
     write_json_file,
 )
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
+from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
     ANTHROPIC_FAMILIES,
     build_auth_token_argv,
@@ -191,7 +192,7 @@ def build_pi_api_key(state: dict) -> str:
     ``C:\\...\\ug.exe`` path."""
     argv = build_auth_token_argv(
         state["workspace"],
-        state.get("profile"),
+        state_cli_profile(state),
         use_pat=bool(state.get("use_pat")),
     )
     return "!" + shlex.join(argv)
@@ -204,7 +205,7 @@ def write_tool_config(
 ) -> tuple[dict, str]:
     backup_existing_file(PI_CONFIG_PATH, PI_BACKUP_PATH)
     if token is None:
-        token = get_databricks_token(state["workspace"], state.get("profile"))
+        token = get_databricks_token(state["workspace"], state_cli_profile(state))
     pi_base_urls = state.get("base_urls", {}).get("pi") or build_pi_base_urls(state["workspace"])
     managed_families = _managed_model_families(state)
     claude_models, codex_models, gemini_models = managed_families or (

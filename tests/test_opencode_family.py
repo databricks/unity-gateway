@@ -7,6 +7,7 @@ import re
 
 import pytest
 
+from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode.agents import kilo, opencode, opencode_family
 
 WS = "https://example.databricks.com"
@@ -45,6 +46,11 @@ class TestSharedAuthPlugin:
                 {"workspace": WS, "profile": "my profile", "use_pat": True},
                 ["--profile", "my profile", "--use-pat"],
                 id="profile-pat",
+            ),
+            pytest.param(
+                custom_oauth_launch_state(WS),
+                ["--profile", CUSTOM_OAUTH_PROFILE],
+                id="custom-oauth-profile",
             ),
         ],
     )

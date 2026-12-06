@@ -14,6 +14,7 @@ from unittest.mock import Mock
 import pytest
 import tomlkit
 
+from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode import custom_oauth, databricks, gateway_proxy, managed_files, ui
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.config_io import read_toml_safe
@@ -1549,13 +1550,32 @@ class TestCodexLaunch:
         )
         return launches[0]
 
-    def test_bedrock_runtime_swaps_builtin_web_search_for_mcp(self, tmp_path, monkeypatch):
-        args = self._launch_with_provider_type(tmp_path, monkeypatch, "amazon_bedrock")
+    @pytest.mark.parametrize(
+        ("state", "expected_profile"),
+        [
+            pytest.param({}, None, id="workspace-profile"),
+            # A `--client-id` configure leaves the machine's credentials only in the
+            # custom-OAuth profile, so the web-search MCP proxy must be registered with it.
+            pytest.param(
+                custom_oauth_launch_state(WS), CUSTOM_OAUTH_PROFILE, id="custom-oauth-profile"
+            ),
+        ],
+    )
+    def test_bedrock_runtime_swaps_builtin_web_search_for_mcp(
+        self, tmp_path, monkeypatch, state, expected_profile
+    ):
+        if expected_profile:
+            monkeypatch.setattr(codex, "_launch_token", lambda *args, **kwargs: "tok")
+        args = self._launch_with_provider_type(tmp_path, monkeypatch, "amazon_bedrock", state=state)
 
         assert 'web_search="disabled"' in args
         entry = next(a for a in args if a.startswith("mcp_servers.system-ai-web_search="))
         assert "/ai-gateway/mcp-services/system.ai.web_search" in entry
         assert "mcp-proxy" in entry
+        if expected_profile:
+            assert f'"--profile", "{expected_profile}"' in entry
+        else:
+            assert '"--profile"' not in entry
         assert not any(a == "mcp_servers={}" or a.startswith("mcp_servers=") for a in args)
 
     @pytest.mark.parametrize(

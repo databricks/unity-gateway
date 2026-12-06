@@ -20,6 +20,7 @@ from pathlib import Path
 from ucode import metrics
 from ucode.config_io import ToolSpec, is_dry_run
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, AGENT_COPILOT
+from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
     AnthropicModelCatalog,
     get_databricks_token,
@@ -471,7 +472,7 @@ def resolve_provider_models(
     """
     if not provider:
         return None, None, False
-    token = get_databricks_token(state["workspace"], state.get("profile"))
+    token = get_databricks_token(state["workspace"], state_cli_profile(state))
     service, error = resolve_provider_service(tool, provider, state["workspace"], token)
     if error or service is None:
         return None, error, False
@@ -520,7 +521,7 @@ def resolve_gemini_provider_model(
     control-plane lookup (the launch/configure paths hold one).
     """
     if service is None:
-        token = get_databricks_token(state["workspace"], state.get("profile"))
+        token = get_databricks_token(state["workspace"], state_cli_profile(state))
         service, error = resolve_provider_service(tool, provider, state["workspace"], token)
         if error or service is None:
             return None, error or f"Model provider service '{provider}' was not found."

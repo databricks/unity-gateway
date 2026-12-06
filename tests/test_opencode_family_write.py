@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode.agents import kilo, opencode
 from ucode.databricks import build_opencode_base_urls
 
@@ -81,17 +82,30 @@ class TestWriteToolConfigContract:
         assert state["managed_configs"]["claude"] == {"keys": [["env"]]}
         assert state["managed_configs"][tool]["keys"][0] == ["model"]
 
+    @pytest.mark.parametrize(
+        ("state", "expected_profile"),
+        [
+            pytest.param(_state(profile="prof"), "prof", id="workspace-profile"),
+            # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
+            # profile, so the write must fetch with it, never the default one.
+            pytest.param(
+                custom_oauth_launch_state(WS, opencode_models={"anthropic": ["claude-sonnet"]}),
+                CUSTOM_OAUTH_PROFILE,
+                id="custom-oauth-profile",
+            ),
+        ],
+    )
     def test_fetches_a_token_with_workspace_and_profile_when_none_is_given(
-        self, agent, tool, paths
+        self, agent, tool, paths, state, expected_profile
     ):
         with (
             patch.object(agent, "agent_version", return_value="9.9.9"),
             patch.object(agent, "save_state"),
             patch.object(agent, "get_databricks_token", return_value="fetched") as fetch,
         ):
-            _, token = agent.write_tool_config(_state(profile="prof"), "claude-sonnet")
+            _, token = agent.write_tool_config(state, "claude-sonnet")
 
-        fetch.assert_called_once_with(WS, "prof")
+        fetch.assert_called_once_with(WS, expected_profile)
         assert token == "fetched"
         provider = json.loads(paths[0].read_text())["provider"]["databricks-anthropic"]
         assert provider["options"]["apiKey"] == "fetched"

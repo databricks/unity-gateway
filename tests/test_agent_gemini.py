@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode.agents import gemini
 from ucode.telemetry import client_platform
 
@@ -208,7 +209,16 @@ class TestGeminiManagedKeys:
 
 
 class TestWriteToolConfig:
-    def test_writes_ucode_env_file(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        ("state", "expected_profile"),
+        [
+            pytest.param({"workspace": WS}, None, id="workspace-default"),
+            # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
+            # profile, so the write must fetch with it, never the default one.
+            pytest.param(custom_oauth_launch_state(WS), CUSTOM_OAUTH_PROFILE, id="custom-oauth"),
+        ],
+    )
+    def test_writes_ucode_env_file(self, tmp_path, monkeypatch, state, expected_profile):
         import ucode.config_io as config_io_mod
 
         env_path = tmp_path / "ucode.env"
@@ -216,16 +226,21 @@ class TestWriteToolConfig:
         monkeypatch.setattr(gemini, "GEMINI_BACKUP_PATH", tmp_path / "backup")
         monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
         monkeypatch.setattr("ucode.agents.gemini.save_state", lambda s: None)
-        monkeypatch.setattr(
-            "ucode.agents.gemini.get_databricks_token",
-            lambda ws, profile=None, **kwargs: "fake-token",
-        )
+        profiles = []
 
-        gemini.write_tool_config({"workspace": WS}, "some-model")
+        def token(ws, profile=None, **kwargs):
+            profiles.append(profile)
+            return "fake-token"
 
+        monkeypatch.setattr("ucode.agents.gemini.get_databricks_token", token)
+
+        gemini.write_tool_config(state, "some-model")
+
+        assert profiles == [expected_profile]
         env = env_path.read_text()
         assert 'GEMINI_MODEL="some-model"' in env
         assert f'GOOGLE_GEMINI_BASE_URL="{WS}/ai-gateway/gemini"' in env
+        assert 'GEMINI_API_KEY="fake-token"' in env
 
     def test_does_not_write_settings_json(self, tmp_path, monkeypatch):
         import ucode.config_io as config_io_mod

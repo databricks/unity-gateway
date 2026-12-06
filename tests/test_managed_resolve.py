@@ -9,7 +9,7 @@ import pytest
 import ucode.agents.claude as claude
 import ucode.agents.opencode as opencode
 import ucode.config_io as config_io
-import ucode.managed_config as managed_config
+import ucode.databricks as db_mod
 import ucode.state as state_mod
 from ucode.managed_config import normalize_managed_config
 from ucode.managed_resolve import (
@@ -359,7 +359,7 @@ class TestStateFileIsNotRewritten:
         """Redirect state.json and both Claude settings files into tmp_path, unstubbed."""
         monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
         # No live managed config: fail the token fetch like an unauthenticated Databricks CLI.
-        monkeypatch.setattr(managed_config, "get_databricks_token", _unauthenticated)
+        monkeypatch.setattr(db_mod, "_fetch_databricks_token", _unauthenticated)
         monkeypatch.setattr(state_mod, "STATE_PATH", tmp_path / "state.json")
         monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
         monkeypatch.setattr(claude, "CLAUDE_BACKUP_PATH", tmp_path / "backup.json")

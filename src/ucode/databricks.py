@@ -2401,6 +2401,28 @@ def fetch_databricks_token_untimed(
     )
 
 
+@metrics.timed(
+    metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS,
+    token_source="cli",
+    in_process_cache_hit=False,
+    continued_with_fallback=True,
+)
+def fetch_databricks_token_without_reauth(
+    workspace: str,
+    profile: str | None = None,
+) -> str:
+    """The best-effort token fetch: it never re-auths or opens a browser, and a credential
+    failure raises :class:`DatabricksLoginRequiredError` as a recovered error."""
+    return _fetch_databricks_token(
+        workspace,
+        profile,
+        force_refresh=False,
+        browser_login=False,
+        allow_reauth=False,
+        untimed=False,
+    )
+
+
 def _fetch_databricks_token(
     workspace: str,
     profile: str | None,
@@ -2467,7 +2489,8 @@ def get_databricks_token(
     :func:`fetch_databricks_token_untimed` instead, so a recovered speculation is not
     counted as a hard token-fetch failure and reports no duration observation of its
     own; the timed caller that reuses its token reports the fetch's duration as the
-    launch's cache miss. Only the untimed path skips the non-interactive re-auth."""
+    launch's cache miss. Only the untimed path and
+    :func:`fetch_databricks_token_without_reauth` skip the non-interactive re-auth."""
     return _fetch_databricks_token(
         workspace,
         profile,

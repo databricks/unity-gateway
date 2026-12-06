@@ -24,6 +24,7 @@ from ucode.config_io import (
     write_json_file,
 )
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
+from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import build_auth_token_argv
 from ucode.state import mark_tool_managed
 from ucode.workspace import workspace_headers
@@ -160,7 +161,7 @@ def render_auth_plugin(state: dict, *, v2: bool) -> str:
     """
     argv = build_auth_token_argv(
         state["workspace"],
-        state.get("profile"),
+        state_cli_profile(state),
         use_pat=bool(state.get("use_pat")),
     )
     # A 401 must not return the same still-unexpired cached credential.
@@ -407,7 +408,7 @@ def write_tool_config(
     """
     backup_existing_file(config_path, backup_path)
     if token is None:
-        token = get_token(state["workspace"], state.get("profile"))
+        token = get_token(state["workspace"], state_cli_profile(state))
     opencode_base_urls = state.get("base_urls", {}).get("opencode") or build_base_urls(
         state["workspace"]
     )

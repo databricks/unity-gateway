@@ -2488,6 +2488,30 @@ retrieval-only drift, configure-only sudo selection, Windows ProgramData install
 with a stubbed `icacls` (elevated only, administrator hint otherwise, linked folders refused),
 Windows launch/revert rules, per-user cache only for `UG_SKIP_OS_SETTINGS`, deferred-update warning/fallback, matching
 removal, workspace isolation, fingerprint invalidation, and dry-run behavior.
+Policy-read authentication cases in `test_managed_config.py` drive a PATH-isolated fake
+`databricks` CLI (argv logged per invocation) shared from `tests/conftest.py`: the profile cases
+serve the managed-config GET from a real loopback HTTP server (machine policy and per-user cache
+paths, custom-OAuth and workspace profiles, asserting the `Authorization: Bearer` token on the
+wire and that the next launch replays the recorded outcome without another token or HTTP call),
+the re-auth cases fake the GET at the HTTP transport boundary over a CLI whose `auth token` fails
+until `auth login --no-browser` signs in (bare `ug`, explicit configure, the spec check, and the
+`ug agents add/remove/list` commands re-authenticate; `ug <agent>` launches never do, and a cold
+unauthenticated machine degrades to "no policy" reporting only a recovered `ug_cli_error`), and
+the read's fetch is timed once even when a later timed fetch reuses the token. `test_cli.py`
+runs a real bare `ug` launch against the loopback server and the recovery CLI, asserting the
+sign-in and the re-authenticated bearer on the wire, and `test_agents_commands.py` does the same
+for the agents commands.
+Startup-path profile cases share `tests/conftest.py`'s profile-bound fake CLI (`auth token`
+serves only the custom-OAuth profile; every other one fails like the credential-less default):
+the relay lookup, the Claude launch's exported `OAUTH_TOKEN`, the budget recommendation, the
+skills refresh, and the provider-service resolutions each assert the `--profile` on the token
+fetch's argv, the Codex web-search overlay asserts it on the registered proxy argv, the relayed
+launch's proxy token provider and the Gemini, Pi, OpenCode, and Kilo config writes assert the
+launch profile reaches their token provider or fetch, the Pi and OpenCode/Kilo auth-helper
+commands assert it on the rendered `auth-token` argv, and a warm `ug claude` launch replays a
+cached policy with a verified gateway record so every in-process `auth token` invocation in its
+log carries the launch profile. These are component checks of the subprocess and HTTP
+boundaries; they do not establish live sign-in or gateway latency.
 Pending-change regressions cover one warning across rechecks, distinct-change warnings,
 retrieval/key-order stability, removal, and clearing after remote/MDM/configure reconciliation.
 Workspace-lock regressions in `test_managed_config.py` and `test_cli.py` refuse foreign workspaces

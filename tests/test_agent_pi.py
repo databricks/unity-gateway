@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode.agents import pi
 from ucode.telemetry import client_platform
 
@@ -383,6 +384,20 @@ class TestWriteToolConfig:
 
         assert "dapi-secret" not in config_file.read_text()
 
+    def test_fetches_the_token_with_the_launch_profile(self, tmp_path, monkeypatch):
+        # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
+        # profile, so the write must fetch with it, never the default one.
+        pi_mod, config_file, _, _ = self._setup(tmp_path, monkeypatch)
+        state = self._state(**custom_oauth_launch_state(WS))
+
+        with (
+            patch("ucode.agents.pi.get_databricks_token", return_value="tok") as fetch,
+            patch("ucode.agents.pi.save_state"),
+        ):
+            pi_mod.write_tool_config(state, "claude-sonnet")
+
+        fetch.assert_called_once_with(WS, CUSTOM_OAUTH_PROFILE)
+
     def test_every_provider_gets_the_auth_command(self, tmp_path, monkeypatch):
         pi_mod, config_file, _, _ = self._setup(tmp_path, monkeypatch)
         state = self._state(codex_models=["gpt-5"], gemini_models=["gemini-2"])
@@ -528,10 +543,19 @@ class TestBuildPiApiKey:
         # to the workspace on every turn.
         assert "--force-refresh" not in pi.build_pi_api_key({"workspace": WS})
 
-    def test_passes_the_profile_through(self):
-        api_key = pi.build_pi_api_key({"workspace": WS, "profile": "stablebox"})
+    @pytest.mark.parametrize(
+        ("state", "expected_profile"),
+        [
+            pytest.param({"workspace": WS, "profile": "stablebox"}, "stablebox", id="workspace"),
+            # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
+            # profile, so the command must name it, never the default one.
+            pytest.param(custom_oauth_launch_state(WS), CUSTOM_OAUTH_PROFILE, id="custom-oauth"),
+        ],
+    )
+    def test_passes_the_profile_through(self, state, expected_profile):
+        api_key = pi.build_pi_api_key(state)
 
-        assert "--profile stablebox" in api_key
+        assert f"--profile {expected_profile}" in api_key
 
     def test_forwards_use_pat(self):
         assert "--use-pat" in pi.build_pi_api_key({"workspace": WS, "use_pat": True})

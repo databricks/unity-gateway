@@ -16,6 +16,11 @@ from unittest.mock import ANY, MagicMock, Mock
 
 import pytest
 
+from tests.conftest import (
+    CUSTOM_OAUTH_PROFILE,
+    custom_oauth_launch_state,
+    install_profile_token_cli,
+)
 from ucode import databricks as db_mod
 from ucode import gateway_proxy, managed_files
 from ucode.agents import LaunchOptions, claude
@@ -906,6 +911,28 @@ class TestStaticModelsNeedSubscriptionRelay:
         monkeypatch.setattr(claude, "get_databricks_token", fail)
         state = {"workspace": WS, "claude_static_models": ["main.default.sonnet"]}
         assert not claude.static_models_need_subscription_relay(state)
+
+    def test_detection_fetches_with_the_launch_profile(self, tmp_path, monkeypatch):
+        # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
+        # profile, so the relay lookup must authenticate with it, never the default one.
+        log = install_profile_token_cli(monkeypatch, tmp_path, CUSTOM_OAUTH_PROFILE)
+        tokens = []
+
+        def lookup(_ws, token, _model):
+            tokens.append(token)
+            return RelayLookup.NOT_RELAYED
+
+        monkeypatch.setattr(claude, "model_service_relay_lookup", lookup)
+
+        relay_backed = claude._detect_relay_backed_services(
+            custom_oauth_launch_state(WS), ["main.default.sonnet"]
+        )
+
+        assert relay_backed == []
+        assert tokens == ["custom-token"]
+        assert log.read_text().splitlines() == [
+            f"auth token --host {WS} --profile {CUSTOM_OAUTH_PROFILE} --output json"
+        ]
 
 
 class TestRelayBlockingManagedSettings:
@@ -3904,7 +3931,31 @@ class TestClaudeLaunch:
             ),
         ],
     )
-    def test_relayed_launch_uses_refresh_proxy(self, monkeypatch, options, tool_args, model_args):
+    @pytest.mark.parametrize(
+        ("state", "expected_profile"),
+        [
+            pytest.param(
+                {
+                    "workspace": WS,
+                    "profile": "test",
+                    "claude_relayed": True,
+                    "relayed_proxy_port": 12345,
+                },
+                "test",
+                id="workspace-profile",
+            ),
+            # A `--client-id` configure leaves the machine's credentials only in the
+            # custom-OAuth profile, so the proxy's token provider must use it.
+            pytest.param(
+                custom_oauth_launch_state(WS, claude_relayed=True, relayed_proxy_port=12345),
+                CUSTOM_OAUTH_PROFILE,
+                id="custom-oauth-profile",
+            ),
+        ],
+    )
+    def test_relayed_launch_uses_refresh_proxy(
+        self, monkeypatch, state, expected_profile, options, tool_args, model_args
+    ):
         calls: list[tuple] = []
 
         class Server:
@@ -3950,23 +4001,14 @@ class TestClaudeLaunch:
         monkeypatch.setattr(claude.subprocess, "Popen", Process)
 
         with pytest.raises(SystemExit) as exc:
-            claude.launch(
-                {
-                    "workspace": WS,
-                    "profile": "test",
-                    "claude_relayed": True,
-                    "relayed_proxy_port": 12345,
-                },
-                tool_args,
-                options=options,
-            )
+            claude.launch(state, tool_args, options=options)
 
         assert exc.value.code == 0
         assert calls[0] == (
             "proxy",
             WS,
             12345,
-            f"tok:{WS}:test:False",
+            f"tok:{WS}:{expected_profile}:False",
         )
         argv = next(call[1] for call in calls if call[0] == "popen")
         model_flags = [arg for arg in argv if arg == "--model"]
@@ -4013,6 +4055,26 @@ class TestClaudeLaunch:
         assert os.environ["OAUTH_TOKEN"] == "token"
         assert "ANTHROPIC_DEFAULT_MODEL" not in os.environ
         assert calls == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "--debug"]]
+
+    def test_launch_token_fetches_with_the_launch_profile(self, tmp_path, monkeypatch):
+        # Custom OAuth configured, but the launch runs without its CLI toggle (env unset): the
+        # launch token still comes from the saved custom-OAuth profile, not the default one.
+        log = install_profile_token_cli(monkeypatch, tmp_path, CUSTOM_OAUTH_PROFILE)
+        calls: list[list[str]] = []
+        monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
+        monkeypatch.delenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, raising=False)
+        monkeypatch.delenv("ANTHROPIC_DEFAULT_MODEL", raising=False)
+        monkeypatch.delenv("OAUTH_TOKEN", raising=False)
+        monkeypatch.setattr(
+            claude, "exec_or_spawn", lambda argv: _capture_claude_launch(calls, argv)
+        )
+
+        claude.launch(custom_oauth_launch_state(WS), ["--debug"], options=LaunchOptions())
+
+        assert os.environ["OAUTH_TOKEN"] == "custom-token"
+        assert log.read_text().splitlines() == [
+            f"auth token --host {WS} --profile {CUSTOM_OAUTH_PROFILE} --output json"
+        ]
 
     def test_windows_launch_preserves_prompt_as_literal_argv(self, monkeypatch, tmp_path):
         native_binary = tmp_path / "Claude Code" / "claude.exe"

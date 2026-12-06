@@ -116,6 +116,16 @@ def build_custom_auth_shell_command(workspace: str, config: CustomOAuthConfig) -
     return shell_command(build_custom_auth_token_argv(workspace, config))
 
 
+def state_cli_profile(state: dict) -> str | None:
+    """The CLI profile the saved state authenticates with: the custom-OAuth profile a
+    ``--client-id`` configure saved when set, else the workspace's own profile. That profile,
+    not the default one, holds the machine's credentials whenever custom OAuth configured it."""
+    custom_oauth = state.get("custom_oauth")
+    if isinstance(custom_oauth, dict) and custom_oauth.get("profile"):
+        return custom_oauth["profile"]
+    return state.get("profile")
+
+
 @contextmanager
 def _custom_oauth_lock(cache_dir: Path, redirect_url: str) -> Iterator[None]:
     """Serialize helpers sharing a callback port with an OS file lock.
