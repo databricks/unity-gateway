@@ -190,6 +190,17 @@ create its native account, then configures routing and reopens Desktop. The off 
 enables then disables routing before its second launch; the on leg additionally checks
 off/on toggles within the same task. Their evidence is separate.
 
+For the routing-on/off matrix legs, the first baseline launch also requires current-launch
+`[VM:start] Startup complete` after its successful response and before shutdown. The probe
+rechecks immediately before stopping Desktop, then verifies ordered startup/shutdown evidence
+through cleanup. The second launch requires its own full startup after the successful routing
+task; routing-on session toggles run after that gate. Both launches checkpoint the VM log
+before Desktop starts and use bounded, current-launch events. Missing or rotated evidence,
+startup failure, app exit, or a 300-second timeout fails the gate. File, skill, and MCP legs
+keep their existing shared inference lifetime. Component coverage exercises both routing
+modes; the serial native validation in PR #2164 exercised routing-on only, so routing-off still
+needs live validation.
+
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,
 offered model and requested/selected model equality. Decisions for explicitly failed or

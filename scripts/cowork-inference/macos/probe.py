@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import json
 import os
 import runpy
@@ -37,11 +39,14 @@ DESKTOP_PROFILE = Path(
 )
 MODEL_LABEL_SUFFIXES = ("", " Extended", " Low", " Medium", " High", " Max")
 EXIT_BUSY_TIMEOUT_SECONDS = 90
-# Hosted macOS runners cannot boot Cowork's VM. When its guest connection times out, Desktop
-# reinstalls the workspace and relaunches itself after up to a minute of VM shutdown.
+# A guest connection timeout can make Desktop reinstall the workspace and quit.
 VM_LOG = Path("Library/Logs/Claude-3p/cowork_vm_node.log")
 VM_RESTART_MARKER = "[VM:start] Auto-reinstalling workspace after startup failure"
 VM_RESTART_GRACE_SECONDS = 120
+VM_LOG_MAX_BYTES = 4 * 1024 * 1024
+VM_LOG_EVENT_LIMIT = 64
+VM_STARTUP_TIMEOUT_SECONDS = 300
+ROUTING_BOOTSTRAP_ENV = "UG_COWORK_ROUTING_BOOTSTRAP"
 PROMPT = (
     "Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools."
 )
@@ -140,6 +145,189 @@ def vm_restarts():
         return (Path.home() / VM_LOG).read_text(errors="replace").count(VM_RESTART_MARKER)
     except OSError:
         return 0
+
+
+def vm_log_prefix_hash(data):
+    return base64.b64encode(hashlib.sha256(data).digest()).decode()
+
+
+def vm_log_checkpoint(log):
+    try:
+        with log.open("rb") as source:
+            data = source.read(VM_LOG_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return {"status": "missing_at_checkpoint", "offset": 0, "prefixHash": ""}
+    except OSError:
+        return {"status": "unreadable_at_checkpoint", "offset": 0, "prefixHash": ""}
+    if len(data) > VM_LOG_MAX_BYTES:
+        return {"status": "too_large_at_checkpoint", "offset": 0, "prefixHash": ""}
+    return {
+        "status": "checkpointed",
+        "offset": len(data),
+        "prefixHash": vm_log_prefix_hash(data),
+    }
+
+
+def vm_event_summary(log, checkpoint):
+    if checkpoint is None:
+        return {
+            "status": "not_checkpointed",
+            "events": [],
+            "note": "No launch checkpoint exists; VM startup timing is unknown.",
+        }
+    if checkpoint["status"] not in {"checkpointed", "missing_at_checkpoint"}:
+        return {
+            "status": checkpoint["status"],
+            "events": [],
+            "note": "The VM log could not be checkpointed within the bounded read.",
+        }
+    try:
+        with log.open("rb") as source:
+            data = source.read(VM_LOG_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return {
+            "status": "missing",
+            "events": [],
+            "note": "No VM log was available; startup may not have begun or the log may be unavailable.",
+        }
+    except OSError:
+        return {"status": "unreadable", "events": [], "note": "The VM log could not be read."}
+    if len(data) > VM_LOG_MAX_BYTES:
+        return {"status": "too_large", "events": [], "note": "The VM log exceeded the read limit."}
+    offset = checkpoint["offset"]
+    if checkpoint["status"] == "checkpointed" and (
+        offset > len(data) or vm_log_prefix_hash(data[:offset]) != checkpoint["prefixHash"]
+    ):
+        return {
+            "status": "rotated",
+            "events": [],
+            "note": "The log prefix changed; this timeline cannot be attributed to the probe.",
+        }
+    suffix = data[offset:]
+    markers = (
+        ("[VM:start] Beginning startup", "vm_start_beginning"),
+        ("[VM:steps] download_and_sdk_prepare started", "download_and_sdk_prepare_started"),
+        ("[VM:steps] download_and_sdk_prepare completed", "download_and_sdk_prepare_completed"),
+        ("[downloadVM] Dropping stale rootfs.img cache (no origin)", "rootfs_stale_cache_dropped"),
+        (
+            "[warm] No warm file found for rootfs.img at current version",
+            "rootfs_warm_cache_missing",
+        ),
+        ("[cache] No cached compressed file for rootfs.img", "rootfs_compressed_cache_missing"),
+        ("rootfs.img not found, downloading...", "rootfs_download_started"),
+        ("[cache] Decompressing rootfs.img", "rootfs_decompress_started"),
+        ("rootfs.img checksum validated", "rootfs_checksum_validated"),
+        ("rootfs.img decompression from cache completed", "rootfs_decompress_completed"),
+        ("[VM:steps] load_swift_api started", "load_swift_api_started"),
+        ("[VM:steps] load_swift_api completed", "load_swift_api_completed"),
+        ("[VM:steps] stop_existing_vm started", "stop_existing_vm_started"),
+        ("[VM:steps] stop_existing_vm completed", "stop_existing_vm_completed"),
+        ("[VM:steps] create_vm_config started", "create_vm_config_started"),
+        ("[VM:steps] create_vm_config completed", "create_vm_config_completed"),
+        ("[VM:steps] create_network started", "create_network_started"),
+        ("[VM:steps] create_network completed", "create_network_completed"),
+        ("[VM:steps] vm_boot started", "vm_boot_started"),
+        ("[VM:steps] vm_boot completed", "vm_boot_completed"),
+        ("[VM:steps] guest_vsock_connect started", "guest_vsock_connect_started"),
+        ("[VM:steps] guest_vsock_connect completed", "guest_vsock_connect_completed"),
+        ("[VM:steps] guest_ready started", "guest_ready_started"),
+        ("[VM:steps] guest_ready completed", "guest_ready_completed"),
+        ("Still waiting for guest connection...", "guest_connection_wait"),
+        ("Connection timeout after 60s", "guest_vsock_timeout"),
+        ("[VM:start] Startup complete", "startup_complete"),
+        ("[VM:start] Startup failed", "startup_failed"),
+        (VM_RESTART_MARKER, "auto_reinstall"),
+        ("[startVM] VM already connected", "already_connected"),
+        ("[VM:shutdown] App quit, stopping VM", "shutdown_started"),
+    )
+    events = []
+    for line in suffix.decode("utf-8", errors="replace").splitlines():
+        try:
+            datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+        message = line[20:]
+        event = next((name for marker, name in markers if marker in message), None)
+        if event is None and "hvc0" in message and "attach" in message.lower():
+            event = "hvc0_attached"
+        elif event is None and "hvc1" in message and "attach" in message.lower():
+            event = "hvc1_attached"
+        if event:
+            events.append({"at": line[:19], "event": event})
+    event_types = list(dict.fromkeys(event["event"] for event in events))
+    truncated = len(events) > VM_LOG_EVENT_LIMIT
+    if truncated:
+        half = VM_LOG_EVENT_LIMIT // 2
+        events = [*events[:half], *events[-half:]]
+    result = {
+        "status": "available",
+        "events": events,
+        "eventTypes": event_types,
+        "truncated": truncated,
+    }
+    if not events:
+        result["note"] = (
+            "No allowlisted VM marker was observed; this does not prove startup did not begin."
+        )
+    return result
+
+
+def wait_for_vm_startup(log, checkpoint, app, report, phase, timeout=VM_STARTUP_TIMEOUT_SECONDS):
+    """Require full VM startup evidence from the current Desktop launch."""
+    started = time.monotonic()
+    deadline = started + timeout
+    observation = {}
+    phases = report.setdefault("vmStartupPhases", {})
+    phases[phase] = observation
+    while True:
+        summary = vm_event_summary(log, checkpoint)
+        observation.update(
+            at=datetime.now(UTC).isoformat(),
+            elapsedSeconds=round(time.monotonic() - started, 1),
+            timeline=summary,
+            appExitCode=app.poll(),
+        )
+        events = set(summary.get("eventTypes", []))
+        observation["startupState"] = (
+            "ready"
+            if "startup_complete" in events
+            else "starting"
+            if events & {"vm_start_beginning", "download_and_sdk_prepare_started"}
+            else "not_observed"
+        )
+        save("vm-startup.json", json.dumps(phases, indent=2))
+        if events & {"guest_vsock_timeout", "startup_failed", "auto_reinstall", "shutdown_started"}:
+            raise RuntimeError(f"VM startup failed during {phase}; see vm-startup.json")
+        if observation["appExitCode"] is not None:
+            raise RuntimeError(f"Desktop exited before {phase}")
+        if summary["status"] not in {"available", "missing"}:
+            raise RuntimeError(
+                f"VM startup evidence is incomplete during {phase}; see vm-startup.json"
+            )
+        if "startup_complete" in events:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"VM startup did not complete during {phase} within {timeout}s; see vm-startup.json"
+            )
+        time.sleep(1)
+
+
+def vm_startup_cleanup_error(summary):
+    if summary["status"] != "available":
+        return "Full VM startup timeline was incomplete through Desktop shutdown"
+    events = summary["eventTypes"]
+    failures = {"guest_vsock_timeout", "startup_failed", "auto_reinstall"}
+    if failures & set(events):
+        return "VM startup failed before Desktop shutdown"
+    try:
+        startup = events.index("startup_complete")
+        shutdown = events.index("shutdown_started")
+    except ValueError:
+        return "Full VM startup and intentional shutdown were not both recorded"
+    if startup > shutdown:
+        return "Full VM startup was not recorded before intentional shutdown"
+    return None
 
 
 # Probe-wide, so a restart that starts between two waits still extends the next one.
@@ -485,6 +673,10 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
         "relay": RELAY,
         "responseAsserted": False,
     }
+    routing_bootstrap = (
+        capability == "inference" and os.environ.get(ROUTING_BOOTSTRAP_ENV) == "true"
+    )
+    startup_gate_passed = False
     app = shared_app[0] if shared_app else None
     task = None
     policy_backup = TEMP / "cowork-desktop-policy.backup"
@@ -492,6 +684,8 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
     policy_script = Path(__file__).parents[1] / "desktop-policy.py"
     raw_log = private / "native.log"
     native_log_offset = int((private / "native-offset.txt").read_text()) if app is not None else 0
+    vm_log = Path.home() / VM_LOG
+    vm_checkpoint = None
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
     signal.alarm(PROBE_TIMEOUT_SECONDS)
     try:
@@ -543,6 +737,8 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                 else tasks.log_checkpoint(desktop_log)
             )
         if app is None:
+            if routing_bootstrap or capability in {"routing-on", "routing-off"}:
+                vm_checkpoint = vm_log_checkpoint(vm_log)
             with os.fdopen(
                 os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
             ) as log:
@@ -578,6 +774,12 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
             tasks.run_task(
                 sys.modules[__name__], task, report, deadline if capability == "mcp" else None
             )
+            if capability in {"routing-on", "routing-off"}:
+                if not report.get("responseAsserted"):
+                    raise RuntimeError("Routing task did not succeed before VM startup check")
+                wait_for_vm_startup(
+                    vm_log, vm_checkpoint, app, report, "startup-after-routing-task"
+                )
             if capability == "routing-on":
                 tasks.run_session_toggles(sys.modules[__name__], task, report)
         else:
@@ -592,6 +794,9 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
             )
             save("response-ui.json", snapshot)
             report.update(responseAsserted=True, responseFinished=True, expectedResponse="48213")
+            if routing_bootstrap:
+                wait_for_vm_startup(vm_log, vm_checkpoint, app, report, "startup-before-stop")
+                startup_gate_passed = True
     except Exception as exc:
         report["error"] = str(exc)
         report["responseAsserted"] = False
@@ -611,6 +816,19 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                     )
                 except Exception as exc:
                     report["screenshotError"] = str(exc)
+                if routing_bootstrap and startup_gate_passed:
+                    try:
+                        wait_for_vm_startup(
+                            vm_log,
+                            vm_checkpoint,
+                            app,
+                            report,
+                            "startup-before-stop-recheck",
+                            timeout=0,
+                        )
+                    except (OSError, RuntimeError) as exc:
+                        report["vmStartupRecheckError"] = str(exc)
+                        report["responseAsserted"] = False
                 if (
                     shared_app is not None
                     and capability == "inference"
@@ -627,6 +845,17 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                         report["responseAsserted"] = False
                     if shared_app:
                         shared_app.clear()
+                if routing_bootstrap:
+                    summary = vm_event_summary(vm_log, vm_checkpoint)
+                    report["vmStartupAfterCleanup"] = summary
+                    try:
+                        save("vm-startup-after-cleanup.json", json.dumps(summary, indent=2))
+                    except OSError as exc:
+                        report["vmStartupEvidenceError"] = str(exc)
+                        report["responseAsserted"] = False
+                    if error := vm_startup_cleanup_error(summary):
+                        report["vmStartupCleanupError"] = error
+                        report["responseAsserted"] = False
             try:
                 if raw_log.exists():
                     save(

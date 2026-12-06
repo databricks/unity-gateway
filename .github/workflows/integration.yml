@@ -673,6 +673,7 @@ jobs:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          UG_COWORK_ROUTING_BOOTSTRAP: ${{ (matrix.check == 'routing-on' || matrix.check == 'routing-off') && 'true' || 'false' }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)

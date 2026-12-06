@@ -4401,6 +4401,11 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         in job
     )
     inference = job.index("      - name: Configure and assert Cowork inference")
+    inference_step = job[inference : job.index("      - name: Assert Cowork file read", inference)]
+    assert (
+        "UG_COWORK_ROUTING_BOOTSTRAP: ${{ (matrix.check == 'routing-on' || "
+        "matrix.check == 'routing-off') && 'true' || 'false' }}"
+    ) in inference_step
     assert (
         "timeout-minutes: ${{ (matrix.check == 'file' || matrix.check == 'mcp') && 38 || 19 }}"
         in job

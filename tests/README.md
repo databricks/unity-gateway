@@ -558,6 +558,11 @@ removal, invalid UTF-8 in diagnostic transcript copies, separate UI/session capt
 and graceful timeout termination of a real isolated subprocess. Denied process-group signals
 are tolerated only after bounded inspection finds no live members; live groups, failed
 inspection and malformed output still fail cleanup without changing the probe result.
+The same harness verifies the current-launch VM log checkpoints for both launches in routing
+legs: baseline startup before intentional shutdown, its immediate pre-stop recheck and ordered
+cleanup evidence, then startup after successful routing-on/off tasks and before routing-on
+toggles. It covers startup failure, a pre-stop race and missing shutdown evidence. PR #2164's
+serial native validation covered routing-on; routing-off's VM startup gate still needs a live run.
 Component tests also cover
 transient OAuth and PAT-revocation retries, bounded bearer-command deadlines, and
 fail-closed authentication errors. `test_integration_runner.py` covers the CI OAuth
