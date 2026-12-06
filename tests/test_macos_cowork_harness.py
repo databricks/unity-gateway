@@ -42,6 +42,41 @@ def test_claude_unavailable_details(error, details):
     assert claude_unavailable_details(error) == details
 
 
+@pytest.mark.skipif(os.name != "posix", reason="macOS setup uses POSIX shell")
+@pytest.mark.parametrize("cache_hit", ["true", "false"])
+def test_macos_install_uses_cached_dependencies_but_always_installs_checkout(tmp_path, cache_hit):
+    # Stand-ins record dependency installer calls; the shell script is the subject.
+    tools = tmp_path / "tools"
+    runtime = tmp_path / "macos-desktop-runtime/bin"
+    cli = tmp_path / "cowork-claude-2.1.290/node_modules/.bin"
+    for directory in (tools, runtime, cli):
+        directory.mkdir(parents=True)
+    log = tmp_path / "commands"
+    for path, body in (
+        (tools / "uname", "echo Darwin"),
+        (runtime / "uv", 'echo uv "$@" >> "$LOG"'),
+        (runtime / "python", 'echo python "$@" >> "$LOG"'),
+        (cli / "claude", 'echo claude "$@" >> "$LOG"'),
+    ):
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{tools}:/usr/bin:/bin",
+        "GITHUB_ACTIONS": "true",
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_PATH": str(tmp_path / "github-path"),
+        "GITHUB_ENV": str(tmp_path / "github-env"),
+        "LOG": str(log),
+        "COWORK_RUNTIME_CACHE_HIT": cache_hit,
+    }
+    subprocess.run(["/bin/bash", str(SCRIPTS / "install-dependencies.sh")], env=env, check=True)
+    calls = log.read_text()
+    assert ("uv export" in calls) is (cache_hit != "true")
+    assert ("--require-hashes" in calls) is (cache_hit != "true")
+    assert "--no-deps ." in calls
+
+
 def test_desktop_evidence_redacts_credentials_and_preserves_diagnostics(monkeypatch):
     monkeypatch.setenv("DATABRICKS_BEARER", "ci-secret")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-secret")
