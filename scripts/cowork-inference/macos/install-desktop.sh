@@ -15,12 +15,9 @@ if [ "${COWORK_VERIFIED_APP_CACHE_HIT:-}" = true ]; then
   test -d /Applications/Claude.app
 else
   archive="$RUNNER_TEMP/Claude.zip"
-  if [ ! -f "$archive" ]; then
-    curl --fail --location --retry 2 --max-time 300 \
-      "$CLAUDE_DESKTOP_MACOS_URL" \
-      --output "$archive"
-  fi
-  echo "$CLAUDE_DESKTOP_MACOS_SHA256  $archive" | shasum -a 256 --check
+  /bin/bash scripts/cowork-inference/macos/verified-archive.sh \
+    "$archive" "$CLAUDE_DESKTOP_MACOS_URL" "$CLAUDE_DESKTOP_MACOS_SHA256"
+  rm -rf /Applications/Claude.app
   /usr/bin/ditto -x -k "$archive" /Applications
 fi
 /usr/bin/codesign --verify --deep --strict /Applications/Claude.app
