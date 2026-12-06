@@ -442,7 +442,19 @@ def evaluate_routing(records, children, decisions, task):
             receipt.get("resolvedModel"),
         )
         assistant = model_replies(row.get("message", {}) for row in rows)
-        if not completed_reply(assistant):
+        # Non-Claude child transcripts can omit stop_reason even after a native handback.
+        handed_back = content_text(receipt.get("content")).strip()
+        matching_handback = (
+            assistant
+            and assistant[-1].get("stop_reason") is None
+            and handed_back
+            and content_text(assistant[-1].get("content")).strip() == handed_back
+            and not any(
+                block.get("type") == "tool_use"
+                for block in content_blocks(assistant[-1].get("content"))
+            )
+        )
+        if not completed_reply(assistant) and not matching_handback:
             return {**failure, "error": "Child has no completed non-empty assistant reply"}
         if any(
             not response_matches_model(message.get("model"), expected_model, task["candidates"])
