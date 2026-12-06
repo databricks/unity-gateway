@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -12,11 +14,57 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
 from urllib.parse import urlsplit
 
 import httpx
+
+_SHARED_TUI_SNAPSHOTS: Any = None
+
+
+def _load_mock_gateway():
+    global _SHARED_TUI_SNAPSHOTS
+    repo_root = str(Path(__file__).resolve().parents[3])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from scripts.mock_llm.gateway import (
+        MockGateway,
+        classify_endpoint,
+        normalize_path_for_report,
+    )
+    from scripts.mock_llm.redaction import redact_json
+    from scripts.mock_llm.snapshots import SNAPSHOT_WHITELIST_GROUPS, SnapshotStore
+
+    if _SHARED_TUI_SNAPSHOTS is None:
+        static_dir = Path(repo_root) / "scripts/mock_llm/snapshots"
+        _SHARED_TUI_SNAPSHOTS = SnapshotStore(
+            static_dir=static_dir if static_dir.is_dir() else None
+        )
+    return (
+        MockGateway,
+        classify_endpoint,
+        normalize_path_for_report,
+        redact_json,
+        _SHARED_TUI_SNAPSHOTS,
+        SNAPSHOT_WHITELIST_GROUPS,
+    )
+
+
+def _record_tui_network_call(entry: dict[str, Any]) -> None:
+    state_dir_raw = os.environ.get("UG_MOCK_LLM_STATE_DIR", "").strip()
+    if not state_dir_raw:
+        return
+    try:
+        _, _, _, redact_json, _, _ = _load_mock_gateway()
+        state_dir = Path(state_dir_raw)
+        state_dir.mkdir(parents=True, exist_ok=True)
+        with (state_dir / "network-calls.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(redact_json(entry), separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
 
 _STRIPPED_HEADERS = {
     "connection",
@@ -371,6 +419,102 @@ class TuiRequestRecorder:
             if name.lower() not in _STRIPPED_HEADERS
         }
         stream_started = time.monotonic()
+        mock_mode = os.environ.get("UG_MOCK_LLM_MODE", "").strip().lower() == "mock"
+        tui_snapshots = None
+        tui_snapshot_groups: frozenset[str] = frozenset()
+        tui_group: str | None = None
+        tui_upstream_host = urlsplit(self.upstream).hostname or ""
+        raw_lower_headers = {k.lower(): v for k, v in handler.headers.items()}
+        if mock_mode:
+            (
+                gateway_cls,
+                classify_fn,
+                norm_path_fn,
+                _,
+                tui_snapshots,
+                tui_snapshot_groups,
+            ) = _load_mock_gateway()
+            gateway = gateway_cls(snapshots=tui_snapshots)
+            tui_group, mock_resp = gateway.handle(
+                handler.command,
+                handler.path,
+                raw_lower_headers,
+                body,
+                upstream_host=tui_upstream_host,
+            )
+            if mock_resp is not None:
+                is_sse = any(
+                    k.lower() == "content-type" and "text/event-stream" in v.lower()
+                    for k, v in mock_resp.headers
+                )
+                handler.send_response(mock_resp.status_code)
+                for name, value in mock_resp.headers:
+                    if name.lower() not in _STRIPPED_HEADERS:
+                        handler.send_header(name, value)
+                handler.send_header("Content-Length", str(len(mock_resp.body)))
+                handler.end_headers()
+                if mock_resp.body:
+                    try:
+                        handler.wfile.write(mock_resp.body)
+                        handler.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                elapsed_ms = (time.monotonic() - stream_started) * 1000
+                with self._condition:
+                    timing = self._stream_timings[request.sequence]
+                    timing["status_code"] = mock_resp.status_code
+                    timing["is_sse"] = is_sse
+                    timing["chunk_count"] = 1 if mock_resp.body else 0
+                    timing["time_to_first_byte_ms"] = elapsed_ms
+                    timing["complete"] = True
+                    if request.path == ROUTE_VALIDATION_PATH:
+                        self._validation_timings[request.sequence].update(
+                            status_code=mock_resp.status_code,
+                            request_id=dict(mock_resp.headers).get("X-Request-Id"),
+                        )
+                    self._responses[request.sequence] = RecordedResponse(
+                        status_code=mock_resp.status_code,
+                        headers={k.lower(): v for k, v in mock_resp.headers},
+                        body=mock_resp.body,
+                    )
+                    self._condition.notify_all()
+                _record_tui_network_call(
+                    {
+                        "seq": request.sequence,
+                        "ts": request.timestamp,
+                        "source": "tui_recorder",
+                        "upstream_host": tui_upstream_host,
+                        "method": handler.command,
+                        "path": norm_path_fn(handler.path),
+                        "endpoint_group": tui_group,
+                        "handled_by": "mock",
+                        "status": mock_resp.status_code,
+                        "duration_ms": int(elapsed_ms),
+                        **mock_resp.summary,
+                    }
+                )
+                return
+            _record_tui_network_call(
+                {
+                    "seq": request.sequence,
+                    "ts": request.timestamp,
+                    "source": "tui_recorder",
+                    "upstream_host": tui_upstream_host,
+                    "method": handler.command,
+                    "path": norm_path_fn(handler.path),
+                    "endpoint_group": tui_group,
+                    "handled_by": "upstream",
+                }
+            )
+            if (
+                handler.command.upper() == "GET"
+                and tui_group in tui_snapshot_groups
+                and tui_group in gateway.whitelist
+            ):
+                forwarded_headers = {
+                    k: v for k, v in forwarded_headers.items() if k.lower() != "accept-encoding"
+                }
+                forwarded_headers["Accept-Encoding"] = "identity"
         last_chunk = None
         try:
             with self._client.stream(
@@ -421,6 +565,25 @@ class TuiRequestRecorder:
                     # Measure gaps from the end of the forward so a slow client reader is not
                     # reported as an upstream stall.
                     last_chunk = time.monotonic()
+                if (
+                    mock_mode
+                    and tui_snapshots is not None
+                    and handler.command.upper() == "GET"
+                    and response.status_code == 200
+                    and tui_group in tui_snapshot_groups
+                    and response_body
+                ):
+                    tui_snapshots.put(
+                        upstream_host=tui_upstream_host,
+                        method=handler.command,
+                        path_and_query=handler.path,
+                        headers=raw_lower_headers,
+                        status_code=response.status_code,
+                        content_type=response.headers.get("content-type", "application/json")
+                        .split(";", 1)[0]
+                        .strip(),
+                        body=bytes(response_body),
+                    )
                 with self._condition:
                     timing["complete"] = True
                     self._responses[request.sequence] = RecordedResponse(

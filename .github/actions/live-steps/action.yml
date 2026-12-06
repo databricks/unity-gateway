@@ -50,6 +50,10 @@ runs:
       uses: ./.ug-ci-trusted/.github/actions/opencode-dependencies
       with:
         version: ${{ env.OPENCODE_VERSION }}
+    - name: Start loopback Mock LLM server
+      uses: ./.ug-ci-trusted/.github/actions/start-mock-llm
+      with:
+        upstream: ${{ env.UCODE_TEST_WORKSPACE }}
     - name: Mark setup done
       if: ${{ github.event_name == 'pull_request' }}
       shell: bash
@@ -123,6 +127,16 @@ runs:
           ${{ runner.temp }}/ug-integration/*.log
           ${{ runner.temp }}/ug-integration/artifacts/
           ${{ runner.temp }}/ug-integration/wheels/
+    - name: Upload Mock LLM logs
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+      with:
+        name: mock-llm-${{ env.ARTIFACT_NAME }}
+        if-no-files-found: ignore
+        path: |
+          ${{ runner.temp }}/ug-mock-llm/network-calls.jsonl
+          ${{ runner.temp }}/ug-mock-llm/traffic-index.jsonl
+          ${{ runner.temp }}/ug-mock-llm/mock-llm.log
     - name: Save public OpenCode npm downloads
       if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && !cancelled() && env.AGENT == 'opencode' && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0

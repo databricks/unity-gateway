@@ -23,6 +23,7 @@ from ucode.constants import (
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
 )
 from ucode.databricks import ensure_pat_bearer, get_databricks_token
+from ucode.gateway_endpoint import active_endpoint, scoped_endpoint
 from ucode.managed_config import load_managed_state
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing import (
@@ -99,6 +100,7 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
             }
             and isinstance(value, str)
         },
+        **({"gateway_endpoint": endpoint} if (endpoint := active_endpoint()) is not None else {}),
     }
 
 
@@ -441,9 +443,10 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
         config = json.loads(path.read_text(encoding="utf-8"))
         if config.get("version") != 1 or config.get("workspace") != workspace:
             return {}
-        if active_gateway_profile(workspace, config.get("workspace_id")) is None:
-            return {}
-        return hook_output(payload, config)
+        with scoped_endpoint(config.get("gateway_endpoint")):
+            if active_gateway_profile(workspace, config.get("workspace_id")) is None:
+                return {}
+            return hook_output(payload, config)
     except Exception as exc:  # noqa: BLE001 -- Routing hooks preserve normal delegation on failure.
         logging.getLogger(__name__).warning(
             "Cowork Smart Routing hook failed (%s). Continuing with normal delegation.",

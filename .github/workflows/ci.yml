@@ -715,6 +715,10 @@ jobs:
             exit 1
           fi
           echo "Gemini CLI $target is below the supported ceiling (<$ceiling); per-model launch tests will run."
+      - name: Start loopback Mock LLM server
+        uses: ./.github/actions/start-mock-llm
+        with:
+          upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
       - *budget-setup-done
       - *quarantine-download
       # Redirect stdin so any interactive `databricks auth login --no-browser`

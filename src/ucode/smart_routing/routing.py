@@ -27,6 +27,7 @@ from typing import Any
 
 from ucode import metrics
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
+from ucode.gateway_endpoint import rewrite_request
 from ucode.smart_routing.rationale import format_rationale
 from ucode.string_utils import unqualified_model_name
 from ucode.telemetry import ucode_user_agent, ug_version
@@ -587,6 +588,7 @@ def select_route(
         },
         method="POST",
     )
+    request = rewrite_request(request)
     request_started = time.perf_counter()
     status = None
     try:

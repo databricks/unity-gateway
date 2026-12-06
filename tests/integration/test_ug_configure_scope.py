@@ -72,13 +72,14 @@ def _check_scope(request, session, workspace, scope, *, agent, launch):
 
     assert managed.exists() == writes_managed
     if writes_managed:
+        expected_base = os.environ.get("UG_MOCK_LLM_URL", "").strip().rstrip("/") or workspace
         if agent == "claude":
             settings = json.loads(managed.read_text())
-            assert settings["env"]["ANTHROPIC_BASE_URL"] == f"{workspace}/ai-gateway/anthropic"
+            assert settings["env"]["ANTHROPIC_BASE_URL"] == f"{expected_base}/ai-gateway/anthropic"
             helper = settings["apiKeyHelper"]
         else:
             provider = tomllib.loads(managed.read_text())["model_providers"]["Databricks"]
-            assert provider["base_url"] == f"{workspace}/ai-gateway/codex/v1"
+            assert provider["base_url"] == f"{expected_base}/ai-gateway/codex/v1"
             helper = provider["auth"]["command"]
         # Every user's agents run the helper, so --global must point it at the shared install.
         assert str(session.binary) in helper, helper

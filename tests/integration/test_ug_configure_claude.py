@@ -1,6 +1,7 @@
 """CUJs: configure Claude through ug, then use its real interactive session."""
 
 import json
+import os
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -63,7 +64,10 @@ def test_ug_configure_claude_databricks(live_session, workspace, desktop_cli_pro
             model_visible=lambda _text: session.claude_gateway_cache_ready()
         )
         cache = json.loads((session.home / ".claude/cache/gateway-models.json").read_text())
-        assert cache["baseUrl"] == workspace.rstrip("/") + "/ai-gateway/anthropic", cache
+        expected_base = os.environ.get("UG_MOCK_LLM_URL", "").strip().rstrip(
+            "/"
+        ) or workspace.rstrip("/")
+        assert cache["baseUrl"] == expected_base + "/ai-gateway/anthropic", cache
         models = cache["models"]
         system_ai_models = [model for model in models if model["id"].startswith("system.ai.")]
         assert system_ai_models, cache

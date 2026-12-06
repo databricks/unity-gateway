@@ -114,8 +114,9 @@ def _assert_unrelated_cowork_plugin(root, expected):
 
 def _desktop_profile(session, config_library, workspace):
     profile = json.loads((config_library / f"{UG_PROFILE_ID}.json").read_text())
+    expected_base = os.environ.get("UG_MOCK_LLM_URL", "").strip().rstrip("/") or workspace
     assert profile["inferenceProvider"] == "gateway"
-    assert profile["inferenceGatewayBaseUrl"] == workspace + "/ai-gateway/anthropic"
+    assert profile["inferenceGatewayBaseUrl"] == expected_base + "/ai-gateway/anthropic"
     assert profile["inferenceGatewayAuthScheme"] == "bearer"
     assert profile["inferenceCredentialKind"] == "helper-script"
     helper = Path(profile["inferenceCredentialHelper"])

@@ -25,6 +25,7 @@ from ucode.agents.desktop.claude_config import (
 )
 from ucode.agents.desktop.claude_state import STATE_FILENAME
 from ucode.config_io import APP_DIR
+from ucode.gateway_endpoint import matches_gateway_base_url
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.system_cross_os import windows_system32_dir
 from ucode.workspace import selector_headers, workspace_headers
@@ -266,7 +267,9 @@ def _workspace_selectors(profile: Mapping[str, object]) -> dict[str, object]:
 def _profile_matches_workspace(profile: dict, workspace: str, headers: dict) -> bool:
     expected_selectors = {name.casefold(): value for name, value in headers.items()}
     return (
-        profile.get("inferenceGatewayBaseUrl") == f"{workspace.rstrip('/')}/ai-gateway/anthropic"
+        matches_gateway_base_url(
+            profile.get("inferenceGatewayBaseUrl"), workspace, "/ai-gateway/anthropic"
+        )
         and _workspace_selectors(profile) == expected_selectors
     )
 

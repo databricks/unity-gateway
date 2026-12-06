@@ -79,7 +79,10 @@ def _assert_managed_provider_in_picker(
         if display_name := expected.display_names.get(option["model"]):
             assert option["label"] == display_name, option
     cache = json.loads((session.home / ".claude/cache/gateway-models.json").read_text())
-    assert cache.get("baseUrl") == workspace.rstrip("/") + "/ai-gateway/anthropic", cache
+    expected_base = os.environ.get("UG_MOCK_LLM_URL", "").strip().rstrip("/") or workspace.rstrip(
+        "/"
+    )
+    assert cache.get("baseUrl") == expected_base + "/ai-gateway/anthropic", cache
     assert isinstance(cache.get("fetchedAt"), int) and cache["fetchedAt"] > 0, cache
     cached_models = cache.get("models")
     assert isinstance(cached_models, list) and cached_models, cache

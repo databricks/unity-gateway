@@ -1,0 +1,51 @@
+name: Start loopback Mock LLM server
+description: Starts the plain-HTTP loopback Mock LLM proxy on 127.0.0.1 and exports UG_MOCK_LLM_URL
+
+inputs:
+  upstream:
+    description: Default Databricks workspace URL for forwarding non-inference /ai-gateway/ requests
+    default: ''
+    required: false
+  mode:
+    description: Server mode (mock or passthrough)
+    default: mock
+    required: false
+  offline:
+    description: Run 100% offline with strict blocking of all external outbound HTTP/HTTPS
+    default: 'false'
+    required: false
+  export_proxy_env:
+    description: Export HTTPS_PROXY/HTTP_PROXY/SSL_CERT_FILE/NODE_EXTRA_CA_CERTS immediately to GITHUB_ENV
+    default: 'false'
+    required: false
+
+runs:
+  using: composite
+  steps:
+    - name: Start loopback Mock LLM server
+      shell: bash
+      env:
+        MOCK_LLM_UPSTREAM: ${{ inputs.upstream }}
+        MOCK_LLM_MODE: ${{ inputs.mode }}
+        MOCK_LLM_OFFLINE: ${{ inputs.offline }}
+        MOCK_LLM_EXPORT_PROXY_ENV: ${{ inputs.export_proxy_env }}
+      run: |
+        set -euo pipefail
+        state_dir="$RUNNER_TEMP/ug-mock-llm"
+        extra_args=()
+        if [[ "$MOCK_LLM_OFFLINE" == "true" ]]; then
+          extra_args+=(--offline)
+        fi
+        if [[ "$MOCK_LLM_EXPORT_PROXY_ENV" == "true" ]]; then
+          extra_args+=(--export-proxy-env)
+        fi
+        if command -v uv >/dev/null 2>&1; then
+          uv run --no-project --python 3.12 python scripts/mock_llm/start_loopback.py \
+            --upstream "$MOCK_LLM_UPSTREAM" --mode "$MOCK_LLM_MODE" --state-dir "$state_dir" ${extra_args[@]+"${extra_args[@]}"}
+        elif command -v python3 >/dev/null 2>&1; then
+          python3 scripts/mock_llm/start_loopback.py \
+            --upstream "$MOCK_LLM_UPSTREAM" --mode "$MOCK_LLM_MODE" --state-dir "$state_dir" ${extra_args[@]+"${extra_args[@]}"}
+        else
+          python scripts/mock_llm/start_loopback.py \
+            --upstream "$MOCK_LLM_UPSTREAM" --mode "$MOCK_LLM_MODE" --state-dir "$state_dir" ${extra_args[@]+"${extra_args[@]}"}
+        fi

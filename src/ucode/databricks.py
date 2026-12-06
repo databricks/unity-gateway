@@ -56,6 +56,7 @@ from ucode.constants import (
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
 )
 from ucode.env import env_bool
+from ucode.gateway_endpoint import gateway_origin, rewrite_request
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock
 from ucode.string_utils import unqualified_model_name
@@ -508,6 +509,7 @@ def _os_error_reason(exc: BaseException) -> BaseException:
 
 
 def _http_open(request: urllib_request.Request, *, timeout: float):
+    request = rewrite_request(request)
     trace = _HTTP_TRACE.get()
     if not _use_pooled_client():
         # Not the default setup (python trust store, or an http/https proxy configured): keep
@@ -5174,12 +5176,13 @@ def build_otel_traces_endpoint(workspace: str) -> str:
 
 
 def build_tool_base_url(tool: str, workspace: str) -> str:
+    base = gateway_origin(workspace)
     if tool == "codex":
-        return f"{workspace}/ai-gateway/codex/v1"
+        return f"{base}/ai-gateway/codex/v1"
     if tool == "claude":
-        return f"{workspace}/ai-gateway/anthropic"
+        return f"{base}/ai-gateway/anthropic"
     if tool in ("gemini", "antigravity"):
-        return f"{workspace}/ai-gateway/gemini"
+        return f"{base}/ai-gateway/gemini"
     if tool == "opencode":
         raise RuntimeError(
             "OpenCode has multiple base URLs — use build_opencode_base_urls() instead."
@@ -5202,7 +5205,7 @@ def _fetch_codex_model_catalog(
 ) -> dict:
     header_name, kind = source.value
     payload, reason = _http_get_json(
-        f"{build_tool_base_url('codex', workspace)}/models",
+        f"{workspace.rstrip('/')}/ai-gateway/codex/v1/models",
         token,
         max_retries=2,
         headers={header_name: identifier},
@@ -5282,10 +5285,11 @@ def list_provider_service_models(
 
 
 def build_opencode_base_urls(workspace: str) -> dict[str, str]:
+    base = gateway_origin(workspace)
     return {
         "anthropic": build_tool_base_url("claude", workspace) + "/v1",
         "gemini": build_tool_base_url("gemini", workspace) + "/v1beta",
-        "oss": f"{workspace}/ai-gateway/mlflow/v1",
+        "oss": f"{base}/ai-gateway/mlflow/v1",
     }
 
 
@@ -5310,7 +5314,7 @@ def build_pi_base_urls(workspace: str) -> dict[str, str]:
 
 def build_copilot_base_url(workspace: str) -> str:
     # Copilot appends `/responses` or `/chat/completions`; both use this gateway base.
-    return f"{workspace}/ai-gateway/mlflow/v1"
+    return f"{gateway_origin(workspace)}/ai-gateway/mlflow/v1"
 
 
 def build_shared_base_urls(workspace: str) -> dict[str, str | dict[str, str]]:

@@ -287,10 +287,12 @@ class TestModelProviderServicesDiscovery:
 
 class TestUrlBuilders:
     def test_codex_url_contains_workspace(self, e2e_workspace):
-        assert e2e_workspace in build_tool_base_url("codex", e2e_workspace)
+        expected = os.environ.get("UG_MOCK_LLM_URL", "").strip().rstrip("/") or e2e_workspace
+        assert expected in build_tool_base_url("codex", e2e_workspace)
 
     def test_claude_url_contains_workspace(self, e2e_workspace):
-        assert e2e_workspace in build_tool_base_url("claude", e2e_workspace)
+        expected = os.environ.get("UG_MOCK_LLM_URL", "").strip().rstrip("/") or e2e_workspace
+        assert expected in build_tool_base_url("claude", e2e_workspace)
 
     def test_shared_base_urls_all_tools(self, e2e_workspace):
         urls = build_shared_base_urls(e2e_workspace)
@@ -316,9 +318,10 @@ class TestStateRoundTrip:
 
         save_state(e2e_state)
         loaded = load_state()
+        expected = os.environ.get("UG_MOCK_LLM_URL", "").strip().rstrip("/") or e2e_workspace
         assert loaded["workspace"] == e2e_workspace
         assert loaded["claude_models"] == e2e_state["claude_models"]
-        assert loaded["base_urls"]["codex"] == f"{e2e_workspace}/ai-gateway/codex/v1"
+        assert loaded["base_urls"]["codex"] == f"{expected}/ai-gateway/codex/v1"
 
 
 # ---------------------------------------------------------------------------
