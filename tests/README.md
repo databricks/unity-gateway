@@ -1611,7 +1611,14 @@ future-dated record, a changed ug version, profile or auth mode, changed custom 
 (reordered scopes excepted), a workspace switch on another host or workspace ID, and a missing
 saved web-search model still probe. PAT and external-bearer launches always probe live and never
 write the record. Empty, inconclusive and not-enabled (HTTP 404) probes clear the same workspace's record
-on disk. `TestWarmClaudeLaunchGatewayVerification` runs two `ug claude` launches through the CLI
+on disk. Claude full discovery persists the web-search model selected from the codex
+listing, so the immediately following warm launch sends no request; it refreshes
+a saved model, and clears it only when both the UC and the legacy fallback listing
+completed without GPT models (an empty successful listing counts as completed). Full
+discovery and a skip-discovery cache miss both follow this rule; a listing that fails
+on either side keeps the saved model, including when the other listing then succeeds
+empty or the UC walk fails after its first page.
+`TestWarmClaudeLaunchGatewayVerification` runs two `ug claude` launches through the CLI
 and asserts the second sends no model-services request. `TestExplicitConfigureGatewayVerification`
 asserts `ug configure` probes despite a fresh record. Authentication, managed-config and budget
 fetches, agent configuration and the agent launch are faked at the CLI boundary. These are component checks and do not establish live launch-time savings.
@@ -1631,14 +1638,18 @@ ownership for later external handoff or standalone refresh. These are component
 checks, not a live Isaac or gateway journey.
 
 `test_claude_search_discovery.py` covers fresh Claude-only and provider-mode setup through model
-discovery, saved state, and search registration, with both UC and legacy model
-catalogs. `TestConfigureSharedStateSkipDiscovery` in `test_cli.py` checks provider mode
+discovery, saved state, and search registration, with both UC and legacy model catalogs. A legacy
+listing that fails (with the UC listing healthy) keeps a saved search model in the registered MCP
+entry; the UC-side outcomes — a failed or partial UC listing, and the empty UC catalog followed by
+an empty legacy listing — are pinned by the loopback cases in `test_cli.py`.
+`TestConfigureSharedStateSkipDiscovery` in `test_cli.py` checks provider mode
 prefers UC model-service IDs, replaces a saved legacy search model, and falls back to
 serving endpoints when UC returns no GPT models or fails, preserving existing agent models.
 The discovery matrix verifies UC Luna, UC Mini, then the discovered default across both setup
 paths, and one legacy fallback case per setup path, without reordering the agent's catalog.
-The discovery tests also check explicit search-model precedence and preservation of an
-existing Isaac server when no GPT model is available. These component tests mock
+The discovery tests also check that a Claude-only configure refreshes a saved search
+model from discovery, and preservation of an existing Isaac server when no GPT model
+is available. These component tests mock
 external discovery and the Claude CLI; they do not establish live search coverage.
 `TestResolveWebSearchModel` in `test_agent_claude.py` checks malformed saved model entries,
 including blank/non-string names, whitespace normalization, and an entirely invalid list.

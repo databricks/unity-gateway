@@ -2880,13 +2880,15 @@ def _get_model_services_page(
     return payload, reason
 
 
-# Successful model-service listings for this process, keyed by workspace. The listing is a paginated
-# walk of the whole metastore catalog, and several callers want different views of the same result
-# (`discover_model_services` buckets it per family, `discover_claude_models_unbucketed` keeps the raw
-# Claude ids), so a single `ucode setup` run would otherwise page it twice. Cached per process, not
-# persisted: a long-lived process is not a thing here, and a new model appearing mid-command is not
-# worth a second walk. Failures are never cached, so a transient error still retries.
-_MODEL_SERVICES_CACHE: dict[str, list[ModelServiceEntry]] = {}
+# Model-service listings for this process, keyed by workspace, stored as (entries, listed). The
+# listing is a paginated walk of the whole metastore catalog, and several callers want different
+# views of the same result (`discover_model_services` buckets it per family,
+# `discover_claude_models_unbucketed` keeps the raw Claude ids), so a single `ucode setup` run
+# would otherwise page it twice. Cached per process, not persisted: a long-lived process is not
+# a thing here, and a new model appearing mid-command is not worth a second walk. A partial walk
+# is cached with its completion flag; a walk that collected nothing is never cached, so a
+# transient error still retries.
+_MODEL_SERVICES_CACHE: dict[str, tuple[list[ModelServiceEntry], bool]] = {}
 
 # Same idea for the Model Provider Service listing (a different endpoint). It is workspace-wide and
 # filtered per agent afterwards, so `ucode setup` would otherwise re-list it once per MPS-capable
@@ -2896,9 +2898,12 @@ _MODEL_PROVIDER_SERVICES_CACHE: dict[tuple[str, str], list[dict]] = {}
 
 
 def cached_model_service_entries(workspace: str) -> list[ModelServiceEntry] | None:
-    """The model services this process already listed for ``workspace``, without a request."""
+    """The model services this process already listed for ``workspace``, without a request.
+
+    Answers even when the cached walk was partial: the entries were really listed, so
+    callers like Copilot's catalog can use them."""
     cached = _MODEL_SERVICES_CACHE.get(workspace)
-    return list(cached) if cached is not None else None
+    return list(cached[0]) if cached is not None else None
 
 
 def clear_model_services_cache() -> None:
@@ -2936,6 +2941,15 @@ def list_model_services(
     return [entry.id for entry in entries], reason
 
 
+class ModelServiceListing(NamedTuple):
+    """UC model-service walk outcome; ``listed`` is False when a page request failed
+    mid-walk (entries collected before the failure are still returned)."""
+
+    entries: list[ModelServiceEntry]
+    reason: str | None
+    listed: bool
+
+
 def list_model_service_entries(
     workspace: str,
     token: str,
@@ -2959,6 +2973,30 @@ def list_model_service_entries(
     Successful default-schema results are memoized per workspace for the life of the process;
     pass ``use_cache=False`` to force a fresh walk. Other schemas bypass that cache.
     """
+    listing = _list_model_service_entries_with_status(
+        workspace,
+        token,
+        parent_schema=parent_schema,
+        page_size=page_size,
+        max_pages=max_pages,
+        use_cache=use_cache,
+    )
+    return listing.entries, listing.reason
+
+
+def _list_model_service_entries_with_status(
+    workspace: str,
+    token: str,
+    *,
+    parent_schema: str | None = None,
+    page_size: int = _MODEL_SERVICES_PAGE_SIZE,
+    max_pages: int = 100,
+    use_cache: bool = True,
+) -> ModelServiceListing:
+    """The walk behind :func:`list_model_service_entries` (see its docstring), plus
+    whether it completed: every page answered, or the listing was legitimately empty.
+    A page that fails after earlier pages succeeded still returns the entries
+    collected so far, with ``listed`` False."""
     parent = (
         f"schemas/{parent_schema}" if parent_schema is not None else _MODEL_SERVICE_PARENT_SCHEMA
     )
@@ -2966,13 +3004,14 @@ def list_model_service_entries(
     if use_cache:
         cached = _MODEL_SERVICES_CACHE.get(workspace)
         if cached is not None:
-            return list(cached), None
+            return ModelServiceListing(list(cached[0]), None, cached[1])
 
     origin = workspace_origin(workspace)
     entries: dict[str, ModelServiceEntry] = {}
     page_token: str | None = None
     seen_tokens: set[str] = set()
     last_reason: str | None = None
+    completed = False
     service_filter: str | None = _INVOKE_MODEL_SERVICE_FILTER
     for _ in range(max_pages):
         params: dict[str, str] = {
@@ -3020,17 +3059,21 @@ def list_model_service_entries(
         page_token = data.get("next_page_token") or None
         if not page_token:
             last_reason = None
+            completed = True
             break
         if page_token in seen_tokens:
+            completed = True
             break
         seen_tokens.add(page_token)
 
-    listed = [entries[model_id] for model_id in sorted(entries)]
-    if listed:
+    sorted_entries = [entries[model_id] for model_id in sorted(entries)]
+    if sorted_entries:
         if use_cache:
-            _MODEL_SERVICES_CACHE[workspace] = list(listed)
-        return listed, None
-    return [], last_reason or "model-services listing returned no models"
+            _MODEL_SERVICES_CACHE[workspace] = (list(sorted_entries), completed)
+        return ModelServiceListing(sorted_entries, None, completed)
+    return ModelServiceListing(
+        [], last_reason or "model-services listing returned no models", completed
+    )
 
 
 def _is_not_found_reason(reason: str | None) -> bool:
@@ -3115,9 +3158,58 @@ def discover_claude_models_unbucketed(workspace: str, token: str) -> tuple[list[
     return [m for m in ids if "claude-" in m.lower()], None
 
 
+class ModelServicesDiscoveryResult(NamedTuple):
+    """UC model-services discovery plus whether the listing completed. ``listed`` is
+    False when a page request failed mid-walk (families collected before the failure
+    are still returned); a successful listing with no models counts as listed, which
+    callers use to tell an empty workspace from a failed request."""
+
+    claude_models: dict[str, str]
+    codex_models: list[str]
+    gemini_models: list[str]
+    oss_models: list[str]
+    # `reason` stays last: the metrics duration decorator reads result[-1] for failures.
+    listed: bool
+    reason: str | None
+
+
 @metrics.timed(
     metrics.MODEL_SERVICE_DISCOVERY_DURATION_MS, reason_result=True, continued_with_fallback=True
 )
+def discover_model_services_with_status(workspace: str, token: str) -> ModelServicesDiscoveryResult:
+    """Like :func:`discover_model_services`, but also reports whether the UC listing
+    completed (see :class:`ModelServicesDiscoveryResult`)."""
+    metrics.annotate(cache_hit=workspace in _MODEL_SERVICES_CACHE)
+    listing = _list_model_service_entries_with_status(workspace, token)
+    ids = [entry.id for entry in listing.entries]
+    if not ids:
+        return ModelServicesDiscoveryResult({}, [], [], [], listing.listed, listing.reason)
+
+    claude_models = _newest_claude_model_per_family(ids)
+
+    codex_models = sorted([m for m in ids if "gpt-" in m], key=model_version_sort_key)
+    gemini_models = sorted([m for m in ids if "gemini-" in m], key=model_version_sort_key)
+
+    oss_models = [m for m in ids if any(family in m for family in _OSS_MODEL_FAMILIES)]
+
+    if not (claude_models or codex_models or gemini_models or oss_models):
+        sample = ", ".join(ids[:5])
+        return ModelServicesDiscoveryResult(
+            {},
+            [],
+            [],
+            [],
+            listing.listed,
+            (
+                "model-services returned model ids but none matched "
+                f"claude/gpt/gemini/oss families (got: {sample})"
+            ),
+        )
+    return ModelServicesDiscoveryResult(
+        claude_models, codex_models, gemini_models, oss_models, listing.listed, None
+    )
+
+
 def discover_model_services(
     workspace: str, token: str
 ) -> tuple[dict[str, str], list[str], list[str], list[str], str | None]:
@@ -3136,31 +3228,14 @@ def discover_model_services(
     bucketing is by name substring because the model-services API does not
     expose per-model API dialects.
     """
-    metrics.annotate(cache_hit=workspace in _MODEL_SERVICES_CACHE)
-    ids, reason = list_model_services(workspace, token)
-    if not ids:
-        return {}, [], [], [], reason
-
-    claude_models = _newest_claude_model_per_family(ids)
-
-    codex_models = sorted([m for m in ids if "gpt-" in m], key=model_version_sort_key)
-    gemini_models = sorted([m for m in ids if "gemini-" in m], key=model_version_sort_key)
-
-    oss_models = [m for m in ids if any(family in m for family in _OSS_MODEL_FAMILIES)]
-
-    if not (claude_models or codex_models or gemini_models or oss_models):
-        sample = ", ".join(ids[:5])
-        return (
-            {},
-            [],
-            [],
-            [],
-            (
-                "model-services returned model ids but none matched "
-                f"claude/gpt/gemini/oss families (got: {sample})"
-            ),
-        )
-    return claude_models, codex_models, gemini_models, oss_models, None
+    result = discover_model_services_with_status(workspace, token)
+    return (
+        result.claude_models,
+        result.codex_models,
+        result.gemini_models,
+        result.oss_models,
+        result.reason,
+    )
 
 
 # --- Managed coding-agent config (admin-authored, developer-read) -----------
@@ -4906,6 +4981,16 @@ def model_version_sort_key(name: str) -> tuple:
     return (0, prefix, tuple(-v for v in padded), suffix)
 
 
+class ModelDiscoveryResult(NamedTuple):
+    """A legacy model listing plus whether the listing request completed. ``listed``
+    is False when the request failed; a successful 200 with no matching models still
+    counts as listed, which callers use to tell "no models" from a failed request."""
+
+    models: list[str]
+    reason: str | None
+    listed: bool
+
+
 def discover_endpoints_with_api_type(
     workspace: str,
     token: str,
@@ -4919,12 +5004,25 @@ def discover_endpoints_with_api_type(
     describes why the list is empty. `sort_key` overrides the default
     alphabetical ordering of the returned names.
     """
+    result = _discover_endpoints_with_api_type(workspace, token, api_type, sort_key=sort_key)
+    return result.models, result.reason
+
+
+def _discover_endpoints_with_api_type(
+    workspace: str,
+    token: str,
+    api_type: str,
+    *,
+    sort_key=None,
+) -> ModelDiscoveryResult:
+    """Like :func:`discover_endpoints_with_api_type`, plus whether the listing request
+    completed (see :class:`ModelDiscoveryResult`)."""
     hostname = workspace_hostname(workspace)
     payload, reason = _http_get_json(
         f"https://{hostname}/api/2.0/serving-endpoints:foundation-models", token
     )
     if payload is None:
-        return [], reason
+        return ModelDiscoveryResult([], reason, False)
 
     data = cast(dict, payload) if isinstance(payload, dict) else {}
     endpoints = data.get("endpoints", [])
@@ -4945,15 +5043,19 @@ def discover_endpoints_with_api_type(
         if api_type in api_types:
             out.append(name)
     if out:
-        return sorted(out, key=sort_key), None
+        return ModelDiscoveryResult(sorted(out, key=sort_key), None, True)
     if not endpoints:
-        return [], "foundation-models listing returned no endpoints"
+        return ModelDiscoveryResult([], "foundation-models listing returned no endpoints", True)
     if saw_endpoint_without_v2:
-        return [], (
-            f"no endpoint exposes api_type `{api_type}` with "
-            "`ai_gateway_v2_supported=true` (workspace has v1-only endpoints)"
+        return ModelDiscoveryResult(
+            [],
+            (
+                f"no endpoint exposes api_type `{api_type}` with "
+                "`ai_gateway_v2_supported=true` (workspace has v1-only endpoints)"
+            ),
+            True,
         )
-    return [], f"no endpoint exposes api_type `{api_type}`"
+    return ModelDiscoveryResult([], f"no endpoint exposes api_type `{api_type}`", True)
 
 
 def _fetch_endpoints_with_api_type(workspace: str, token: str, api_type: str) -> list[str]:
@@ -4970,12 +5072,19 @@ def discover_gemini_models(workspace: str, token: str) -> tuple[list[str], str |
     )
 
 
+def discover_codex_models_with_status(workspace: str, token: str) -> ModelDiscoveryResult:
+    """Like :func:`discover_codex_models`, but also reports whether the listing request
+    completed (see :class:`ModelDiscoveryResult`)."""
+    return _discover_endpoints_with_api_type(
+        workspace, token, API_OPENAI_RESPONSES, sort_key=model_version_sort_key
+    )
+
+
 def discover_codex_models(workspace: str, token: str) -> tuple[list[str], str | None]:
     # Order newest model version first (like `discover_gemini_models`), so the picker's top choice
     # and default is e.g. gpt-5-4 rather than the alphabetically-first gpt-5.
-    return discover_endpoints_with_api_type(
-        workspace, token, API_OPENAI_RESPONSES, sort_key=model_version_sort_key
-    )
+    result = discover_codex_models_with_status(workspace, token)
+    return result.models, result.reason
 
 
 def fetch_gemini_models(workspace: str, token: str) -> list[str]:

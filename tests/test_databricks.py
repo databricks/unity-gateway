@@ -771,6 +771,76 @@ class TestDiscoverModelServices:
         assert gemini == []
         assert oss == []
 
+    def test_with_status_reports_a_partial_walk_as_not_listed(self, monkeypatch):
+        # A page that fails after the first still returns the families already
+        # collected, with listed False, so configure keeps a saved web-search model.
+        calls = {"n": 0}
+
+        def fake_get(url, token, timeout=10):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return (
+                    {
+                        "model_services": [_model_service("system.ai.claude-opus-4-8")],
+                        "next_page_token": "page-2",
+                    },
+                    None,
+                )
+            return None, "HTTP 500 Internal Server Error"
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        result = db_mod.discover_model_services_with_status(WS, "token")
+
+        assert result.claude_models == {"opus": "system.ai.claude-opus-4-8"}
+        assert result.codex_models == []
+        assert result.reason is None
+        assert result.listed is False
+
+    def test_partial_walk_is_cached_with_its_completion_flag(self, monkeypatch):
+        # Copilot's catalog reads the cache without a request, so the page-one
+        # entries must be cached; the flag keeps the walk from looking completed.
+        calls = {"n": 0}
+
+        def fake_get(url, token, timeout=10):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return (
+                    {
+                        "model_services": [_model_service("system.ai.gpt-5")],
+                        "next_page_token": "page-2",
+                    },
+                    None,
+                )
+            return None, "HTTP 500 Internal Server Error"
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        listing = db_mod._list_model_service_entries_with_status(WS, "token")
+
+        assert listing.listed is False
+        assert db_mod.cached_model_service_entries(WS) == listing.entries
+
+        calls_before = calls["n"]
+        cached = db_mod._list_model_service_entries_with_status(WS, "token")
+
+        assert cached.entries == listing.entries
+        assert cached.listed is False
+        assert cached.reason is None
+        assert calls["n"] == calls_before  # the cached partial walk is not re-walked
+
+    def test_with_status_counts_an_empty_listing_as_listed(self, monkeypatch):
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token, timeout=10: ({"model_services": []}, None)
+        )
+
+        result = db_mod.discover_model_services_with_status(WS, "token")
+
+        assert result.claude_models == {}
+        assert result.codex_models == []
+        assert result.reason == "model-services listing returned no models"
+        assert result.listed is True
+
     def test_requests_bounded_page_size(self, monkeypatch):
         # The endpoint 499s without a bounded page_size, so every request must
         # carry one.
@@ -2859,6 +2929,52 @@ class TestDiscoverGeminiModels:
 
         assert reason is None
         assert models == ["databricks-gpt-5-2-codex", "databricks-gpt-4-1"]
+
+    def test_codex_discovery_keeps_the_empty_listing_reason(self, monkeypatch):
+        # A 200 listing with only v1 endpoints still reports the actionable reason,
+        # so diagnostics keep the "v1-only endpoints" hint.
+        payload = {
+            "endpoints": [
+                {
+                    "name": "databricks-gpt-4-1",
+                    "config": {
+                        "served_entities": [
+                            {"foundation_model": {"ai_gateway_v2_supported": False}}
+                        ]
+                    },
+                }
+            ]
+        }
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token: (payload, None))
+
+        models, reason = db_mod.discover_codex_models(WS, "token")
+
+        assert models == []
+        assert reason == (
+            "no endpoint exposes api_type `openai/v1/responses` with "
+            "`ai_gateway_v2_supported=true` (workspace has v1-only endpoints)"
+        )
+
+    @pytest.mark.parametrize(
+        ("reply", "expected_reason", "listed"),
+        [
+            ((None, "HTTP 500 Internal Server Error"), "HTTP 500 Internal Server Error", False),
+            (({"endpoints": []}, None), "foundation-models listing returned no endpoints", True),
+        ],
+        ids=["request-failed", "empty-200"],
+    )
+    def test_codex_with_status_marks_whether_the_listing_completed(
+        self, monkeypatch, reply, expected_reason, listed
+    ):
+        # The flag separates an empty successful listing from a failed request, which
+        # configure uses to decide whether to drop a saved web-search model.
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token: reply)
+
+        result = db_mod.discover_codex_models_with_status(WS, "token")
+
+        assert result.models == []
+        assert result.reason == expected_reason
+        assert result.listed is listed
 
 
 class TestResolvePatToken:
