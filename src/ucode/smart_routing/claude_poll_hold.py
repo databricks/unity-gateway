@@ -10,12 +10,13 @@ mechanically instead of by prompt: a PreToolUse hook holds a poll of a
 *running* task until the task exits, its output file changes, or a hold
 ceiling elapses. The model then receives exactly the tool result it would
 have received, only at a moment when there is something new to read. A
-per-subagent backstop denies polls whose recorded results stop changing, for
-loops the file matcher does not recognize.
+per-subagent backstop denies polls of a running task whose recorded results stop
+changing, for loops the file matcher cannot follow to an output file.
 
 Every decision fails open: a root-session call (no ``agent_id``), an unknown
-tool shape, an unreadable state file, a missing task file, or any unexpected
-error lets the call through immediately, and no hold outlives
+tool shape, an unreadable state or output file, a missing task file, a session
+that has turned smart routing off, or any unexpected error lets the call through
+immediately, and no hold outlives
 ``MAX_HOLD_SECONDS`` — which stays under the hook's configured timeout, so a
 stalled hook can never gate the tool call.
 """
@@ -122,12 +123,22 @@ def _agent_key(session_id: str, agent_id: str) -> str:
     return f"{session_id}/{agent_id}"
 
 
-def _task_output_path(value: object) -> Path | None:
-    """The harness's background-task output file: ``…/tasks/<id>.output``."""
+def _task_output_path(value: object, session_id: str) -> Path | None:
+    """The harness's background-task output file: ``…/<session_id>/tasks/<id>.output``.
+
+    Claude Code keeps each session's background-task output in a ``tasks``
+    directory named for the session, so a ``tasks`` folder anywhere else is
+    ordinary data and never held.
+    """
     if not isinstance(value, str) or not value.strip():
         return None
     path = Path(os.path.expanduser(value.strip()))
-    if path.parent.name == "tasks" and path.name.endswith(".output") and path.stem:
+    if (
+        path.parent.name == "tasks"
+        and path.parent.parent.name == session_id
+        and path.name.endswith(".output")
+        and path.stem
+    ):
         return path
     return None
 
@@ -143,21 +154,21 @@ def _is_positive_number(value: str) -> bool:
         return False
 
 
-def _read_command_path(tokens: list[str]) -> Path | None:
+def _read_command_path(tokens: list[str], session_id: str) -> Path | None:
     """The task output path in a ``cat``/``tail``/``head``/``wc`` command, else None."""
     if not tokens or tokens[0] not in _READ_COMMANDS or "-f" in tokens:
         # `tail -f` blocks inside the tool call; it is waiting, not polling.
         return None
     operands = [token for token in tokens[1:] if not token.startswith("-")]
-    paths = [operand for operand in operands if _task_output_path(operand) is not None]
-    others = [operand for operand in operands if _task_output_path(operand) is None]
+    paths = [operand for operand in operands if _task_output_path(operand, session_id) is not None]
+    others = [operand for operand in operands if _task_output_path(operand, session_id) is None]
     if len(paths) != 1 or any(not operand.isdigit() for operand in others):
         # Extra operands (another file, a glob) mean the call does other work.
         return None
-    return _task_output_path(paths[0])
+    return _task_output_path(paths[0], session_id)
 
 
-def _bash_poll_path(command: object) -> Path | None:
+def _bash_poll_path(command: object, session_id: str) -> Path | None:
     """The polled task path in a Bash command built only from sleeps and task reads."""
     if not isinstance(command, str) or not command.strip():
         return None
@@ -175,7 +186,7 @@ def _bash_poll_path(command: object) -> Path | None:
             return None
         if _sleep_segment(tokens):
             continue
-        segment_path = _read_command_path(tokens)
+        segment_path = _read_command_path(tokens, session_id)
         if segment_path is None:
             return None
         if path is not None and path != segment_path:
@@ -184,7 +195,9 @@ def _bash_poll_path(command: object) -> Path | None:
     return path
 
 
-def match_poll(tool_name: object, tool_input: object) -> tuple[str, Path | None] | None:
+def match_poll(
+    tool_name: object, tool_input: object, session_id: str
+) -> tuple[str, Path | None] | None:
     """Identify a poll of a background task: its state key, and output path if known.
 
     The key names the exact read — the read window for ``Read``, the command for
@@ -202,7 +215,7 @@ def match_poll(tool_name: object, tool_input: object) -> tuple[str, Path | None]
         )
         return (str(task_id), None) if isinstance(task_id, str) and task_id else None
     if name == "read":
-        path = _task_output_path(tool_input.get("file_path"))
+        path = _task_output_path(tool_input.get("file_path"), session_id)
         if path is None:
             return None
         offset = tool_input.get("offset")
@@ -211,7 +224,7 @@ def match_poll(tool_name: object, tool_input: object) -> tuple[str, Path | None]
         return (f"{path.stem}#{view}", path)
     if name == "bash":
         command = tool_input.get("command")
-        path = _bash_poll_path(command)
+        path = _bash_poll_path(command, session_id)
         if path is None:
             return None
         return (f"{path.stem}#{command}", path)
@@ -238,13 +251,33 @@ def _resolve_task_output_path(state: dict, session_id: str, task_id: str) -> Pat
 
 
 def _task_done(path: Path) -> bool:
-    """Whether the harness already appended the background task's exit marker."""
+    """Whether the harness already appended the background task's exit marker.
+
+    An unreadable output raises rather than reading as running: a file that
+    cannot be opened has an unknown state, and the caller fails open.
+    """
+    with open(path, "rb") as handle:
+        handle.seek(max(0, path.stat().st_size - _TASK_DONE_BYTES), os.SEEK_SET)
+        return _TASK_DONE_MARKER.search(handle.read() or b"") is not None
+
+
+def _session_routing_enabled() -> bool:
+    """Whether the session's controls still enable smart routing, read live.
+
+    The CLI gate checks the same controls once per hook call; a hold lasts up to
+    minutes, so it rechecks them each tick. Unreadable controls raise, which
+    releases the hold.
+    """
+    from ucode.constants import AGENT_CLAUDE
+    from ucode.smart_routing.session_env import effective_environment, session_env_path
+    from ucode.smart_routing.v2 import smart_routing_enabled
+
     try:
-        with open(path, "rb") as handle:
-            handle.seek(max(0, path.stat().st_size - _TASK_DONE_BYTES), os.SEEK_SET)
-            return _TASK_DONE_MARKER.search(handle.read() or b"") is not None
-    except OSError:
-        return False
+        session_env_path()
+    except RuntimeError:
+        return True
+    environment = effective_environment(agent=AGENT_CLAUDE, strict=True)
+    return smart_routing_enabled(environment, default=False, agent=AGENT_CLAUDE)
 
 
 def _stat(path: Path) -> tuple[int, float] | None:
@@ -294,18 +327,19 @@ def _decide(
     if not isinstance(agent_id, str) or not agent_id or not isinstance(session_id, str):
         # Root-session calls carry no agent_id; they are never held.
         return None
-    poll = match_poll(payload.get("tool_name"), payload.get("tool_input"))
+    poll = match_poll(payload.get("tool_name"), payload.get("tool_input"), session_id)
     if poll is None:
         return None
     poll_key, path = poll
     state = _load_state(_state_path(state_path))
     if path is None:
-        # A task-id poll's file is resolved from this session's recorded paths;
-        # an unresolvable one cannot be watched and only the backstop caps it.
+        # A task-id poll's file is resolved from this session's recorded paths.
+        # Without one, the task's status is unknown, so the call fails open: the
+        # backstop only ever denies a poll of a task known to be running.
         path = _resolve_task_output_path(state, session_id, poll_key)
-    if path is not None and not path.is_file():
+    if path is None or not path.is_file():
         return None
-    if path is not None and _task_done(path):
+    if _task_done(path):
         # A finished task's output is real information, not a poll of a running
         # one: it is never held, and the backstop never denies reading it.
         return None
@@ -317,8 +351,6 @@ def _decide(
         or agent.get("poll_turns", 0) >= POLL_TURN_LIMIT
     ):
         return deny_output()
-    if path is None:
-        return None
     key = _task_key(session_id, agent_id, poll_key)
     prior = state.get("tasks", {}).get(key)
     # The hold never holds the state lock: sibling subagents keep their own polls.
@@ -338,7 +370,7 @@ def _decide(
 
 
 def _hold(prior: dict | None, path: Path, *, now: Clock, sleep: Callable[[float], None]) -> None:
-    """Block until the task exits, its output changes past ``min_hold``, or ``max_hold``.
+    """Block until the task exits, its output changes past ``min_hold``, ``max_hold``, or routing turns off.
 
     The first poll of a task is never held: there is no earlier observation to
     compare against, and the model may be reading the task's first lines.
@@ -352,7 +384,7 @@ def _hold(prior: dict | None, path: Path, *, now: Clock, sleep: Callable[[float]
     min_deadline = last_release + MIN_HOLD_SECONDS
     started = now()
     while True:
-        if _task_done(path):
+        if _task_done(path) or not _session_routing_enabled():
             return
         current = _stat(path)
         if current is None:
@@ -373,7 +405,7 @@ def record(payload: object, *, state_path: Path | None = None) -> None:
         session_id = payload.get("session_id")
         if not isinstance(agent_id, str) or not agent_id or not isinstance(session_id, str):
             return
-        if match_poll(payload.get("tool_name"), payload.get("tool_input")) is None:
+        if match_poll(payload.get("tool_name"), payload.get("tool_input"), session_id) is None:
             return
         digest = _result_digest(payload.get("tool_response"))
         with _locked_state(_state_path(state_path)) as state:

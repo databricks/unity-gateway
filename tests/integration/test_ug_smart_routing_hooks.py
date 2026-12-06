@@ -1083,8 +1083,8 @@ def test_smart_routing_claude_hold_background_poll_hook(live_session):
     controls = launch_dir / "env.json"
     controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_V2": "1"}))
     session.env["UCODE_SESSION_ENV_FILE"] = str(controls)
-    tasks = session.home / "tasks"
-    tasks.mkdir()
+    tasks = session.home / "hold-journey" / "tasks"
+    tasks.mkdir(parents=True)
     running = tasks / "bench-hold.output"
     running.write_text("build step 1\n")
     finished = tasks / "bench-done.output"
