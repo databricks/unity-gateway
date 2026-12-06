@@ -754,6 +754,15 @@ jobs:
           path: |
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/e2e-shard-report.json
+      - name: Upload Gemini auth-recovery diagnostics
+        if: ${{ always() && matrix.group == 'gemini' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gemini-smoke-diagnostics-${{ matrix.os }}
+          path: ${{ runner.temp }}/gemini-smoke-diagnostics.jsonl
+          if-no-files-found: warn
+          retention-days: 3
       - name: Upload Pi launch diagnostics
         if: ${{ always() && matrix.group == 'pi' }}
         continue-on-error: true

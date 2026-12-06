@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from urllib import error as urllib_error
 from urllib import request as urllib_request
@@ -28,6 +29,7 @@ import pytest
 
 from tests.conftest import e2e_state_for
 from tests.e2e_diagnostics import sanitize
+from tests.gemini_smoke_diagnostics import record as record_gemini_smoke
 from tests.pi_timeout_diagnostics import run_pi
 from ucode.agents.request_tags import request_tags_header_value
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
@@ -172,9 +174,17 @@ def _run_gemini_gateway_smoke(workspace: str, model: str, token: str) -> str:
         method="POST",
     )
     timeout_seconds = 30
+    started = time.monotonic()
+    record_gemini_smoke("request_start", started, model, case_id)
     try:
-        with urllib_request.urlopen(req, timeout=timeout_seconds) as response:
-            body = response.read().decode("utf-8")
+        try:
+            with urllib_request.urlopen(req, timeout=timeout_seconds) as response:
+                record_gemini_smoke("response_headers", started, model, case_id, response)
+                body = response.read().decode("utf-8")
+                record_gemini_smoke("response_complete", started, model, case_id, response)
+        except Exception as exc:
+            record_gemini_smoke("request_error", started, model, case_id, exc)
+            raise
     except urllib_error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
         raise AssertionError(
