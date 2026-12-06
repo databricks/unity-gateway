@@ -714,6 +714,7 @@ jobs:
             echo "::error::Installed Gemini CLI '$installed' does not match pinned $target (<$ceiling); refusing to run a lane that would skip every launch."
             exit 1
           fi
+          echo "UG_GEMINI_CI_VERSION=$installed" >> "$GITHUB_ENV"
           echo "Gemini CLI $target is below the supported ceiling (<$ceiling); per-model launch tests will run."
       - *budget-setup-done
       - *quarantine-download
@@ -725,6 +726,7 @@ jobs:
       - env:
           UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
           UG_CI_PI_VERSION: ${{ steps.agent-cli.outputs.pi-version }}
+          UG_GEMINI_DIAGNOSTICS_DIR: ${{ runner.temp }}/gemini-launch-diagnostics
         run: |
           if [ "$AGENT_BINARY" = opencode ] && [ -n "$UG_INTEGRATION_NPM_CACHE" ]; then
             export NPM_CONFIG_CACHE="$UG_INTEGRATION_NPM_CACHE"
@@ -754,6 +756,15 @@ jobs:
           path: |
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/e2e-shard-report.json
+      - name: Upload Gemini launch diagnostics
+        if: ${{ always() && matrix.group == 'gemini' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gemini-launch-diagnostics-${{ matrix.os }}
+          path: ${{ runner.temp }}/gemini-launch-diagnostics
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Upload Pi launch diagnostics
         if: ${{ always() && matrix.group == 'pi' }}
         continue-on-error: true

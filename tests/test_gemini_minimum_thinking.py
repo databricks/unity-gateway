@@ -3,6 +3,7 @@
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 from tests import test_e2e
 from tests.test_e2e import _configure_gemini_minimal_thinking
@@ -69,6 +70,7 @@ def test_unknown_model_launch_uses_low_default(tmp_path, monkeypatch):
 
     monkeypatch.setattr(test_e2e, "_run_agent", run)
     test_e2e.TestGeminiLaunch().test_launch_gemini_per_model(
+        request=SimpleNamespace(node=SimpleNamespace(execution_count=1)),
         model_case=model,
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,

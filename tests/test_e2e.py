@@ -28,6 +28,7 @@ import pytest
 
 from tests.conftest import e2e_state_for
 from tests.e2e_diagnostics import sanitize
+from tests.gemini_launch_diagnostics import run_with_diagnostics
 from tests.pi_timeout_diagnostics import run_pi
 from ucode.agents.request_tags import request_tags_header_value
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
@@ -815,6 +816,7 @@ class TestGeminiLaunch:
 
     def test_launch_gemini_per_model(
         self,
+        request,
         model_case,
         tmp_path,
         monkeypatch,
@@ -872,7 +874,15 @@ class TestGeminiLaunch:
         tags = json.dumps({"ug_ci_case": case_id})
         env["GEMINI_CLI_CUSTOM_HEADERS"] += f",{AI_GATEWAY_REQUEST_TAGS_HEADER}:{tags}"
         try:
-            result = _run_agent(gemini.validate_cmd("gemini"), env=env, timeout=timeout_seconds)
+            result = run_with_diagnostics(
+                _run_agent,
+                gemini.validate_cmd("gemini"),
+                env,
+                timeout_seconds,
+                case_id,
+                model,
+                attempt=getattr(request.node, "execution_count", 1),
+            )
         except subprocess.TimeoutExpired:
             pytest.fail(f"model={model} timed out after {timeout_seconds}s (ug_ci_case={case_id})")
         if result.returncode != 0 or not result.stdout.strip():
