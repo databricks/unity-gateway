@@ -21,7 +21,8 @@ deprecated shim over it). mcp 1.x builds on ``httpx``, mcp 2.x on ``httpx2``. We
 resolve whichever the installed SDK uses (see ``_httpx``) and build the client
 and auth from that, so a single code path works against both — no version cap.
 For SDK 2.x, the bridge also supplies the negotiated HTTP protocol header that
-the SDK's ClientSession would normally attach.
+the SDK's ClientSession would normally attach. Modern per-request stdio metadata
+is mirrored into HTTP version/method/name headers before transport in both SDK majors.
 
 Auth failures are terminal and are reported *fast*. When the Databricks CLI
 can't mint a token (expired refresh token, logged-out profile), the proxy prints
@@ -34,6 +35,7 @@ especially confusing -- the user needs to be told to re-run
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import secrets
@@ -141,8 +143,53 @@ def _json_rpc_error(content: bytes) -> dict | None:
     return error
 
 
+def _modern_request_headers(message: dict | None) -> dict[str, str]:
+    if message is None:
+        return {}
+    params = message.get("params")
+    if not isinstance(params, dict):
+        return {}
+    meta = params.get("_meta")
+    version = (
+        meta.get("io.modelcontextprotocol/protocolVersion") if isinstance(meta, dict) else None
+    )
+    method = message.get("method")
+    if (
+        not isinstance(version, str)
+        or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", version)
+        or not isinstance(method, str)
+        or not re.fullmatch(r"[!-~]+", method)
+    ):
+        return {}
+    headers = {"mcp-protocol-version": version, "mcp-method": method}
+    name_key = {
+        "tools/call": "name",
+        "resources/read": "uri",
+        "prompts/get": "name",
+        "events/poll": "name",
+        "events/stream": "name",
+        "events/subscribe": "name",
+        "events/unsubscribe": "name",
+    }.get(method)
+    name = params.get(name_key) if name_key is not None else None
+    if isinstance(name, str):
+        try:
+            encoded = name.encode("utf-8")
+        except UnicodeEncodeError:
+            return headers
+        # MCP's sentinel preserves Unicode, controls, edge whitespace and literal sentinels.
+        if (
+            not re.fullmatch(r"[ -~]*", name)
+            or name != name.strip()
+            or (name.startswith("=?base64?") and name.endswith("?="))
+        ):
+            name = f"=?base64?{base64.b64encode(encoded).decode('ascii')}?="
+        headers["mcp-name"] = name
+    return headers
+
+
 def _gateway_error_client(httpx: ModuleType) -> type:
-    """Return an ``AsyncClient`` class that delivers JSON-RPC errors sent at an HTTP error status.
+    """Return an ``AsyncClient`` preserving MCP request headers and JSON-RPC error replies.
 
     The gateway pairs some JSON-RPC errors with an HTTP error status: the connection
     sign-in challenge is a 401 carrying a -32006 error whose message names the sign-in
@@ -154,6 +201,13 @@ def _gateway_error_client(httpx: ModuleType) -> type:
 
     class _GatewayErrorClient(httpx.AsyncClient):
         async def send(self, request, *args, **kwargs):
+            message = _json_object(await request.aread()) if request.method == "POST" else None
+            if headers := _modern_request_headers(message):
+                # Stdio carries the modern envelope, not ClientSession's HTTP-only metadata.
+                # Stamp at the HTTP boundary so both SDK majors retain their transport behavior.
+                for key in ("mcp-protocol-version", "mcp-method", "mcp-name"):
+                    request.headers.pop(key, None)
+                request.headers.update(headers)
             response = await super().send(request, *args, **kwargs)
             if (
                 response.status_code < 400
@@ -169,7 +223,6 @@ def _gateway_error_client(httpx: ModuleType) -> type:
                 await response.aclose()
                 raise
             error = _json_rpc_error(content)
-            message = _json_object(await request.aread())
             if error is None or message is None:
                 return response
             if message.get("id") is None:

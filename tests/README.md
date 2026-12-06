@@ -1065,6 +1065,11 @@ header and omit the payload field; disabled Codex presets omit routing metadata 
 Codex startup checks in `test_e2e_cuj_helpers.py` replay the 0.154/0.165 prompt layouts
 and delayed hook review. The driver waits for the model/directory footer before typing;
 the early startup draft is insufficient. These offline PTY checks do not run native agents.
+Captured-screen checks in `test_integration_evidence.py` allow up to six blank or
+ASCII/box-drawing border lines between Codex's input prompt and project footer,
+rejecting numbered choices, missing/wrong-project footers and intervening text.
+The offline PTY startup checks also retain hook review over a visible ready screen.
+Live latest-agent journeys still require CI validation.
 
 Agent-specific smart-routing preset component checks cover shared base presets, explicit agent mappings,
 complete per-agent validation, session precedence, and preserving the preset selector
@@ -2602,6 +2607,12 @@ checks, not native Cowork invocation or live provider sign-in.
 
 `test_mcp_proxy.py` also runs the real SDK HTTP transport against a mock HTTP boundary
 to check server-negotiated protocol headers, malformed negotiation, and preserved metadata.
+Modern stdio envelopes supply per-request HTTP version/method/name headers without a
+legacy initialize handshake. Header checks cover mixed-case stale overrides, invalid
+metadata and safe name encoding. The real relay/backend/HTTP journeys in
+`test_mcp_proxy_shared.py` exercise discovery and named tool/resource/prompt/event requests
+with changing versions, foreign metadata, Unicode/control characters and literal encoding
+sentinels. These local protocol checks do not establish a latest Desktop or gateway pass.
 
 Proxy startup has component coverage in `test_mcp_proxy_cli.py`: both console-script
 entry points bypass MCP and CLI imports, preserve saved workspace/profile/PAT

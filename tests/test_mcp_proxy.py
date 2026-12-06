@@ -2136,6 +2136,103 @@ SIGN_IN_ERROR = {
 }
 
 
+@pytest.mark.parametrize(
+    ("version", "method"),
+    [
+        (None, "tools/call"),
+        (123, "tools/call"),
+        ("２０２６-０７-２８", "tools/call"),
+        ("2026-07-28\r\nInjected: yes", "tools/call"),
+        ("2026-07-28", None),
+        ("2026-07-28", 123),
+        ("2026-07-28", "tools/call\r\nInjected: yes"),
+        ("2026-07-28", "検索"),
+    ],
+)
+def test_invalid_modern_wire_metadata_is_not_used_as_http_headers(version, method):
+    http = mcp_proxy._httpx()
+    message = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": method,
+        "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": version}},
+    }
+    received = []
+
+    def upstream(request):
+        received.append((json.loads(request.content), dict(request.headers)))
+        return http.Response(200, json={"jsonrpc": "2.0", "id": 1, "error": SIGN_IN_ERROR})
+
+    async def scenario():
+        async with mcp_proxy._gateway_error_client(http)(
+            transport=http.MockTransport(upstream), headers={"X-Foreign": "preserved"}
+        ) as client:
+            response = await client.post(URL, json=message)
+            assert response.json()["error"] == SIGN_IN_ERROR
+
+    anyio.run(scenario)
+    assert received[0][0] == message
+    headers = received[0][1]
+    assert headers["x-foreign"] == "preserved"
+    assert not {"mcp-protocol-version", "mcp-method", "mcp-name", "injected"} & headers.keys()
+
+
+@pytest.mark.parametrize(
+    ("method", "params", "expected_name"),
+    [
+        ("server/discover", {}, None),
+        ("tools/call", {"name": "search"}, "search"),
+        ("tools/call", {"name": None}, None),
+        ("tools/call", {"name": 123}, None),
+        ("tools/call", {"name": "\ud800"}, None),
+    ],
+)
+def test_modern_http_headers_replace_all_casings_without_mutating_metadata(
+    method, params, expected_name
+):
+    http = mcp_proxy._httpx()
+    message = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": method,
+        "params": {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2027-01-01",
+                "foreign": {"unchanged": True},
+            },
+            **params,
+        },
+    }
+    original = json.dumps(message)
+    headers = [
+        ("MCP-Protocol-Version", "stale"),
+        ("mcp-protocol-version", "also-stale"),
+        ("MCP-Method", "stale"),
+        ("mcp-method", "also-stale"),
+        ("MCP-Name", "stale"),
+        ("mcp-name", "also-stale"),
+        ("X-Foreign", "preserved"),
+    ]
+
+    def upstream(request):
+        assert json.loads(request.content) == message
+        assert request.headers.get_list("mcp-protocol-version") == ["2027-01-01"]
+        assert request.headers.get_list("mcp-method") == [method]
+        assert request.headers.get("mcp-name") == expected_name
+        assert request.headers["x-foreign"] == "preserved"
+        return http.Response(200, json={"result": "ok"})
+
+    async def scenario():
+        async with mcp_proxy._gateway_error_client(http)(
+            transport=http.MockTransport(upstream)
+        ) as client:
+            await client.post(URL, content=original.encode("ascii"), headers=headers)
+
+    anyio.run(scenario)
+    assert json.dumps(message) == original
+    assert headers[0] == ("MCP-Protocol-Version", "stale")
+
+
 def test_bridge_preserves_negotiated_protocol_on_http_requests():
     from mcp.shared.message import ClientMessageMetadata
     from mcp.types import JSONRPCMessage
