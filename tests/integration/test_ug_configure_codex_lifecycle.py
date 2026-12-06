@@ -8,9 +8,12 @@ from utils.constants import CODEX_TEST_MODEL
 from utils.evidence import FileTask
 from utils.terminal import TerminalProcess
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.codex]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_configure_codex_repeat_and_revert(live_session, workspace):
     """Scenario: configure twice over user-owned settings, use the agent, then revert.
 
@@ -86,6 +89,7 @@ def test_ug_configure_codex_repeat_and_revert(live_session, workspace):
         terminal.finish()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_configure_codex_rejects_invalid_credentials(live_session, workspace):
     """Scenario: configure codex against the real workspace with a rejected bearer.
 

@@ -12,8 +12,10 @@ import pytest
 
 from tests.integration.utils.harness import UserSession
 from tests.integration.utils.terminal import AgentTerminal, TerminalProcess, TerminalScreen
+from tests.owners import TestOwner
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("fail", [False, True])
 def test_terminal_preserves_redacted_proxy_diagnostics_outside_screen(tmp_path, fail):
     root, project = tmp_path / "session", tmp_path / "project"
@@ -52,6 +54,7 @@ def test_terminal_preserves_redacted_proxy_diagnostics_outside_screen(tmp_path, 
     assert event == {"event": "request_start", "request_id": "<redacted>"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_terminal_preserves_redacted_mcp_transport_diagnostics_on_failure(tmp_path):
     root, project = tmp_path / "session", tmp_path / "project"
     root.mkdir()
@@ -105,6 +108,7 @@ def test_terminal_preserves_redacted_mcp_transport_diagnostics_on_failure(tmp_pa
     assert "private-prompt" not in json.dumps(recorded)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_terminal_preserves_redacted_router_validation_on_failure(tmp_path):
     root, project = tmp_path / "session", tmp_path / "project"
     root.mkdir()
@@ -146,6 +150,7 @@ def _screen() -> TerminalScreen:
     return TerminalScreen(10, 2, lambda data: None)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_display_renders_text_like_pyte():
     screen = _screen()
     pyte.Stream(screen).feed("hi 世界")
@@ -154,6 +159,7 @@ def test_display_renders_text_like_pyte():
     assert screen.display == pyte.Screen.display.fget(screen)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_display_treats_an_empty_cell_as_a_space():
     screen = _screen()
     pyte.Stream(screen).feed("ab")
@@ -195,6 +201,7 @@ class _Task:
         self.asserted = True
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_wait_for_task_custom_evidence_keeps_permission_handling(tmp_path):
     session = type("Session", (), {"cwd": tmp_path / "project"})()
     dialog = f'Do you want to proceed?\nfind {tmp_path} -name "input.txt" 2>/dev/null\n❯ 1. Yes'
@@ -205,6 +212,7 @@ def test_wait_for_task_custom_evidence_keeps_permission_handling(tmp_path):
     assert not task.asserted
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_wait_for_task_default_still_asserts_parent_answer():
     terminal = _TaskWaitTerminal(None, ["ready"])
     task = _Task()
@@ -212,6 +220,7 @@ def test_wait_for_task_default_still_asserts_parent_answer():
     assert task.asserted
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_wait_for_task_custom_evidence_does_not_hide_api_errors():
     terminal = _TaskWaitTerminal(None, ["unexpected status 401"])
     with pytest.raises(AssertionError, match="terminal API error"):
@@ -326,6 +335,7 @@ def _inventory_actions(terminal):
     return [action for action in terminal.actions if action["reason"] == "codex-mcp-inventory"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("starting_snapshots", [0, 1, 3])
 def test_codex_mcp_inventory_refreshes_static_startup_snapshots(clock, starting_snapshots):
     from tests.integration.utils.mcp import open_codex_mcp_inventory
@@ -344,6 +354,7 @@ def test_codex_mcp_inventory_refreshes_static_startup_snapshots(clock, starting_
     assert _inventory_actions(terminal) == [{"reason": "codex-mcp-inventory", "screen": inventory}]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "snapshot",
     [
@@ -368,6 +379,7 @@ def test_codex_mcp_inventory_rejects_failed_servers_and_wrong_tools(clock, snaps
     assert _inventory_actions(terminal) == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_codex_mcp_inventory_rejects_old_inventory_repainted_during_typing(clock):
     from tests.integration.utils.mcp import open_codex_mcp_inventory
 
@@ -385,6 +397,7 @@ def test_codex_mcp_inventory_rejects_old_inventory_repainted_during_typing(clock
     assert _inventory_actions(terminal) == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_codex_mcp_inventory_bounds_permanent_startup(clock):
     from tests.integration.utils.mcp import open_codex_mcp_inventory
 
@@ -398,6 +411,7 @@ def test_codex_mcp_inventory_bounds_permanent_startup(clock):
     assert _inventory_actions(terminal) == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "replies",
     [
@@ -426,6 +440,7 @@ def test_codex_mcp_inventory_stops_submitting_once_the_budget_expires(clock, rep
     assert _inventory_actions(terminal) == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("echo_delay, connects", [(10, True), (60, False)])
 def test_codex_mcp_inventory_bounds_input_echo_by_the_remaining_budget(clock, echo_delay, connects):
     from tests.integration.utils.mcp import open_codex_mcp_inventory
@@ -449,6 +464,7 @@ def test_codex_mcp_inventory_bounds_input_echo_by_the_remaining_budget(clock, ec
     assert clock.elapsed <= _MCP_BUDGET
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("echo_delay", [10, _MCP_BUDGET + 1])
 @pytest.mark.parametrize("starting_snapshots", [0, 1])
 def test_codex_mcp_inventory_requires_fresh_echo_despite_visible_history(
@@ -480,6 +496,7 @@ def test_codex_mcp_inventory_requires_fresh_echo_despite_visible_history(
     assert clock.elapsed <= _MCP_BUDGET
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "split_before", ["  • ug_e2e-tools-fixture_metadata", "    • Tools: read_fixture"]
 )

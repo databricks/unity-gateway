@@ -14,6 +14,7 @@ from urllib.request import Request
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import mcp_web_search
 
 WAIT_SECONDS = 5
@@ -209,6 +210,7 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[RunningServer]:
         running.finish()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_fast_search_and_catalog_finish_while_slow_http_is_blocked(server: RunningServer) -> None:
     slow = server.http.add("slow")
     server.http.add("fast", blocked=False)
@@ -227,6 +229,7 @@ def test_fast_search_and_catalog_finish_while_slow_http_is_blocked(server: Runni
     assert len(ids) == len(set(ids)) == 4
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("upstream_failure", [False, True])
 def test_active_cancellation_retains_worker_until_http_finishes(
     server: RunningServer, upstream_failure: bool
@@ -268,6 +271,7 @@ def test_active_cancellation_retains_worker_until_http_finishes(
     assert len(ids) == len(set(ids))
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_queued_cancellation_never_enters_http(server: RunningServer) -> None:
     gates = [server.http.add(f"active-{index}") for index in range(4)]
     cancelled = server.http.add("cancelled", blocked=False)
@@ -294,6 +298,7 @@ def test_queued_cancellation_never_enters_http(server: RunningServer) -> None:
     assert len(ids) == len(set(ids))
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_malformed_and_unknown_cancellations_leave_active_requests_intact(
     server: RunningServer,
 ) -> None:
@@ -325,6 +330,7 @@ def test_malformed_and_unknown_cancellations_leave_active_requests_intact(
     assert len(ids) == len(set(ids))
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_notifications_do_not_start_http_or_emit_responses(server: RunningServer) -> None:
     server.http.add("notification", blocked=False)
     server.stdin.send(
@@ -345,6 +351,7 @@ def test_notifications_do_not_start_http_or_emit_responses(server: RunningServer
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("unexpected", [False, True])
 def test_worker_error_does_not_interrupt_other_requests(
     server: RunningServer, unexpected: bool
@@ -378,6 +385,7 @@ def test_worker_error_does_not_interrupt_other_requests(
     assert len(ids) == len(set(ids))
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_worker_output_failure_stops_dispatch_and_cancels_queued_searches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -446,6 +454,7 @@ def test_worker_output_failure_stops_dispatch_and_cancels_queued_searches(
         assert not running.thread.is_alive(), "serve() leaked its worker shutdown thread"
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_eof_drains_active_and_queued_searches(server: RunningServer) -> None:
     gates = [server.http.add(f"query-{index}") for index in range(6)]
     for index in range(6):
@@ -471,6 +480,7 @@ def test_eof_drains_active_and_queued_searches(server: RunningServer) -> None:
     assert server.http.peak_active == 4
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("failure_type", [OSError, KeyboardInterrupt])
 def test_input_failure_cancels_queued_searches(
     monkeypatch: pytest.MonkeyPatch, failure_type: type[BaseException]
@@ -539,6 +549,7 @@ def test_input_failure_cancels_queued_searches(
         assert not running.thread.is_alive(), "serve() leaked its worker shutdown thread"
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_interruption_during_eof_drain_cancels_queued_searches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

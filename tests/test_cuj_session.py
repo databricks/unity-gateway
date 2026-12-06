@@ -8,8 +8,10 @@ import pytest
 
 from tests.e2e_cuj.helpers.session import UserSession
 from tests.integration.utils.harness import UserSession as IntegrationSession
+from tests.owners import TestOwner
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_cuj_session_does_not_inherit_agent_credentials_or_configuration(tmp_path, monkeypatch):
     for name in (
         "ANTHROPIC_API_KEY",
@@ -40,6 +42,7 @@ def test_cuj_session_does_not_inherit_agent_credentials_or_configuration(tmp_pat
     assert not list(session.home.iterdir()), "Fixtures must not manufacture ug/agent state"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_cuj_session_redacts_known_bearer_and_authorization_output(tmp_path):
     session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "known-token")
     redacted = session.redact("known-token Authorization: Bearer another-token")
@@ -47,6 +50,7 @@ def test_cuj_session_redacts_known_bearer_and_authorization_output(tmp_path):
     assert redacted.count("<redacted>") == 2
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_integration_session_redacts_relay_token_from_runner_env(tmp_path, monkeypatch):
     monkeypatch.setenv("UG_INTEGRATION_CLAUDE_OAUTH_TOKEN", "claude-relay-token")
     session = IntegrationSession(tmp_path, tmp_path, Path("/installed/ug"), tmp_path / "artifacts")
@@ -54,6 +58,7 @@ def test_integration_session_redacts_relay_token_from_runner_env(tmp_path, monke
     assert session.redact("token=claude-relay-token") == "token=<redacted>"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("name", ["DATABRICKS_BEARER", "UG_INTEGRATION_CODEX_ACCESS_TOKEN"])
 @pytest.mark.parametrize("padding", ["", " \t\r\n"])
 def test_integration_session_redacts_credentials_from_runner_env(
@@ -79,6 +84,7 @@ def test_integration_session_redacts_credentials_from_runner_env(
     assert session.redact(original) == "<redacted>"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("token", ["", " \t\r\n"])
 def test_integration_session_ignores_blank_credentials(tmp_path, monkeypatch, token):
     monkeypatch.setenv("DATABRICKS_BEARER", token)

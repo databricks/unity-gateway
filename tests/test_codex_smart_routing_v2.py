@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import agents, codex_config, custom_oauth, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
@@ -33,6 +34,7 @@ def native_catalog(monkeypatch, tmp_path):
     return prepare
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_plaintext_catalog_preserves_source_menu_and_other_metadata(tmp_path):
     source = tmp_path / "user.json"
     original = {
@@ -60,6 +62,7 @@ def test_plaintext_catalog_preserves_source_menu_and_other_metadata(tmp_path):
     assert source.read_bytes() == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_plaintext_catalog_uses_native_builder_without_existing_catalog(tmp_path, monkeypatch):
     calls = []
     token_calls = []
@@ -86,6 +89,7 @@ def test_plaintext_catalog_uses_native_builder_without_existing_catalog(tmp_path
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_plaintext_catalog_rejects_unreadable_source(tmp_path):
     with pytest.raises(RuntimeError, match="Cannot load the Codex model catalog"):
         v2._codex_routing_catalog(
@@ -98,6 +102,7 @@ def test_plaintext_catalog_rejects_unreadable_source(tmp_path):
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("row", [None, "not-a-model"])
 def test_plaintext_catalog_rejects_non_object_rows(tmp_path, row):
     source = tmp_path / "invalid.json"
@@ -109,6 +114,7 @@ def test_plaintext_catalog_rejects_non_object_rows(tmp_path, row):
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     "mode,published", [(None, False), (True, False), (False, False), (False, True)]
 )
@@ -156,6 +162,7 @@ def test_plaintext_catalog_respects_managed_precedence(tmp_path, monkeypatch, mo
     assert not output.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_smart_routing_switch_message_is_boxed():
     message = v2.format_routing_notice("model-x", "Because X.")
 
@@ -169,6 +176,7 @@ def test_smart_routing_switch_message_is_boxed():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_smart_routing_switch_message_wraps_to_fixed_width():
     message = v2.format_routing_notice(
         "model-x",
@@ -184,6 +192,7 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
 
 
 class TestLaunchCodex:
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize(
         ("installed_version", "accept_upgrade", "upgraded_version", "auto_upgrade"),
         [
@@ -289,6 +298,7 @@ class TestLaunchCodex:
             )
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         "tool_args",
         [
@@ -321,6 +331,7 @@ class TestLaunchCodex:
 
         assert launches == [["codex", "--config", 'model_provider="ucode-databricks"', *tool_args]]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize(
         ("installed_version", "routed"), [("0.170.0", False), ("0.171.0", True)]
     )
@@ -363,6 +374,7 @@ class TestLaunchCodex:
                 "Running the app-server without smart routing."
             ) in warning
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_codex_launch_normalizes_cached_bootstrap_model(self, monkeypatch):
         calls = []
         monkeypatch.setattr(codex, "agent_version", lambda _: "0.171.0")
@@ -386,6 +398,7 @@ class TestLaunchCodex:
 
         assert calls[0]["start_model"] == "gpt-5.6-luna"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("custom_home", [False, True])
     @pytest.mark.parametrize(
         "managed,profile,user,expected",
@@ -432,6 +445,7 @@ class TestLaunchCodex:
                 assert path.read_text() == content
         assert codex._smart_routing_config_model({"codex_default_model": "admin"}) == "admin"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("omnigent", [False, True], ids=["cli", "omnigent"])
     @pytest.mark.parametrize("platform_name", ["posix", "nt"])
     @pytest.mark.parametrize("first_prompt", [False, True])
@@ -693,6 +707,7 @@ class TestLaunchCodex:
         assert stopped == [True]
         assert processes[0].terminated is True
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize("platform_name", ["posix", "nt"])
     @pytest.mark.parametrize("managed_model", [None, "admin-model"])
     def test_app_server_launch_runs_the_given_command_with_routing_settings(
@@ -873,6 +888,7 @@ class TestLaunchCodex:
             "warnings": warnings,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     @pytest.mark.parametrize(
         ("source_model", "catalog_source", "launch_source", "expected_source"),
         [
@@ -930,6 +946,7 @@ class TestLaunchCodex:
             assert result["warnings"] == []
         assert not result["output"].parent.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     def test_app_server_launch_builder_failure_keeps_launch_config(
         self, tmp_path, monkeypatch, native_catalog
     ):
@@ -951,6 +968,7 @@ class TestLaunchCodex:
         assert "Could not enable plaintext Codex task routing" in result["warnings"][0]
         assert "catalog builder failed" in result["warnings"][0]
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     @pytest.mark.parametrize(
         ("catalog_source", "launch_source", "rendered_overlay", "expected_source"),
         [
@@ -989,6 +1007,7 @@ class TestLaunchCodex:
         assert "Could not enable plaintext Codex task routing" in result["warnings"][0]
         assert "catalog write failed" in result["warnings"][0]
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_managed_http_headers_reach_app_server_config(self, monkeypatch):
         # Smart routing rebuilds the overlay and passes it to the app-server as `-c` overrides that
         # replace the whole provider block, so the admin headers must be threaded through here too —
@@ -1042,6 +1061,7 @@ class TestLaunchCodex:
         assert "x-databricks-workspace" in provider_arg
         assert "eng-ml-inference" in provider_arg
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_v2_pre_tool_hook_leaves_saved_hooks_to_codex(self, tmp_path, monkeypatch):
         codex_home = tmp_path / ".codex"
         codex_home.mkdir()
@@ -1066,6 +1086,7 @@ class TestLaunchCodex:
         assert "--model system.ai.gpt-5-6-sol" in configured[0]["hooks"][0]["command"]
         assert (codex_home / "config.toml").read_bytes() == before
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_v2_pre_tool_hook_uses_current_model(self, tmp_path, monkeypatch):
         monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
         codex_home = tmp_path / ".codex"
@@ -1096,6 +1117,7 @@ class TestLaunchCodex:
         assert "--model system.ai.gpt-5-6-sol" in routing_commands[0]
         assert "--model old" not in routing_commands[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_missing_cached_models_starts_with_bootstrap_model(self, monkeypatch):
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(
@@ -1163,6 +1185,7 @@ class TestCustomCatalogModels:
         monkeypatch.setattr(codex_config, "codex_managed_config_path", lambda: managed_path)
         monkeypatch.setattr(codex_config, "DEFAULT_CODEX_CONFIG_PATH", cli_path)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("managed_catalog", "cli_catalog", "default_catalog", "expected"),
         [
@@ -1193,6 +1216,7 @@ class TestCustomCatalogModels:
 
         assert codex_config.custom_catalog_models() == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_catalog_path_uses_config_precedence(self, tmp_path, monkeypatch):
         managed = self._catalog(tmp_path / "managed.json", ["gpt-managed"])
         cli = self._catalog(tmp_path / "cli.json", ["gpt-cli"])
@@ -1201,6 +1225,7 @@ class TestCustomCatalogModels:
 
         assert codex_config.custom_catalog_path() == managed
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_unreadable_catalog_warns_and_falls_back(self, tmp_path, monkeypatch):
         self._settings(tmp_path, monkeypatch, cli=tmp_path / "missing.json")
         warnings = []
@@ -1217,6 +1242,7 @@ class TestCustomCatalogModels:
         )
         return path
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_only_visible_models_offered_to_router(self, tmp_path, monkeypatch):
         catalog = self._catalog_with_visibility(
             tmp_path / "cli.json",
@@ -1235,6 +1261,7 @@ class TestCustomCatalogModels:
             "system.ai.gpt-5-6-luna",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("write_fails", [False, True])
     def test_launch_prefers_catalog_over_cached_models(
         self, tmp_path, monkeypatch, capsys, write_fails
@@ -1322,6 +1349,7 @@ class TestCustomCatalogModels:
         assert "gpt-5-6-sol" not in hook_override
         assert "Smart routing:" not in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_start_model_comes_from_custom_catalog(self, monkeypatch):
         calls = []
         monkeypatch.setattr(codex, "agent_version", lambda _binary: "0.171.0")
@@ -1346,6 +1374,7 @@ class TestCustomCatalogModels:
         assert calls[0]["start_model"] == "gpt-6-astra"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_app_server_that_never_becomes_ready_is_terminated(monkeypatch):
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
     monkeypatch.setattr(codex, "agent_version", lambda binary: "0.171.0")
@@ -1378,6 +1407,7 @@ def test_app_server_that_never_becomes_ready_is_terminated(monkeypatch):
     assert processes[0].terminated
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_interposer_startup_failure_is_propagated(monkeypatch):
     async def fail_to_serve(*args, **kwargs):
         raise OSError("bind failed")
@@ -1408,12 +1438,14 @@ class TestInterposerSession:
             }
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_switches_first_turn(self):
         sess = codex_interposer._Session("gpt-5.5", log=lambda _m: None)
         result = sess.on_tui_frame(self._turn_start("system.ai.gpt-5-6-luna"))
         assert json.loads(result.frame)["params"]["model"] == "gpt-5.5"
         assert result.needs_settings_update
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_does_not_schedule_notification_when_model_is_already_selected(self):
         sess = codex_interposer._Session("gpt-5.5", log=lambda _m: None)
         frame = self._turn_start("gpt-5.5")
@@ -1426,6 +1458,7 @@ class TestInterposerSession:
             later_selection, needs_settings_update=False
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_non_turn_frames_pass_through(self):
         sess = codex_interposer._Session("gpt-5.5", log=lambda _m: None)
         frame = json.dumps({"method": "initialize", "id": 1, "params": {}})
@@ -1441,6 +1474,7 @@ class TestInterposerSession:
             }
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_injects_note_when_switched_turn_starts(self):
         sess = codex_interposer._Session("gpt-5.5", log=lambda _m: None)
         sess.on_tui_frame(self._turn_start("luna"))
@@ -1449,6 +1483,7 @@ class TestInterposerSession:
         assert settings["params"]["threadId"] == "t1"
         assert settings["params"]["threadSettings"]["model"] == "gpt-5.5"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_injects_switch_note_as_agent_message_when_message_set(self):
         sess = codex_interposer._Session(
             "gpt-5.5", log=lambda _m: None, switch_message="selected glm-5-2 because X"
@@ -1465,12 +1500,14 @@ class TestInterposerSession:
             assert item["text"] == "selected glm-5-2 because X"
         assert started["params"]["item"]["id"] == completed["params"]["item"]["id"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_no_note_without_message(self):
         sess = codex_interposer._Session("gpt-5.5", log=lambda _m: None)
         sess.on_tui_frame(self._turn_start("luna"))
         injected = sess.on_engine_frame(self._turn_started("turn-1"))
         assert [m["method"] for m in injected] == [codex_interposer.SETTINGS_UPDATED]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_routes_only_first_turn_and_preserves_later_model_selection(self):
         sess = codex_interposer._Session("gpt-5.5", log=lambda _m: None)
         sess.on_tui_frame(self._turn_start("luna"))
@@ -1481,6 +1518,7 @@ class TestInterposerSession:
         )
         assert sess.on_engine_frame(self._turn_started("turn-2")) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_routes_first_prompt_and_uses_returned_model_and_rationale(self):
         calls = []
 
@@ -1509,6 +1547,7 @@ class TestInterposerSession:
         assert result.needs_settings_update
         assert "Task classified as bugfix." in sess.switch_message
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_maps_selected_uc_gpt_model_and_shows_routing_notice(self):
         def select(_prompt):
             return (
@@ -1538,6 +1577,7 @@ class TestInterposerSession:
         ]
         assert "Selected Model : gpt-5.6-luna" in (injected[1]["params"]["item"]["text"])
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_routes_first_prompt_to_oss_model(self):
         def select(_prompt):
             return (
@@ -1562,6 +1602,7 @@ class TestInterposerSession:
         assert result.needs_settings_update
         assert "Selected Model : system.ai.glm-5-2" in sess.switch_message
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_router_failure_keeps_original_model(self):
         sess = codex_interposer._Session(
             None,
@@ -1574,6 +1615,7 @@ class TestInterposerSession:
             frame, needs_settings_update=False
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_rewrites_nested_collaboration_mode_model(self):
         """The app-server re-derives the thread model from
         collaborationMode.settings.model on every turn/start, so the
@@ -1616,6 +1658,7 @@ class TestInterposerSession:
         assert result.needs_settings_update
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_routing_request_uses_models_prompt_and_same_token(monkeypatch):
     monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
     captured = {}
@@ -1686,6 +1729,7 @@ def test_routing_request_uses_models_prompt_and_same_token(monkeypatch):
     assert "same-oauth-token" not in logged[0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
     captured = {}
 
@@ -1716,6 +1760,7 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("tool_args", "picker"),
     [([], True), (["resume"], False), (["--model", "gpt-pinned"], False)],

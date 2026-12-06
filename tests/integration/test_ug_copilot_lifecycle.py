@@ -13,6 +13,8 @@ from utils.constants import CLAUDE_TEST_MODEL, COPILOT_GPT_TEST_MODEL, COPILOT_H
 from utils.evidence import FileTask, assert_no_bearer_on_disk, fresh_id
 from utils.terminal import TerminalProcess
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.copilot]
 
 PAT_BEARER = Path(__file__).parent / "utils" / "pat_bearer.py"
@@ -97,6 +99,7 @@ def _minted_count(state):
     return len((state / "minted").read_text(encoding="utf-8").split())
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_refreshes_a_revoked_token_mid_session(live_session, workspace):
     """Scenario: sign in through a bearer command, then revoke the session's token mid-task.
 
@@ -137,6 +140,7 @@ def test_ug_copilot_refreshes_a_revoked_token_mid_session(live_session, workspac
         _delete_minted(session, workspace, state)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_reports_expired_sign_in(live_session, workspace):
     """Scenario: sign in through a bearer command, then sign out and revoke mid-task.
 
@@ -177,6 +181,7 @@ def test_ug_copilot_reports_expired_sign_in(live_session, workspace):
         _delete_minted(session, workspace, state)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_configure_copilot_repeat_and_revert(live_session, workspace):
     """Scenario: configure Copilot twice over a user-owned MCP config, run a task, then revert.
 
@@ -224,6 +229,7 @@ def test_ug_configure_copilot_repeat_and_revert(live_session, workspace):
         terminal.finish()
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_upgrade_scrubs_token_saved_by_older_ug(live_session, workspace):
     """Scenario: configure Copilot with ug v0.2.0, upgrade to this ug, configure, use, revert.
 

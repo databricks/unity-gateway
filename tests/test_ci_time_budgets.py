@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from scripts.ci_time_budget import junit_has_retries
+from tests.owners import TestOwner
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -25,6 +26,7 @@ def _workflow_jobs(name):
     return dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", source))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_every_ci_job_checks_a_budget():
     assert BUDGETS.is_file(), "CI jobs have no shared budgets yet"
     budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))
@@ -71,6 +73,7 @@ def test_every_ci_job_checks_a_budget():
     assert "actions/checkout" not in gate
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_job_over_budget_fails(tmp_path):
     budgets = tmp_path / "budgets.json"
     budgets.write_text(
@@ -103,6 +106,7 @@ def test_job_over_budget_fails(tmp_path):
     assert "over budget" in result.stdout.lower()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("workflow", "job", "name", "seconds", "exit_code"),
     [
@@ -169,6 +173,7 @@ def test_retry_budget_covers_recovered_runs_and_rejects_overruns(
         assert "::error::Over budget" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("workers", [0, 2])
 @pytest.mark.parametrize("scenario", ["clean", "call", "setup", "teardown", "failed", "no_retry"])
 def test_real_pytest_retry_evidence_survives_junit_and_xdist(tmp_path, workers, scenario):
@@ -225,6 +230,7 @@ def test_real_pytest_retry_evidence_survives_junit_and_xdist(tmp_path, workers, 
     assert junit_has_retries(root) == (scenario not in ("clean", "no_retry"))
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_duplicate_junit_cases_without_retry_marker_do_not_get_extra_time():
     root = ET.fromstring(
         '<testsuites><testsuite><testcase classname="a" name="b"><failure/></testcase>'
@@ -233,6 +239,7 @@ def test_duplicate_junit_cases_without_retry_marker_do_not_get_extra_time():
     assert not junit_has_retries(root)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_live_shard_setup_summary_shows_download_stalls_outside_test_budget(tmp_path):
     source = (WORKFLOWS / "integration.yml").read_text(encoding="utf-8")
     job = source.split("\n  live-shard-times:\n", 1)[1].split("\n  cujs:\n", 1)[0]
@@ -318,6 +325,7 @@ def test_live_shard_setup_summary_shows_download_stalls_outside_test_budget(tmp_
     assert "::notice::Setup over budget: 139s > 20s" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_job_within_budget_passes(tmp_path):
     budgets = tmp_path / "budgets.json"
     budgets.write_text(
@@ -349,6 +357,7 @@ def test_job_within_budget_passes(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_dependency_changes_make_overruns_a_notice(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -408,6 +417,7 @@ def test_dependency_changes_make_overruns_a_notice(tmp_path):
     assert "::notice::" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_blocking_jobs_do_not_suppress_budget_failures():
     for workflow in (
         "ci",
@@ -450,6 +460,7 @@ def test_blocking_jobs_do_not_suppress_budget_failures():
     assert "exit 1" in check
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("budget", "phase"),
     [
@@ -498,6 +509,7 @@ def test_each_work_phase_independently_fails_when_over_budget(tmp_path, budget, 
     assert "setup: 10s / 10s" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_every_dynamic_ci_shard_has_a_budget():
     budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))
     source = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
@@ -527,6 +539,7 @@ def test_every_dynamic_ci_shard_has_a_budget():
     assert set(budgets["integration"]["dedicated-cuj"]) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_budget_steps_do_not_run_in_merge_queue():
     for workflow in ("ci", "security-gate", "publish-skills-test", "zizmor"):
         current = (WORKFLOWS / f"{workflow}.yml").read_text(encoding="utf-8")
@@ -585,6 +598,7 @@ def _merge_queue_shape(source):
     return result
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_every_integration_matrix_variant_has_a_budget():
     budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))
     jobs = _workflow_jobs("integration.yml")
@@ -667,6 +681,7 @@ def test_every_integration_matrix_variant_has_a_budget():
     assert set(budgets["publish-skills-test"]["tests"]) == expected_publishers
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_budget_steps_do_not_inherit_job_level_secrets():
     # The shared live-steps action runs the budget steps for every live lane.
     for workflow in ("ci", "integration", "publish-skills-test", "zizmor"):
@@ -708,6 +723,7 @@ def test_budget_steps_do_not_inherit_job_level_secrets():
             assert names <= action_cleared, (workflow_name, job_id, names - action_cleared)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_trusted_user_journey_budget_fails_on_overrun(tmp_path):
     import os
     import textwrap
@@ -746,6 +762,7 @@ def test_trusted_user_journey_budget_fails_on_overrun(tmp_path):
     assert "Over budget" in result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_over_budget_with_changed_dependency_files_is_a_notice(tmp_path):
     budgets = tmp_path / "budgets.json"
     budgets.write_text(
@@ -780,6 +797,7 @@ def test_over_budget_with_changed_dependency_files_is_a_notice(tmp_path):
     assert "::notice::" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_budget_diff_uses_merge_parent_when_recorded_base_moved(tmp_path):
     import shlex
 
@@ -825,6 +843,7 @@ def test_budget_diff_uses_merge_parent_when_recorded_base_moved(tmp_path):
         assert result.stdout.splitlines() == ["pyproject.toml"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_missing_budget_reports_an_actionable_error(tmp_path):
     budgets = tmp_path / "budgets.json"
     budgets.write_text("{}")
@@ -857,6 +876,7 @@ def test_missing_budget_reports_an_actionable_error(tmp_path):
     assert "Traceback" not in result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_trusted_user_journey_reports_missing_budget(tmp_path):
     import os
     import textwrap
@@ -885,6 +905,7 @@ def test_trusted_user_journey_reports_missing_budget(tmp_path):
     assert "Traceback" not in result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_trusted_gate_accounts_for_budget_checkout_in_setup():
     workflow = (WORKFLOWS / "user-journey-test-required.yml").read_text(encoding="utf-8")
     assert workflow.index("name: Read the PR's time budget") < workflow.index(
@@ -896,6 +917,7 @@ def test_trusted_gate_accounts_for_budget_checkout_in_setup():
     assert workflow.count('echo "BUDGET_RUN_STARTED=') == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_shards_share_one_budget_per_operating_system():
     budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))["ci"]
     for job in ("unit-linux", "unit-windows"):
@@ -904,6 +926,7 @@ def test_shards_share_one_budget_per_operating_system():
         assert all(value == values[0] for value in values), job
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_enforced_shard_limits_have_a_sufficient_pooled_sample():
     budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))
     calibration = budgets["_unit_calibration"]
@@ -917,6 +940,7 @@ def test_enforced_shard_limits_have_a_sufficient_pooled_sample():
                 assert budget[phase] >= max(2 * p95, 1.15 * data["observed_max"][phase])
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_shard_budget_covers_recorded_runner_outlier():
     budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))
     data = budgets["_unit_calibration"]["windows"]
@@ -939,6 +963,7 @@ def test_windows_shard_budget_covers_recorded_runner_outlier():
         assert all(budget[phase] >= data["observed_max"][phase] for phase in budget)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_every_enforced_nonshard_budget_cites_samples_and_headroom():
     budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))
     calibration = budgets["_job_calibration"]
@@ -966,6 +991,7 @@ def test_every_enforced_nonshard_budget_cites_samples_and_headroom():
     assert limit >= max(2 * gate["p95"], 1.15 * gate["observed_max"])
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_all_budget_limits_cover_audited_phase_distributions():
     budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))
     for job, system in (("unit-linux", "linux"), ("unit-windows", "windows")):
@@ -1004,6 +1030,7 @@ def test_all_budget_limits_cover_audited_phase_distributions():
     assert gate["p50"] <= gate["p95"] <= gate["p99"] <= gate["observed_max"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_pi_windows_budget_covers_observed_successful_test_run():
     result = subprocess.run(
         [
@@ -1034,6 +1061,7 @@ def test_pi_windows_budget_covers_observed_successful_test_run():
     assert "total: 286s /" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_artifact_audit_budget_allows_observed_download_latency():
     result = subprocess.run(
         [
@@ -1061,6 +1089,7 @@ def test_artifact_audit_budget_allows_observed_download_latency():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(("run_seconds", "exit_code"), [(19, 0), (21, 1)])
 def test_test_work_budget_excludes_setup_upload_and_runner_stalls(tmp_path, run_seconds, exit_code):
     budgets = tmp_path / "budgets.json"
@@ -1098,6 +1127,7 @@ def test_test_work_budget_excludes_setup_upload_and_runner_stalls(tmp_path, run_
     assert "::notice::" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("exit_code", [0, 7])
 @pytest.mark.parametrize("event", ["pull_request", "issue_comment", "merge_group"])
 def test_step_clock_accumulates_only_pr_work_and_preserves_failure(tmp_path, exit_code, event):
@@ -1131,6 +1161,7 @@ def test_step_clock_accumulates_only_pr_work_and_preserves_failure(tmp_path, exi
         assert not output.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("event", ["pull_request", "issue_comment", "merge_group"])
 @pytest.mark.parametrize("failure", ["exit", "native", "throw"])
 def test_powershell_clock_preserves_native_exit_and_error_semantics(tmp_path, event, failure):
@@ -1172,6 +1203,7 @@ def test_powershell_clock_preserves_native_exit_and_error_semantics(tmp_path, ev
         assert not output.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(("seconds", "exit_code"), [(136.05, 0), (141, 1)])
 def test_junit_clock_excludes_nested_setup_and_upload(tmp_path, seconds, exit_code):
     report = tmp_path / "junit.xml"
@@ -1210,6 +1242,7 @@ def test_junit_clock_excludes_nested_setup_and_upload(tmp_path, seconds, exit_co
     assert f"run: {seconds:g}s / 140s" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("empty_report", [False, True])
 def test_measured_job_without_test_work_evidence_fails(tmp_path, empty_report):
     report_args = []
@@ -1250,6 +1283,7 @@ def test_measured_job_without_test_work_evidence_fails(tmp_path, empty_report):
     assert "::error::No test-work timing evidence" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_trusted_user_journey_reports_a_skipped_test_clock(tmp_path):
     source = (WORKFLOWS / "user-journey-test-required.yml").read_text()
     check = source.split("      - name: Check this job's time budget\n", 1)[1]
@@ -1284,6 +1318,7 @@ def test_trusted_user_journey_reports_a_skipped_test_clock(tmp_path):
     assert "Traceback" not in result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_post_pytest_assertions_count_toward_the_work_limit(tmp_path):
     junit = tmp_path / "junit.xml"
     junit.write_text('<testsuites><testsuite time="40"/></testsuites>')
@@ -1326,6 +1361,7 @@ def test_post_pytest_assertions_count_toward_the_work_limit(tmp_path):
     assert "run 60s > 50s" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_claude_mod_budget_uses_junit_outside_uv_setup():
     source = (WORKFLOWS / "ci.yml").read_text()
     job = source.split("\n  claude-mod:\n", 1)[1].split("\n  vscode-extension:\n", 1)[0]

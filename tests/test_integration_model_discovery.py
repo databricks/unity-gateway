@@ -9,6 +9,7 @@ from tests.integration.utils.model_discovery import (
     claude_system_model_ids,
     codex_model_in_picker,
 )
+from tests.owners import TestOwner
 
 PICKER_MODELS = {
     "claude": frozenset(
@@ -23,6 +24,7 @@ CLAUDE_DEFAULT_CONTROL_ROW = (
 )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("cursor", ["", "❯ ", "› ", "> "])
 @pytest.mark.parametrize("label", ["system.ai.claude-sonnet-5", "Sonnet Custom"])
 def test_claude_picker_matches_model_in_numbered_row(cursor, label):
@@ -30,6 +32,7 @@ def test_claude_picker_matches_model_in_numbered_row(cursor, label):
     assert claude_model_in_picker(screen, "system.ai.claude-sonnet-5", "Sonnet Custom")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "screen",
     [
@@ -46,12 +49,14 @@ def test_claude_picker_rejects_banner_footer_and_non_rows(screen):
     assert not claude_model_in_picker(screen, "system.ai.claude-sonnet-5", "Sonnet Custom")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("display_name", [None, "", " "])
 def test_claude_picker_empty_name_cannot_match_an_unrelated_row(display_name):
     assert not claude_model_in_picker("  1. Other model", "", display_name)
     assert claude_model_in_picker("  1. system.ai.test", "system.ai.test", display_name)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_claude_picker_accepts_native_haiku_deduplication():
     assert claude_model_in_picker(
         "  ❯ 3. Haiku  Fast and efficient · Haiku 4.5",
@@ -60,6 +65,7 @@ def test_claude_picker_accepts_native_haiku_deduplication():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_claude_picker_accepts_catalog_haiku_id_and_display_name():
     screen = "Select model\n  ❯ 2. claude-haiku-4-5-20251001 ✔  claude-haiku-4-5-20251001"
     assert claude_model_in_picker(
@@ -69,6 +75,7 @@ def test_claude_picker_accepts_catalog_haiku_id_and_display_name():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "screen",
     [
@@ -81,6 +88,7 @@ def test_claude_picker_rejects_wrong_or_banner_only_haiku(screen):
     assert not claude_model_in_picker(screen, "claude-haiku-4-5-20251001", "Claude Haiku 4.5")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     ("model_id", "row", "wrong_version"),
     [
@@ -97,10 +105,12 @@ def test_claude_picker_accepts_only_matching_native_family_versions(model_id, ro
     assert not claude_model_in_picker(f"  3. {row}", f"system.ai.{model_id}", model_id)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_claude_picker_does_not_confuse_native_minor_versions():
     assert not claude_model_in_picker("  3. Sonnet  Sonnet 5.1", "claude-sonnet-5", None)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_claude_system_model_ids_accepts_native_ids_and_gateway_aliases():
     models = [
         {"id": "system.ai.claude-sonnet-5"},
@@ -116,6 +126,7 @@ def test_claude_system_model_ids_accepts_native_ids_and_gateway_aliases():
     assert models[1]["id"] == "anthropic-aigw-73ea02b2-system.ai.glm-5-2"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "model_id",
     [
@@ -137,6 +148,7 @@ def test_claude_system_model_ids_rejects_invalid_or_out_of_scope_ids(model_id):
         claude_system_model_ids([{"id": "system.ai.claude-sonnet-5"}, {"id": model_id}])
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "models",
     [
@@ -151,6 +163,7 @@ def test_claude_system_model_ids_rejects_empty_missing_and_duplicate_ids(models)
         claude_system_model_ids(models)
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 def test_claude_discovery_requires_exact_gateway_wire_ids():
     assert {claude_discovery_model_id(model) for model in PICKER_MODELS["claude"]} == {
         "catalog.models.claude_haiku",
@@ -163,6 +176,7 @@ def test_claude_discovery_requires_exact_gateway_wire_ids():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.parametrize("cursor", ["", "❯ ", "› ", "> "])
 @pytest.mark.parametrize("label", ["catalog.models.gpt_luna", "GPT Luna"])
 def test_codex_picker_matches_model_only_in_numbered_rows(cursor, label):
@@ -170,6 +184,7 @@ def test_codex_picker_matches_model_only_in_numbered_rows(cursor, label):
     assert codex_model_in_picker(screen, "catalog.models.gpt_luna", "GPT Luna")
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.parametrize(
     "screen",
     [
@@ -184,6 +199,7 @@ def test_codex_picker_rejects_nonrows_and_different_model_ids(screen):
     assert not codex_model_in_picker(screen, "catalog.models.gpt_luna", "GPT Luna")
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_picker_inventory_accepts_exact_rows_and_ignores_banner_text(agent):
     models = PICKER_MODELS["claude"] if agent == "claude" else PICKER_MODELS["codex"]
@@ -195,6 +211,7 @@ def test_picker_inventory_accepts_exact_rows_and_ignores_banner_text(agent):
     assert_picker_inventory(screen, agent, labels)
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize("excluded_label", ["Gemini Flash", "Friendly out-of-scope model"])
 def test_picker_inventory_rejects_extra_friendly_label_rows(agent, excluded_label):
@@ -206,6 +223,7 @@ def test_picker_inventory_rejects_extra_friendly_label_rows(agent, excluded_labe
         assert_picker_inventory(screen, agent, labels)
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_picker_inventory_rejects_duplicate_and_missing_rows(agent):
     models = sorted(PICKER_MODELS["claude"] if agent == "claude" else PICKER_MODELS["codex"])
@@ -217,6 +235,7 @@ def test_picker_inventory_rejects_duplicate_and_missing_rows(agent):
         assert_picker_inventory(f"  1. {models[0]}", agent, labels)
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.parametrize(
     "control_row",
     [
@@ -233,6 +252,7 @@ def test_picker_inventory_ignores_claude_default_control_row(control_row):
     assert_picker_inventory(screen, "claude", labels)
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 def test_picker_inventory_requires_missing_claude_models_with_default_control_row():
     models = sorted(PICKER_MODELS["claude"])
     labels = dict.fromkeys(models, None)
@@ -244,6 +264,7 @@ def test_picker_inventory_requires_missing_claude_models_with_default_control_ro
         assert_picker_inventory(screen, "claude", labels)
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.parametrize("default_label", ["Default", "Default (recommended)"])
 def test_picker_inventory_rejects_generic_claude_default_label(default_label):
     models = sorted(PICKER_MODELS["claude"])
@@ -254,6 +275,7 @@ def test_picker_inventory_rejects_generic_claude_default_label(default_label):
         assert_picker_inventory(screen, "claude", labels)
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.parametrize("extra_label", ["Opus (1M context)  Opus 5.5", "Gemini 3 Flash"])
 def test_picker_inventory_rejects_extra_claude_native_rows(extra_label):
     models = sorted(PICKER_MODELS["claude"])
@@ -264,6 +286,7 @@ def test_picker_inventory_rejects_extra_claude_native_rows(extra_label):
         assert_picker_inventory(screen, "claude", labels)
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 def test_picker_inventory_does_not_ignore_claude_default_control_row_for_codex():
     models = sorted(PICKER_MODELS["codex"])
     labels = dict.fromkeys(models, None)
@@ -283,11 +306,13 @@ def _claude_screen(*extra: str) -> tuple[str, dict]:
     return screen, dict.fromkeys(models, None)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_picker_inventory_accepts_exactly_one_expected_claude_auto_row():
     screen, labels = _claude_screen(AUTO_ROW)
     assert_picker_inventory(screen, "claude", labels, auto_row=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_picker_inventory_rejects_an_unexpected_or_missing_claude_auto_row():
     screen, labels = _claude_screen(AUTO_ROW)
     with pytest.raises(AssertionError):
@@ -300,6 +325,7 @@ def test_picker_inventory_rejects_an_unexpected_or_missing_claude_auto_row():
         assert_picker_inventory(screen, "claude", labels, auto_row=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_picker_inventory_accepts_the_selected_claude_auto_row():
     selected = "Auto ✔                 Delivers frontier-model quality at lower cost through Smart Routing."
     screen, labels = _claude_screen(selected)

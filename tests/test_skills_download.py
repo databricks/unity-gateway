@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import ucode.skills_download as sd
+from tests.owners import TestOwner
 from ucode import skills_state
 from ucode.skills_download import (
     SkillRef,
@@ -65,30 +66,36 @@ def usage_reports(monkeypatch) -> list[list[str]]:
 
 
 class TestSkillDirRoots:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_roots_under_project_dir(self, tmp_path):
         roots = skill_dir_roots(str(tmp_path))
         assert roots == [tmp_path / ".claude/skills", tmp_path / ".agents/skills"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_defaults_to_home_when_omitted(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sd.Path, "home", classmethod(lambda cls: tmp_path))
         roots = skill_dir_roots(None)
         assert roots == [tmp_path / ".claude/skills", tmp_path / ".agents/skills"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_relative_path_rejected(self):
         with pytest.raises(ValueError, match="absolute"):
             skill_dir_roots("relative/dir")
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_missing_directory_rejected(self, tmp_path):
         with pytest.raises(ValueError, match="does not exist"):
             skill_dir_roots(str(tmp_path / "nope"))
 
 
 class TestShouldDownloadSkill:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_new_skill_is_downloaded(self, tmp_path):
         roots = skill_dir_roots(str(tmp_path))
 
         assert should_download_skill(roots, ref("triage"))
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_existing_skill_prompt_keep(self, tmp_path, monkeypatch):
         roots = skill_dir_roots(str(tmp_path))
         write_skill(roots, ref("triage"), {"SKILL.md": b"from-main"})
@@ -97,6 +104,7 @@ class TestShouldDownloadSkill:
 
         assert not should_download_skill(roots, ref("triage"))
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_existing_skill_prompt_overwrite(self, tmp_path, monkeypatch):
         roots = skill_dir_roots(str(tmp_path))
         write_skill(roots, ref("triage"), {"SKILL.md": b"from-main"})
@@ -105,6 +113,7 @@ class TestShouldDownloadSkill:
 
         assert should_download_skill(roots, ref("triage"))
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_existing_skill_on_disk_checks_every_root(self, tmp_path):
         roots = skill_dir_roots(str(tmp_path))
         assert not existing_skill_on_disk(roots, "triage")
@@ -114,6 +123,7 @@ class TestShouldDownloadSkill:
 
 
 class TestWriteSkill:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_writes_bundle_into_every_root(self, tmp_path):
         roots = skill_dir_roots(str(tmp_path))
         files = {"SKILL.md": b"# skill", "scripts/run.py": b"print(1)"}
@@ -124,6 +134,7 @@ class TestWriteSkill:
             assert (root / "triage/SKILL.md").read_bytes() == b"# skill"
             assert (root / "triage/scripts/run.py").read_bytes() == b"print(1)"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_path_traversal_is_rejected(self, tmp_path):
         roots = skill_dir_roots(str(tmp_path))
 
@@ -134,6 +145,7 @@ class TestWriteSkill:
         assert (roots[0] / "triage/SKILL.md").read_bytes() == b"ok"
         assert not (tmp_path / "escape.md").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_replace_drops_files_removed_upstream(self, tmp_path):
         roots = skill_dir_roots(str(tmp_path))
         write_skill(roots, ref("triage"), {"SKILL.md": b"v1", "notes.md": b"old"})
@@ -144,6 +156,7 @@ class TestWriteSkill:
             assert (root / "triage/SKILL.md").read_bytes() == b"v2"
             assert not (root / "triage/notes.md").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_empty_bundle_keeps_existing_copy(self, tmp_path):
         roots = skill_dir_roots(str(tmp_path))
         write_skill(roots, ref("triage"), {"SKILL.md": b"v1"})
@@ -152,6 +165,7 @@ class TestWriteSkill:
 
         assert (roots[0] / "triage/SKILL.md").read_bytes() == b"v1"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_replaces_symlinked_bundle_without_touching_its_target(self, tmp_path):
         roots = skill_dir_roots(str(tmp_path))
         target = tmp_path / "real-skill"
@@ -166,6 +180,7 @@ class TestWriteSkill:
         assert (roots[0] / "triage/SKILL.md").read_bytes() == b"fresh"
         assert (target / "keep.md").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_leaves_only_the_bundle_dir(self, tmp_path):
         roots = skill_dir_roots(str(tmp_path))
 
@@ -175,6 +190,7 @@ class TestWriteSkill:
         for root in roots:
             assert [p.name for p in root.iterdir()] == ["triage"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_recovers_from_interrupted_previous_write(self, tmp_path):
         roots = skill_dir_roots(str(tmp_path))
         for root in roots:
@@ -193,11 +209,13 @@ class TestWriteSkill:
 
 
 class TestFetchBundles:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_empty_leaves_returns_empty_without_pool(self):
         # min(workers, 0) would raise ValueError in ThreadPoolExecutor; the
         # early return keeps _fetch_bundles safe regardless of caller.
         assert sd._fetch_bundles(WS, "token", [], label="main.default") == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_expired_deadline_stops_waiting(self, monkeypatch):
         release = threading.Event()
 
@@ -218,6 +236,7 @@ class TestFetchBundles:
 
 
 class TestFetchBundlesAndWrite:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_writes_survivors_and_skips_fetch_failures(self, tmp_path, monkeypatch):
         roots = skill_dir_roots(str(tmp_path))
         monkeypatch.setattr(
@@ -239,12 +258,14 @@ class TestFetchBundlesAndWrite:
         assert (roots[0] / "triage/SKILL.md").read_bytes() == b"ok"
         assert any("pii" in w for w in warnings)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_empty_refs_makes_no_fetch(self, monkeypatch):
         monkeypatch.setattr(sd, "_fetch_bundles", lambda *a, **k: pytest.fail("should not fetch"))
         assert sd._fetch_bundles_and_write(WS, "token", [], [], label="x") == []
 
 
 class TestDownloadSkillsFromSchemaLocations:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_fetches_and_writes_each_leaf(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
             sd, "list_schema_skills", lambda *a, **k: ([ref("pii-handling"), ref("triage")], None)
@@ -262,6 +283,7 @@ class TestDownloadSkillsFromSchemaLocations:
         assert (tmp_path / ".claude/skills/pii-handling/SKILL.md").read_bytes() == b"pii"
         assert (tmp_path / ".agents/skills/triage/SKILL.md").read_bytes() == b"triage"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_sibling_bundle_name_collision_keeps_the_first(self, tmp_path, monkeypatch):
         # Only the securable name is unique in a schema, so two siblings can claim
         # one directory. Writing both would silently lose one.
@@ -291,6 +313,7 @@ class TestDownloadSkillsFromSchemaLocations:
         assert len(warnings) == 1
         assert "skill-b" in warnings[0] and "already claimed by" in warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_same_bundle_name_across_locations_still_prompts(self, tmp_path, monkeypatch):
         # The collision guard is per location, so a later location's same-named
         # skill must still reach the overwrite prompt rather than being dropped.
@@ -314,6 +337,7 @@ class TestDownloadSkillsFromSchemaLocations:
         assert len(prompts) == 1
         assert (tmp_path / ".claude/skills/foo/SKILL.md").read_bytes() == b"skill-b"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_fetches_by_securable_and_writes_under_bundle_name(self, tmp_path, monkeypatch):
         # The Files API resolves only the securable, while an agent loads the
         # directory matching the bundle's SKILL.md `name:`.
@@ -335,6 +359,7 @@ class TestDownloadSkillsFromSchemaLocations:
             assert (tmp_path / base / "task-triage/SKILL.md").read_bytes() == b"name: task-triage"
             assert not (tmp_path / base / "task-prioritizer").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_list_failure_skips_location(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: ([], "HTTP 404 Not Found"))
         called = []
@@ -346,6 +371,7 @@ class TestDownloadSkillsFromSchemaLocations:
 
         assert called == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_declined_skill_is_not_fetched(self, tmp_path, monkeypatch):
         roots = skill_dir_roots(str(tmp_path))
         write_skill(roots, ref("triage"), {"SKILL.md": b"kept"})
@@ -363,6 +389,7 @@ class TestDownloadSkillsFromSchemaLocations:
         assert fetched == []
         assert (roots[0] / "triage/SKILL.md").read_bytes() == b"kept"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_bundle_failure_skips_that_skill_only(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
             sd, "list_schema_skills", lambda *a, **k: ([ref("good"), ref("bad")], None)
@@ -380,6 +407,7 @@ class TestDownloadSkillsFromSchemaLocations:
         assert (tmp_path / ".claude/skills/good/SKILL.md").read_bytes() == b"ok"
         assert not (tmp_path / ".claude/skills/bad").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_prints_downloaded_count_and_roots_summary(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(
             sd, "list_schema_skills", lambda *a, **k: ([ref("a"), ref("b"), ref("c")], None)
@@ -396,6 +424,7 @@ class TestDownloadSkillsFromSchemaLocations:
         assert "".join(expected.split()) in printed
         assert "skipped" not in printed
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_summary_counts_only_written_skills(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(
             sd, "list_schema_skills", lambda *a, **k: ([ref("good"), ref("bad")], None)
@@ -414,6 +443,7 @@ class TestDownloadSkillsFromSchemaLocations:
             "Downloaded 1/2 skill(s); 1 skipped from `main.default` in" in capsys.readouterr().out
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_empty_schema_reports_no_skills_found(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: ([], None))
 
@@ -421,6 +451,7 @@ class TestDownloadSkillsFromSchemaLocations:
 
         assert "No skills found in `main.default`." in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_reports_written_skills_from_every_location_once(
         self, tmp_path, monkeypatch, usage_reports
     ):
@@ -447,6 +478,7 @@ class TestDownloadSkillsFromSchemaLocations:
 
 
 class TestDownloadRefs:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_fetches_each_ref_from_its_own_schema(self, tmp_path, monkeypatch):
         roots = skill_dir_roots(str(tmp_path))
         refs = [ref("triage"), ref("pii", catalog="ml", schema="prod")]
@@ -466,6 +498,7 @@ class TestDownloadRefs:
         assert (tmp_path / ".claude/skills/triage/SKILL.md").read_bytes() == b"triage"
         assert (tmp_path / ".agents/skills/pii/SKILL.md").read_bytes() == b"pii"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_bundle_name_collision_deduped_across_schemas(self, tmp_path, monkeypatch):
         # The per-location path dedups within a schema; a flat selection can pair
         # two schemas' skills claiming one directory, so the core dedups the set.
@@ -491,6 +524,7 @@ class TestDownloadRefs:
         assert len(warnings) == 1
         assert "ml.prod.skill-b" in warnings[0] and "main.default.skill-a" in warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_failed_fetch_counts_toward_total_but_not_written(self, tmp_path, monkeypatch):
         roots = skill_dir_roots(str(tmp_path))
         refs = [ref("good"), ref("bad", catalog="ml", schema="prod")]
@@ -510,6 +544,7 @@ class TestDownloadRefs:
 
 
 class TestDownloadSelectedSkills:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_downloads_each_resolved_fqn(self, tmp_path, monkeypatch):
         by_fqn = {
             "main.default.triage": ref("triage"),
@@ -527,6 +562,7 @@ class TestDownloadSelectedSkills:
         assert (tmp_path / ".claude/skills/triage/SKILL.md").read_bytes() == b"triage"
         assert (tmp_path / ".agents/skills/pii/SKILL.md").read_bytes() == b"pii"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_unresolvable_fqn_warns_and_skips(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
             sd, "get_skill", lambda ws, tok, fqn: ref("triage") if fqn.endswith("triage") else None
@@ -544,6 +580,7 @@ class TestDownloadSelectedSkills:
         assert (tmp_path / ".claude/skills/triage/SKILL.md").exists()
         assert any("main.default.gone" in w for w in warnings)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_prints_one_summary_for_the_selection(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(sd, "get_skill", lambda ws, tok, fqn: ref(fqn.rsplit(".", 1)[-1]))
         monkeypatch.setattr(
@@ -558,6 +595,7 @@ class TestDownloadSelectedSkills:
         assert "Downloaded 2/2 skill(s)" in out
         assert "skipped" not in out
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_records_downloaded_skills(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sd, "get_skill", lambda ws, tok, fqn: ref(fqn.rsplit(".", 1)[-1]))
         monkeypatch.setattr(
@@ -573,6 +611,7 @@ class TestDownloadSelectedSkills:
         assert record["base"] == str(tmp_path)
         assert "workspace_id" not in record
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_records_workspace_id_when_known(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sd, "get_skill", lambda ws, tok, fqn: ref(fqn.rsplit(".", 1)[-1]))
         monkeypatch.setattr(
@@ -585,6 +624,7 @@ class TestDownloadSelectedSkills:
         record = skills_state.attribution_for_dir(tmp_path / ".claude/skills/triage")
         assert record["workspace_id"] == "org-42"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_reports_written_skills(self, tmp_path, monkeypatch, usage_reports):
         monkeypatch.setattr(sd, "get_skill", lambda ws, tok, fqn: ref(fqn.rsplit(".", 1)[-1]))
         monkeypatch.setattr(
@@ -629,6 +669,7 @@ class TestReconcileManagedSkills:
             sd._skill_installs(refs, roots, str(tmp_path), WS, scope="managed")
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_location_writes_missing_skills_and_returns_bundle_names(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
             sd, "list_schema_skills", lambda *a, **k: ([ref("triage"), ref("pii")], None)
@@ -648,6 +689,7 @@ class TestReconcileManagedSkills:
         assert (tmp_path / ".claude/skills/triage/SKILL.md").read_bytes() == b"triage"
         assert (tmp_path / ".agents/skills/pii/SKILL.md").read_bytes() == b"pii"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_reports_only_newly_installed_skills(self, tmp_path, monkeypatch, usage_reports):
         self._seed_managed(tmp_path, "main.default.triage")
         monkeypatch.setattr(
@@ -661,6 +703,7 @@ class TestReconcileManagedSkills:
 
         assert usage_reports == [["main.default.pii"]]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_downloaded_skills_are_recorded_as_managed(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: ([ref("triage")], None))
         monkeypatch.setattr(
@@ -672,6 +715,7 @@ class TestReconcileManagedSkills:
         managed = skills_state.records_for_scope("managed", str(tmp_path))
         assert [r["fqn"] for r in managed] == ["main.default.triage"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_names_resolves_each_fqn_and_downloads(self, tmp_path, monkeypatch):
         resolved = {"main.default.triage": ref("triage"), "ml.prod.pii": ref("pii", schema="prod")}
         monkeypatch.setattr(sd, "get_skill", lambda ws, tok, fqn: resolved[fqn])
@@ -691,6 +735,7 @@ class TestReconcileManagedSkills:
         assert sorted(written) == ["pii", "triage"]
         assert removed == []
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_duplicate_names_resolve_once_without_collision_warning(self, tmp_path, monkeypatch):
         calls: list[str] = []
         monkeypatch.setattr(
@@ -710,6 +755,7 @@ class TestReconcileManagedSkills:
         assert calls == ["main.default.triage"]  # resolved once, not twice
         assert warnings == []  # no self-referential bundle-name collision warning
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_location_takes_precedence_over_names(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: ([ref("triage")], None))
         monkeypatch.setattr(sd, "get_skill", lambda *a, **k: pytest.fail("names must be ignored"))
@@ -723,6 +769,7 @@ class TestReconcileManagedSkills:
 
         assert written == ["triage"]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_skips_already_downloaded_skills_without_prompting(self, tmp_path, monkeypatch):
         roots = skill_dir_roots(str(tmp_path))
         write_skill(roots, ref("triage"), {"SKILL.md": b"kept"})
@@ -746,6 +793,7 @@ class TestReconcileManagedSkills:
         assert written == ["pii"]
         assert (roots[0] / "triage/SKILL.md").read_bytes() == b"kept"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_nothing_missing_fetches_nothing(self, tmp_path, monkeypatch):
         roots = skill_dir_roots(str(tmp_path))
         write_skill(roots, ref("triage"), {"SKILL.md": b"kept"})
@@ -758,6 +806,7 @@ class TestReconcileManagedSkills:
             {"skills": {"unity_catalog_location": "main.default"}}
         ) == ([], [])
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_empty_selector_removes_all_managed(self, tmp_path, monkeypatch):
         # An empty selector is authoritative: the config wants no managed skills, so a prior
         # managed install is removed (both agent dirs) while its manifest record is forgotten.
@@ -773,6 +822,7 @@ class TestReconcileManagedSkills:
         assert not (tmp_path / ".agents/skills/triage").exists()
         assert skills_state.records_for_scope("managed", str(tmp_path)) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_removes_managed_skill_dropped_from_config(self, tmp_path, monkeypatch):
         # triage stays in the config; pii was dropped, so only pii is removed.
         self._seed_managed(tmp_path, "main.default.triage", "main.default.pii")
@@ -791,6 +841,7 @@ class TestReconcileManagedSkills:
             "main.default.triage"
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_listing_failure_never_removes_managed(self, tmp_path, monkeypatch, capsys):
         # A transient listing failure must not be read as "the config dropped the skill".
         self._seed_managed(tmp_path, "main.default.triage")
@@ -808,6 +859,7 @@ class TestReconcileManagedSkills:
         assert skills_state.records_for_scope("managed", str(tmp_path))
         assert "Could not list workspace skills in `main.default`" in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_names_keeps_a_configured_but_unfetchable_skill(self, tmp_path, monkeypatch):
         # triage is configured by name but currently unresolvable; it is still desired, so its
         # on-disk managed copy is kept rather than reconciled away.
@@ -821,6 +873,7 @@ class TestReconcileManagedSkills:
         assert (written, removed) == ([], [])
         assert (tmp_path / ".claude/skills/triage").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_bundle_failure_skips_that_skill_only(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
             sd, "list_schema_skills", lambda *a, **k: ([ref("good"), ref("bad")], None)
@@ -841,6 +894,7 @@ class TestReconcileManagedSkills:
         assert (tmp_path / ".claude/skills/good/SKILL.md").read_bytes() == b"ok"
         assert not (tmp_path / ".claude/skills/bad").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_write_failure_skips_that_skill_and_continues(self, tmp_path, monkeypatch, capsys):
         # A disk failure writing one skill must not abort the download or strand the others.
         monkeypatch.setattr(
@@ -869,6 +923,7 @@ class TestReconcileManagedSkills:
         assert not (tmp_path / ".claude/skills/bad").exists()
         assert "read-only file system" in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_malformed_location_is_skipped_and_never_removes(self, tmp_path, monkeypatch, capsys):
         self._seed_managed(tmp_path, "main.default.triage")
         monkeypatch.setattr(
@@ -884,6 +939,7 @@ class TestReconcileManagedSkills:
         out = capsys.readouterr().out
         assert "not-a-schema" in out and "expected" in out
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_malformed_names_are_skipped_valid_ones_kept(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(sd, "get_skill", lambda ws, tok, fqn: ref("triage"))
         monkeypatch.setattr(
@@ -925,6 +981,7 @@ class TestConfigureLocationSkillsDownloadCommand:
         )
         return calls
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_downloads_then_registers_connection(self, monkeypatch):
         calls = self._stub(monkeypatch)
 
@@ -936,6 +993,7 @@ class TestConfigureLocationSkillsDownloadCommand:
         assert calls["print_summary"] is False
         assert calls["setup_quiet"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_none_path_threads_through(self, monkeypatch):
         calls = self._stub(monkeypatch)
 
@@ -971,6 +1029,7 @@ class TestConfigureSelectedSkillsDownloadCommand:
         )
         return calls
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_downloads_selected_then_registers(self, monkeypatch):
         calls = self._stub(monkeypatch)
 
@@ -982,6 +1041,7 @@ class TestConfigureSelectedSkillsDownloadCommand:
         assert calls["print_summary"] is False
         assert calls["setup_quiet"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_none_path_threads_through(self, monkeypatch):
         calls = self._stub(monkeypatch)
 
@@ -1000,6 +1060,7 @@ class _FakePrompt:
 
 
 class TestSkillDownloadPicker:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_choice_value_is_fqn_and_unattributed_bundle_is_not_installed(self, tmp_path):
         roots = skill_dir_roots(str(tmp_path))
 
@@ -1016,6 +1077,7 @@ class TestSkillDownloadPicker:
         assert existing.status == "✗ Not installed"
         assert "Local bundle: Already on disk" in existing.description
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_choice_description_labels_by_bundle_name_not_securable(self, tmp_path):
         roots = skill_dir_roots(str(tmp_path))
         diverging = ref("task-prioritizer", "task-triage", description="Ranks work.")
@@ -1025,6 +1087,7 @@ class TestSkillDownloadPicker:
         assert "Bundle: task-triage" in choice.description
         assert "Description: Ranks work." in choice.description
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_choice_without_description_still_shows_metadata(self, tmp_path):
         roots = skill_dir_roots(str(tmp_path))
 
@@ -1032,6 +1095,7 @@ class TestSkillDownloadPicker:
         assert "No description provided" in details
         assert "Created by: Not available" in details
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_background_loader_streams_the_walk_in_as_choices(self, tmp_path, monkeypatch):
         roots = skill_dir_roots(str(tmp_path))
         captured = {}
@@ -1052,6 +1116,7 @@ class TestSkillDownloadPicker:
         assert captured["token"] == "token"
         assert [c.value for c in appended] == ["main.default.triage", "ml.prod.scoring"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_background_loader_reports_timeout_message(self, tmp_path, monkeypatch):
         roots = skill_dir_roots(str(tmp_path))
 
@@ -1070,6 +1135,7 @@ class TestSkillDownloadPicker:
             "Use `ug skills add --names <catalog.schema.skill>` to add a known skill."
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_background_loader_reports_incomplete_listing(self, tmp_path, monkeypatch):
         roots = skill_dir_roots(str(tmp_path))
         monkeypatch.setattr(
@@ -1086,6 +1152,7 @@ class TestSkillDownloadPicker:
         assert "Discovery stopped before the full list loaded" in message
         assert "ug skills add --names" in message
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_prompt_returns_selected_fqns(self, tmp_path, monkeypatch):
         roots = skill_dir_roots(str(tmp_path))
         loader = lambda append: None  # noqa: E731
@@ -1105,6 +1172,7 @@ class TestSkillDownloadPicker:
         assert captured["show_description"] is True
         assert captured["background_loader"] is loader
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_prompt_returns_none_on_cancel(self, tmp_path, monkeypatch):
         roots = skill_dir_roots(str(tmp_path))
         monkeypatch.setattr(sd, "scrolling_checkbox", lambda *a, **k: _FakePrompt(None))
@@ -1142,6 +1210,7 @@ class TestConfigureSkillsDownloadPickerCommand:
         )
         return calls
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_downloads_selected_then_registers(self, tmp_path, monkeypatch):
         calls = self._stub(monkeypatch, ["main.default.triage"])
 
@@ -1152,6 +1221,7 @@ class TestConfigureSkillsDownloadPickerCommand:
         assert calls["print_summary"] is False
         assert calls["setup_quiet"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_cancel_downloads_nothing_and_skips_register(self, monkeypatch):
         calls = self._stub(monkeypatch, None)
 
@@ -1176,6 +1246,7 @@ def _seed_downloads(monkeypatch, fqns: list[str], path: str) -> None:
 
 
 class TestRemoveDownloadedSkillsCommand:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_by_location_removes_across_all_bases(self, tmp_path, monkeypatch):
         home, proj = tmp_path / "home", tmp_path / "proj"
         home.mkdir()
@@ -1191,6 +1262,7 @@ class TestRemoveDownloadedSkillsCommand:
         assert (home / ".claude/skills/pii").exists()
         assert [r["fqn"] for r in skills_state.list_downloaded()] == ["ml.prod.pii"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_path_narrows_removal_to_one_base(self, tmp_path, monkeypatch):
         home, proj = tmp_path / "home", tmp_path / "proj"
         home.mkdir()
@@ -1204,6 +1276,7 @@ class TestRemoveDownloadedSkillsCommand:
         assert not (proj / ".claude/skills/triage").exists()
         assert {r["base"] for r in skills_state.list_downloaded()} == {str(home)}
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_user_authored_dir_without_record_is_untouched(self, tmp_path, monkeypatch):
         _seed_downloads(monkeypatch, ["main.default.triage"], str(tmp_path))
         mine = tmp_path / ".claude/skills/mine"
@@ -1215,6 +1288,7 @@ class TestRemoveDownloadedSkillsCommand:
         assert mine.exists()
         assert not (tmp_path / ".claude/skills/triage").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_unknown_location_reports_and_keeps_records(self, tmp_path, monkeypatch, capsys):
         _seed_downloads(monkeypatch, ["main.default.triage"], str(tmp_path))
 
@@ -1223,6 +1297,7 @@ class TestRemoveDownloadedSkillsCommand:
         assert "No developer-downloaded skills from `other.schema`" in capsys.readouterr().out
         assert (tmp_path / ".claude/skills/triage").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_by_fqns_removes_only_named_skills(self, tmp_path, monkeypatch):
         _seed_downloads(monkeypatch, ["main.default.triage", "ml.prod.pii"], str(tmp_path))
 
@@ -1232,6 +1307,7 @@ class TestRemoveDownloadedSkillsCommand:
         assert (tmp_path / ".claude/skills/pii").exists()
         assert [r["fqn"] for r in skills_state.list_downloaded()] == ["ml.prod.pii"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_unknown_fqn_reports_and_keeps_records(self, tmp_path, monkeypatch, capsys):
         _seed_downloads(monkeypatch, ["main.default.triage"], str(tmp_path))
 
@@ -1242,6 +1318,7 @@ class TestRemoveDownloadedSkillsCommand:
         )
         assert (tmp_path / ".claude/skills/triage").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_picker_removes_selected(self, tmp_path, monkeypatch):
         _seed_downloads(monkeypatch, ["main.default.triage", "ml.prod.pii"], str(tmp_path))
         monkeypatch.setattr(
@@ -1255,6 +1332,7 @@ class TestRemoveDownloadedSkillsCommand:
         assert not (tmp_path / ".claude/skills/triage").exists()
         assert (tmp_path / ".claude/skills/pii").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_picker_labels_records_whose_dirs_are_missing(self, tmp_path, monkeypatch):
         import shutil
 
@@ -1278,6 +1356,7 @@ class TestRemoveDownloadedSkillsCommand:
             sd._skill_installs([r], roots, str(tmp_path), WS, scope="managed")
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_managed_skill_is_not_removed_by_fqn(self, tmp_path, capsys):
         # `ug skills remove` must never delete a workspace-managed skill.
         self._seed_managed(tmp_path, "main.default.triage")
@@ -1288,6 +1367,7 @@ class TestRemoveDownloadedSkillsCommand:
         assert skills_state.records_for_scope("managed", str(tmp_path))
         assert "not removable here" in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_managed_skill_is_not_offered_by_picker(self, tmp_path, monkeypatch):
         self._seed_managed(tmp_path, "main.default.triage")
         _seed_downloads(monkeypatch, ["ml.prod.pii"], str(tmp_path))
@@ -1304,6 +1384,7 @@ class TestRemoveDownloadedSkillsCommand:
 
 
 class TestEligibleLaunchRecords:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_keeps_current_workspace_non_managed_downloads(self, tmp_path):
         home, proj, other = tmp_path / "home", tmp_path / "proj", tmp_path / "other"
         records = [
@@ -1318,6 +1399,7 @@ class TestEligibleLaunchRecords:
 
         assert {r["fqn"] for r in eligible} == {"a.b.home", "a.b.proj", "a.b.other"}
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_skips_records_missing_fqn_or_base(self, tmp_path):
         records = [
             {"workspace": WS, "scope": "user", "base": str(tmp_path)},
@@ -1328,6 +1410,7 @@ class TestEligibleLaunchRecords:
 
 
 class TestRefsNeedingRefresh:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_flags_only_newer_or_unversioned(self, monkeypatch):
         records = [
             {"fqn": "main.default.newer", "uc_update_time": "2026-01-01T00:00:00Z"},
@@ -1359,10 +1442,12 @@ class TestRefsNeedingRefresh:
             "main.default.subsecond",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_empty_records_makes_no_pool(self, monkeypatch):
         monkeypatch.setattr(sd, "get_skill", lambda *a: pytest.fail("should not fetch"))
         assert sd._refs_needing_refresh(WS, "token", [], time.monotonic() + 30) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_expired_deadline_stops_waiting(self, monkeypatch):
         release = threading.Event()
 
@@ -1383,6 +1468,7 @@ class TestRefsNeedingRefresh:
 
 
 class TestUpdateStaleSkills:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_overwrites_both_roots_and_refreshes_record(self, tmp_path, monkeypatch):
         home = tmp_path / "home"
         monkeypatch.setattr(sd.Path, "home", classmethod(lambda cls: home))
@@ -1406,6 +1492,7 @@ class TestUpdateStaleSkills:
         assert stored[0]["fqn"] == "main.default.triage"
         assert stored[0]["uc_update_time"] == "2026-09-01T00:00:00Z"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_updates_are_not_reported_as_usage(self, tmp_path, monkeypatch, usage_reports):
         home = tmp_path / "home"
         monkeypatch.setattr(sd.Path, "home", classmethod(lambda cls: home))
@@ -1425,6 +1512,7 @@ class TestUpdateStaleSkills:
         assert updated == 1
         assert usage_reports == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_skips_rename_onto_skill_already_on_disk(self, tmp_path, monkeypatch):
         home = tmp_path / "home"
         monkeypatch.setattr(sd.Path, "home", classmethod(lambda cls: home))
@@ -1446,6 +1534,7 @@ class TestUpdateStaleSkills:
         assert (authored / "SKILL.md").read_bytes() == b"mine"
         assert "renamed to `bar`" in warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_skips_second_rename_onto_the_same_new_name(self, tmp_path, monkeypatch):
         home = tmp_path / "home"
         monkeypatch.setattr(sd.Path, "home", classmethod(lambda cls: home))
@@ -1469,6 +1558,7 @@ class TestUpdateStaleSkills:
         assert updated == 1
         assert (home / ".claude/skills/shared/SKILL.md").read_bytes() == b"main.default.foo"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_deadline_mid_fetch_writes_only_bundles_that_arrived(self, tmp_path, monkeypatch):
         home = tmp_path / "home"
         monkeypatch.setattr(sd.Path, "home", classmethod(lambda cls: home))
@@ -1495,6 +1585,7 @@ class TestUpdateStaleSkills:
         assert not (home / ".claude/skills/slow").exists()
         assert [r["fqn"] for r in skills_state.list_downloaded()] == ["main.default.fast"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_expired_deadline_skips_downloads(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sd.Path, "home", classmethod(lambda cls: tmp_path))
         monkeypatch.setattr(
@@ -1533,9 +1624,11 @@ def _record_download(home, monkeypatch, *, uc_update_time="2026-01-01T00:00:00Z"
 
 
 class TestRefreshOnLaunch:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_interval_is_one_day(self):
         assert sd.SKILL_UPDATE_CHECK_INTERVAL == timedelta(hours=24)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_rate_limited_skips_network(self, monkeypatch):
         skills_state.set_last_update_check(datetime.now(UTC))
         monkeypatch.setattr(sd, "list_downloaded", lambda: pytest.fail("should not read"))
@@ -1543,6 +1636,7 @@ class TestRefreshOnLaunch:
 
         sd.refresh_downloaded_skills_on_launch({"workspace": WS})
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_no_eligible_records_is_silent_and_skips_token(self, monkeypatch):
         monkeypatch.setattr(sd, "list_downloaded", list)
         monkeypatch.setattr(sd, "get_databricks_token", lambda *a, **k: pytest.fail("no token"))
@@ -1554,6 +1648,7 @@ class TestRefreshOnLaunch:
         assert skills_state.last_update_check() is not None
         assert notes == []  # no "Checking..." line for users with no downloaded skills
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_fail_open_reports_and_continues(self, monkeypatch):
         def boom():
             raise RuntimeError("boom")
@@ -1567,6 +1662,7 @@ class TestRefreshOnLaunch:
         assert any("boom" in note for note in notes)
         assert skills_state.last_update_check() is not None
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_manually_deleted_skill_is_forgotten_not_redownloaded(self, tmp_path, monkeypatch):
         _record_download(tmp_path / "home", monkeypatch, on_disk=False)
         monkeypatch.setattr(sd, "get_databricks_token", lambda *a, **k: pytest.fail("no token"))
@@ -1577,6 +1673,7 @@ class TestRefreshOnLaunch:
         assert skills_state.list_downloaded() == []
         assert skills_state.last_update_check() is not None
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_partially_deleted_skill_is_redownloaded_to_restore_mirror(self, tmp_path, monkeypatch):
         home = tmp_path / "home"
         _record_download(home, monkeypatch)
@@ -1599,6 +1696,7 @@ class TestRefreshOnLaunch:
         assert (home / ".agents/skills/triage/SKILL.md").read_bytes() == b"fresh"
         assert skills_state.list_downloaded()[0]["fqn"] == "main.default.triage"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_updates_changed_skill_end_to_end(self, tmp_path, monkeypatch):
         home = tmp_path / "home"
         _record_download(home, monkeypatch)
@@ -1625,6 +1723,7 @@ class TestRefreshOnLaunch:
         assert any("Updated 1" in m for m in messages)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 def test_bundle_spinner_tracks_completed_fetches(monkeypatch):
     from contextlib import contextmanager
 

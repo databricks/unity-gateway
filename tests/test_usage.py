@@ -10,6 +10,7 @@ from rich.console import Console
 from rich.text import Text
 
 import ucode.usage as usage_mod
+from tests.owners import TestOwner
 from ucode.budget import BudgetLimitStatus
 from ucode.usage import render_budget_limits, usage
 
@@ -18,6 +19,7 @@ SHARED = "ALERT_CONFIGURATION_SCOPE_TYPE_SHARED"
 
 
 class TestRenderBudgetLimits:
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize(
         ("scope_type", "time_period", "expected_label"),
         [
@@ -65,6 +67,7 @@ class TestRenderBudgetLimits:
         else:
             assert "$" not in text
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_displays_unknown_enums_as_literal_text(self):
         result = render_budget_limits(
             [
@@ -79,6 +82,7 @@ class TestRenderBudgetLimits:
         assert "$20.00 limit for period [red]WEEK[/red]" in text.plain
         assert all(span.style != "red" for span in text.spans)
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_shows_limits_in_one_list(self):
         result = render_budget_limits(
             [
@@ -144,6 +148,7 @@ class TestRenderBudgetLimits:
         assert "$" not in other_shared
         assert "Showing " not in result
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_shows_the_five_highest_percentages_without_category_priority(self):
         result = render_budget_limits(
             [
@@ -173,6 +178,7 @@ class TestRenderBudgetLimits:
             in result
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_all_sorts_every_limit_by_percentage_without_category_priority(self):
         result = render_budget_limits(
             [
@@ -200,6 +206,7 @@ class TestRenderBudgetLimits:
         assert "Showing " not in result
         assert "--all" not in result
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_all_does_not_cap_the_number_of_categories(self):
         result = render_budget_limits(
             [
@@ -214,6 +221,7 @@ class TestRenderBudgetLimits:
         assert result.count("% used") == 6
         assert "Showing " not in result
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_preserves_api_order_for_equal_percentages_at_the_cutoff(self):
         result = render_budget_limits(
             [
@@ -235,6 +243,7 @@ class TestRenderBudgetLimits:
         assert "budget tie-5" not in result
         assert "Showing 5 of 6 spend limits." in result
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("show_all", [False, True])
     def test_sorts_missing_percentages_after_reported_percentages(self, show_all):
         result = render_budget_limits(
@@ -264,6 +273,7 @@ class TestRenderBudgetLimits:
         for limit, percent in zip(limits[:5], ("60", "50", "40", "30", "20"), strict=True):
             assert f"{percent}% used" in limit
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize(
         ("percent", "color"),
         [
@@ -297,6 +307,7 @@ class TestRenderBudgetLimits:
         assert heading_style.underline is True
         assert heading_style.color is None
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_separates_summary_from_auth_output_without_color_codes(self):
         result = render_budget_limits(
             [BudgetLimitStatus("budget", PER_USER, "MONTH", Decimal("80"))]
@@ -318,6 +329,7 @@ class TestRenderBudgetLimits:
         assert "80% used" in output
         assert "Monthly personal limit" in output
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_shows_a_single_limit_without_a_truncation_note(self):
         result = render_budget_limits(
             [BudgetLimitStatus("only", PER_USER, "DAY", Decimal("10"), Decimal("5"), Decimal("50"))]
@@ -330,6 +342,7 @@ class TestRenderBudgetLimits:
         assert "10% used" in result
         assert "$5.00 of $50.00 used · $45.00 remaining today" in result
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("percent", [None, Decimal("0"), Decimal("90")])
     def test_shows_only_limit_when_personal_spend_is_not_reported(self, percent):
         result = render_budget_limits(
@@ -343,6 +356,7 @@ class TestRenderBudgetLimits:
         if percent is not None:
             assert f"{percent}% used" in result
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_shows_over_limit_amount_and_clamps_meter(self):
         result = render_budget_limits(
             [
@@ -361,6 +375,7 @@ class TestRenderBudgetLimits:
         assert "125% used" in result
         assert "$12.50 over the limit today" in result
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("scope_type", [PER_USER, SHARED])
     @pytest.mark.parametrize("threshold", [Decimal("0"), Decimal("50")])
     def test_shows_valid_limits_without_reported_percentages(self, scope_type, threshold):
@@ -379,6 +394,7 @@ class TestRenderBudgetLimits:
         else:
             assert "$" not in result
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_preserves_limits_without_percentages_and_known_zero_usage(self):
         result = render_budget_limits(
             [
@@ -397,6 +413,7 @@ class TestRenderBudgetLimits:
         assert result.index("0% used") < result.index("budget unknown")
         assert result.index("budget unknown") < result.index("Monthly shared limit")
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize(
         ("spend", "expected_amounts"),
         [
@@ -413,6 +430,7 @@ class TestRenderBudgetLimits:
         assert expected_amounts in result
         assert "Usage percentage not reported" not in result
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("show_all", [False, True])
     def test_ranks_zero_threshold_with_reported_spend_as_fully_used(self, show_all):
         result = render_budget_limits(
@@ -438,6 +456,7 @@ class TestRenderBudgetLimits:
             assert "50% used" not in result
             assert "Showing 5 of 6 spend limits." in limits[-1]
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_preserves_spend_without_a_threshold_or_percentage(self):
         result = render_budget_limits(
             [BudgetLimitStatus("spend-only", PER_USER, "DAY", None, spend=Decimal("5"))]
@@ -465,6 +484,7 @@ class TestUsageCommand:
         monkeypatch.setattr(usage_mod, "ensure_databricks_auth", lambda *args: None)
         monkeypatch.setattr(usage_mod, "get_databricks_token", lambda *args: "workspace-token")
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("old_flag", [None, "0"])
     def test_fetches_and_prints_budget_limits(self, monkeypatch, old_flag):
         if old_flag is not None:
@@ -523,6 +543,7 @@ class TestUsageCommand:
         assert "Usage percentage not reported" in printed[0]
         assert "Monthly shared limit" in printed[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_reports_no_limits_after_a_successful_empty_lookup(self, monkeypatch):
         self._stub_auth(monkeypatch, {"workspace": "https://workspace"})
         notes: list[str] = []
@@ -541,6 +562,7 @@ class TestUsageCommand:
         assert usage() == 0
         assert notes == ["No Unity Gateway spend limits found for this workspace."]
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_all_displays_every_returned_limit(self, monkeypatch):
         self._stub_auth(monkeypatch, {"workspace": "https://workspace"})
         printed: list[str] = []
@@ -566,6 +588,7 @@ class TestUsageCommand:
         assert printed[0].count("% used") == 8
         assert "Showing " not in printed[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_shows_all_valid_limits_when_no_percentages_are_reported(self, monkeypatch):
         self._stub_auth(monkeypatch, {"workspace": "https://workspace"})
         printed: list[str] = []
@@ -598,6 +621,7 @@ class TestUsageCommand:
         assert printed[0].count("Usage percentage not reported") == 2
         assert "% used" not in printed[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize(
         "reason",
         [
@@ -629,6 +653,7 @@ class TestUsageCommand:
             "Contact your workspace admin for help."
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize(
         "reason",
         [
@@ -660,6 +685,7 @@ class TestUsageCommand:
             usage()
         assert str(exc_info.value) == f"Could not retrieve Unity Gateway spend limits: {reason}"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         "reason",
         ["HTTP 401 Unauthorized", "HTTP 403 Forbidden: Invalid access token."],
@@ -681,6 +707,7 @@ class TestUsageCommand:
             usage()
         assert str(exc_info.value) == "Your access token is expired or invalid."
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("budget_result", ["limits", "empty", "unavailable"])
     def test_appends_dashboard_url_after_usage_output(self, monkeypatch, budget_result):
         self._stub_auth(monkeypatch, {"workspace": "https://workspace", "profile": "profile"})
@@ -717,6 +744,7 @@ class TestUsageCommand:
         else:
             assert "budget usage is not available" in text
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_omits_dashboard_footer_without_a_url(self, monkeypatch):
         self._stub_auth(monkeypatch, {"workspace": "https://workspace"})
         monkeypatch.setattr(
@@ -731,6 +759,7 @@ class TestUsageCommand:
         assert usage() == 0
         assert output.getvalue() == "No Unity Gateway spend limits found for this workspace.\n"
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize(
         ("terminal", "legacy_windows"),
         [(False, False), (True, False), (True, True)],
@@ -782,6 +811,7 @@ class TestUsageCommand:
             assert rendered == expected
             assert "\x1b" not in rendered
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_requires_a_configured_workspace(self, monkeypatch):
         monkeypatch.setattr(usage_mod, "load_state", lambda: {})
 

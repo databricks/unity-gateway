@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 
+from tests.owners import TestOwner
 from ucode import cli
 from ucode.agents.desktop import cowork_hooks
 
@@ -79,6 +80,7 @@ def _reply_at(minutes_ago):
     return {"type": "assistant", "timestamp": stamp}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_session_start_names_connectors_and_points_at_skill(probes):
     calls, _, _ = probes
 
@@ -90,6 +92,7 @@ def test_session_start_names_connectors_and_points_at_skill(probes):
     assert sorted(calls) == sorted((url, "tok") for url in SERVERS.values())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_session_start_omits_connectors_that_did_not_answer(probes, monkeypatch):
     # Readiness goes stale after the first turn, so unanswered probes are not reported.
     import anyio
@@ -106,6 +109,7 @@ def test_session_start_omits_connectors_that_did_not_answer(probes, monkeypatch)
     assert "answer" not in _context(_session_start(), "SessionStart")
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_session_start_reports_dated_sign_in_need(probes):
     _, _, signed_out = probes
     signed_out.add(SERVERS["jira"])
@@ -119,6 +123,7 @@ def test_session_start_reports_dated_sign_in_need(probes):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "error",
     [
@@ -132,6 +137,7 @@ def test_sign_in_errors_are_recognized(error):
     assert cowork_hooks._is_sign_in_error(error)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "error",
     [
@@ -144,6 +150,7 @@ def test_other_errors_are_not_sign_in(error):
     assert not cowork_hooks._is_sign_in_error(error)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_token_failure_still_injects_guidance_without_probing(probes, monkeypatch):
     calls, _, _ = probes
 
@@ -156,6 +163,7 @@ def test_token_failure_still_injects_guidance_without_probing(probes, monkeypatc
     assert calls == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("payload", [{"hook_event_name": "Stop"}, {}, None])
 def test_ignores_other_events(probes, payload):
     calls, _, _ = probes
@@ -163,6 +171,7 @@ def test_ignores_other_events(probes, payload):
     assert calls == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_prompt_after_short_gap_does_nothing(probes, tmp_path):
     calls, _, _ = probes
     # The current prompt may already be recorded; only Claude's last reply counts.
@@ -174,6 +183,7 @@ def test_prompt_after_short_gap_does_nothing(probes, tmp_path):
     assert calls == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_prompt_after_idle_gap_probes_and_flags_stale_notices(probes, tmp_path):
     calls, failing, _ = probes
     failing.add(SERVERS["jira"])
@@ -188,6 +198,7 @@ def test_prompt_after_idle_gap_probes_and_flags_stale_notices(probes, tmp_path):
     assert len(calls) == 2
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_prompt_after_idle_gap_reports_sign_in_need(probes, tmp_path):
     _, _, signed_out = probes
     signed_out.add(SERVERS["jira"])
@@ -199,6 +210,7 @@ def test_prompt_after_idle_gap_reports_sign_in_need(probes, tmp_path):
     assert "needed sign-in: `jira`" in context
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_prompt_after_idle_gap_without_token_keeps_stale_notice_guidance(
     probes, tmp_path, monkeypatch
 ):
@@ -213,6 +225,7 @@ def test_prompt_after_idle_gap_without_token_keeps_stale_notice_guidance(
     assert "answered" not in context
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("transcript", ["missing", "no-reply", None])
 def test_prompt_without_previous_reply_does_nothing(probes, tmp_path, transcript):
     calls, _, _ = probes
@@ -226,6 +239,7 @@ def test_prompt_without_previous_reply_does_nothing(probes, tmp_path, transcript
     assert calls == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_cli_writes_only_hook_json_to_stdout(probes):
     result = CliRunner().invoke(
         cli.app,
@@ -245,6 +259,7 @@ def test_cli_writes_only_hook_json_to_stdout(probes):
     assert "`github`" in _context(json.loads(result.stdout), "SessionStart")
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_cli_pins_the_workspace_selection(probes, monkeypatch):
     pinned = []
     monkeypatch.setattr(cli, "pin", lambda host, workspace_id: pinned.append((host, workspace_id)))

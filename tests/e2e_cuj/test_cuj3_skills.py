@@ -6,6 +6,8 @@ import re
 
 import pytest
 
+from tests.owners import TestOwner
+
 from .base import BaseCujTest
 from .helpers.constants import (
     CLAUDE,
@@ -58,6 +60,7 @@ class TestCuj3Skills(BaseCujTest):
         recorder.retarget_session(session.home)
         return session, recorder, status
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_every_schema_skill_is_on_disk_and_the_decoy_is_not(self, configured):
         """Scenario: configure with `skills.unity_catalog_location` set to the skills schema.
 
@@ -70,6 +73,7 @@ class TestCuj3Skills(BaseCujTest):
             assert "reference/fixture-facts.md" in bundle_files(session, root, SCHEMA_SKILLS[0])
             assert "scripts/lookup_schema.py" in bundle_files(session, root, SCHEMA_SKILLS[2])
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
     def test_agent_lists_every_schema_skill_and_not_the_decoy(self, configured, agent):
         """Scenario: open /skills in each agent.
@@ -80,6 +84,7 @@ class TestCuj3Skills(BaseCujTest):
         screen = skills_view(session, recorder, agent, SCHEMA_SKILLS, codex_filter="fixture")
         assert DECOY not in screen, f"{agent} /skills:\n{screen}"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
     def test_status_counts_the_skills(self, configured, agent):
         """Scenario: run `ug status` after configure.
@@ -92,6 +97,7 @@ class TestCuj3Skills(BaseCujTest):
         )
         assert panel and int(panel.group(1)) == len(SCHEMA_SKILLS), status
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
     def test_agent_invokes_a_downloaded_skill(self, configured, agent):
         """Scenario: ask each agent, headless, to use fixture-summary.

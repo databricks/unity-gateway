@@ -5,12 +5,14 @@ from __future__ import annotations
 import pytest
 
 import ucode.databricks as db_mod
+from tests.owners import TestOwner
 from ucode.agents import model_sources
 
 WS = "https://example.databricks.com"
 
 
 class TestProviderWildcardCatalogSelection:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("provider_type", "tool", "codex_catalog", "expected"),
         [
@@ -73,6 +75,7 @@ class TestSchemaWildcardOutcomes:
 
         monkeypatch.setattr(db_mod, "_fetch_codex_model_catalog", codex_empty)
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     @pytest.mark.parametrize("tool", ["claude", "codex"])
     def test_a_schema_with_no_models_is_empty_not_an_error(self, listing, tool):
         assert model_sources.SCHEMA_MODEL_CATALOGS[tool](WS, "token", "main.default") == ([], None)
@@ -84,6 +87,7 @@ class TestSchemaWildcardOutcomes:
 
         monkeypatch.setattr(db_mod, "_fetch_codex_model_catalog", fail)
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_an_error_only_warns_unless_strict(self, failing, warnings):
         sources = ["system.ai.claude-x", "main.default.*"]
         assert model_sources.resolve_model_sources(sources, "codex", WS, "token") == (
@@ -102,6 +106,7 @@ class TestSchemaWildcardOutcomes:
         monkeypatch.setattr(model_sources, "print_warning", warnings.append)
         return warnings
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_strict_uses_a_fallback_for_an_error_with_a_warning(self, failing, warnings):
         models, _live = model_sources.resolve_model_sources(
             ["main.default.*"],
@@ -114,6 +119,7 @@ class TestSchemaWildcardOutcomes:
         assert models == ["main.default.gpt-a"]
         assert len(warnings) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_strict_leaves_out_an_empty_wildcard_with_a_note_not_a_warning(
         self, listing, warnings, monkeypatch
     ):

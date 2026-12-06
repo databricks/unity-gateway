@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
+from tests.owners import TestOwner
 
 PUBLISHER = Path(__file__).resolve().parents[2] / "publish.py"
 BASE = "/Skills/acme/skills/custom-guide"
@@ -212,6 +213,7 @@ def run_cli(root, tmp_path, host, *arguments):
     return result, json.loads(report_path.read_text())
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_publish_update_prune_and_idempotence_over_http(api, checkout, tmp_path):
     host, state = api
     result, report = run_cli(checkout, tmp_path, host)
@@ -254,6 +256,7 @@ def test_publish_update_prune_and_idempotence_over_http(api, checkout, tmp_path)
     assert state["writes"] == writes
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_upload_failure_has_failing_exit_and_redacted_report(api, checkout, tmp_path):
     host, state = api
     state["fail"] = True
@@ -270,6 +273,7 @@ def test_upload_failure_has_failing_exit_and_redacted_report(api, checkout, tmp_
     assert not any(path.endswith("/finalize") for _, path in state["writes"])
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize("mode", ["mapping", "directory"])
 def test_dry_run_makes_no_http_requests(api, checkout, tmp_path, mode):
     host, state = api
@@ -283,6 +287,7 @@ def test_dry_run_makes_no_http_requests(api, checkout, tmp_path, mode):
     assert state["requests"] == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_invalid_checkout_fails_before_http(api, checkout, tmp_path):
     host, state = api
     (checkout / "skills/guide/SKILL.md").write_text("invalid")
@@ -292,6 +297,7 @@ def test_invalid_checkout_fails_before_http(api, checkout, tmp_path):
     assert state["requests"] == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_schema_failure_names_destination_without_leaking_api_body(
     api, checkout, tmp_path
 ):
@@ -311,6 +317,7 @@ def test_schema_failure_names_destination_without_leaking_api_body(
     assert not state["writes"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_lowercase_proxies_do_not_escape_local_fixture(
     api, checkout, tmp_path, monkeypatch
 ):

@@ -4,6 +4,7 @@ from tests.integration.utils.agents.codex import (
     assert_agent_interaction_completed,
     completed_command_outputs,
 )
+from tests.owners import TestOwner
 
 
 def delivery_receipt(**changes):
@@ -22,10 +23,12 @@ def delivery_receipt(**changes):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_delivery_receipt_proves_interaction_without_direct_function_call():
     assert_agent_interaction_completed([delivery_receipt()], "/root/new__sr_off", "child-id")
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "changes",
     [
@@ -43,6 +46,7 @@ def test_unrelated_activity_does_not_prove_delivery(changes):
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_tool_invocation_without_delivery_receipt_does_not_prove_success():
     records = [
         {
@@ -59,6 +63,7 @@ def test_tool_invocation_without_delivery_receipt_does_not_prove_success():
         assert_agent_interaction_completed(records, "/root/new__sr_off", "child-id")
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("status", "exit_code", "expected"),
     [("completed", 0, ["Smart Router is off"]), ("completed", 1, []), ("inProgress", 0, [])],
@@ -81,6 +86,7 @@ def test_command_confirmation_requires_native_success(status, exit_code, expecte
     assert completed_command_outputs(records) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("command", "expected"),
     [

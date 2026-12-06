@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
+
 ROOT = Path(__file__).parent.parent
 GATE_PATH = ROOT / ".github" / "scripts" / "user-journey-required" / "check.py"
 SPEC = importlib.util.spec_from_file_location("user_journey_gate", GATE_PATH)
@@ -17,6 +19,7 @@ gate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(gate)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_diff_reserves_space_for_integration_coverage():
     files = [
         {"filename": "src/ucode/cli.py", "status": "modified", "patch": "+product\n" * 50_000},
@@ -34,6 +37,7 @@ def test_diff_reserves_space_for_integration_coverage():
     assert len(diff.encode()) <= gate.MAX_DIFF_BYTES + 100
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     ("content", "expected"),
     [
@@ -48,11 +52,13 @@ def test_parse_verdict(content, expected):
     assert gate.parse_verdict(content) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_parse_verdict_fails_closed_without_boolean():
     with pytest.raises(gate.GateError, match="boolean needs_test"):
         gate.parse_verdict('{"needs_test": "false", "reason": "trust me"}')
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_system_prompt_includes_trusted_test_policy():
     prompt = gate.build_system_prompt("Never use mocks in integration tests.")
 
@@ -61,6 +67,7 @@ def test_system_prompt_includes_trusted_test_policy():
     assert "do not exempt a newly introduced journey" in prompt
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_responses_request_uses_instructions_and_does_not_store_output():
     request = gate.build_responses_request(
         "system.ai.gpt-5-6-sol", "Review this diff", "Integration-test policy"
@@ -74,6 +81,7 @@ def test_responses_request_uses_instructions_and_does_not_store_output():
     assert "messages" not in request
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_extract_response_text_ignores_reasoning_items():
     payload = {
         "output": [
@@ -95,6 +103,7 @@ def test_extract_response_text_ignores_reasoning_items():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_judge_posts_to_responses_api(monkeypatch):
     monkeypatch.setenv("DATABRICKS_HOST", "https://example.databricks.com")
     monkeypatch.setenv("DATABRICKS_BEARER", "token")
@@ -133,6 +142,7 @@ def test_judge_posts_to_responses_api(monkeypatch):
     assert timeout == 90
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_waiver_requires_exact_comment_by_allowlisted_admin():
     comments = [{"body": gate.WAIVER_COMMENT, "user": {"login": "rohita5l"}}]
 
@@ -142,6 +152,7 @@ def test_waiver_requires_exact_comment_by_allowlisted_admin():
     assert "@rohita5l" in reason
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_waiver_rejects_comment_from_other_collaborator():
     comments = [{"body": gate.WAIVER_COMMENT, "user": {"login": "other-collaborator"}}]
 
@@ -151,6 +162,7 @@ def test_waiver_rejects_comment_from_other_collaborator():
     assert "unauthorized" in reason
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_waiver_command_must_match_exactly():
     comments = [
         {"body": f"please {gate.WAIVER_COMMENT}", "user": {"login": "rohita5l"}},
@@ -183,6 +195,7 @@ def _gate_with_heads(monkeypatch, tmp_path, *heads, filename="README.md"):
     return gate.main(), output.read_text()
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_gate_records_the_head_its_diff_was_read_at(monkeypatch, tmp_path):
     assert _gate_with_heads(monkeypatch, tmp_path, EVALUATED, EVALUATED) == (
         0,
@@ -190,6 +203,7 @@ def test_gate_records_the_head_its_diff_was_read_at(monkeypatch, tmp_path):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_gate_fails_without_a_verdict_sha_when_the_head_moves(monkeypatch, tmp_path, capsys):
     assert _gate_with_heads(monkeypatch, tmp_path, EVALUATED, "b" * 40) == (1, "")
     assert (
@@ -198,6 +212,7 @@ def test_gate_fails_without_a_verdict_sha_when_the_head_moves(monkeypatch, tmp_p
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_gate_records_the_head_when_the_verdict_fails(monkeypatch, tmp_path):
     policy = tmp_path / "AGENTS.md"
     policy.write_text("policy")

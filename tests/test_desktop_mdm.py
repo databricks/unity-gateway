@@ -16,6 +16,7 @@ import pytest
 from typer.testing import CliRunner
 
 from tests.integration.utils.model_discovery import claude_desktop_model_id
+from tests.owners import TestOwner
 from tests.test_desktop_bundle import system_source as system_source
 from ucode import (
     cli,
@@ -97,6 +98,7 @@ def _snapshot(device):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("alias_source", ["none", "workspace", "schema"])
 @pytest.mark.parametrize(
     "custom", ["main.models.custom", "main.mcao.my_gpt_model_service", "main.mcao.claude_gpt"]
@@ -133,6 +135,7 @@ def test_mdm_preserves_static_custom_alias_selection(device, monkeypatch, alias_
         ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_provision_without_account_has_no_admin_credentials_or_user_writes(device, tmp_path):
     shutil.rmtree(tmp_path / "Desktop")
     mdm.configure(WORKSPACE, "ADMIN_PROFILE")
@@ -198,6 +201,7 @@ def test_provision_without_account_has_no_admin_credentials_or_user_writes(devic
     device.auth.assert_called_once_with(WORKSPACE, "ADMIN_PROFILE")
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_provision_update_and_remove_root_files(device):
     mdm.configure(WORKSPACE, "admin")
     plugin = device.source
@@ -221,6 +225,7 @@ def test_provision_update_and_remove_root_files(device):
     device.auth.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_provision_accepts_agent_name_from_api(device):
     device.manifest["enabled_agents"][0]["agent"] = "claude_code"
     device.manifest["enabled_agents"][0]["config"]["http_headers"] = {"x-org-header": "value"}
@@ -230,6 +235,7 @@ def test_provision_accepts_agent_name_from_api(device):
     assert policy["otlpTracesEnabled"] == "true"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_provision_rejects_workspace_without_claude(device):
     device.manifest["enabled_agents"] = [{"agent": "CODING_AGENT_CODEX", "config": {}}]
     with pytest.raises(RuntimeError, match="does not enable Claude"):
@@ -238,6 +244,7 @@ def test_provision_rejects_workspace_without_claude(device):
     assert not device.source.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_missing_provisioning_auth_fails_before_machine_writes(device):
     device.auth.side_effect = RuntimeError("OAuth session expired")
     with pytest.raises(RuntimeError, match="OAuth session expired"):
@@ -248,6 +255,7 @@ def test_missing_provisioning_auth_fails_before_machine_writes(device):
     assert not mdm.POLICY_PATH.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("workspace_key", [WORKSPACE, WORKSPACE + "?w=111"])
 def test_provision_rejects_shared_host_selection_before_auth(device, workspace_key):
     workspace.activate(WORKSPACE, "111")
@@ -261,6 +269,7 @@ def test_provision_rejects_shared_host_selection_before_auth(device, workspace_k
     assert not device.source.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("reason", [None, "FEATURE_DISABLED: coding agent configs unavailable"])
 def test_provision_without_managed_config(device, monkeypatch, reason):
     monkeypatch.setattr(
@@ -284,6 +293,7 @@ def test_provision_without_managed_config(device, monkeypatch, reason):
     assert not (device.source / ".mcp.json").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_provision_with_unrestricted_agents_keeps_managed_connectors_and_skills(device):
     device.manifest["enabled_agents"] = []
     mdm.configure(WORKSPACE, "ADMIN_PROFILE")
@@ -295,6 +305,7 @@ def test_provision_with_unrestricted_agents_keeps_managed_connectors_and_skills(
     ] == ["slack"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_provision_leaves_existing_user_registration_unchanged(device):
     user_source = cowork._marketplace_root()
     cowork._write_marketplace(user_source, user_source / "plugins/ug", [], [])
@@ -314,6 +325,7 @@ def test_provision_leaves_existing_user_registration_unchanged(device):
     assert cowork._marketplace_files(user_source) == user_before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("failure", ["fetch", "malformed_mcp", "missing_skill", "download"])
 def test_failed_discovery_or_download_preserves_previous_deployment(device, monkeypatch, failure):
     mdm.configure(WORKSPACE, "admin")
@@ -334,6 +346,7 @@ def test_failed_discovery_or_download_preserves_previous_deployment(device, monk
     assert _snapshot(device) == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "error",
     [
@@ -365,6 +378,7 @@ def test_failed_publication_is_reported_and_reconfigure_repairs_it(device, monke
     assert not (mdm.MDM_ROOT / "otel-headers.sh").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("target", ["policy", "source"])
 def test_existing_policy_is_preserved_and_generated_source_is_replaced(device, target):
     path = mdm.POLICY_PATH if target == "policy" else device.source / "foreign.txt"
@@ -386,6 +400,7 @@ def test_existing_policy_is_preserved_and_generated_source_is_replaced(device, t
         assert (device.source / ".claude-plugin/plugin.json").is_file()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "plugins", [None, [], {cowork.PLUGIN_ID: [None]}, {cowork.PLUGIN_ID: [{"installPath": 123}]}]
 )
@@ -398,6 +413,7 @@ def test_provision_does_not_inspect_or_repair_user_plugin_registration(device, p
     assert registry.read_bytes() == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_location_discovery_reuses_provisioning_auth(device, monkeypatch):
     device.manifest["mcp_servers"] = {"unity_catalog_location": "system.ai"}
     listing = Mock(return_value=(["system.ai.slack"], None))
@@ -409,6 +425,7 @@ def test_location_discovery_reuses_provisioning_auth(device, monkeypatch):
     listing.assert_called_once_with(WORKSPACE, "provisioning-secret", parent="system.ai")
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_workspace_removals_clear_old_assets_and_connectors(device):
     mdm.configure(WORKSPACE, "admin")
     device.manifest["skills"] = {}
@@ -421,6 +438,7 @@ def test_workspace_removals_clear_old_assets_and_connectors(device):
     assert json.loads(plistlib.loads(mdm.POLICY_PATH.read_bytes())["managedMcpServers"]) == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_provision_does_not_run_native_plugin_commands(device, monkeypatch):
     native_commands = Mock(side_effect=AssertionError("MDM must not register per-user plugins"))
     monkeypatch.setattr(cowork, "_run_claude", native_commands)
@@ -430,6 +448,7 @@ def test_provision_does_not_run_native_plugin_commands(device, monkeypatch):
     native_commands.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_reconfigure_replaces_edited_generated_policy(device):
     mdm.configure(WORKSPACE, "admin")
     original = mdm.POLICY_PATH.read_bytes()
@@ -440,6 +459,7 @@ def test_reconfigure_replaces_edited_generated_policy(device):
     assert mdm.POLICY_PATH.read_bytes() == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_dry_run_has_no_auth_discovery_or_writes(device, monkeypatch):
     monkeypatch.setattr(config_io, "_dry_run", True)
     mdm.configure(WORKSPACE, "admin")
@@ -447,6 +467,7 @@ def test_dry_run_has_no_auth_discovery_or_writes(device, monkeypatch):
     assert not device.source.exists() and not mdm.MDM_ROOT.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("platform", ["linux"])
 def test_platform_guard(monkeypatch, platform):
     monkeypatch.setattr(mdm, "sys", SimpleNamespace(platform=platform))
@@ -454,6 +475,7 @@ def test_platform_guard(monkeypatch, platform):
         mdm.validate_mdm_execution()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("private", [False, True])
 def test_shared_runtime_checks_access_but_retains_virtualenv_path(monkeypatch, tmp_path, private):
     executable = tmp_path / "venv/bin/python"
@@ -482,6 +504,7 @@ def test_shared_runtime_checks_access_but_retains_virtualenv_path(monkeypatch, t
         checked.assert_any_call(executable.parent, required=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.skipif(os.name == "nt", reason="macOS runtime validation uses POSIX symlinks")
 @pytest.mark.parametrize("problem", [None, "owner", "writable", "private"])
 def test_shared_runtime_checks_intermediate_link_parents(monkeypatch, tmp_path, problem):
@@ -522,6 +545,7 @@ def test_shared_runtime_checks_intermediate_link_parents(monkeypatch, tmp_path, 
             mdm._shared_path(str(executable), "Python", executable=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.skipif(os.name == "nt", reason="macOS runtime validation uses POSIX symlinks")
 @pytest.mark.parametrize("version_link_owner", [0, 501])
 def test_shared_runtime_accepts_root_owned_uv_python_version_link(
@@ -556,6 +580,7 @@ def test_shared_runtime_accepts_root_owned_uv_python_version_link(
             mdm._shared_path(str(executable), "Python", executable=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_runtime_probe_reads_installed_package_path(monkeypatch):
     # Exercise the real isolated interpreter without requiring root-owned test files or CLIs.
     monkeypatch.setattr(mdm, "_shared_path", lambda value, *a, **kw: Path(value))
@@ -566,6 +591,7 @@ def test_runtime_probe_reads_installed_package_path(monkeypatch):
     assert mdm._runtime() == {**expected, "python": os.path.abspath(sys.executable)}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_runtime_rejects_untrusted_cli_before_version_discovery(monkeypatch, tmp_path):
     monkeypatch.setattr(mdm, "sys", SimpleNamespace(platform="darwin"))
     candidate = tmp_path / "databricks"
@@ -590,6 +616,7 @@ def test_runtime_rejects_untrusted_cli_before_version_discovery(monkeypatch, tmp
     subprocess_run.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.skipif(os.name == "nt", reason="Windows files report uid 0, so ownership never fails")
 @pytest.mark.parametrize("cli_name", ["Databricks CLI", "Claude CLI"])
 def test_mdm_rejects_untrusted_cli_before_auth_or_publication(monkeypatch, tmp_path, cli_name):
@@ -618,6 +645,7 @@ def test_mdm_rejects_untrusted_cli_before_auth_or_publication(monkeypatch, tmp_p
     forbidden.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_isolated_runtime_must_import_the_provisioning_package(monkeypatch):
     monkeypatch.setattr(mdm, "_shared_path", lambda value, *a, **kw: Path(value))
     probe = Mock(
@@ -629,6 +657,7 @@ def test_isolated_runtime_must_import_the_provisioning_package(monkeypatch):
     assert probe.call_args.args[0][1:3] == ["-I", "-c"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.skipif(os.name == "nt", reason="macOS wrapper requires a POSIX shell")
 def test_runtime_wrapper_discards_provisioning_credentials_and_preserves_user_context(tmp_path):
     runtime = dict(RUNTIME)
@@ -671,6 +700,7 @@ def test_runtime_wrapper_discards_provisioning_credentials_and_preserves_user_co
     assert observed["env"]["PATH"].split(":")[:2] == [str(mdm.MDM_ROOT), "/opt/unitygateway/bin"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("problem", ["owner", "writable", "link", "missing"])
 def test_machine_path_validation(monkeypatch, problem):
     path = Path("/machine/file")
@@ -688,6 +718,7 @@ def test_machine_path_validation(monkeypatch, problem):
         mdm._check_machine_path(path, required=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize("external_auth", [None, "DATABRICKS_BEARER", "DATABRICKS_BEARER_COMMAND"])
 def test_global_preserves_existing_auth_flow(device, monkeypatch, agent, external_auth):
@@ -724,6 +755,7 @@ def test_global_preserves_existing_auth_flow(device, monkeypatch, agent, externa
         ensure_auth.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("flag", ["--global", "--user", "--mdm", "--mdm-desktop"])
 def test_cli_revert_has_no_scope_flags(device, monkeypatch, flag):
     remove = Mock()
@@ -736,6 +768,7 @@ def test_cli_revert_has_no_scope_flags(device, monkeypatch, flag):
     revert.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_mdm_removal_without_deployment_never_requests_elevation(device, monkeypatch):
     command = Mock(side_effect=AssertionError("Nothing to remove"))
     monkeypatch.setattr(managed_files, "_sudo_replace_command", command)
@@ -743,6 +776,7 @@ def test_mdm_removal_without_deployment_never_requests_elevation(device, monkeyp
     command.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("deployed", [False, True])
 def test_remove_preserves_foreign_policy_without_blocking_ug_cleanup(device, deployed):
     if deployed:
@@ -757,6 +791,7 @@ def test_remove_preserves_foreign_policy_without_blocking_ug_cleanup(device, dep
     assert mdm.remove() is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("operation", ["configure", "remove"])
 def test_owned_binary_policy_can_be_updated_or_removed(device, operation):
     mdm.configure(WORKSPACE, "admin")
@@ -773,6 +808,7 @@ def test_owned_binary_policy_can_be_updated_or_removed(device, operation):
         assert not mdm.MDM_ROOT.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_remove_without_sudo_raises_write_unavailable(device, monkeypatch):
     mdm.configure(WORKSPACE, "admin")
     sudo_refused = subprocess.CalledProcessError(1, ["sudo", "-n"], stderr="a password is required")
@@ -781,6 +817,7 @@ def test_remove_without_sudo_raises_write_unavailable(device, monkeypatch):
         mdm.remove()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_revert_skips_mdm_when_privilege_is_unavailable(monkeypatch, capsys):
     monkeypatch.setattr(setup.sys, "platform", "darwin")
     unavailable = managed_files.ManagedFileWriteUnavailable("sudo refused")
@@ -789,12 +826,14 @@ def test_revert_skips_mdm_when_privilege_is_unavailable(monkeypatch, capsys):
     assert "an administrator must run" in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_revert_fails_on_a_genuine_mdm_error(monkeypatch):
     monkeypatch.setattr(setup.sys, "platform", "darwin")
     monkeypatch.setattr(mdm, "remove", Mock(side_effect=RuntimeError("unsafe path")))
     assert setup.revert_claude_desktop_mdm() == "failed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_corrupt_policy_does_not_block_revert_and_is_left_alone(device):
     mdm.configure(WORKSPACE, "admin")
     mdm.POLICY_PATH.write_bytes(b"not a plist")
@@ -804,6 +843,7 @@ def test_corrupt_policy_does_not_block_revert_and_is_left_alone(device):
     assert not (mdm.MDM_ROOT / "ug").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_configure_refuses_to_overwrite_a_corrupt_policy(device):
     mdm.POLICY_PATH.parent.mkdir(parents=True, exist_ok=True)
     mdm.POLICY_PATH.write_bytes(b"not a plist")

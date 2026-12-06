@@ -16,6 +16,7 @@ import pytest
 
 from tests import windows_uia_diagnostics
 from tests.integration.utils.windows_app import UIA_CLIENT, WindowsUIAProcess
+from tests.owners import TestOwner
 from tests.windows_uia_diagnostics import capture_native_environment as _capture_native_environment
 
 STUB_TYPES = r"""
@@ -168,6 +169,7 @@ def _stub_uia_script(tmp_path, monkeypatch, *, fail_probe=False):
     return pwsh, script, events
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_powershell_uia_commands_use_one_live_helper_against_stub_controls(
     tmp_path, monkeypatch, record_property
 ):
@@ -246,6 +248,7 @@ def test_powershell_uia_commands_use_one_live_helper_against_stub_controls(
     assert "ControlType.Button\tPress" in legacy.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_picker_enter_waits_until_the_picker_holds_keyboard_focus(tmp_path, monkeypatch):
     pwsh, script, events = _stub_uia_script(tmp_path, monkeypatch)
     helper = WindowsUIAProcess(
@@ -271,6 +274,7 @@ def test_picker_enter_waits_until_the_picker_holds_keyboard_focus(tmp_path, monk
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("edit_name", "edit_value"),
     [("Alpha\tBeta\nGamma\rDelta", ""), ("", "Alpha\tBeta\nGamma\rDelta")],
@@ -292,6 +296,7 @@ def test_native_wait_matches_legacy_normalized_name_or_value(
         helper.close()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_optional_composer_probe_failure_does_not_block_typing(tmp_path, monkeypatch):
     pwsh, script, _ = _stub_uia_script(tmp_path, monkeypatch, fail_probe=True)
     helper = WindowsUIAProcess(
@@ -341,6 +346,7 @@ def _native_failure_details(app, helper, stderr):
     return details
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     "missing", [None, "ControlType.Window", "ControlType.Button", "ControlType.Edit"]
 )
@@ -385,6 +391,7 @@ def test_native_form_wait_requires_visible_window_button_and_edit_without_render
         assert helper.controls == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_native_form_wait_shares_one_deadline_across_controls(monkeypatch):
     clock = iter([100.0, 103.0, 110.0, 129.0])
     monkeypatch.setattr(
@@ -403,6 +410,7 @@ def test_native_form_wait_shares_one_deadline_across_controls(monkeypatch):
     assert timeouts == [27.0, 20.0, 1.0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_native_form_wait_stops_immediately_if_the_form_process_exits():
     class Form:
         def poll(self):
@@ -412,6 +420,7 @@ def test_native_form_wait_stops_immediately_if_the_form_process_exits():
         _wait_for_form_shown(Form(), None, timeout=30)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_native_failure_details_preserve_form_exit_stderr_and_wait_metrics(monkeypatch):
     class Form:
         pid = 123
@@ -442,6 +451,7 @@ def test_native_failure_details_preserve_form_exit_stderr_and_wait_metrics(monke
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_failure_diagnostics_do_not_mask_the_original_failure(monkeypatch):
     class Form:
         pid = 1
@@ -465,6 +475,7 @@ def test_failure_diagnostics_do_not_mask_the_original_failure(monkeypatch):
     assert result["native_environment"]["error"] == "diagnostics failed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_native_diagnostics_keep_window_facts_when_uia_inspection_fails(monkeypatch):
     monkeypatch.setattr(
         windows_uia_diagnostics.ctypes, "WinDLL", lambda *a, **k: None, raising=False
@@ -486,6 +497,7 @@ def test_native_diagnostics_keep_window_facts_when_uia_inspection_fails(monkeypa
     assert "UIA unavailable" in details["uia_error"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows UI Automation requires native Windows")
 def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_property):
     powershell = shutil.which("powershell.exe")

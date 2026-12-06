@@ -2,9 +2,11 @@
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.agents import claude
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     ("existing", "desired"),
     [
@@ -26,6 +28,7 @@ def test_optional_attribution_and_header_formatting_do_not_conflict(existing, de
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     ("existing", "desired"),
     [
@@ -51,6 +54,7 @@ def test_required_or_unparseable_headers_still_conflict(existing, desired):
     ) == ["env.ANTHROPIC_CUSTOM_HEADERS"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_optional_header_difference_does_not_hide_other_conflicts():
     assert claude._managed_settings_conflicts(
         {"env": {"ANTHROPIC_CUSTOM_HEADERS": "", "ANTHROPIC_BASE_URL": "old"}},

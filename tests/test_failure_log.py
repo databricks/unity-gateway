@@ -3,6 +3,10 @@
 import re
 from pathlib import Path
 
+import pytest
+
+from tests.owners import TestOwner
+
 LOG = Path(__file__).resolve().parent / "failure_log"
 KINDS = {
     "caught regression",
@@ -17,6 +21,7 @@ HEADER = re.compile(
 )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_every_failure_log_entry_is_its_own_well_formed_file():
     entries = sorted(p for p in LOG.glob("*.md") if p.name != "README.md")
     assert entries

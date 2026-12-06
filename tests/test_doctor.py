@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
 import ucode.doctor as doctor_mod
+from tests.owners import TestOwner
 from ucode.databricks import MIN_DATABRICKS_CLI_VERSION
 from ucode.doctor import (
     Check,
@@ -21,12 +24,14 @@ from ucode.doctor import (
 
 
 class TestUvCheck:
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_ok_when_present(self):
         with patch.object(doctor_mod.shutil, "which", return_value="/usr/bin/uv"):
             check = _check_uv()
         assert check.status == "ok"
         assert check.suggestion is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_error_when_missing(self):
         with patch.object(doctor_mod.shutil, "which", return_value=None):
             check = _check_uv()
@@ -34,16 +39,19 @@ class TestUvCheck:
 
 
 class TestNpmCheck:
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_ok_when_present(self):
         with patch.object(doctor_mod.shutil, "which", return_value="/usr/bin/npm"):
             assert _check_npm().status == "ok"
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_warn_when_missing(self):
         with patch.object(doctor_mod.shutil, "which", return_value=None):
             assert _check_npm().status == "warn"
 
 
 class TestDatabricksCliCheck:
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_error_and_install_suggestion_when_missing(self):
         with patch.object(doctor_mod, "databricks_cli_installed", return_value=False):
             check = _check_databricks_cli()
@@ -51,6 +59,7 @@ class TestDatabricksCliCheck:
         assert check.suggestion is not None
         assert "Install" in check.suggestion.prompt
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_warn_and_upgrade_suggestion_when_below_floor(self):
         # A public-preview build below the aitools floor: recommend an upgrade,
         # not a hard failure.
@@ -64,6 +73,7 @@ class TestDatabricksCliCheck:
         assert check.suggestion is not None
         assert "Upgrade" in check.suggestion.prompt
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_ok_when_at_or_above_floor(self):
         with (
             patch.object(doctor_mod, "databricks_cli_installed", return_value=True),
@@ -75,6 +85,7 @@ class TestDatabricksCliCheck:
         assert check.status == "ok"
         assert check.suggestion is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_warn_when_version_unreadable(self):
         with (
             patch.object(doctor_mod, "databricks_cli_installed", return_value=True),
@@ -86,18 +97,21 @@ class TestDatabricksCliCheck:
 
 
 class TestWorkspaceCheck:
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_ok_when_configured(self):
         with patch.object(doctor_mod, "load_state", return_value={"workspace": "https://ws"}):
             check = _check_workspace()
         assert check.status == "ok"
         assert "https://ws" in check.detail
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_warn_when_unconfigured(self):
         with patch.object(doctor_mod, "load_state", return_value={}):
             assert _check_workspace().status == "warn"
 
 
 class TestAgentCliChecks:
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_missing_binary_offers_install(self):
         state = {"available_tools": ["claude"]}
         with (
@@ -109,6 +123,7 @@ class TestAgentCliChecks:
         assert checks[0].status == "warn"
         assert checks[0].suggestion is not None
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_compatible_agents_are_ok_without_registry_checks(self):
         state = {"available_tools": ["claude", "codex", "opencode", "gemini", "pi", "copilot"]}
         with (
@@ -121,6 +136,7 @@ class TestAgentCliChecks:
         assert len(checks) == 6
         assert all(check.status == "ok" and check.suggestion is None for check in checks)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_only_below_minimum_agent_offers_upgrade(self):
         state = {"available_tools": ["claude", "opencode"]}
         with (
@@ -137,6 +153,7 @@ class TestAgentCliChecks:
             assert checks[1].suggestion.apply() is True
         update.assert_called_once_with("opencode")
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_unknown_tool_is_skipped(self):
         state = {"available_tools": ["not-a-real-tool"]}
         with patch.object(doctor_mod, "load_state", return_value=state):
@@ -144,10 +161,12 @@ class TestAgentCliChecks:
 
 
 class TestCopilotModelsCheck:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_skipped_when_copilot_is_not_configured(self):
         with patch.object(doctor_mod, "load_state", return_value={"available_tools": ["claude"]}):
             assert doctor_mod._check_copilot_models() is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_counts_models_per_provider(self):
         state = {
             "available_tools": ["copilot"],
@@ -160,6 +179,7 @@ class TestCopilotModelsCheck:
         assert check.status == "ok"
         assert check.detail == "2 models (1 databricks, 1 databricks-responses)"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_counts_the_managed_list_launch_registers(self):
         state = {
             "workspace": "https://ws.databricks.com",
@@ -180,6 +200,7 @@ class TestCopilotModelsCheck:
         assert check is not None
         assert check.detail == "1 models (1 databricks-responses)"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_warns_when_nothing_is_usable(self):
         state = {"available_tools": ["copilot"], "copilot_catalog": {"models": []}}
         with patch.object(doctor_mod, "load_state", return_value=state):
@@ -191,10 +212,12 @@ class TestCopilotModelsCheck:
 
 
 class TestDatabricksAuthCheck:
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_none_when_no_workspace(self):
         with patch.object(doctor_mod, "load_state", return_value={}):
             assert _check_databricks_auth() is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_ok_when_valid(self):
         with (
             patch.object(doctor_mod, "load_state", return_value={"workspace": "https://ws"}),
@@ -204,6 +227,7 @@ class TestDatabricksAuthCheck:
         assert check.status == "ok"
         assert check.suggestion is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_warn_and_login_suggestion_when_invalid(self):
         with (
             patch.object(doctor_mod, "load_state", return_value={"workspace": "https://ws"}),
@@ -214,6 +238,7 @@ class TestDatabricksAuthCheck:
         assert check.suggestion is not None
         assert "Log in" in check.suggestion.prompt
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_unrunnable_cli_is_not_reported_as_invalid_credentials(self):
         with (
             patch.object(doctor_mod, "load_state", return_value={"workspace": "https://ws"}),
@@ -225,6 +250,7 @@ class TestDatabricksAuthCheck:
         assert "no valid credentials" not in check.detail
         assert check.suggestion is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_login_fix_reports_success(self):
         with (
             patch.object(doctor_mod, "load_state", return_value={"workspace": "https://ws"}),
@@ -236,6 +262,7 @@ class TestDatabricksAuthCheck:
             assert check.suggestion.apply() is True
         login.assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_login_fix_reports_failure_when_login_raises(self):
         with (
             patch.object(doctor_mod, "load_state", return_value={"workspace": "https://ws"}),
@@ -247,11 +274,13 @@ class TestDatabricksAuthCheck:
 
 
 class TestAnthropicEnvCollision:
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_none_when_unset(self, monkeypatch):
         for var in doctor_mod._CLAUDE_TOKEN_ENV_VARS:
             monkeypatch.delenv(var, raising=False)
         assert _check_anthropic_env_collision() is None
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_notes_when_set(self, monkeypatch):
         for var in doctor_mod._CLAUDE_TOKEN_ENV_VARS:
             monkeypatch.delenv(var, raising=False)
@@ -266,6 +295,7 @@ class TestAnthropicEnvCollision:
         # Advisory only — no auto-fix for a parent shell's env.
         assert check.suggestion is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_blank_value_is_ignored(self, monkeypatch):
         for var in doctor_mod._CLAUDE_TOKEN_ENV_VARS:
             monkeypatch.delenv(var, raising=False)
@@ -274,6 +304,7 @@ class TestAnthropicEnvCollision:
 
 
 class TestUgCheck:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_reports_version_without_optional_reinstall(self):
         with patch.object(doctor_mod, "ug_version", return_value="1.2.3"):
             check = doctor_mod._check_ug()
@@ -286,6 +317,7 @@ class TestDoctorFlow:
         """Run doctor() with a fixed set of checks and a stubbed prompter."""
         return patch.object(doctor_mod, "_gather_checks", return_value=checks)
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_applies_fix_when_user_accepts(self):
         applied = []
         suggestion = Suggestion("Fix it?", lambda: applied.append(True) or True)
@@ -298,6 +330,7 @@ class TestDoctorFlow:
         assert rc == 0
         assert applied == [True]
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_skips_fix_when_user_declines(self):
         applied = []
         suggestion = Suggestion("Fix it?", lambda: applied.append(True) or True)
@@ -309,6 +342,7 @@ class TestDoctorFlow:
             doctor()
         assert applied == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_reports_fix_failure_without_raising(self):
         suggestion = Suggestion("Fix it?", lambda: False)
         check = Check("thing", "error", "broken", suggestion)
@@ -321,6 +355,7 @@ class TestDoctorFlow:
         assert rc == 0
         warn.assert_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_ok_check_is_never_prompted(self):
         check = Check("thing", "ok", "healthy", None)
         with (
@@ -332,6 +367,7 @@ class TestDoctorFlow:
 
 
 class TestLegacyEncodingOutput:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_cp1252_console_renders_ascii_badges_instead_of_raising(self):
         import io
 

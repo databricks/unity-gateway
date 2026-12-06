@@ -1,5 +1,9 @@
 # Dedicated-workspace CUJs
 
+Declare `@pytest.mark.owner(test_owner=TestOwner.MEMBER)` on every test method,
+importing `TestOwner` from `tests.owners`. The standalone conftest enforces the
+shared ownership contract even when the root conftest is excluded.
+
 Name CUJ files `test_cuj<N>_<topic>.py` and give each a module-level
 `CUJ_NAME = "CUJ <N> · <topic>"`. CI discovers every file and runs it on its own runner
 as `E2E CUJs · <CUJ_NAME>`.

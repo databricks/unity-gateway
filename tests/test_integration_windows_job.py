@@ -5,6 +5,8 @@ import sys
 
 import pytest
 
+from tests.owners import TestOwner
+
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows job objects")
 
 # Starts a child that outlives it, then exits at once, like a VS Code process orphaned on quit.
@@ -17,6 +19,7 @@ PARENT = (
 )
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_the_job_keeps_a_child_whose_parent_exited_until_it_is_closed():
     from tests.integration.utils.harness import WindowsJob
 
@@ -33,6 +36,7 @@ def test_the_job_keeps_a_child_whose_parent_exited_until_it_is_closed():
     assert job.handle is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_the_job_empties_once_its_processes_exit():
     from tests.integration.utils.harness import WindowsJob
 

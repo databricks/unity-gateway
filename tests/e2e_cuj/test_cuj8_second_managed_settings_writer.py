@@ -20,6 +20,7 @@ from databricks.sdk.errors import DatabricksError, NotFound
 from tests.integration.utils.evidence import fresh_session_id
 from tests.integration.utils.managed import MANAGED_CONFIGS_PATH, assert_no_managed_config
 from tests.integration.utils.terminal import TerminalProcess
+from tests.owners import TestOwner
 
 from .base import BaseCujTest, bearer
 from .helpers.constants import CLAUDE, MANAGED_PATHS
@@ -329,6 +330,7 @@ class TestSecondManagedSettingsWriter(BaseCujTest):
         session.run("chmod", "a+r", str(MANAGED_SETTINGS), binary="sudo")
         return True
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.claude
     @pytest.mark.tui
     def test_launcher_sessions_prompt_at_most_once(self, live_session, request_recorder):

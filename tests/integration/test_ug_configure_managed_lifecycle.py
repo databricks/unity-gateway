@@ -20,6 +20,8 @@ import json
 import pytest
 from utils.managed import use_managed_config_fixture
 
+from tests.owners import TestOwner
+
 # Claude model ids are written to the picker verbatim, so any real system.ai ids work.
 CLAUDE_A = [
     "system.ai.claude-opus-4-8",
@@ -56,6 +58,7 @@ def _codex_listed(session):
     return [m.get("slug") for m in catalog.get("models", []) if m.get("visibility") == "list"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.managed_fixture
 @pytest.mark.claude
 @pytest.mark.anthropic_mps
@@ -94,6 +97,7 @@ def test_managed_fixture_claude_model_lifecycle(live_session, workspace):
     assert _claude_picker(session) is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.managed_fixture
 @pytest.mark.codex
 def test_managed_fixture_codex_model_lifecycle(live_session, workspace):

@@ -8,6 +8,7 @@ from decimal import Decimal
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.smart_routing import pricing
 from ucode.smart_routing.pricing import ModelPrice, TokenUsage
 from ucode.workspace_key import workspace_key
@@ -29,6 +30,7 @@ SONNET_4 = ModelPrice(
 
 
 class TestModelKey:
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize(
         "model",
         [
@@ -49,10 +51,12 @@ class TestModelKey:
     def test_collapses_gateway_spellings(self, model):
         assert pricing.model_key(model) == "claude-opus-4-8"
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize("prefix", ["73ea02b", "73ea02b2"])
     def test_unwraps_non_claude_gateway_models(self, prefix):
         assert pricing.model_key(f"anthropic-aigw-{prefix}-system.ai.glm-5-2") == "glm-5-2"
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize(
         ("served", "requested"),
         [
@@ -65,17 +69,20 @@ class TestModelKey:
     def test_matches_a_served_deployment_id_to_the_requested_model(self, served, requested):
         assert pricing.model_key(served) == pricing.model_key(requested)
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_keeps_distinct_models_distinct(self):
         assert pricing.model_key("system.ai.claude-sonnet-5") != pricing.model_key(
             "system.ai.claude-opus-4-8"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize("model", ["deepseek-v3", "deepseek-v4", "custom-20261001"])
     def test_preserves_model_versions_outside_provider_ids(self, model):
         assert pricing.model_key(f"system.ai.{model}") == model
 
 
 class TestTokenUsage:
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_splits_cache_writes_by_ttl(self):
         tokens = TokenUsage.from_message_usage(
             {
@@ -95,11 +102,13 @@ class TestTokenUsage:
             input=2, cache_write_5m=509, cache_write_1h=6000, cache_read=143654, output=695
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_treats_missing_breakdown_as_five_minute_writes(self):
         tokens = TokenUsage.from_message_usage({"cache_creation_input_tokens": 40})
 
         assert tokens == TokenUsage(cache_write_5m=40)
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_can_bill_writes_the_breakdown_does_not_cover_as_one_hour_writes(self):
         unsplit = {"cache_creation_input_tokens": 40}
         partial = {
@@ -115,6 +124,7 @@ class TestTokenUsage:
             cache_write_5m=9, cache_write_1h=6500
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize("bad", [None, -5, True, "12", 1.5])
     def test_ignores_non_count_values(self, bad):
         assert TokenUsage.from_message_usage({"input_tokens": bad, "output_tokens": 3}) == (
@@ -123,6 +133,7 @@ class TestTokenUsage:
 
 
 class TestTokenCost:
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_prices_every_token_class_at_its_own_rate(self):
         tokens = TokenUsage(
             input=1_000, cache_write_5m=2_000, cache_write_1h=3_000, cache_read=100_000, output=500
@@ -131,15 +142,18 @@ class TestTokenCost:
         # 1k*5 + 2k*6.25 + 3k*10 + 100k*0.5 + 500*25 = 110,000 micro-dollars.
         assert pricing.token_cost(OPUS, tokens) == Decimal("0.11")
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_returns_none_when_a_used_class_has_no_rate(self):
         # SONNET_4 publishes no 1-hour write rate.
         assert pricing.token_cost(SONNET_4, TokenUsage(cache_write_1h=10)) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_missing_rate_for_an_unused_class_is_fine(self):
         assert pricing.token_cost(SONNET_4, TokenUsage(input=100_000)) == Decimal("0.3")
 
 
 class TestPriceCache:
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_round_trips_distinct_model_versions(self, tmp_path):
         path = tmp_path / "model-prices.json"
         prices = {
@@ -160,6 +174,7 @@ class TestPriceCache:
         assert cached is not None
         assert cached == prices
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_round_trips_prices_under_model_keys(self, tmp_path):
         path = tmp_path / "cache" / "model-prices.json"
         pricing.write_price_cache(
@@ -175,6 +190,7 @@ class TestPriceCache:
             "model-prices.json.lock",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize(
         "content",
         [
@@ -197,6 +213,7 @@ class TestPriceCache:
 
         assert pricing.read_price_cache(path, now=100.0) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_expires_models_independently(self, tmp_path, monkeypatch):
         path = tmp_path / "prices.json"
         clock = [100.0]
@@ -212,6 +229,7 @@ class TestPriceCache:
         clock[0] += 12 * 60 * 60
         assert pricing.read_price_cache(path) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_does_not_migrate_legacy_cache_with_unknown_model_ages(self, tmp_path):
         path = tmp_path / "prices.json"
         path.write_text(
@@ -225,6 +243,7 @@ class TestPriceCache:
         )
         assert pricing.read_price_cache(path) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_missing_cache_reads_as_absent(self, tmp_path):
         assert pricing.read_price_cache(tmp_path / "missing.json") is None
 
@@ -247,6 +266,7 @@ class TestEndpointRates:
                 )
         return {"model_service": service, "costs": costs}
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_reads_dollar_rates_keyed_by_model_service(self):
         rates = [
             self._rate(
@@ -267,6 +287,7 @@ class TestEndpointRates:
             "system.ai.glm-5-3": ModelPrice(input=Decimal("1.4"), output=Decimal("4.3999998")),
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_reads_all_token_classes_including_cache(self):
         rates = [
             self._rate(
@@ -291,6 +312,7 @@ class TestEndpointRates:
             )
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_skips_models_without_a_dollar_group(self):
         rates = [
             # No USD group: the org has no DBU-to-dollar conversion, so we can't price it.
@@ -307,6 +329,7 @@ class TestEndpointRates:
 
         assert pricing.prices_from_endpoint_rates(rates) == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize("token_type", [[], {}, None, 1, True, "UNKNOWN"])
     def test_malformed_token_type_preserves_neighboring_rates(self, token_type):
         rate = self._rate("system.ai.claude-opus-4-8", usd={"TOKEN_TYPE_INPUT": 5})
@@ -323,6 +346,7 @@ class TestEndpointRates:
             "system.ai.claude-haiku-4-5": ModelPrice(input=Decimal("1")),
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_endpoint_prices_survive_the_cache(self, tmp_path):
         path = tmp_path / "model-prices.json"
         prices = pricing.prices_from_endpoint_rates(
@@ -343,6 +367,7 @@ class TestEndpointRates:
 
 
 class TestPriceCachePath:
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_is_stable_per_workspace_and_distinct_across_workspaces(self, tmp_path):
         first = pricing.price_cache_path(tmp_path, "https://A.cloud.databricks.com/")
 

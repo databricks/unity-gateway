@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import config_io, managed_files
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork, setup
@@ -123,6 +124,7 @@ def _installed_source(*, other_plugins=(), plugin_id=cowork.PLUGIN_ID):
     return Path(entries[0]["installPath"])
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("scope", ["global", "user"], ids=["default", "user"])
 def test_ordinary_configure_writes_only_user_source_and_one_install(system_source, scope):
     managed_files.set_config_scope(scope)
@@ -155,6 +157,7 @@ def test_ordinary_configure_writes_only_user_source_and_one_install(system_sourc
     assert not cowork._state_path().exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("scope", ["global", "user"])
 @pytest.mark.parametrize("organization_plugin", [False, True])
 def test_first_configure_skips_uninitialized_cowork(
@@ -176,6 +179,7 @@ def test_first_configure_skips_uninitialized_cowork(
     assert not cowork._state_path().exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_existing_root_registration_switches_to_user_without_duplicates(system_source, tmp_path):
     shutil.copytree(_source(tmp_path), system_source)
     root = cowork.discover_cowork_root()
@@ -208,6 +212,7 @@ def test_existing_root_registration_switches_to_user_without_duplicates(system_s
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ordinary_configure_needs_no_root_write_permission(system_source, monkeypatch):
     def denied(*args, **kwargs):
         pytest.fail("ordinary Desktop configure attempted a privileged write")
@@ -222,6 +227,7 @@ def test_ordinary_configure_needs_no_root_write_permission(system_source, monkey
     assert cowork.revert_cowork()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("configured", [False, True])
 def test_dry_run_leaves_state_and_bundle_unchanged(system_source, configured):
     if configured:
@@ -241,6 +247,7 @@ def test_dry_run_leaves_state_and_bundle_unchanged(system_source, configured):
         config_io.set_dry_run(False)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_failed_previous_account_cleanup_can_be_retried(system_source, tmp_path, monkeypatch):
     old = tmp_path / "old"
     config_io.atomic_write_json(cowork._state_path(), {"version": 1, "cowork_root": str(old)})
@@ -268,6 +275,7 @@ def test_failed_previous_account_cleanup_can_be_retried(system_source, tmp_path,
     assert config_io.read_json_safe(old / "cowork_plugins/installed_plugins.json")["plugins"] == {}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_downloaded_skills_follow_workspace_selection(system_source, tmp_path, monkeypatch):
     home = tmp_path / "home"
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
@@ -319,6 +327,7 @@ def test_downloaded_skills_follow_workspace_selection(system_source, tmp_path, m
     assert not (cowork._marketplace_root() / "plugins/ug/skills/selected").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("recovery", ["retry", "revert"])
 def test_failed_refresh_retains_generated_sources_for_recovery(
     system_source, monkeypatch, recovery
@@ -365,6 +374,7 @@ def test_failed_refresh_retains_generated_sources_for_recovery(
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("failure", ["exit", "timeout"])
 def test_legacy_cleanup_failure_keeps_updated_plugin_and_native_connectors(
     system_source, monkeypatch, capsys, failure
@@ -407,6 +417,7 @@ def test_legacy_cleanup_failure_keeps_updated_plugin_and_native_connectors(
     assert [server["name"] for server in _native_servers()] == ["github"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_changed_payload_updates_user_source_and_installed_version(system_source):
     assert cowork.configure_cowork(WORKSPACE, SERVERS)
     before = json.loads((_installed_source() / ".claude-plugin/plugin.json").read_text())["version"]
@@ -428,6 +439,7 @@ def test_changed_payload_updates_user_source_and_installed_version(system_source
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("scope", ["user", "global"])
 def test_organization_loader_copy_blocks_duplicate_before_writes(
     system_source, tmp_path, monkeypatch, scope
@@ -443,6 +455,7 @@ def test_organization_loader_copy_blocks_duplicate_before_writes(
     assert (organization / "keep").read_text() == "older pilot"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_explicit_global_leaves_ordinary_cowork_files_untouched(system_source):
     assert cowork.configure_cowork(WORKSPACE, SERVERS)
     source = cowork._marketplace_files(cowork._marketplace_root())
@@ -455,6 +468,7 @@ def test_explicit_global_leaves_ordinary_cowork_files_untouched(system_source):
     assert cowork._state_path().read_bytes() == state
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "contents",
     [
@@ -478,6 +492,7 @@ def test_malformed_marketplace_metadata_is_ignored(system_source, contents):
     assert registry.read_text() == contents
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "source",
     [{"source": "github", "repo": "example/plugins"}, {"source": "directory", "path": "relative"}],
@@ -493,6 +508,7 @@ def test_nonlocal_marketplace_registration_is_preserved(system_source, source):
     assert cowork._marketplace_files(root) == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.skipif(os.name == "nt", reason="POSIX directory aliases")
 @pytest.mark.parametrize("aliased_path", ["source", "account"])
 def test_equivalent_paths_do_not_remove_existing_registration(
@@ -519,6 +535,7 @@ def test_equivalent_paths_do_not_remove_existing_registration(
     _installed_source()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("failure", ["add", "install", "restore"])
 @pytest.mark.parametrize("previous_plugin_id", [cowork.PLUGIN_ID, cowork.LEGACY_PLUGIN_ID])
 def test_failed_source_switch_restores_previous_plugin(

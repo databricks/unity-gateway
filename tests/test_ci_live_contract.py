@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
+
 CI = Path(__file__).resolve().parent.parent / ".github/workflows/ci.yml"
 
 
@@ -55,6 +57,7 @@ def _condition(name, event, draft, gate="success", *, cancelled=False):
     return eval(compile(tree, "<workflow condition>", "eval"), {"__builtins__": {}})
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_ci_subscriptions_cover_pr_queue_and_scheduled_main_checks():
     triggers = CI.read_text().split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
     assert set(re.findall(r"(?m)^  ([a-z_]+):", triggers)) == {
@@ -69,6 +72,7 @@ def test_ci_subscriptions_cover_pr_queue_and_scheduled_main_checks():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "relative_path",
     [
@@ -82,6 +86,7 @@ def test_ci_and_reused_steps_do_not_depend_on_push_events(relative_path):
     assert not re.search(r"github\.event_name\s*==\s*['\"]push['\"]", source)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("event", "draft", "live"),
     [
@@ -97,6 +102,7 @@ def test_live_jobs_follow_readiness_and_leave_other_events_unchanged(job, event,
     assert _condition(job, event, draft) is live
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_fork_readiness_does_not_change_the_existing_job_conditions():
     for job in ("e2e-shards", "integration"):
         assert "head.repo" not in _job(job).split("\n    if:", 1)[1].split("\n", 1)[0]
@@ -104,6 +110,7 @@ def test_fork_readiness_does_not_change_the_existing_job_conditions():
         assert not _condition(job, "pull_request", True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_converting_to_draft_cancels_the_prior_pull_request_run():
     concurrency = CI.read_text().split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]
     assert (
@@ -115,6 +122,7 @@ def test_converting_to_draft_cancels_the_prior_pull_request_run():
     assert not _condition("integration", "pull_request", True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_live_jobs_remain_behind_security_gate():
     shards = _job("e2e-shards")
     # Also waits for quarantine-list, which fetches the list the shards download.
@@ -126,15 +134,18 @@ def test_live_jobs_remain_behind_security_gate():
     assert not _condition("integration", "pull_request", False, "failure")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_merge_group_rollup_keeps_mains_cancellation_condition(cancelled):
     assert _condition("required-e2e", "merge_group", False, cancelled=cancelled) == (not cancelled)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_pr_rollup_evaluates_even_when_upstream_work_is_cancelled():
     assert _condition("required-e2e", "pull_request", False, cancelled=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.skipif(os.name == "nt", reason="required-e2e runs on Linux")
 @pytest.mark.parametrize("shards", ["success", "failure", "skipped", "cancelled"])
 def test_agent_rollup_requires_every_shard(tmp_path, shards):
@@ -158,6 +169,7 @@ def test_agent_rollup_requires_every_shard(tmp_path, shards):
     assert (result.returncode == 0) is (shards == "success")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.skipif(os.name == "nt", reason="required-e2e runs on Linux")
 @pytest.mark.parametrize("gate", ["success", "failure", "cancelled", "skipped"])
 @pytest.mark.parametrize("agent", ["success", "failure", "cancelled", "skipped"])
@@ -193,6 +205,7 @@ def test_required_rollup_fails_closed(tmp_path, event, gate, agent, integration)
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.skipif(os.name == "nt", reason="required-tests runs on Linux")
 @pytest.mark.parametrize("gate", ["success", "failure", "cancelled", "skipped"])
 def test_required_tests_rollup_requires_the_security_gate(tmp_path, gate):
@@ -224,6 +237,7 @@ def test_required_tests_rollup_requires_the_security_gate(tmp_path, gate):
     assert (result.returncode == 0) is (gate == "success")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.skipif(os.name == "nt", reason="Exercises the CI Bash installer on Linux")
 @pytest.mark.parametrize(
     ("runner_os", "agent", "native_exit"),

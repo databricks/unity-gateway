@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from websockets.sync.server import serve
 
+from tests.owners import TestOwner
 from ucode.agents.copilot import WIRE_ANTHROPIC, WIRE_COMPLETIONS, WIRE_RESPONSES, CopilotModel
 from ucode.agents.desktop import copilot_app
 from ucode.agents.desktop import copilot_app_plugin as plugin
@@ -140,6 +141,7 @@ def _by_name(app):
 
 
 class TestDesiredProviders:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_the_plugin_gets_the_app_rows_ids(self):
         desired = copilot_app.desired_providers(WORKSPACE, CATALOG)
 
@@ -163,6 +165,7 @@ class TestDesiredProviders:
             ]
             assert app_provider.settings["baseUrl"] == WORKSPACE + plugin_provider.base_path
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_the_plugin_config_names_the_app_providers(self):
         desired = copilot_app.desired_providers(WORKSPACE, CATALOG)
         config = plugin.extension_config(
@@ -173,6 +176,7 @@ class TestDesiredProviders:
         assert {(m["provider"], m["id"]) for m in config["models"]} == app_ids
         assert [p["name"] for p in config["providers"]] == [p.id for p in desired.app]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_the_three_wires(self):
         claude, gpt, open_models = copilot_app.desired_providers(WORKSPACE + "/", CATALOG).plugin
 
@@ -206,6 +210,7 @@ class TestDesiredProviders:
             None,
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_model_provider_service_uses_the_openai_route_and_its_header(self):
         desired = copilot_app.desired_providers(WORKSPACE, CATALOG, provider_service="my-mps")
 
@@ -219,6 +224,7 @@ class TestDesiredProviders:
             m.id + copilot_app.APP_LABEL_SUFFIX for m in CATALOG
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_rows_are_labelled_as_databricks_models(self):
         desired = copilot_app.desired_providers(WORKSPACE, CATALOG)
 
@@ -228,6 +234,7 @@ class TestDesiredProviders:
         assert [m.name for p in desired.plugin for m in p.models] == names
         assert copilot_app.desired_providers(WORKSPACE, CATALOG).headers == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_only_claude_rows_use_copilot_catalog_ids(self):
         catalog = [
             *CATALOG,
@@ -247,12 +254,14 @@ class TestDesiredProviders:
             app_ids = [row["modelId"] for p in desired.app for row in p.models]
             assert app_ids == [model_id for ids in plugin_ids.values() for model_id in ids]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_wire_without_models_gets_no_provider(self):
         desired = copilot_app.desired_providers(WORKSPACE, CATALOG[1:2])
 
         assert [p.name for p in desired.app] == ["Databricks GPT"]
         assert [p.wire for p in desired.plugin] == ["responses"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_two_models_with_one_copilot_id_keep_the_first(self):
         # ug gives Haiku 5+ a Sonnet id so Copilot sends the thinking it requires.
         (claude,) = copilot_app.desired_providers(
@@ -267,6 +276,7 @@ class TestDesiredProviders:
             ("claude-sonnet-5.5", "system.ai.claude-sonnet-5-5")
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_claude_service_gets_the_id_of_the_model_behind_it(self, capsys):
         (claude,) = copilot_app.desired_providers(
             WORKSPACE,
@@ -284,6 +294,7 @@ class TestDesiredProviders:
         ]
         assert capsys.readouterr().out == ""
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_claude_route_model_without_a_claude_id_is_skipped_with_a_warning(self, capsys):
         desired = copilot_app.desired_providers(
             WORKSPACE, [CopilotModel("main.team.mystery", WIRE_ANTHROPIC), *CATALOG[1:]]
@@ -292,6 +303,7 @@ class TestDesiredProviders:
         assert [p.wire for p in desired.plugin] == ["responses", "completions"]
         assert "Skipping main.team.mystery" in " ".join(capsys.readouterr().out.split())
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_duplicate_is_skipped_with_a_warning(self, capsys):
         (claude,) = copilot_app.desired_providers(
             WORKSPACE,
@@ -307,6 +319,7 @@ class TestDesiredProviders:
         assert "Skipping eu.anthropic.claude-sonnet-4-6" in out
         assert "us.anthropic.claude-sonnet-4-6" in out
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_state_providers_use_the_vscode_catalog(self, monkeypatch):
         from ucode.agents import vscode
 
@@ -338,6 +351,7 @@ def seed(app, providers):
 
 
 class TestPluginRows:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_the_plugin_writes_the_app_rows(self):
         desired = copilot_app.desired_providers(WORKSPACE, CATALOG)
         rows = desired.plugin_app
@@ -366,6 +380,7 @@ class TestPluginRows:
         assert set(copilot_app.OWNED_PROVIDER_IDS) >= {r.provider["id"] for r in rows}
         assert len(copilot_app.OWNED_PROVIDER_IDS) == 3
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_the_plugin_rows_and_the_picker_rows_agree(self):
         desired = copilot_app.desired_providers(
             WORKSPACE,
@@ -390,6 +405,7 @@ class TestPluginRows:
         gpt = {m.model_id: m for m in desired.plugin[1].models}
         assert gpt["system.ai.gpt-6"].limits == (794_000, 128_000)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_only_chat_completions_models_turn_off_reasoning_effort(self):
         claude, gpt, open_models = copilot_app.desired_providers(WORKSPACE, CATALOG).plugin
 
@@ -398,6 +414,7 @@ class TestPluginRows:
         assert [m.vision for m in claude.models] == [True]
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_unregister_deletes_only_ugs_providers(app):
     app.providers["mine"] = {"id": "mine", "name": "Databricks Claude", "kind": "anthropic"}
     seed(app, _app_providers())
@@ -412,6 +429,7 @@ def test_unregister_deletes_only_ugs_providers(app):
 
 
 class TestStatus:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_registered_outdated_and_not_registered(self, app):
         providers = _app_providers()
         assert copilot_app.status(providers) == "not_registered"
@@ -431,6 +449,7 @@ class TestStatus:
         copilot_app.unregister()
         assert copilot_app.status(providers) == "not_registered"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_another_workspace_or_changed_rows_are_outdated(self, app):
         providers = _app_providers()
         seed(app, providers)
@@ -452,6 +471,7 @@ class TestStatus:
         assert copilot_app.status(renamed) == "outdated"
         assert copilot_app.status(providers) == "registered"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_row_the_user_added_counts_as_outdated(self, app):
         providers = _app_providers()
         seed(app, providers)
@@ -460,6 +480,7 @@ class TestStatus:
 
         assert copilot_app.status(providers) == "outdated"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_listed_model_without_an_id_is_ignored(self, app):
         providers = _app_providers()
         seed(app, providers)
@@ -467,17 +488,20 @@ class TestStatus:
 
         assert copilot_app.status(providers) == "registered"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_closed_app_is_not_running(self, tmp_path, monkeypatch):
         monkeypatch.setenv("COPILOT_HOME", str(tmp_path / ".copilot"))
 
         assert copilot_app.status(_app_providers()) == "not_running"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_app_that_quits_mid_check_is_not_running(self, app):
         app.drop = "list_model_providers"
 
         assert copilot_app.status(_app_providers()) == "not_running"
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_retries_while_the_app_applies_another_change(app):
     seed(app, _app_providers())
     app.busy = 2
@@ -487,6 +511,7 @@ def test_retries_while_the_app_applies_another_change(app):
     assert app.providers == {}
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_a_refusal_stops_the_unregister(app):
     seed(app, _app_providers())
     app.fail = "delete_model_provider"
@@ -499,6 +524,7 @@ def _stray_result(**fields):
     return {"type": "command_result", "data": {}, **fields}
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_every_request_carries_a_request_id(app):
     seed(app, _app_providers())
     copilot_app.unregister()
@@ -508,6 +534,7 @@ def test_every_request_carries_a_request_id(app):
     assert len(set(ids)) == len(ids)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 @pytest.mark.parametrize(
     "stray",
     [_stray_result(request_id="ug-someone-else"), _stray_result()],
@@ -520,6 +547,7 @@ def test_a_reply_not_for_this_request_is_skipped(app, stray):
     assert copilot_app.unregister() is True
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_an_error_for_another_request_is_skipped(app):
     app.before_reply["list_model_providers"] = [
         {"type": "error", "message": "boom", "request_id": "ug-someone-else"}
@@ -529,6 +557,7 @@ def test_an_error_for_another_request_is_skipped(app):
     assert copilot_app.unregister() is True
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_an_error_without_a_request_id_answers_the_pending_request(app):
     app.before_reply["list_model_providers"] = [
         {"type": "error", "message": "Invalid message format"}
@@ -538,6 +567,7 @@ def test_an_error_without_a_request_id_answers_the_pending_request(app):
         copilot_app.unregister()
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_an_error_from_before_a_request_does_not_answer_it(app):
     app.before_hello = [{"type": "error", "message": "Invalid message format"}]
     seed(app, _app_providers())
@@ -545,6 +575,7 @@ def test_an_error_from_before_a_request_does_not_answer_it(app):
     assert copilot_app.unregister() is True
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_an_app_that_quits_mid_unregister_is_not_running(app):
     seed(app, _app_providers())
     app.drop = "delete_model_provider"
@@ -553,6 +584,7 @@ def test_an_app_that_quits_mid_unregister_is_not_running(app):
         copilot_app.unregister()
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_a_closed_app_is_not_running(tmp_path, monkeypatch):
     home = tmp_path / ".copilot"
     monkeypatch.setenv("COPILOT_HOME", str(home))
@@ -568,6 +600,7 @@ def test_a_closed_app_is_not_running(tmp_path, monkeypatch):
         copilot_app.unregister()
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_a_port_file_of_an_exited_app_is_not_running(app, monkeypatch):
     monkeypatch.setattr(copilot_app, "process_running", lambda pid: False)
 
@@ -583,6 +616,7 @@ def _app_1_4_2_run_files(pid_file):
     (run / "app-owner.pid").write_text(pid_file)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_an_exited_app_named_by_app_owner_pid_is_not_running(app, monkeypatch):
     _app_1_4_2_run_files("4242")
     checked = []
@@ -594,6 +628,7 @@ def test_an_exited_app_named_by_app_owner_pid_is_not_running(app, monkeypatch):
     assert app.handshakes == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_an_unreadable_app_owner_pid_still_connects(app, monkeypatch):
     _app_1_4_2_run_files("not a pid")
     monkeypatch.setattr(copilot_app, "process_running", lambda pid: False)
@@ -601,6 +636,7 @@ def test_an_unreadable_app_owner_pid_still_connects(app, monkeypatch):
     assert copilot_app.unregister() is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_the_token_is_url_encoded(app):
     app.token = "a+b&c=d"
     (copilot_app.copilot_home() / "run" / "ws.token").write_text(f"{app.token}\n4242\n")
@@ -608,6 +644,7 @@ def test_the_token_is_url_encoded(app):
     assert copilot_app.unregister() is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_a_rejected_token_is_an_app_error(app):
     (copilot_app.copilot_home() / "run" / "ws.token").write_text("wrong\n4242\n")
 
@@ -615,6 +652,7 @@ def test_a_rejected_token_is_an_app_error(app):
         copilot_app.unregister()
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_status_waits_only_briefly_for_a_hung_app(app, monkeypatch):
     waits = []
     real_next = copilot_app._AppConnection._next

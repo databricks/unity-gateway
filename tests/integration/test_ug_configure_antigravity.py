@@ -8,9 +8,12 @@ from utils.agents import antigravity
 from utils.evidence import FileTask
 from utils.terminal import AgentTerminal, ConfigureTerminal
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.antigravity]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.tui
 def test_ug_configure_antigravity_databricks(live_session, workspace):
     """Scenario: pick Antigravity CLI in `ug configure`'s agent picker and choose Databricks
@@ -53,6 +56,7 @@ def test_ug_configure_antigravity_databricks(live_session, workspace):
         tui.check_input_and_exit()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_configure_antigravity_gemini_mps(
     live_session, workspace, antigravity_provider, antigravity_provider_models
 ):
@@ -122,6 +126,7 @@ def test_ug_configure_antigravity_gemini_mps(
     assert antigravity.requested_models(session) == {model}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_configure_antigravity_revert_restores_user_files(live_session, workspace):
     """Scenario: a user with their own Antigravity skills.json and MCP server configures
     Antigravity and adds a Databricks MCP service through ug, then runs `ug revert`.

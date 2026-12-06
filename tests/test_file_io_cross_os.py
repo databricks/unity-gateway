@@ -10,9 +10,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.os_compatibility import file_io_cross_os as files
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_reader_normalizes_path_and_shares_delete(monkeypatch, tmp_path):
     path = tmp_path / "snapshot.json"
     seen = []
@@ -33,6 +35,7 @@ def test_windows_reader_normalizes_path_and_shares_delete(monkeypatch, tmp_path)
     assert seen == [(str(path), 0x80000000, 0x7)]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("succeeds", [True, False])
 def test_windows_replace_uses_posix_flags_and_closes_the_source_handle(
     succeeds, monkeypatch, tmp_path
@@ -94,6 +97,7 @@ def test_windows_replace_uses_posix_flags_and_closes_the_source_handle(
     assert closed == [0x123456789]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("error", [50, 87], ids=["not-supported", "invalid-parameter"])
 def test_unsupported_windows_rename_preserves_legacy_replacement(error, monkeypatch, tmp_path):
     source = tmp_path / "source.json"

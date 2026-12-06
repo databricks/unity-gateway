@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import skills
 from ucode.smart_routing import orchestrator, session_env
 
@@ -27,6 +28,7 @@ def bundled_skill(tmp_path, monkeypatch):
     return skill, tmp_path / "home"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("agent", "root"), [("claude", ".claude/skills"), ("codex", ".codex/skills")]
 )
@@ -48,6 +50,7 @@ def test_copies_named_skill_to_agent_directory(bundled_skill, agent, root, agent
     assert not home.joinpath(root, "second-skill").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("entrypoint", ["SKILL.md", "SKILL.codex.md"])
 def test_reinstall_replaces_changed_bundle_and_skips_unchanged_bundle(
     bundled_skill, monkeypatch, entrypoint
@@ -75,6 +78,7 @@ def test_reinstall_replaces_changed_bundle_and_skips_unchanged_bundle(
     assert installed_again == installed
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("isaac_launch_mode", [None, "omni"])
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize(
@@ -120,6 +124,7 @@ def test_orchestrator_injects_the_installed_agent_instructions(
     assert output["hookSpecificOutput"]["additionalContext"] == context
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_uninstalls_one_skill_from_agent_roots(bundled_skill):
     source_skill, home = bundled_skill
     _write_skill(source_skill.parent, "second-skill")
@@ -138,6 +143,7 @@ def test_uninstalls_one_skill_from_agent_roots(bundled_skill):
     assert skills.uninstall_skill(skills.SMART_ROUTER_SKILL, home) == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_uninstall_unlinks_all_global_aliases_without_removing_targets(tmp_path):
     home = tmp_path / "home"
     aliases = [
@@ -159,6 +165,7 @@ def test_uninstall_unlinks_all_global_aliases_without_removing_targets(tmp_path)
     assert not targets[-1].exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_rejects_invalid_install_requests(tmp_path):
     with pytest.raises(ValueError, match="Invalid skill name"):
         skills.install_skill("../smart-router", "codex", tmp_path)
@@ -168,6 +175,7 @@ def test_rejects_invalid_install_requests(tmp_path):
         skills.install_skill(skills.SMART_ROUTER_SKILL, "other", tmp_path)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_codex_discovery_completion_requires_coverage_and_validation(tmp_path, monkeypatch):
     source = Path(__file__).parents[1] / "skills"
     monkeypatch.setattr(skills, "_skills_source", lambda: source)

@@ -8,12 +8,15 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
+
 WORKFLOW = Path(__file__).parent.parent / ".github/workflows/security-scan.yml"
 HEAD = "a" * 40
 BASE = "b" * 40
 RUN_ID = 123
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_scan_concurrency_isolates_each_ci_request():
     workflow = WORKFLOW.read_text()
     concurrency = workflow.split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]
@@ -97,6 +100,7 @@ def _resolve(
     return json.loads(output.read_text().removeprefix("metadata="))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "notification",
     [
@@ -123,6 +127,7 @@ def test_trusted_scan_resolves_policy_from_github(tmp_path, monkeypatch, notific
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "display_title", ["PR title", "CI #7 extra", "CI #07", "CI #8", "CI #8 (backport)"]
 )
@@ -133,10 +138,12 @@ def test_trusted_scan_resolves_pr_by_head_not_run_name(tmp_path, monkeypatch, di
     assert _resolve(tmp_path, monkeypatch, change)["head_sha"] == HEAD
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_trusted_scan_encodes_branch_names_with_slashes(tmp_path, monkeypatch):
     assert _resolve(tmp_path, monkeypatch, branch="user/topic")["head_sha"] == HEAD
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "change",
     [
@@ -151,6 +158,7 @@ def test_trusted_scan_rejects_a_run_without_a_resolvable_head(tmp_path, monkeypa
     assert not (tmp_path / "output").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "detail_change, message",
     [
@@ -172,6 +180,7 @@ def test_trusted_scan_revalidates_the_fetched_pr_detail(
     assert not (tmp_path / "output").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("matches", [0, 2])
 def test_trusted_scan_requires_exactly_one_pr_for_the_head(tmp_path, monkeypatch, matches):
     pr = {"number": 7, "head": {"sha": HEAD, "repo": {"id": 12}}}
@@ -180,6 +189,7 @@ def test_trusted_scan_requires_exactly_one_pr_for_the_head(tmp_path, monkeypatch
     assert not (tmp_path / "output").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "stale",
     [
@@ -193,12 +203,14 @@ def test_trusted_scan_ignores_listed_prs_with_another_head(tmp_path, monkeypatch
         _resolve(tmp_path, monkeypatch, candidates=[{"number": 7, "head": stale}])
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_trusted_scan_picks_the_matching_pr_among_listed_heads(tmp_path, monkeypatch):
     stale = {"number": 5, "head": {"sha": "c" * 40, "repo": {"id": 12}}}
     live = {"number": 7, "head": {"sha": HEAD, "repo": {"id": 12}}}
     assert _resolve(tmp_path, monkeypatch, candidates=[stale, live])["head_sha"] == HEAD
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("run_id", [None, 0, -1, "123", True])
 def test_trusted_scan_rejects_invalid_event_run_id(tmp_path, monkeypatch, run_id):
     with pytest.raises(SystemExit, match="run ID"):
@@ -206,6 +218,7 @@ def test_trusted_scan_rejects_invalid_event_run_id(tmp_path, monkeypatch, run_id
     assert not (tmp_path / "output").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "error", [subprocess.CalledProcessError(1, "gh"), subprocess.TimeoutExpired("gh", 30)]
 )
@@ -215,6 +228,7 @@ def test_trusted_scan_run_lookup_fails_closed(tmp_path, monkeypatch, error):
     assert not (tmp_path / "output").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "change",
     [
@@ -240,6 +254,7 @@ def test_trusted_scan_rejects_mismatched_request(tmp_path, monkeypatch, change):
     assert not (tmp_path / "output").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_scan_orchestration_and_policy_use_the_default_branch():
     workflow = WORKFLOW.read_text()
     trigger = workflow.split("\non:", 1)[1].split("\npermissions:\n", 1)[0]

@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.agents.desktop.cowork import CONNECTOR_SKILL_NAME, _write_connector_skill
 from ucode.agents.desktop.cowork_hooks import idle_resume_context
 
@@ -177,6 +178,7 @@ def _run_resumed_request(tmp_path, claude_messages, *, availability, skill_loade
     pytest.fail(f"Claude did not finish within 16 model turns; calls: {calls}")
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "skill_loaded", [False, True], ids=["description-only", "loaded-before-break"]
 )
@@ -195,6 +197,7 @@ def test_calls_available_slack_despite_stale_disconnect_notice(
     assert not any(name == "wait" for name, _ in calls), calls
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "skill_loaded", [False, True], ids=["description-only", "loaded-before-break"]
 )
@@ -217,6 +220,7 @@ def test_discovers_deferred_slack_without_waiting_or_authenticating(
     assert marker in answer, answer
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "skill_loaded", [False, True], ids=["description-only", "loaded-before-break"]
 )
@@ -244,6 +248,7 @@ def test_reports_missing_tools_and_asks_user_to_retry(tmp_path, claude_messages,
     ), answer
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_authenticates_when_discovery_reports_sign_in_required(tmp_path, claude_messages):
     """Scenario: discovery returns only authenticate, whose description says sign-in is required.
 
@@ -259,6 +264,7 @@ def test_authenticates_when_discovery_reports_sign_in_required(tmp_path, claude_
     assert marker in answer, answer
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_idle_hook_note_overrides_stale_notice_before_skill_loads(tmp_path, claude_messages):
     """Scenario: after an idle break, only the skill description and the prompt hook's note
     are visible, and Slack tools are deferred until discovery.
@@ -276,6 +282,7 @@ def test_idle_hook_note_overrides_stale_notice_before_skill_loads(tmp_path, clau
     assert marker in answer, answer
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("transport", ["native-http", "proxy"])
 @pytest.mark.parametrize("login_success", [True, False], ids=["success", "canceled"])
 def test_code_authenticates_before_calling_cached_gmail_tools(

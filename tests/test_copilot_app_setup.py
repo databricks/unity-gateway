@@ -14,6 +14,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from tests.owners import TestOwner
 from tests.test_copilot_app import CATALOG, FakeApp, seed
 from ucode import agents as agents_mod
 from ucode import databricks, state
@@ -79,6 +80,7 @@ def _register(fake, app_state=STATE, **kwargs):
 
 
 class TestConfigure:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_installs_the_plugin_with_the_app_rows(self, capsys):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
 
@@ -101,11 +103,13 @@ class TestConfigure:
         )
         assert "Settings -> Model providers" not in out
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_never_talks_to_the_running_app(self, app):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
 
         assert app.received == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_the_plugin_sends_ugs_copilot_headers(self, monkeypatch):
         monkeypatch.setattr(
             desktop_setup,
@@ -126,6 +130,7 @@ class TestConfigure:
             assert headers[MODEL_PROVIDER_SERVICE_HEADER] == "main.default.mps"
             assert headers["X-Databricks-Org-Id"] == "42"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_the_plugin_selects_the_saved_workspace_on_a_shared_host(self):
         desktop_setup.configure_copilot_app(
             {**STATE, "workspace_id": "1234567890"}, provider=None, location=None
@@ -139,6 +144,7 @@ class TestConfigure:
             }
             assert selected == selector_headers("1234567890")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_admin_header_cant_select_another_workspace(self, monkeypatch):
         monkeypatch.setattr(
             desktop_setup,
@@ -156,11 +162,13 @@ class TestConfigure:
         for provider in _extension_config()["providers"]:
             assert provider["headers"][SELECTOR_HEADER_NAMES[1]] == "1234567890"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_records_the_databricks_cli_for_helpers_without_it_on_path(self):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
 
         assert state.recorded_databricks_cli() == "/opt/databricks/bin/databricks"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("content", ["{", "[]"])
     def test_unreadable_settings_are_left_alone(self, content, capsys):
         _settings_path().parent.mkdir(parents=True)
@@ -172,6 +180,7 @@ class TestConfigure:
         assert not plugin.plugin_root().exists()
         assert "Skipped the GitHub Copilot app" in _out(capsys)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_warns_about_telemetry_keys_that_disable_the_plugin(self, capsys):
         _settings_path().parent.mkdir(parents=True)
         _settings_path().write_text(json.dumps({"telemetry": {"filePath": "/tmp/spans"}}))
@@ -183,6 +192,7 @@ class TestConfigure:
         assert "ignores its whole settings file" in out
         assert "telemetry.filePath" in out
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_no_models_skips_the_app(self, monkeypatch, capsys):
         def no_models(*args, **kwargs):
             raise RuntimeError("No models for the GitHub Copilot app.")
@@ -200,6 +210,7 @@ class TestManagedDefaultModel:
         rows = [row for p in copilot_app.state_providers(STATE).app for row in p.models]
         return next(row["displayName"] for row in rows if row["wireModel"] == model_id)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_managed_default_in_the_app_gets_a_hint_only(self, capsys):
         app_state = {**STATE, "copilot_default_model": "gpt-5-2"}
 
@@ -213,6 +224,7 @@ class TestManagedDefaultModel:
         assert "defaultModel" not in json.dumps(_extension_config())
         assert "defaultModel" not in _settings_path().read_text()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_no_hint_without_a_managed_default_the_app_has(self, capsys):
         app_state = {**STATE, "copilot_default_model": "kimi-k3"}
 
@@ -238,6 +250,7 @@ class TestSeatRelayProvider:
 
         monkeypatch.setattr("ucode.agents.copilot.uses_seat_relay", uses_seat_relay)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_configure_routes_the_apps_own_models_through_the_relay(self, capsys):
         desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
 
@@ -262,6 +275,7 @@ class TestSeatRelayProvider:
         assert "In the GitHub Copilot app: open it (or restart it), then start a chat" in out
         assert self.checked == [("copilot-seats", "vscode")]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_another_provider_service_gets_rows_and_no_relay(self, capsys):
         desktop_setup.configure_copilot_app(STATE, provider="team-models", location=None)
 
@@ -270,6 +284,7 @@ class TestSeatRelayProvider:
         assert plugin.seat_relay_provider() is None
         assert "seat" not in _out(capsys)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_status_shows_the_relay(self):
         desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
 
@@ -279,6 +294,7 @@ class TestSeatRelayProvider:
         assert result.row == "plugin installed, models through copilot-seats"
         assert result.warnings == ()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_status_points_at_the_diagnostics_log_once_the_extension_wrote_one(self):
         desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
         assert (
@@ -294,6 +310,7 @@ class TestSeatRelayProvider:
         assert result.notes == (f"Diagnostics: {log}",)
         assert result.warnings == ()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_status_warns_until_the_relay_is_configured(self):
         desktop_setup.configure_copilot_app(STATE, provider="team-models", location=None)
 
@@ -303,6 +320,7 @@ class TestSeatRelayProvider:
         assert result.row == "plugin installed, models not through the seat relay"
         assert result.warnings == (self.WARNING,)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_failed_lookup_reads_as_unknown(self, monkeypatch):
         def lookup_fails(*args, **kwargs):
             raise RuntimeError("Model provider service 'copilot-seats' was not found.")
@@ -316,11 +334,13 @@ class TestSeatRelayProvider:
 
 
 class TestConfigureCopilotApp:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_sets_up_the_installed_app(self):
         agents_mod.configure_copilot_app(STATE, provider=None, parent_schema=None)
 
         assert plugin.status() == "installed"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_missing_app_skips_it_and_says_so(self, monkeypatch, capsys):
         monkeypatch.setattr(desktop_setup, "copilot_app_installed", lambda: False)
         agents_mod.configure_copilot_app(STATE, provider=None, parent_schema=None)
@@ -350,25 +370,30 @@ class TestCopilotAppLocation:
         run.mkdir(parents=True)
         (run / "ws.port").write_text(f"4321\n{pid}\n")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_nothing_found(self):
         assert desktop_setup.copilot_app_location() is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_the_binary(self, tmp_path):
         (tmp_path / "github").write_text("")
 
         assert desktop_setup.copilot_app_location() == tmp_path / "github"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_running_app_anywhere(self, monkeypatch):
         self._run_files(4242)
         monkeypatch.setattr(copilot_app, "process_running", lambda pid: pid == 4242)
 
         assert desktop_setup.copilot_app_location() == copilot_app.copilot_home() / "run"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_run_files_of_a_closed_app_do_not_count(self):
         self._run_files(4242)
 
         assert desktop_setup.copilot_app_location() is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("name", "text"),
         [
@@ -393,6 +418,7 @@ class TestCopilotAppLocation:
 
         assert desktop_setup.copilot_app_location() == tmp_path / "applications" / name
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "text",
         [
@@ -408,6 +434,7 @@ class TestCopilotAppLocation:
 
         assert desktop_setup.copilot_app_location() is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_appimage(self, tmp_path):
         (tmp_path / "images").mkdir()
         (tmp_path / "images" / "GitHub-Copilot-1.4.3.AppImage").write_text("")
@@ -418,6 +445,7 @@ class TestCopilotAppLocation:
             == tmp_path / "images" / "GitHub-Copilot-1.4.3.AppImage"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_macos_falls_back_to_a_running_app(self, monkeypatch):
         from ucode.managed_files import OS
 
@@ -436,6 +464,7 @@ class TestWindowsUgExe:
         monkeypatch.setattr("ucode.databricks.ug_binary", lambda: found)
         monkeypatch.setattr("ucode.databricks.running_launcher", lambda: launcher)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("found", [r"C:\tools\ug.cmd", "ug"])
     def test_the_plugin_runs_the_exe_launcher_over_a_shim_node_cant_start(self, monkeypatch, found):
         self._windows(monkeypatch, found, self.EXE)
@@ -446,6 +475,7 @@ class TestWindowsUgExe:
         assert config["ugPath"] == self.EXE
         assert config["tokenCommand"][0] == self.EXE
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_exe_on_the_path_is_kept(self, monkeypatch):
         self._windows(monkeypatch, r"C:\tools\UG.EXE", None)
 
@@ -453,6 +483,7 @@ class TestWindowsUgExe:
 
         assert _extension_config()["ugPath"] == r"C:\tools\UG.EXE"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_without_an_exe_the_app_is_skipped(self, monkeypatch, capsys):
         self._windows(monkeypatch, "ug", None)
 
@@ -464,6 +495,7 @@ class TestWindowsUgExe:
 
 
 class TestRemove:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_unregisters_the_running_app_and_removes_the_plugin(self, app):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
         _register(app)
@@ -473,6 +505,7 @@ class TestRemove:
         assert plugin.status() == "not_installed"
         assert not _settings_path().exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_closed_app_leaves_the_removal_to_the_plugins_next_start(self):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
 
@@ -484,6 +517,7 @@ class TestRemove:
         assert _settings()["enabledPlugins"] == {plugin.PLUGIN_KEY: True}
         assert _extension_config()["remove"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_closed_app_and_an_unwritable_settings_file_fail_the_revert(self, monkeypatch):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
         monkeypatch.setattr(plugin, "defer_remove", lambda: False)
@@ -495,6 +529,7 @@ class TestRemove:
 
         assert desktop_setup.revert_copilot_app().startswith("failed: settings.json is a symlink")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_later_run_deletes_what_the_plugin_left_behind(self):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
         desktop_setup.revert_copilot_app()
@@ -507,6 +542,7 @@ class TestRemove:
         assert not plugin.plugin_root().exists()
         assert _settings() == {"model": "kept"}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_pending_removal_is_kept_while_its_keys_remain(self):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
         desktop_setup.revert_copilot_app()
@@ -517,6 +553,7 @@ class TestRemove:
         assert result.row == desktop_setup.COPILOT_APP_REMOVAL_PENDING
         assert plugin.plugin_root().exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_status_after_revert_shows_the_pending_removal_then_cleans_up(self):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
         desktop_setup.revert_copilot_app()
@@ -530,6 +567,7 @@ class TestRemove:
         assert not plugin.plugin_root().exists()
         assert not _settings_path().exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_reverting_with_the_app_open_after_a_pending_removal_finishes_it(self, app):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
         desktop_setup.revert_copilot_app()
@@ -540,6 +578,7 @@ class TestRemove:
         assert not plugin.plugin_root().exists()
         assert not _settings_path().exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_configure_again_cancels_a_pending_removal(self):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
         desktop_setup.revert_copilot_app()
@@ -549,12 +588,14 @@ class TestRemove:
         assert plugin.status() == "installed"
         assert "remove" not in _extension_config()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_second_revert_after_opening_the_app_removes_the_rows(self, app):
         _register(app)
 
         assert desktop_setup.revert_copilot_app() == "removed"
         assert app.providers == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_nothing_set_up(self):
         assert desktop_setup.revert_copilot_app() == "not set up"
 
@@ -563,6 +604,7 @@ class TestStatus:
     def _status(self, app_state=STATE):
         return desktop_setup.copilot_app_status(app_state, provider=None, location=None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_moved_ug_warns(self, app):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
         _register(app)
@@ -575,6 +617,7 @@ class TestStatus:
         assert "which no longer exists" in result.warnings[0]
         assert "`ug configure --agents copilot`" in result.warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_installed_and_registered(self, app):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
         _register(app)
@@ -585,6 +628,7 @@ class TestStatus:
         assert result.row == "plugin installed, models registered"
         assert result.warnings == ()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_registered_rows_without_the_plugin_fail(self, app):
         _register(app)
 
@@ -594,6 +638,7 @@ class TestStatus:
         assert result.row == "plugin not installed, models registered"
         assert "their turns fail without it" in result.warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_disabled_plugin(self, app):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
         _register(app)
@@ -607,6 +652,7 @@ class TestStatus:
         assert result.row == "plugin disabled, models registered"
         assert "is turned off" in result.warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_invalid_settings(self, app):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
         _register(app)
@@ -618,6 +664,7 @@ class TestStatus:
         assert result.row == "plugin invalid settings, models registered"
         assert "isn't valid JSON" in result.warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_telemetry_keys_are_reported(self):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
         settings = _settings()
@@ -631,6 +678,7 @@ class TestStatus:
         assert "telemetry.enabled, telemetry.endpoint" in result.warnings[0]
         assert "managed settings" in result.warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_another_workspace_is_out_of_date(self, app):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
         _register(app, {**STATE, "workspace": "https://other.cloud.databricks.com"})
@@ -641,12 +689,14 @@ class TestStatus:
         assert result.row == "plugin installed, models out of date"
         assert "don't match" in result.warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_not_installed_and_never_set_up(self, monkeypatch):
         monkeypatch.setattr(desktop_setup, "copilot_app_installed", lambda: False)
 
         assert self._status() is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ignored_settings_reason_names_only_rejected_telemetry_keys(tmp_path):
     path = tmp_path / "settings.json"
     path.write_text(json.dumps({"telemetry": {"exporter": "x"}, "model": "y"}))
@@ -657,6 +707,7 @@ def test_ignored_settings_reason_names_only_rejected_telemetry_keys(tmp_path):
     assert "telemetry.protocol, telemetry.resourceAttributes" in reason
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_a_recorded_databricks_cli_is_found_off_path(tmp_path, monkeypatch):
     # Windows finds executables by PATHEXT, not an execute bit.
     cli = tmp_path / "bin" / ("databricks.exe" if os.name == "nt" else "databricks")
@@ -675,11 +726,13 @@ def test_a_recorded_databricks_cli_is_found_off_path(tmp_path, monkeypatch):
         databricks.clear_databricks_cli_cache()
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_a_missing_catalog_names_the_app():
     with pytest.raises(RuntimeError, match="models for the GitHub Copilot app"):
         real_copilot_models({"workspace": WS}, agent="the GitHub Copilot app")
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_a_dry_run_changes_nothing(monkeypatch, app, capsys):
     desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
     _register(app)
@@ -723,6 +776,7 @@ class TestManagedModelSources:
         )
         return seen
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_the_app_gets_the_admins_expanded_list(self, monkeypatch):
         seen = self._managed_state(
             monkeypatch, {"copilot": {self.WILDCARD: ["main.allowed.claude-x"]}}
@@ -733,6 +787,7 @@ class TestManagedModelSources:
         assert seen == [["main.allowed.claude-x", "system.ai.gpt-5-2"]]
         assert plugin.status() == "installed"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_source_never_expanded_skips_the_app(self, monkeypatch, capsys):
         seen = self._managed_state(monkeypatch, {})
 
@@ -747,6 +802,7 @@ class TestQuiescedRevert:
     def _extension(self) -> Path:
         return plugin.plugin_root() / "plugins" / plugin.PLUGIN / "extensions" / plugin.EXTENSION
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_marks_the_plugin_for_removal_and_holds_the_sync_lock_while_unregistering(
         self, app, monkeypatch
     ):
@@ -769,6 +825,7 @@ class TestQuiescedRevert:
         assert app.providers == {}
         assert not plugin.plugin_root().exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
     def test_a_sync_racing_the_revert_cant_write_the_rows_back(self, app, monkeypatch, tmp_path):
         import subprocess
@@ -819,6 +876,7 @@ class TestQuiescedRevert:
         assert app.models == {}
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_a_failed_plugin_write_only_warns(monkeypatch, capsys):
     def fail(config):
         raise RuntimeError("Failed to write file: config.json")
@@ -869,6 +927,7 @@ class TestEarlierBuildsTracing:
         )
         return zshenv, custom, record
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_configure_removes_it(self, home):
         zshenv, custom, record = self._leave_old_setup(home)
 
@@ -880,6 +939,7 @@ class TestEarlierBuildsTracing:
         assert "telemetry" not in _settings()
         assert _settings()["theme"] == "dark"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_revert_removes_it(self, home, app):
         zshenv, custom, record = self._leave_old_setup(home)
 
@@ -890,6 +950,7 @@ class TestEarlierBuildsTracing:
         assert not record.parent.exists()
         assert _settings() == {"theme": "dark"}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_unreadable_or_unclosed_profiles_are_left_alone(self, home, monkeypatch):
         monkeypatch.setattr(desktop_setup, "copilot_app_installed", lambda: False)
         (home / ".profile").write_bytes(b"export A=\xff\n")
@@ -900,6 +961,7 @@ class TestEarlierBuildsTracing:
         assert (home / ".profile").read_bytes() == b"export A=\xff\n"
         assert (home / ".zshenv").read_text() == unclosed
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_revert_of_it_alone_reports_it(self, home, monkeypatch):
         monkeypatch.setattr(desktop_setup, "copilot_app_installed", lambda: False)
         (home / ".profile").write_text(self.BLOCK)
@@ -907,6 +969,7 @@ class TestEarlierBuildsTracing:
         assert desktop_setup.revert_copilot_app() == "removed"
         assert (home / ".profile").read_text() == ""
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "args",
         [[], ["--format", "otel-headers"], ["otel-headers", "--host", WS]],
@@ -921,6 +984,7 @@ class TestEarlierBuildsTracing:
 
         assert _settings()["telemetry"] == {"headersProvider": own}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_the_saved_windows_opt_in_is_dropped(self):
         app_state = {**STATE, "copilot_app_windows_tracing": True}
 
@@ -929,6 +993,7 @@ class TestEarlierBuildsTracing:
         assert "copilot_app_windows_tracing" not in app_state
         assert plugin.status() == "installed"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_revert_removes_ugs_windows_user_variables(self, monkeypatch):
         from ucode.agents.desktop import copilot_app_tracing
 
@@ -958,6 +1023,7 @@ class TestEarlierBuildsTracing:
         assert values == {"PATH": "C:\\bin", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "the user's own"}
         assert broadcasts == [1]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_dry_run_leaves_it(self, home, monkeypatch):
         zshenv, _custom, record = self._leave_old_setup(home)
         monkeypatch.setattr("ucode.config_io._dry_run", True)
@@ -968,6 +1034,7 @@ class TestEarlierBuildsTracing:
         assert self.BLOCK in zshenv.read_text()
         assert record.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_removal_failure_only_warns(self, monkeypatch, capsys):
         from ucode.agents.desktop import copilot_app_tracing
 
@@ -1004,6 +1071,7 @@ class _FakeWinreg(SimpleNamespace):
         del self.values[name]
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 @pytest.mark.parametrize(
     "flag", ["--copilot-app-windows-tracing", "--no-copilot-app-windows-tracing"]
 )

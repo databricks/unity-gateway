@@ -2,6 +2,7 @@
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.string_utils import (
     is_valid_catalog_schema,
     is_valid_catalog_schema_name,
@@ -9,11 +10,13 @@ from ucode.string_utils import (
 )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("value", ["system.ai", "main.default", "my-catalog.my_schema"])
 def test_catalog_schema(value):
     assert is_valid_catalog_schema(value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "value",
     [
@@ -32,11 +35,13 @@ def test_invalid_catalog_schema(value):
     assert not is_valid_catalog_schema(value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 @pytest.mark.parametrize("value", ["main.default.anthropic", "my-catalog.my_schema.my-mps"])
 def test_catalog_schema_name(value):
     assert is_valid_catalog_schema_name(value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 @pytest.mark.parametrize(
     "value", ["", "main.default", "main.default.mps.extra", "main..mps", "main.default.my mps"]
 )
@@ -44,6 +49,7 @@ def test_invalid_catalog_schema_name(value):
     assert not is_valid_catalog_schema_name(value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 @pytest.mark.parametrize(
     ("model", "label"),
     [

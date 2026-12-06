@@ -10,9 +10,12 @@ from utils.evidence import (
     copilot_selected_models,
 )
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.copilot]
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_runs_a_task_on_a_model_location(
     live_session, workspace, parent_schema, claude_parent_model
 ):

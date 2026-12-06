@@ -15,6 +15,8 @@ from utils.evidence import (
 )
 from utils.terminal import AgentTerminal
 
+from tests.owners import TestOwner
+
 
 def _native_agents(session):
     agents = {}
@@ -97,6 +99,7 @@ def _assert_toggle_executed_once(session, enabled):
     assert f"Smart Router is {'on' if enabled else 'off'} for this session" in outputs[0]["message"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.live
 @pytest.mark.codex
 @pytest.mark.managed_fixture
@@ -260,6 +263,7 @@ def test_codex_routing_toggle_preserves_busy_child_and_nested_registry(
     session.record("routing-metadata-outputs.json", outputs)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.live
 @pytest.mark.codex
 @pytest.mark.managed_fixture

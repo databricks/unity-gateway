@@ -25,13 +25,14 @@ AGENT_BINARIES = {"antigravity": "agy", "vscode": "code"}
 
 
 def pytest_configure(config):
-    # The confcutdir excludes the root conftest, so load the CI quarantine plugin here; the
+    # The confcutdir excludes the root conftest, so load the shared CI and ownership plugins here; the
     # suite runs with only this directory on sys.path, so add the repository root first.
     root = str(Path(__file__).resolve().parents[2])
     if root not in sys.path:
         sys.path.insert(0, root)
     config.pluginmanager.import_plugin("tests.quarantine")
     config.pluginmanager.import_plugin("tests.retry_budget")
+    config.pluginmanager.import_plugin("tests.owners")
 
 
 def pytest_collection_modifyitems(config, items):

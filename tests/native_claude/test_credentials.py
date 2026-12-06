@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.agents.claude import CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS, _managed_settings_path
 
 _SHELL_CREDENTIALS = {"ANTHROPIC_API_KEY": "shell-key", "ANTHROPIC_AUTH_TOKEN": "shell-token"}
@@ -137,6 +138,7 @@ def _turn_credentials(binary, tmp_path, settings: dict, env: dict[str, str]) -> 
     return turns[0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 @pytest.mark.parametrize(
     ("blanked", "expected"),
     [
@@ -152,6 +154,7 @@ def test_blanks_let_the_api_key_helper_win(native_binary, tmp_path, blanked, exp
     assert _turn_credentials(native_binary, tmp_path, settings, {}) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 @pytest.mark.parametrize(
     ("blanked", "expected"),
     [

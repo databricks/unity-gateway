@@ -11,11 +11,14 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
+
 ROOT = Path(__file__).parent.parent
 SCRIPTS = ROOT / ".github/scripts/security-scan"
 HEAD = "a" * 40
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_exfil_scan_recognizes_every_ci_secret(monkeypatch):
     # A secret a workflow injects must be one the exfil scan watches for.
     root = Path(__file__).parent.parent
@@ -34,6 +37,7 @@ def test_exfil_scan_recognizes_every_ci_secret(monkeypatch):
     assert [name for name in credentials if not scan["_SECRET"].search(name)] == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_security_scan_parsers_survive_diff_and_path_tricks(tmp_path, monkeypatch):
     # Added content must not pose as diff structure, and unusual names must not dodge the scans.
     scripts = Path(__file__).parent.parent / ".github/scripts/security-scan"
@@ -63,6 +67,7 @@ def test_security_scan_parsers_survive_diff_and_path_tricks(tmp_path, monkeypatc
     assert "file=données.py,line=1::" in secret.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.skipif(sys.platform == "win32", reason="Security Scan shell steps run on Linux")
 def test_sensitive_path_guard_handles_non_ascii_paths(tmp_path):
     (tmp_path / "changed").write_bytes(".github/workflows/ü.yml\0".encode())
@@ -77,6 +82,7 @@ def test_sensitive_path_guard_handles_non_ascii_paths(tmp_path):
     assert "::error file=.github/workflows/ü.yml::" in guard.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     ("line", "blocked"),
     [
@@ -96,6 +102,7 @@ def test_exfil_decoder_does_not_suppress_independent_findings(monkeypatch, line,
     assert bool(findings) == blocked
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("path", ["justfile", "Justfile", "sub/justfile"])
 @pytest.mark.skipif(sys.platform == "win32", reason="Security Scan shell steps run on Linux")
 def test_ci_justfile_changes_warn_in_both_scanners(tmp_path, monkeypatch, path):
@@ -115,6 +122,7 @@ def test_ci_justfile_changes_warn_in_both_scanners(tmp_path, monkeypatch, path):
     assert result.returncode == 0 and f"::warning file={path}::" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     ("overrides", "waived"),
     [
@@ -168,6 +176,7 @@ def test_scan_waivers_apply_only_to_the_reviewed_head(tmp_path, overrides, waive
     assert "HEAD_SHA: ${{ fromJSON(needs.resolve.outputs.metadata).head_sha }}" in trust
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.skipif(sys.platform == "win32", reason="Security Scan shell steps run on Linux")
 def test_semgrep_targets_exclude_symlinks_and_deleted_files(tmp_path):
     (tmp_path / "pr").mkdir()
@@ -190,6 +199,7 @@ def test_semgrep_targets_exclude_symlinks_and_deleted_files(tmp_path):
 FINDING = {"path": "pr/a.py", "start": {"line": 7}, "extra": {"message": "review this"}}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     ("reports", "accepted"),
     [
@@ -217,6 +227,7 @@ def test_semgrep_reads_every_batch_and_rejects_invalid_output(tmp_path, reports,
         assert "::error file=a.py,line=7::review this" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_lockfile_scanner_refuses_symlinks(tmp_path):
     source = tmp_path / "outside"
     source.write_text(

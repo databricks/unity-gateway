@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.constants import (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
@@ -149,6 +150,7 @@ def events(tmp_path, request):
     stream.account.close()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_cached_input_is_subtracted_and_reasoning_is_not_added_twice():
     assert codex_savings.message_usage(USAGE) == {
         "input_tokens": 800_000,
@@ -157,6 +159,7 @@ def test_cached_input_is_subtracted_and_reasoning_is_not_added_twice():
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_server_request_cannot_consume_pending_session_start(events):
     events.account.tui({"id": "open", "method": "thread/start", "params": {}})
     events.account.engine(
@@ -172,6 +175,7 @@ def test_server_request_cannot_consume_pending_session_start(events):
     assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("model", [MAIN, f"system.ai.{MAIN}", f"databricks-{MAIN}"])
 def test_native_gpt_cache_writes_use_shared_base_rates(events, model):
     write_price_cache(
@@ -203,6 +207,7 @@ def test_native_gpt_cache_writes_use_shared_base_rates(events, model):
     assert events.display()["savings"] == {"saved": True, "amount": "$10.13", "percent": "45%"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "model", ["gpt-6.1-sol", "system.ai.gpt-6.1-sol", "databricks-gpt-6.1-sol"]
 )
@@ -229,6 +234,7 @@ def test_dotted_native_gpt_child_cache_writes_preserve_savings(events, model):
     assert events.display()["savings"] == {"saved": True, "amount": "$8.58", "percent": "76%"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "model,writes",
     [
@@ -247,6 +253,7 @@ def test_invalid_or_unknown_native_cache_writes_are_not_priced(model, writes):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "patch",
     [
@@ -261,6 +268,7 @@ def test_invalid_or_ambiguous_native_usage_is_not_priced(patch):
     assert codex_savings.message_usage({**USAGE, **patch}) is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_shared_pricer_compares_routed_child_with_main_and_deduplicates(events):
     events.start(model=MAIN)
     events.response()
@@ -274,6 +282,7 @@ def test_shared_pricer_compares_routed_child_with_main_and_deduplicates(events):
     assert display["savings"] == {"saved": True, "amount": "$9.90", "percent": "45%"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_unrouted_child_cost_is_identical_in_both_totals(events):
     events.spawn(routed=False)
     events.child_turn()
@@ -283,6 +292,7 @@ def test_unrouted_child_cost_is_identical_in_both_totals(events):
     assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "82%"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_nested_child_receipt_uses_its_native_agent_identity(events):
     events.spawn()
     events.spawn("grandchild", parent="child", call="nested")
@@ -291,6 +301,7 @@ def test_nested_child_receipt_uses_its_native_agent_identity(events):
     assert events.display()["savings"] == {"saved": True, "amount": "$19.80", "percent": "90%"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_idle_main_model_switch_preserves_running_child_baseline(events):
     events.spawn()
     events.start("child", "background")
@@ -300,6 +311,7 @@ def test_idle_main_model_switch_preserves_running_child_baseline(events):
     assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_expensive_route_reports_extra_cost(tmp_path):
     events = NativeEvents(tmp_path, model=CHEAP)
     try:
@@ -310,6 +322,7 @@ def test_expensive_route_reports_extra_cost(tmp_path):
         events.account.close()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_late_spawn_receipt_waits_instead_of_losing_fast_child(events):
     events.spawn(receipt=False)
     events.child_turn()
@@ -318,6 +331,7 @@ def test_late_spawn_receipt_waits_instead_of_losing_fast_child(events):
     assert events.display()["savings"]["amount"] == "$9.90"
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("kind", ["interacted", "interrupted", "completed"])
 def test_later_v2_activity_preserves_child_attribution(events, kind):
     events.spawn()
@@ -339,6 +353,7 @@ def test_later_v2_activity_preserves_child_attribution(events, kind):
     assert events.display()["savings"] == {"saved": True, "amount": "$19.80", "percent": "90%"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_disabled_usage_is_excluded_and_unrouted_identity_survives_warm_resume(events):
     events.spawn(routed=False)
     events.child_turn(enabled=False)
@@ -354,6 +369,7 @@ def test_disabled_usage_is_excluded_and_unrouted_identity_survives_warm_resume(e
     assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "82%"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_disabled_unknown_usage_does_not_invalidate_previous_savings(events):
     events.spawn()
     events.child_turn()
@@ -369,6 +385,7 @@ def test_disabled_unknown_usage_does_not_invalidate_previous_savings(events):
     assert events.display()["savings"] == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_warm_resume_uses_the_current_native_model(events):
     events.spawn()
     events.child_turn()
@@ -380,6 +397,7 @@ def test_warm_resume_uses_the_current_native_model(events):
     assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "82%"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("usage", [None, {}, {**USAGE, "cacheWriteInputTokens": 100}])
 def test_missing_or_incomplete_usage_hides_the_whole_estimate(events, usage):
     events.spawn()
@@ -389,6 +407,7 @@ def test_missing_or_incomplete_usage_hides_the_whole_estimate(events, usage):
     assert events.display()["savings"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_response_id_with_conflicting_usage_hides_estimate(events):
     events.spawn()
     events.start("child", "child-turn")
@@ -398,6 +417,7 @@ def test_response_id_with_conflicting_usage_hides_estimate(events):
     assert events.display()["savings"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_pending_and_interrupted_work_cannot_reappear_as_savings(events):
     events.spawn()
     events.child_turn()
@@ -412,6 +432,7 @@ def test_pending_and_interrupted_work_cannot_reappear_as_savings(events):
     assert events.display()["savings"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("state", ["pending", "incomplete"])
 def test_failed_usage_save_stays_hidden_on_idle(events, monkeypatch, state):
     events.spawn()
@@ -435,6 +456,7 @@ def test_failed_usage_save_stays_hidden_on_idle(events, monkeypatch, state):
     assert json.loads(codex_savings.footer_path(events.controls).read_text())["savings"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_cold_resume_preserves_accounting_but_hides_an_unverifiable_estimate(events):
     events.spawn()
     events.child_turn()
@@ -454,6 +476,7 @@ def test_cold_resume_preserves_accounting_but_hides_an_unverifiable_estimate(eve
     assert events.display()["savings"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_new_native_session_and_workspace_do_not_inherit_an_estimate(events, tmp_path):
     events.spawn()
     events.child_turn()
@@ -468,6 +491,7 @@ def test_new_native_session_and_workspace_do_not_inherit_an_estimate(events, tmp
     ) != savings.usage_directory(tmp_path, WORKSPACE + "?w=2", agent="codex")
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_another_writer_preserves_active_session_accounting(events):
     events.spawn()
     events.child_turn()
@@ -484,6 +508,7 @@ def test_another_writer_preserves_active_session_accounting(events):
     assert events.display()["savings"] == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_cold_resume_preserves_even_a_malformed_snapshot(events):
     corruption = "invalid json"
     events.spawn()
@@ -496,6 +521,7 @@ def test_cold_resume_preserves_even_a_malformed_snapshot(events):
     assert path.read_text() == corruption
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_route_must_match_the_native_child_model(events):
     events.spawn(model=MAIN, receipt=False)
     events.receipt(model=CHEAP)
@@ -503,6 +529,7 @@ def test_route_must_match_the_native_child_model(events):
     assert events.display()["savings"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_missing_hook_decision_cannot_claim_a_native_spawn(events):
     events.spawn(receipt=False)
     events.emit(
@@ -523,6 +550,7 @@ def test_missing_hook_decision_cannot_claim_a_native_spawn(events):
     assert events.display()["savings"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_missed_child_start_cannot_leave_partial_totals_visible(events):
     events.spawn()
     events.child_turn()
@@ -531,6 +559,7 @@ def test_missed_child_start_cannot_leave_partial_totals_visible(events):
     assert events.display()["savings"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("routed", [True, False])
 def test_spawn_without_child_events_hides_partial_totals(events, routed):
     events.spawn()
@@ -544,6 +573,7 @@ def test_spawn_without_child_events_hides_partial_totals(events, routed):
     assert events.display()["savings"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("method", ["model/rerouted", "item/started"])
 def test_unknown_compaction_or_reroute_model_hides_estimate(events, method):
     events.spawn()
@@ -557,6 +587,7 @@ def test_unknown_compaction_or_reroute_model_hides_estimate(events, method):
     assert events.display()["savings"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_first_prompt_baseline_ends_on_manual_switch_and_old_work_stays_fixed(tmp_path):
     events = NativeEvents(tmp_path, first_prompt=True)
     try:
@@ -580,6 +611,7 @@ def test_first_prompt_baseline_ends_on_manual_switch_and_old_work_stays_fixed(tm
         events.account.close()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_unknown_and_expired_rates_hide_saved_totals(events):
     events.spawn()
     events.child_turn()
@@ -597,6 +629,7 @@ def test_unknown_and_expired_rates_hide_saved_totals(events):
     assert events.display()["savings"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "selector,interactive,expected",
     [
@@ -692,6 +725,7 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
     assert not controls.parent.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_delayed_controls_read_cannot_enable_past_usage(events):
     events.controls.write_text(json.dumps({ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0"}))
     received_at = events.controls.stat().st_mtime_ns
@@ -709,6 +743,7 @@ def test_delayed_controls_read_cannot_enable_past_usage(events):
     assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_collector_discards_prompt_and_delta_payloads():
     event = codex_savings.Collector._event(
         "tui",
@@ -742,6 +777,7 @@ def wait_until(predicate):
         time.sleep(0.01)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_wait_until_retries_transient_footer_read_sharing(tmp_path, monkeypatch):
     footer = tmp_path / "footer.json"
     footer.write_text('{"savings": "ready"}')
@@ -763,6 +799,7 @@ def test_wait_until_retries_transient_footer_read_sharing(tmp_path, monkeypatch)
     assert recovered
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_wait_until_preserves_persistent_permission_failure_at_its_deadline(monkeypatch):
     now = [0.0]
 
@@ -779,6 +816,7 @@ def test_wait_until_preserves_persistent_permission_failure_at_its_deadline(monk
     assert 4 <= now[0] < 4.1
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_wait_until_does_not_hide_invalid_footer_json():
     with pytest.raises(json.JSONDecodeError):
         wait_until(lambda: json.loads("invalid footer"))
@@ -792,6 +830,7 @@ def stop_collector(collector):
     assert not collector.worker.is_alive(), "Accounting worker did not stop"
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_collector_start_failure_hides_previous_savings(events, monkeypatch):
     events.spawn()
     events.child_turn()
@@ -813,6 +852,7 @@ def test_collector_start_failure_hides_previous_savings(events, monkeypatch):
         stop_collector(collector)
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_footer_write_failure_recovers_without_losing_valid_usage(events, monkeypatch):
     events.spawn()
     events.child_turn()
@@ -844,6 +884,7 @@ def test_footer_write_failure_recovers_without_losing_valid_usage(events, monkey
         stop_collector(collector)
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_queue_overflow_does_not_poison_a_fresh_session(events, monkeypatch):
     events.spawn()
     events.child_turn()

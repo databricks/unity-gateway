@@ -8,8 +8,11 @@ import json
 import re
 from decimal import ROUND_HALF_UP, Decimal
 
+import pytest
+
 from scripts import seed_cuj5_spend
 from tests.integration.utils.terminal import AgentTerminal, TerminalProcess
+from tests.owners import TestOwner
 
 from .base import BaseCujTest
 from .helpers.constants import CLAUDE, CODEX, MANAGED_PATHS, CodingAgent
@@ -30,6 +33,7 @@ class TestCujBudgetDefaultsBelowTier(_BudgetDefaultsBase):
     CLIENT_ID_ENV = "UG_BUDGET_CUJ_SP_CLIENT_ID"
     CLIENT_SECRET_ENV = "UG_BUDGET_CUJ_SP_CLIENT_SECRET"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_bare_ug_uses_claude_default_below_budget_tier(self, cuj):
         """Scenario: launch bare ``ug`` as a fresh principal below the fixed 1% tier.
 
@@ -126,6 +130,7 @@ class TestCujBudgetDefaults(_BudgetDefaultsBase):
         assert len(matches) == 1, f"Expected one monthly personal limit: {matches}"
         return matches[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_bare_ug_shows_luna_recommendation_and_starts_codex(self, cuj):
         """Scenario: launch bare ``ug`` with the fixed 1% Luna budget tier active.
 
@@ -222,6 +227,7 @@ class TestCujBudgetDefaults(_BudgetDefaultsBase):
 
 
 class TestCujBudgetDefaultsExplicitClaude(_BudgetDefaultsBase):
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_ug_claude_starts_on_sonnet_despite_codex_luna_recommendation(self, cuj):
         """Scenario: launch explicit ``ug claude`` for an above-tier principal.
 
@@ -271,6 +277,7 @@ class TestCujBudgetDefaultsExplicitClaude(_BudgetDefaultsBase):
 
 
 class TestCujBudgetDefaultsExplicitClaudeModel(_BudgetDefaultsBase):
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_ug_claude_model_flag_keeps_settings_under_budget_tier(self, cuj):
         """Scenario: above the tier, launch ``ug claude --model <Sonnet id>``, then plain
         ``ug claude``.

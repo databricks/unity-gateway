@@ -41,16 +41,19 @@ from tests.e2e_cuj.helpers.skills import codex_exec_final_answer
 from tests.e2e_cuj.helpers.terminal import Terminal
 from tests.e2e_cuj.helpers.workspace import Workspace
 from tests.e2e_cuj.test_cuj3_models import _catalog_display_names
+from tests.owners import TestOwner
 
 
 def _client(headers):
     return SimpleNamespace(config=SimpleNamespace(authenticate=lambda: headers))
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_bearer_returns_the_token_from_the_authorization_header():
     assert bearer(_client({"Authorization": "Bearer minted-token"})) == "minted-token"
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.parametrize(
     "headers",
     [{}, {"Authorization": "Basic abc"}],
@@ -60,6 +63,7 @@ def test_bearer_rejects_a_missing_or_non_bearer_authorization(headers):
         bearer(_client(headers))
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_refresh_bearer_keeps_a_journey_selected_workspace_bearer(tmp_path):
     session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "first")
     session.refresh_bearer("second")
@@ -69,6 +73,7 @@ def test_refresh_bearer_keeps_a_journey_selected_workspace_bearer(tmp_path):
     assert session.env["DATABRICKS_BEARER"] == "phase-b"
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_redact_scrubs_bearers_replaced_by_a_refresh_or_phase_switch(tmp_path):
     session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "first-token")
     session.refresh_bearer("second-token")
@@ -92,6 +97,7 @@ def _leak_fixture(tmp_path, monkeypatch, leaked_names):
     return request, paths
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_teardown_leak_names_the_culprit(tmp_path, monkeypatch):
     request, paths = _leak_fixture(tmp_path, monkeypatch, {"claude.json"})
 
@@ -105,6 +111,7 @@ def test_teardown_leak_names_the_culprit(tmp_path, monkeypatch):
     assert repr(str(paths[0])) in message
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_clean_teardown_records_no_leak(tmp_path, monkeypatch):
     request, _ = _leak_fixture(tmp_path, monkeypatch, set())
     record_machine_wide_leak(request)
@@ -132,6 +139,7 @@ def _fake_ug(tmp_path, body):
     return UserSession(tmp_path, script, tmp_path / "artifacts", "token")
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @requires_pty
 @pytest.mark.parametrize(
     ("version", "review_hooks"),
@@ -185,6 +193,7 @@ assert typed == "ready check", repr(typed)
         tui.finish(timeout=5)
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.parametrize(
     ("args", "agent"),
     [([], None), ([], "gemini"), (["status"], None), ([CLAUDE], CODEX)],
@@ -195,6 +204,7 @@ def test_terminal_rejects_a_missing_unsupported_or_mismatched_agent(tmp_path, ar
         Terminal(session, "rejected", args, agent=agent)
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_wait_until_rejects_a_permission_prompt(tmp_path):
     session = _fake_ug(
         tmp_path, "import time\nprint('Do you want to proceed?', flush=True)\ntime.sleep(30)\n"
@@ -204,6 +214,7 @@ def test_wait_until_rejects_a_permission_prompt(tmp_path):
             tui.wait_until(lambda: False, "never", timeout=10)
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_wait_until_completes_when_done(tmp_path):
     done = tmp_path / "done"
     session = _fake_ug(
@@ -216,6 +227,7 @@ def test_wait_until_completes_when_done(tmp_path):
         assert "working" in tui.visible
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_wait_until_lets_on_screen_answer_an_expected_dialog(tmp_path):
     done = tmp_path / "done"
     session = _fake_ug(
@@ -238,6 +250,7 @@ def test_wait_until_lets_on_screen_answer_an_expected_dialog(tmp_path):
         assert "allowed" in tui.visible
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @requires_pty
 def test_wait_until_acknowledges_ready_billing_notices_and_observes_dismissal(tmp_path):
     """A rendered notice can precede its input handler and appear again for a child."""
@@ -279,6 +292,7 @@ time.sleep(30)
         assert "Enter to continue" not in tui.visible
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @requires_pty
 @pytest.mark.parametrize(
     "view",
@@ -438,6 +452,7 @@ assert sys.stdin.readline().strip() == "/exit"
             assert not any("/exit" in action["keys"] for action in tui.actions)
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_mcp_list_poll_retries_a_failed_probe_until_rows_match(monkeypatch):
     monkeypatch.setattr(poll_module.time, "sleep", lambda seconds: None)
     healthy = "\n".join(
@@ -458,6 +473,7 @@ def test_mcp_list_poll_retries_a_failed_probe_until_rows_match(monkeypatch):
     assert outputs == ["unused"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_claude_file_task_names_the_absolute_path_without_the_answer(tmp_path):
     session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "token")
     task = claude_file_task(session)
@@ -467,11 +483,13 @@ def test_claude_file_task_names_the_absolute_path_without_the_answer(tmp_path):
     assert task.value not in task.prompt
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_poll_returns_the_first_accepted_value():
     values = iter([0, 0, 2, 5])
     assert poll(lambda: next(values), timeout=10, interval=0) == 2
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_poll_returns_the_last_value_at_the_timeout():
     calls = []
     assert poll(lambda: calls.append(1) or (0, 1), timeout=0, interval=0, done=all) == (
@@ -481,6 +499,7 @@ def test_poll_returns_the_last_value_at_the_timeout():
     assert calls == [1]
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_agent_configs_rejects_a_duplicate_agent():
     entry = {"agent": CodingAgent.CODEX, "config": {}}
     with pytest.raises(AssertionError, match="Duplicate enabled agents"):
@@ -507,6 +526,7 @@ def _anthropic_page(models, last_id=None):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_catalog_display_names_follows_the_anthropic_cursor():
     workspace, calls = _catalog_workspace([_anthropic_page(["a"], "a"), _anthropic_page(["b"])])
     assert _catalog_display_names(workspace, CLAUDE, "ug_e2e.models") == {"a": "A", "b": "B"}
@@ -517,6 +537,7 @@ def test_catalog_display_names_follows_the_anthropic_cursor():
     assert calls[0][1]["Anthropic-Version"] == "2023-06-01"
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.parametrize(
     ("pages", "message"),
     [
@@ -578,6 +599,7 @@ def thinking_display_exchange(request):
     return recorder, requests, responses, task, model
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("contract", ["catalog", "routing"])
 @pytest.mark.parametrize("compressed", [False, True])
 def test_cuj_inference_accepts_verified_thinking_display_recovery(
@@ -594,6 +616,7 @@ def test_cuj_inference_accepts_verified_thinking_display_recovery(
         assert served_inference_request(recorder, requests, inference, CLAUDE) is requests[1]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "failure",
     [
@@ -653,6 +676,7 @@ def test_cuj_inference_rejects_unverified_recovery(thinking_display_exchange, fa
             served_inference_request(recorder, requests, inference, agent)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
 def test_served_inference_request_keeps_successful_first_attempt(thinking_display_exchange, agent):
     recorder, requests, responses, _, _ = thinking_display_exchange
@@ -661,6 +685,7 @@ def test_served_inference_request_keeps_successful_first_attempt(thinking_displa
     assert served_inference_request(recorder, requests, requests[0], agent) is requests[0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "error_envelope",
     ["json_message", "plain_message", "contextual_plain_message", "multiline_plain_message"],
@@ -775,6 +800,7 @@ def test_copilot_block_binding_recovery(thinking_display_exchange, failure, erro
                 cuj9._assert_copilot_inference(recorder, 0, task, model, {model: "databricks"})
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("context", ["system", "metadata"])
 @pytest.mark.parametrize("changed_model", [False, True])
 def test_served_inference_matches_retry_despite_interleaved_traffic(
@@ -798,6 +824,7 @@ def test_served_inference_matches_retry_despite_interleaved_traffic(
         assert served_inference_request(recorder, requests, rejected, CLAUDE) is retry
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("delta", ["binding_only", "model", "other_field", "missing_retry"])
 def test_copilot_unrecognized_error_reports_only_safe_retry_categories(
     thinking_display_exchange, delta
@@ -854,6 +881,7 @@ def safeguards_exchange(thinking_display_exchange):
     return recorder, requests, responses, task, model
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("contract", ["catalog", "routing"])
 @pytest.mark.parametrize("compressed", [False, True])
 def test_cuj_inference_accepts_chained_native_compatibility_recovery(
@@ -871,6 +899,7 @@ def test_cuj_inference_accepts_chained_native_compatibility_recovery(
         assert served_inference_request(recorder, requests, inference, CLAUDE) is requests[2]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_served_inference_accepts_safeguards_recovery_without_display_rejection(
     safeguards_exchange,
 ):
@@ -878,6 +907,7 @@ def test_served_inference_accepts_safeguards_recovery_without_display_rejection(
     assert served_inference_request(recorder, requests, requests[1], CLAUDE) is requests[2]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("contract", ["catalog", "routing"])
 @pytest.mark.parametrize(
     "failure",
@@ -934,6 +964,7 @@ def test_cuj_inference_rejects_unverified_safeguards_recovery(
             served_inference_request(recorder, requests, inference, agent)
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_assert_models_maps_native_aliases():
     alias = "anthropic.claude-haiku-4-5-20251001-v1:0"
     assert_models([alias, CLAUDE_HAIKU_MODEL], CLAUDE_HAIKU_MODEL)
@@ -1018,6 +1049,7 @@ def _mcp_native_records(task, agent):
     return records, calls, results
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
 def test_mcp_completion_reads_full_native_receipts_without_an_assistant_copy(monkeypatch, agent):
     task = mcp_registration.McpFixtureTask()
@@ -1029,6 +1061,7 @@ def test_mcp_completion_reads_full_native_receipts_without_an_assistant_copy(mon
     assert task.completed(None, agent)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
 @pytest.mark.parametrize(
     "damage",
@@ -1099,6 +1132,7 @@ def test_mcp_completion_rejects_incomplete_or_unrelated_native_evidence(monkeypa
     assert not task.completed(None, agent)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_mcp_completion_rejects_failed_claude_tool_results(monkeypatch):
     task = mcp_registration.McpFixtureTask()
     records, _, results = _mcp_native_records(task, CLAUDE)
@@ -1108,6 +1142,7 @@ def test_mcp_completion_rejects_failed_claude_tool_results(monkeypatch):
     assert not task.completed(None, CLAUDE)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
 def test_mcp_completion_does_not_pool_results_from_different_sessions(monkeypatch, agent):
     task = mcp_registration.McpFixtureTask()
@@ -1122,6 +1157,7 @@ def test_mcp_completion_does_not_pool_results_from_different_sessions(monkeypatc
     assert not task.completed(None, agent)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "native_apis, accepted",
     [
@@ -1187,6 +1223,7 @@ def _cuj2_catalog_workspace(claude_mps, native_apis, second_target_apis):
     return workspace, services
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
 @pytest.mark.parametrize("wrong_type", [False, True])
 def test_cuj2_catalog_checks_selected_provider_type(provider, wrong_type):
@@ -1206,6 +1243,7 @@ def test_cuj2_catalog_checks_selected_provider_type(provider, wrong_type):
         cuj2._assert_mps_catalog(workspace, claude_mps)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
 @pytest.mark.parametrize(
     "mismatch", [None, "copilot_provider", "copilot_model", "claude_model", "unknown"]
@@ -1240,6 +1278,7 @@ def test_cuj2_accepts_only_matching_published_provider_configs(provider, mismatc
         assert cuj2._assert_cuj2_config(config) == pair
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
 @pytest.mark.parametrize("mismatch", [None, "copilot", "claude_unknown"])
 def test_cuj9_accepts_only_matching_published_provider_sources(provider, mismatch):
@@ -1264,6 +1303,7 @@ def test_cuj9_accepts_only_matching_published_provider_sources(provider, mismatc
         assert cuj9._selected_claude_source(configs) == (source, provider, target)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
 def test_cuj9_resolves_provider_case_without_changing_other_models(provider):
     target, _ = constants.CLAUDE_PROVIDER_FIXTURES[provider]
@@ -1276,6 +1316,7 @@ def test_cuj9_resolves_provider_case_without_changing_other_models(provider):
         assert cuj9._resolved_models(models, contract) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_cuj2_mcp_listing_retries_a_banner_only_claude_listing(tmp_path, monkeypatch):
     suffix = ".EXE" if sys.platform == "win32" else ""
     for agent in (CLAUDE, CODEX, COPILOT):
@@ -1303,6 +1344,7 @@ def _codex_events(*events):
     return "\n".join(json.dumps(event) for event in events)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
 def test_codex_exec_final_answer_reads_the_last_message_of_a_completed_turn():
     stdout = _codex_events(
         {"type": "item.completed", "item": {"type": "agent_message", "text": "I'll fetch it."}},
@@ -1313,6 +1355,7 @@ def test_codex_exec_final_answer_reads_the_last_message_of_a_completed_turn():
     assert codex_exec_final_answer("Reading prompt from stdin...\n" + stdout) == "ugsum-4c1e9a"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
 def test_codex_exec_final_answer_is_empty_without_a_completed_turn():
     stdout = _codex_events(
         {"type": "item.completed", "item": {"type": "agent_message", "text": "ugsum-4c1e9a"}},

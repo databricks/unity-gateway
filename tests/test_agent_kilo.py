@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.agents import kilo
 from ucode.agents.args import LaunchOptions
 from ucode.telemetry import client_platform
@@ -24,18 +25,23 @@ def _base_urls() -> dict[str, str]:
 
 
 class TestKiloSpec:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_binary(self):
         assert kilo.SPEC["binary"] == "kilo"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_package(self):
         assert kilo.SPEC["package"] == "@kilocode/cli@7"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_display(self):
         assert kilo.SPEC["display"] == "Kilo"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_config_path(self):
         assert kilo.SPEC["config_path"] == kilo.KILO_CONFIG_PATH
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_requires_version_with_custom_provider_fetch(self, monkeypatch):
         monkeypatch.setattr(kilo, "agent_version", lambda _binary: "7.3.0")
 
@@ -45,6 +51,7 @@ class TestKiloSpec:
         assert "requires Kilo 7.3.1 or newer" in message
         assert "npm install -g @kilocode/cli@7" in message
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_supported_version_needs_no_required_update(self, monkeypatch):
         monkeypatch.setattr(kilo, "agent_version", lambda _binary: "7.3.1")
 
@@ -52,6 +59,7 @@ class TestKiloSpec:
 
 
 class TestAuthPlugin:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_calls_cross_platform_auth_token_helper_only_when_refreshing(self, monkeypatch):
         monkeypatch.setattr("ucode.databricks.shutil.which", lambda command: f"/opt/{command}")
 
@@ -64,6 +72,7 @@ class TestAuthPlugin:
         assert "run(AUTH_COMMAND[0], AUTH_COMMAND.slice(1)" in plugin
         assert '"chat.headers"' not in plugin
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_installs_cached_refreshing_fetch_on_databricks_providers(self):
         plugin = kilo.render_auth_plugin({"workspace": WS})
 
@@ -74,6 +83,7 @@ class TestAuthPlugin:
         assert "if (response.status !== 401) return response" in plugin
         assert "return fetch(input, requestWithToken(input, init, accessToken))" in plugin
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_refresh_is_single_flighted(self):
         plugin = kilo.render_auth_plugin({"workspace": WS})
 
@@ -82,30 +92,36 @@ class TestAuthPlugin:
 
 
 class TestRenderOverlay:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_sets_model(self):
         overlay, _ = kilo.render_overlay("claude-sonnet", "tok", _base_urls(), {})
         assert overlay["model"] == "claude-sonnet"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_anthropic_provider_added_when_models_present(self):
         models = {"anthropic": ["claude-sonnet"], "gemini": []}
         overlay, _ = kilo.render_overlay("claude-sonnet", "tok", _base_urls(), models)
         assert "databricks-anthropic" in overlay["provider"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_gemini_provider_added_when_models_present(self):
         models = {"anthropic": [], "gemini": ["gemini-2"]}
         overlay, _ = kilo.render_overlay("gemini-2", "tok", _base_urls(), models)
         assert "databricks-google" in overlay["provider"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_oss_provider_added_when_models_present(self):
         models = {"oss": ["system.ai.kimi-k2-7-code"]}
         overlay, _ = kilo.render_overlay("system.ai.kimi-k2-7-code", "tok", _base_urls(), models)
         assert "databricks-oss" in overlay["provider"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_oss_provider_uses_ai_sdk_openai_package(self):
         models = {"oss": ["system.ai.kimi-k2-7-code"]}
         overlay, _ = kilo.render_overlay("system.ai.kimi-k2-7-code", "tok", _base_urls(), models)
         assert overlay["provider"]["databricks-oss"]["npm"] == "@ai-sdk/openai"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_deepseek_uses_oss_provider(self):
         model = "system.ai.deepseek-v4-pro"
 
@@ -114,63 +130,74 @@ class TestRenderOverlay:
         assert overlay["model"] == f"databricks-oss/{model}"
         assert model in overlay["provider"]["databricks-oss"]["models"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_both_providers_when_both_present(self):
         models = {"anthropic": ["claude-sonnet"], "gemini": ["gemini-2"]}
         overlay, _ = kilo.render_overlay("claude-sonnet", "tok", _base_urls(), models)
         assert "databricks-anthropic" in overlay["provider"]
         assert "databricks-google" in overlay["provider"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_no_provider_key_when_no_models(self):
         overlay, _ = kilo.render_overlay("model", "tok", _base_urls(), {})
         assert "provider" not in overlay
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_anthropic_base_url(self):
         models = {"anthropic": ["claude-sonnet"]}
         overlay, _ = kilo.render_overlay("claude-sonnet", "tok", _base_urls(), models)
         options = overlay["provider"]["databricks-anthropic"]["options"]
         assert options["baseURL"] == f"{WS}/ai-gateway/anthropic/v1"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_gemini_base_url(self):
         models = {"gemini": ["gemini-2"]}
         overlay, _ = kilo.render_overlay("gemini-2", "tok", _base_urls(), models)
         options = overlay["provider"]["databricks-google"]["options"]
         assert options["baseURL"] == f"{WS}/ai-gateway/gemini/v1beta"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_oss_base_url(self):
         models = {"oss": ["system.ai.kimi-k2-7-code"]}
         overlay, _ = kilo.render_overlay("system.ai.kimi-k2-7-code", "tok", _base_urls(), models)
         options = overlay["provider"]["databricks-oss"]["options"]
         assert options["baseURL"] == f"{WS}/ai-gateway/mlflow/v1"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_glm_gets_token_limits(self):
         models = {"oss": ["system.ai.glm-5-2"]}
         overlay, _ = kilo.render_overlay("system.ai.glm-5-2", "tok", _base_urls(), models)
         glm = overlay["provider"]["databricks-oss"]["models"]["system.ai.glm-5-2"]
         assert glm["limit"] == {"context": 200000, "output": 25000}
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_non_glm_oss_model_has_no_output_cap(self):
         models = {"oss": ["system.ai.kimi-k2-7-code"]}
         overlay, _ = kilo.render_overlay("system.ai.kimi-k2-7-code", "tok", _base_urls(), models)
         kimi = overlay["provider"]["databricks-oss"]["models"]["system.ai.kimi-k2-7-code"]
         assert "limit" not in kimi
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_token_in_api_key(self):
         models = {"anthropic": ["claude-sonnet"]}
         overlay, _ = kilo.render_overlay("claude-sonnet", "mytoken", _base_urls(), models)
         assert overlay["provider"]["databricks-anthropic"]["options"]["apiKey"] == "mytoken"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_authorization_header(self):
         models = {"anthropic": ["claude-sonnet"]}
         overlay, _ = kilo.render_overlay("claude-sonnet", "tok", _base_urls(), models)
         headers = overlay["provider"]["databricks-anthropic"]["options"]["headers"]
         assert headers["Authorization"] == "Bearer tok"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_anthropic_tool_streaming_disabled(self):
         models = {"anthropic": ["claude-sonnet"]}
         overlay, _ = kilo.render_overlay("claude-sonnet", "tok", _base_urls(), models)
         model_entry = overlay["provider"]["databricks-anthropic"]["models"]["claude-sonnet"]
         assert model_entry["options"]["toolStreaming"] is False
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_user_agent_header_anthropic(self, monkeypatch):
         monkeypatch.setattr(kilo, "ug_version", lambda: "0.1.0")
         monkeypatch.setattr(kilo, "agent_version", lambda binary: "7.3.1")
@@ -181,6 +208,7 @@ class TestRenderOverlay:
         ]
         assert model_headers["User-Agent"] == f"ucode/0.1.0 kilo/7.3.1 {client_platform()}"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_user_agent_header_gemini(self, monkeypatch):
         monkeypatch.setattr(kilo, "ug_version", lambda: "0.1.0")
         monkeypatch.setattr(kilo, "agent_version", lambda binary: "7.3.1")
@@ -189,6 +217,7 @@ class TestRenderOverlay:
         model_headers = overlay["provider"]["databricks-google"]["models"]["gemini-2"]["headers"]
         assert model_headers["User-Agent"] == f"ucode/0.1.0 kilo/7.3.1 {client_platform()}"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_provider_level_headers_only_authorization(self, monkeypatch):
         models = {"anthropic": ["claude-sonnet"]}
         overlay, _ = kilo.render_overlay("claude-sonnet", "tok", _base_urls(), models)
@@ -196,6 +225,7 @@ class TestRenderOverlay:
         assert "User-Agent" not in provider_headers
         assert provider_headers["Authorization"] == "Bearer tok"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_request_tags_header_added_per_model_when_env_set(self, monkeypatch):
         tags = '{"team":"infra","env":"prod"}'
         monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", tags)
@@ -211,6 +241,7 @@ class TestRenderOverlay:
         provider_headers = overlay["provider"]["databricks-anthropic"]["options"]["headers"]
         assert "Databricks-Ai-Gateway-Request-Tags" not in provider_headers
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_request_tags_header_absent_when_env_unset(self, monkeypatch):
         monkeypatch.delenv("AI_GATEWAY_REQUEST_TAGS", raising=False)
         models = {"anthropic": ["claude-sonnet"]}
@@ -220,25 +251,30 @@ class TestRenderOverlay:
         ]
         assert "Databricks-Ai-Gateway-Request-Tags" not in model_headers
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_managed_keys_include_model(self):
         _, keys = kilo.render_overlay("model", "tok", _base_urls(), {})
         assert ["model"] in keys
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_managed_keys_include_anthropic_provider(self):
         models = {"anthropic": ["claude-sonnet"]}
         _, keys = kilo.render_overlay("claude-sonnet", "tok", _base_urls(), models)
         assert ["provider", "databricks-anthropic"] in keys
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_managed_keys_include_gemini_provider(self):
         models = {"gemini": ["gemini-2"]}
         _, keys = kilo.render_overlay("gemini-2", "tok", _base_urls(), models)
         assert ["provider", "databricks-google"] in keys
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_managed_keys_include_oss_provider(self):
         models = {"oss": ["system.ai.kimi-k2-7-code"]}
         _, keys = kilo.render_overlay("system.ai.kimi-k2-7-code", "tok", _base_urls(), models)
         assert ["provider", "databricks-oss"] in keys
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_anthropic_models_listed(self):
         models = {"anthropic": ["claude-sonnet", "claude-haiku"]}
         overlay, _ = kilo.render_overlay("claude-sonnet", "tok", _base_urls(), models)
@@ -246,16 +282,19 @@ class TestRenderOverlay:
         assert "claude-sonnet" in provider_models
         assert "claude-haiku" in provider_models
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_prefixes_anthropic_model_with_provider_id(self):
         models = {"anthropic": ["claude-sonnet"], "gemini": []}
         overlay, _ = kilo.render_overlay("claude-sonnet", "tok", _base_urls(), models)
         assert overlay["model"] == "databricks-anthropic/claude-sonnet"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_prefixes_gemini_model_with_provider_id(self):
         models = {"anthropic": [], "gemini": ["gemini-2"]}
         overlay, _ = kilo.render_overlay("gemini-2", "tok", _base_urls(), models)
         assert overlay["model"] == "databricks-google/gemini-2"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_prefixes_oss_model_with_provider_id(self):
         models = {"oss": ["system.ai.kimi-k2-7-code"]}
         overlay, _ = kilo.render_overlay("system.ai.kimi-k2-7-code", "tok", _base_urls(), models)
@@ -267,6 +306,7 @@ class TestMcpServerConfig:
     # server; the proxy handles token refresh, so no URL/bearer header here.
     PROXY_ARGV = ["ucode", "mcp-proxy", "--url", f"{WS}/api/2.0/mcp/functions/system/ai"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_builds_local_server_entry_from_proxy_argv(self):
         entry = kilo.build_mcp_server_entry(self.PROXY_ARGV)
 
@@ -276,6 +316,7 @@ class TestMcpServerConfig:
             "enabled": True,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_writes_mcp_server_without_clobbering_existing_config(self, tmp_path, monkeypatch):
         import ucode.config_io as config_io_mod
 
@@ -307,6 +348,7 @@ class TestMcpServerConfig:
             "enabled": True,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_reports_replaced_mcp_server(self, tmp_path, monkeypatch):
         import ucode.config_io as config_io_mod
 
@@ -324,6 +366,7 @@ class TestMcpServerConfig:
         written = json.loads(config_file.read_text())
         assert written["mcp"]["github"]["command"] == self.PROXY_ARGV
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_removes_mcp_server_without_clobbering_others(self, tmp_path, monkeypatch):
 
         config_file = tmp_path / "kilo.json"
@@ -351,11 +394,13 @@ class TestMcpServerConfig:
 
 
 class TestBuildRuntimeEnv:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_sets_oauth_token_for_mcp(self):
         env = kilo.build_runtime_env("tok")
 
         assert env["OAUTH_TOKEN"] == "tok"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_isolates_via_xdg_config_home(self):
         # Kilo isolates via XDG_CONFIG_HOME: it reads ONLY $XDG_CONFIG_HOME/kilo/
         # and ignores the user's real ~/.config/kilo. KILO_CONFIG merely merges on
@@ -366,6 +411,7 @@ class TestBuildRuntimeEnv:
         assert "KILO_CONFIG" not in env
         assert "KILO_CONFIG_DIR" not in env
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_config_path_lives_under_xdg_home(self):
         # The config dir Kilo reads is $XDG_CONFIG_HOME/kilo, and kilo.json sits in it.
         assert kilo.KILO_CONFIG_DIR == kilo.KILO_XDG_CONFIG_HOME / "kilo"
@@ -373,14 +419,17 @@ class TestBuildRuntimeEnv:
 
 
 class TestKiloDefaultModel:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_prefers_anthropic(self):
         state = {"opencode_models": {"anthropic": ["claude-sonnet"], "gemini": ["gemini-2"]}}
         assert kilo.default_model(state) == "claude-sonnet"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_falls_back_to_gemini(self):
         state = {"opencode_models": {"anthropic": [], "gemini": ["gemini-2"]}}
         assert kilo.default_model(state) == "gemini-2"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_falls_back_to_oss(self):
         state = {
             "opencode_models": {
@@ -391,10 +440,12 @@ class TestKiloDefaultModel:
         }
         assert kilo.default_model(state) == "system.ai.kimi-k2-7-code"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_returns_none_when_empty(self):
         assert kilo.default_model({}) is None
         assert kilo.default_model({"opencode_models": {}}) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_default_derives_from_bucketed_models(self):
         # Kilo has no `kilo_default_model` key and ignores `opencode_default_model`;
         # the default is the first bucketed model (anthropic > gemini > oss).
@@ -406,20 +457,24 @@ class TestKiloDefaultModel:
 
 
 class TestKiloValidateCmd:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_starts_with_binary(self):
         cmd = kilo.validate_cmd("kilo")
         assert cmd[0] == "kilo"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_uses_run_subcommand(self):
         cmd = kilo.validate_cmd("kilo")
         assert "run" in cmd
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_has_prompt(self):
         cmd = kilo.validate_cmd("kilo")
         assert len(cmd) > 2
 
 
 class TestKiloLaunchModel:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_resolves_configured_bare_and_native_selectors(self):
         state = {
             "opencode_models": {
@@ -435,6 +490,7 @@ class TestKiloLaunchModel:
             == "openrouter/anthropic/claude-sonnet"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_rejects_unknown_and_mismatched_managed_selectors(self):
         state = {"opencode_models": {"anthropic": ["claude-sonnet"]}}
 
@@ -443,6 +499,7 @@ class TestKiloLaunchModel:
         with pytest.raises(RuntimeError, match="managed provider"):
             kilo.resolve_explicit_model("databricks-google/claude-sonnet", state)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("model", "tool_args", "selector", "expected_args"),
         [
@@ -510,6 +567,7 @@ class TestKiloLaunchModel:
         assert state["opencode_models"] == original_state["opencode_models"]
         assert state["opencode_default_model"] == original_state["opencode_default_model"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_rejects_invalid_model_before_configure_and_process(self):
         state = {"opencode_models": {"anthropic": ["claude-sonnet"]}}
         with (
@@ -528,6 +586,7 @@ class TestKiloLaunchModel:
 
 
 class TestWriteToolConfigStaleProviderCleanup:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_stale_providers_removed_before_merge(self, tmp_path, monkeypatch):
         import ucode.config_io as config_io_mod
 
@@ -569,6 +628,7 @@ class TestWriteToolConfigStaleProviderCleanup:
         assert plugin.exists()
         assert "options.fetch = databricksFetch" in plugin.read_text()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_config_written_with_correct_model(self, tmp_path, monkeypatch):
         import ucode.config_io as config_io_mod
 
@@ -596,6 +656,7 @@ class TestWriteToolConfigStaleProviderCleanup:
 
 
 class TestWriteUserMcpServers:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_batched_add_remove_preserves_other_keys(self, tmp_path, monkeypatch):
         path = tmp_path / "kilo.json"
         path.write_text(

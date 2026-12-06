@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tests.owners import TestOwner
 from ucode import custom_oauth
 from ucode.agents import copilot, model_sources
 from ucode.databricks import (
@@ -38,20 +39,25 @@ def catalog(*ids: str) -> list[copilot.CopilotModel]:
 
 
 class TestCopilotSpec:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_binary(self):
         assert copilot.SPEC["binary"] == "copilot"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_package(self):
         assert copilot.SPEC["package"] == "@github/copilot"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_display(self):
         assert copilot.SPEC["display"] == "GitHub Copilot CLI"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_config_path_is_ucode_env_file(self):
         assert copilot.SPEC["config_path"].name == "ucode.env"
 
 
 class TestClassifyCopilotModel:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("model", "wire"),
         [
@@ -79,6 +85,7 @@ class TestClassifyCopilotModel:
     def test_names_decide_the_wire(self, model, wire):
         assert copilot.classify_copilot_model(model) == wire
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("model", "reason"),
         [
@@ -94,6 +101,7 @@ class TestClassifyCopilotModel:
         assert copilot.classify_copilot_model(model) is None
         assert reason in (copilot.copilot_exclusion_reason(model) or "")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_advertised_routes_only_exclude(self):
         assert copilot.classify_copilot_model(SONNET, ["mlflow/v1/embeddings"]) is None
         # gpt-5-3-codex lists only openai/codex Responses, which the gateway also serves on mlflow.
@@ -102,6 +110,7 @@ class TestClassifyCopilotModel:
             copilot.classify_copilot_model("system.ai.gpt-5-3-codex", codex_routes) == "responses"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_open_models_need_chat_completions(self):
         deepseek = "system.ai.deepseek-v4-1-flash-1017"
         routes = ["mlflow/v1/chat/completions", "mlflow/v1/responses"]
@@ -111,6 +120,7 @@ class TestClassifyCopilotModel:
 
 
 class TestBuildCopilotCatalog:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_provider_wildcards_reach_the_registry_with_qualified_ids(self, monkeypatch):
         services = {
             "main.default.lilly-personal-anthropic": (
@@ -150,6 +160,7 @@ class TestBuildCopilotCatalog:
                 assert entry["modelId"].startswith("claude-")
                 assert entry["maxPromptTokens"] == 872_000
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_orders_claude_by_family_newest_first_then_gpt(self):
         models = catalog(
             "system.ai.gpt-5-4",
@@ -172,6 +183,7 @@ class TestBuildCopilotCatalog:
             "system.ai.gpt-5-4",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_open_models_come_after_gpt_on_chat_completions(self):
         models = catalog(
             "system.ai.kimi-k3",
@@ -189,6 +201,7 @@ class TestBuildCopilotCatalog:
             "system.ai.kimi-k3",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_uses_the_listing_routes_and_drops_duplicates(self):
         models = copilot.build_copilot_catalog(
             [
@@ -203,22 +216,26 @@ class TestBuildCopilotCatalog:
 
 
 class TestCatalogFromListings:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_prefers_the_model_services_listing_per_family(self):
         entries = [ModelServiceEntry(GPT), ModelServiceEntry("system.ai.gemini-3-flash")]
         fallback = [SONNET, "databricks-gpt-5-5"]
 
         assert copilot.catalog_from_listings(entries, fallback) == catalog(SONNET, GPT)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_listing_with_only_unusable_models_keeps_the_gateway_families(self):
         entries = [ModelServiceEntry("system.ai.gemini-3-flash")]
 
         assert copilot.catalog_from_listings(entries, [SONNET, GPT]) == catalog(SONNET, GPT)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_falls_back_to_the_gateway_listings(self):
         assert copilot.catalog_from_listings(None, ["databricks-claude-sonnet-4-6"]) == catalog(
             "databricks-claude-sonnet-4-6"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_prefers_the_anthropic_route_listing_with_its_limits(self):
         gateway = AnthropicModelCatalog(
             model_ids=[
@@ -241,6 +258,7 @@ class TestCatalogFromListings:
             ("system.ai.gpt-6-luna", "responses", (922_000, 128_000)),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_open_models_come_from_the_model_services_listing(self):
         gateway = AnthropicModelCatalog(
             model_ids=[
@@ -267,6 +285,7 @@ class TestCatalogFromListings:
             ("system.ai.kimi-k3-neo", "completions"),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_open_models_dont_stand_in_for_a_missing_gpt_family(self):
         entries = [ModelServiceEntry(SONNET), ModelServiceEntry("system.ai.glm-5-2")]
 
@@ -274,6 +293,7 @@ class TestCatalogFromListings:
 
         assert [m.id for m in models] == [SONNET, GPT, "system.ai.glm-5-2"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_anthropic_route_listing_of_only_open_models_falls_back(self):
         gateway = AnthropicModelCatalog(
             model_ids=["anthropic-aigw-ba377e31-system.ai.kimi-k3"], model_id_to_display_name={}
@@ -283,6 +303,7 @@ class TestCatalogFromListings:
 
         assert models == catalog(SONNET, GPT)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_anthropic_route_listing_without_usable_models_falls_back(self):
         gateway = AnthropicModelCatalog(
             model_ids=[], model_id_to_display_name={}, error_msg="HTTP 404"
@@ -292,9 +313,11 @@ class TestCatalogFromListings:
             [ModelServiceEntry(GPT)], [SONNET], gateway
         ) == catalog(SONNET, GPT)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_no_answer_keeps_the_saved_catalog(self):
         assert copilot.catalog_from_listings(None, []) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_answer_with_nothing_usable_is_an_empty_catalog(self):
         assert (
             copilot.catalog_from_listings([ModelServiceEntry("system.ai.gemini-3-flash")], []) == []
@@ -302,6 +325,7 @@ class TestCatalogFromListings:
 
 
 class TestCopilotCatalog:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_managed_list_wins_and_skips_what_copilot_cannot_use(self):
         state = {
             "copilot_static_models": [GPT, "system.ai.gemini-3-flash"],
@@ -316,6 +340,7 @@ class TestCopilotCatalog:
             )
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_managed_list_takes_the_limits_discovery_saved(self):
         discovered = [
             copilot.CopilotModel(SONNET, "anthropic"),
@@ -331,6 +356,7 @@ class TestCopilotCatalog:
         assert model.listed_limits == (922_000, 128_000)
         assert copilot.catalog_model_limits(model) == (794_000, 128_000)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_managed_model_without_saved_limits_keeps_copilots_default(self):
         state = {
             "copilot_static_models": [GPT],
@@ -341,6 +367,7 @@ class TestCopilotCatalog:
 
         assert copilot.catalog_model_limits(model) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_unusable_managed_list_falls_back_to_discovery(self):
         state = {
             "copilot_static_models": ["system.ai.gemini-3-flash"],
@@ -350,6 +377,7 @@ class TestCopilotCatalog:
         assert copilot.copilot_catalog(state) == catalog(SONNET)
         assert copilot.unservable_static_models(state) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_saved_catalog(self):
         saved = copilot.catalog_state(catalog(SONNET, GPT))
 
@@ -357,6 +385,7 @@ class TestCopilotCatalog:
         assert saved["discovered_at"].endswith("+00:00")
         assert copilot.copilot_catalog({"copilot_catalog": saved}) == catalog(SONNET, GPT)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_saved_catalog_keeps_the_listed_limits(self):
         models = [
             copilot.CopilotModel(SONNET, "anthropic"),
@@ -369,6 +398,7 @@ class TestCopilotCatalog:
         assert saved["limits"] == {GPT: [922_000, 128_000]}
         assert [m.listed_limits for m in restored] == [None, (922_000, 128_000)]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_malformed_saved_limits_are_ignored(self):
         saved = dict(copilot.catalog_state(catalog(GPT)), limits={GPT: [0, 1], SONNET: "x"})
 
@@ -376,10 +406,12 @@ class TestCopilotCatalog:
 
         assert [copilot.catalog_model_limits(m) for m in restored] == [None]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_empty_saved_catalog_does_not_revive_older_lists(self):
         state = {"copilot_catalog": copilot.catalog_state([]), "codex_models": [GPT]}
         assert copilot.copilot_catalog(state) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_state_from_before_the_catalog_uses_the_claude_and_gpt_lists(self):
         state = {
             "claude_models": {"sonnet": SONNET},
@@ -391,6 +423,7 @@ class TestCopilotCatalog:
 class TestResolveCopilotModel:
     MODELS = catalog(SONNET, GPT, "databricks-claude-opus-4-7")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "requested",
         [
@@ -405,15 +438,18 @@ class TestResolveCopilotModel:
     def test_accepts_ids_short_names_and_refs(self, requested):
         assert copilot.resolve_copilot_model(requested, self.MODELS).id == SONNET
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_accepts_the_databricks_prefix(self):
         assert copilot.resolve_copilot_model("claude-opus-4-7", self.MODELS).id == (
             "databricks-claude-opus-4-7"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_prefers_the_system_ai_id(self):
         models = catalog("databricks-claude-sonnet-5-5", SONNET)
         assert copilot.resolve_copilot_model("claude-sonnet-5-5", models).id == SONNET
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_unknown_model_lists_what_is_available(self):
         with pytest.raises(RuntimeError) as error:
             copilot.resolve_copilot_model("system.ai.gemini-3-flash", self.MODELS)
@@ -427,14 +463,17 @@ class TestResolveCopilotModel:
 class TestLaunchModel:
     MODELS = catalog(SONNET, "system.ai.claude-opus-5-5", GPT)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_requested_model_wins(self):
         state = {"copilot_default_model": SONNET}
         assert copilot.launch_model(state, self.MODELS, requested=GPT).id == GPT
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_managed_default_then_list(self):
         assert copilot.launch_model({"copilot_default_model": GPT}, self.MODELS).id == GPT
         assert copilot.launch_model({"copilot_static_models": [GPT]}, catalog(GPT)).id == GPT
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("ids", "expected"),
         [
@@ -449,6 +488,7 @@ class TestLaunchModel:
     def test_defaults_to_sonnet_then_opus_then_gpt(self, ids, expected):
         assert copilot.launch_model({}, catalog(*ids)).id == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_provider_service_starts_on_gpt_before_an_open_model(self):
         models, _ = copilot.build_catalog(
             [("gpt-4o", ()), ("deepseek-v4-1-flash", ()), ("glm-5-2", ())],
@@ -457,24 +497,29 @@ class TestLaunchModel:
 
         assert copilot.launch_model({}, models, managed_list=False).id == "gpt-4o"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_unavailable_requested_model_warns_and_falls_through(self, capsys):
         model = copilot.launch_model({}, self.MODELS, requested="system.ai.gemini-3-flash")
 
         assert model.id == SONNET
         assert "gemini-3-flash isn't available in ug copilot" in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_default_model_is_quiet(self, capsys):
         assert copilot.default_model({"copilot_default_model": "missing"}) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_managed_models_list_picks_the_start_model(self):
         assert copilot.launch_model({"copilot_models": [GPT]}, self.MODELS).id == GPT
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_unservable_managed_entry_is_skipped_without_a_second_warning(self, capsys):
         state = {"copilot_static_models": ["system.ai.gemini-3-flash", GPT]}
 
         assert copilot.launch_model(state, catalog(GPT)).id == GPT
         assert "isn't available" not in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_repeated_candidate_warns_once(self, capsys):
         state = {"copilot_default_model": "system.ai.missing"}
 
@@ -489,6 +534,7 @@ class TestLaunchModel:
 class TestRewriteModelArgs:
     MODELS = catalog(SONNET, GPT)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "args",
         [["--model", GPT], [f"--model={GPT}"], ["-m", "gpt-5-4"], ["--model", SONNET, "-m", GPT]],
@@ -500,16 +546,19 @@ class TestRewriteModelArgs:
         assert rewritten[:2] == ["-p", "hi"]
         assert rewritten[-2:] == ["--model", GPT_REF]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_leaves_arguments_after_the_separator(self):
         rewritten, selected = copilot.rewrite_model_args(["--", "--model", "x"], self.MODELS)
         assert (rewritten, selected) == (["--", "--model", "x"], None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_unknown_model_raises(self):
         with pytest.raises(RuntimeError, match="isn't available"):
             copilot.rewrite_model_args(["--model", "system.ai.claude-opus-4-1"], self.MODELS)
 
 
 class TestCopilotCatalogModelId:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("model", "expected"),
         [
@@ -531,11 +580,13 @@ class TestCopilotCatalogModelId:
     def test_maps_claude_ids(self, model, expected):
         assert copilot.copilot_catalog_model_id(model) == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_other_models_have_no_catalog_id(self):
         assert copilot.copilot_catalog_model_id(GPT) is None
 
 
 class TestSystemAiClaudeModel:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("model", "expected"),
         [
@@ -551,6 +602,7 @@ class TestSystemAiClaudeModel:
     def test_returns_the_claude_model_behind_system_ai_ids(self, model, expected):
         assert copilot.system_ai_claude_model(model) == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "model",
         [
@@ -571,6 +623,7 @@ class TestSystemAiClaudeModel:
 
 
 class TestClassifyProviderModel:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("model", "provider_type", "wire"),
         [
@@ -590,6 +643,7 @@ class TestClassifyProviderModel:
     def test_provider_type_and_id_decide_the_wire(self, model, provider_type, wire):
         assert copilot.classify_model(model, provider_type=provider_type) == (wire, None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_declared_non_chat_apis_exclude(self):
         wire, why = copilot.classify_model(
             "embed-v-4-0", ["openai/v1/embeddings"], provider_type="openai"
@@ -601,6 +655,7 @@ class TestClassifyProviderModel:
             "gpt-5.2-chat", ["openai/v1/chat/completions"], provider_type="azure_openai"
         ) == ("responses", None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("model", "provider_type", "reason"),
         [
@@ -625,6 +680,7 @@ def provider_models(models, provider_type, api_types=None):
 
 
 class TestBuildProviderCatalog:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_keeps_usable_models_in_catalog_order_and_reports_the_rest(self):
         models, skipped = provider_models(
             ["gpt-4o", "text-embedding-3-small", "gpt-5.5", "gpt-5.5"],
@@ -640,6 +696,7 @@ class TestBuildProviderCatalog:
             ("text-embedding-3-small", "it isn't a chat model (it serves openai/v1/embeddings)")
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_foundry_claude_uses_anthropic_whatever_it_declares(self):
         chat = ["openai/v1/chat/completions"]
         models, skipped = provider_models(
@@ -654,6 +711,7 @@ class TestBuildProviderCatalog:
         ]
         assert skipped == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_orders_dotted_provider_versions_newest_first(self):
         models, _ = provider_models(
             ["gpt-5", "gpt-5.6", "gpt-5.1", "gpt-5.5", "o1", "o4-mini", "o3"], "openai"
@@ -691,6 +749,7 @@ MPS = "main.default.anthropic_mps"
 
 
 class TestProviderCatalog:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_uses_the_declared_targets(self, monkeypatch):
         seen = _stub_provider_service(
             monkeypatch,
@@ -703,6 +762,7 @@ class TestProviderCatalog:
         assert seen["resolve"] == ("copilot", MPS, WS, "dbx-token")
         assert "anthropic_listing" not in seen
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_allow_all_adds_the_gateway_listing_to_the_start_model(self, monkeypatch):
         seen = _stub_provider_service(
             monkeypatch,
@@ -720,6 +780,7 @@ class TestProviderCatalog:
         ]
         assert seen["listing"] == (MPS, "amazon_bedrock")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("tool", ["copilot", "vscode"])
     def test_allow_all_adds_the_managed_default_for_the_cli_and_vscode(self, monkeypatch, tool):
         _stub_provider_service(
@@ -733,6 +794,7 @@ class TestProviderCatalog:
 
         assert sorted(m.id for m in models) == ["claude-opus-5", "claude-sonnet-5"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_allow_all_openai_takes_a_provider_ref_as_the_start_model(self, monkeypatch):
         seen = _stub_provider_service(
             monkeypatch,
@@ -748,6 +810,7 @@ class TestProviderCatalog:
         ]
         assert seen["listing"] == (MPS, "openai")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_allow_all_starts_on_the_requested_model_when_listing_fails(self, monkeypatch, capsys):
         _stub_provider_service(
             monkeypatch,
@@ -760,6 +823,7 @@ class TestProviderCatalog:
         assert [m.id for m in models] == ["gpt-5.5"]
         assert "HTTP 503" in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_allow_all_without_a_start_model_registers_the_listing(self, monkeypatch):
         _stub_provider_service(
             monkeypatch,
@@ -772,6 +836,7 @@ class TestProviderCatalog:
         assert [m.id for m in models] == ["claude-opus-5", "claude-sonnet-5"]
         assert copilot.launch_model({}, models, warn=False).id == "claude-sonnet-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_allow_all_with_an_empty_listing_asks_for_a_model(self, monkeypatch):
         _stub_provider_service(
             monkeypatch, {"provider_type": "anthropic", "targets": [], "allow_all_targets": True}
@@ -780,6 +845,7 @@ class TestProviderCatalog:
         with pytest.raises(RuntimeError, match="has no models Copilot can use.*--model"):
             copilot.provider_service_catalog({"workspace": WS}, MPS, None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_no_usable_model_lists_the_reasons(self, monkeypatch):
         _stub_provider_service(
             monkeypatch,
@@ -793,6 +859,7 @@ class TestProviderCatalog:
         with pytest.raises(RuntimeError, match=r"text-embedding-3-large \(it isn't a chat model"):
             copilot.provider_service_catalog({"workspace": WS}, MPS, None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_warns_about_skipped_models(self, monkeypatch, capsys):
         _stub_provider_service(
             monkeypatch,
@@ -807,6 +874,7 @@ class TestProviderCatalog:
 
         assert "text-embedding-3-large" in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_invalid_service_raises_its_error(self, monkeypatch):
         _stub_provider_service(monkeypatch, None)
 
@@ -850,6 +918,7 @@ def _stub_location(monkeypatch, model_ids, error=None, services=None):
 
 
 class TestLocationCatalog:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_registers_the_schemas_services_by_full_name(self, monkeypatch):
         seen = _stub_location(
             monkeypatch,
@@ -870,6 +939,7 @@ class TestLocationCatalog:
         ]
         assert seen["parent_schema"] == "main.ucode"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_service_named_like_no_model_takes_its_claude_settings_from_the_model_behind_it(
         self, monkeypatch
     ):
@@ -901,6 +971,7 @@ class TestLocationCatalog:
         assert entries["main.ucode.claude-haiku-4-5"]["modelId"] == "claude-haiku-4.5"
         assert sorted(seen["looked_up"]) == ["main.ucode.claude_sonnet", "main.ucode.gpt_luna"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_service_lookup_that_fails_keeps_the_service_as_listed(self, monkeypatch):
         _stub_location(monkeypatch, ["main.ucode.claude_sonnet"])
 
@@ -910,6 +981,7 @@ class TestLocationCatalog:
         [entry] = copilot.render_providers_config([model], PROXY, "secret")["models"]
         assert "modelId" not in entry
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_empty_schema_says_so(self, monkeypatch):
         _stub_location(monkeypatch, [], error="Unity Gateway returned no Anthropic model ids")
 
@@ -924,6 +996,7 @@ OVERFLOW = (
 
 
 class TestRecognizableContextOverflow:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_puts_copilots_words_before_the_gateways(self):
         rewritten = copilot.recognizable_context_overflow(OVERFLOW)
 
@@ -931,6 +1004,7 @@ class TestRecognizableContextOverflow:
         inner = json.loads(json.loads(rewritten)["message"])
         assert inner["error"].startswith("prompt is too long: Input exceeds")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_the_runtime_wording_too(self):
         body = (
             b'{"message":"The input (1100000 tokens) is longer than the model\'s context length'
@@ -941,6 +1015,7 @@ class TestRecognizableContextOverflow:
             b"The input", b"prompt is too long: The input"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "body",
         [
@@ -954,6 +1029,7 @@ class TestRecognizableContextOverflow:
 
 
 class TestCopilotModelLimits:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("model", "tokens"),
         [
@@ -972,27 +1048,33 @@ class TestCopilotModelLimits:
     def test_claude_token_limits_by_name(self, model, tokens):
         assert copilot.claude_token_limits(model) == tokens
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_gpt_has_no_limits_by_name(self):
         assert copilot.claude_token_limits(GPT) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_claude_prompt_leaves_room_for_the_output(self):
         model = copilot.CopilotModel(SONNET, "anthropic")
 
         assert copilot.catalog_model_limits(model) == (872_000, 128_000)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_listed_limits_win_over_the_name(self):
         model = copilot.CopilotModel(SONNET, "anthropic", (200_000, 64_000))
 
         assert copilot.catalog_model_limits(model) == (136_000, 64_000)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_gpt_prompt_leaves_room_for_the_output(self):
         model = copilot.CopilotModel(GPT, "responses", (922_000, 128_000))
 
         assert copilot.catalog_model_limits(model) == (794_000, 128_000)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_gpt_without_listed_limits_keeps_copilots_defaults(self):
         assert copilot.catalog_model_limits(copilot.CopilotModel(GPT, "responses")) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "model",
         ["system.ai.glm-5-3", "system.ai.kimi-k3-1-pro", "deepseek-v4-1-flash", "glm-9"],
@@ -1002,6 +1084,7 @@ class TestCopilotModelLimits:
 
         assert limits == (687_000, 32_000)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_listed_output_that_fills_the_window_is_ignored(self):
         model = copilot.CopilotModel(SONNET, "anthropic", (64_000, 64_000))
 
@@ -1009,6 +1092,7 @@ class TestCopilotModelLimits:
 
 
 class TestRenderProvidersConfig:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_readable_labels_preserve_model_and_wire_identity(self):
         models = catalog("main.team.provider.anthropic.claude-sonnet-5", GPT)
 
@@ -1024,6 +1108,7 @@ class TestRenderProvidersConfig:
         ]
         assert entries[0]["modelId"] == "claude-sonnet-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_direct_provider_retains_raw_region_distinctions(self):
         ids = ["us.anthropic.claude-sonnet-5", "eu.anthropic.claude-sonnet-5"]
         models = [copilot.CopilotModel(model_id, "anthropic") for model_id in ids]
@@ -1035,6 +1120,7 @@ class TestRenderProvidersConfig:
         assert [entry["name"] for entry in entries] == ids
         assert [entry["wireModel"] for entry in entries] == ids
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_duplicate_labels_keep_distinct_exact_ids(self):
         ids = ["main.team_a.provider.openai.gpt-5.5", "main.team_b.provider.openai.gpt-5.5"]
         models = [copilot.CopilotModel(model_id, "responses") for model_id in ids]
@@ -1045,6 +1131,7 @@ class TestRenderProvidersConfig:
         assert [entry["id"] for entry in entries] == ids
         assert [entry["wireModel"] for entry in entries] == ids
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_one_provider_per_wire_in_use_on_the_proxy(self):
         config = copilot.render_providers_config(catalog(SONNET, GPT), PROXY, "secret")
 
@@ -1064,12 +1151,14 @@ class TestRenderProvidersConfig:
             },
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_completions_provider(self):
         config = copilot.render_providers_config(catalog("system.ai.gpt-4-1"), PROXY, "secret")
         assert [(p["name"], p.get("wireApi")) for p in config["providers"]] == [
             ("databricks-completions", "completions")
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_models_carry_claude_settings_and_limits(self):
         config = copilot.render_providers_config(catalog(SONNET, GPT), PROXY, "secret")
 
@@ -1091,6 +1180,7 @@ class TestRenderProvidersConfig:
             },
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_open_models_get_limits_and_no_catalog_id(self):
         config = copilot.render_providers_config(catalog("system.ai.kimi-k3"), PROXY, "secret")
 
@@ -1105,6 +1195,7 @@ class TestRenderProvidersConfig:
             }
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_provider_service_routes_every_provider_by_header(self):
         claude, _ = provider_models(["claude-sonnet-4-6"], "anthropic")
         gpt, _ = provider_models(["gpt-5.5", "gpt-4o"], "openai")
@@ -1139,6 +1230,7 @@ class TestRenderProvidersConfig:
             },
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_provider_service_claude_keeps_its_id_and_its_limits(self):
         claude, _ = provider_models(["claude-sonnet-4-6"], "anthropic")
 
@@ -1156,6 +1248,7 @@ class TestRenderProvidersConfig:
             }
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_gpt_gets_its_listed_limits(self):
         model = copilot.CopilotModel(GPT, "responses", (922_000, 128_000))
 
@@ -1164,6 +1257,7 @@ class TestRenderProvidersConfig:
         assert config["models"][0]["maxPromptTokens"] == 794_000
         assert config["models"][0]["maxOutputTokens"] == 128_000
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_ids_and_names_stay_full_where_the_short_ones_collide(self):
         opus = "system.ai.claude-opus-5-5"
 
@@ -1180,6 +1274,7 @@ class TestRenderProvidersConfig:
 
 
 class TestBuildRuntimeEnv:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_points_copilot_at_the_registry(self, tmp_path):
         env = copilot.build_runtime_env(tmp_path / "providers.json", catalog(GPT)[0])
 
@@ -1188,6 +1283,7 @@ class TestBuildRuntimeEnv:
         assert env["COPILOT_OFFLINE"] == "true"
         assert env["PATH"] == os.environ["PATH"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "key",
         [
@@ -1203,6 +1299,7 @@ class TestBuildRuntimeEnv:
         env = copilot.build_runtime_env(tmp_path / "providers.json", catalog(GPT)[0])
         assert env.get(key) != "user-value"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_tracing_replaces_the_users_own_exporter_settings(self, monkeypatch, tmp_path):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318")
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://collector:4318/t")
@@ -1220,6 +1317,7 @@ class TestBuildRuntimeEnv:
         assert "COPILOT_OTEL_FILE_EXPORTER_PATH" not in env
         assert env["OTEL_RESOURCE_ATTRIBUTES"] == "team=ml"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_without_tracing_drops_the_users_own_exporter_settings(self, monkeypatch, tmp_path):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318")
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer other")
@@ -1235,6 +1333,7 @@ class TestBuildRuntimeEnv:
 
 
 class TestSessionRegistry:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_writes_a_private_registry_removed_at_exit(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
 
@@ -1248,6 +1347,7 @@ class TestSessionRegistry:
         assert not path.exists()
         assert not path.with_suffix(".lock").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_cleanup_holds_the_registries_mutex(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         real_lock, real_release = copilot._registries_lock, copilot.release_file_lock
@@ -1276,6 +1376,7 @@ class TestSessionRegistry:
 
         assert released_under_mutex == [True]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_removed_when_the_session_fails(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
 
@@ -1284,6 +1385,7 @@ class TestSessionRegistry:
 
         assert not path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_sweep_keeps_live_sessions_and_removes_dead_ones(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         config_dir = copilot.COPILOT_CONFIG_DIR
@@ -1311,6 +1413,7 @@ class TestMcpServerConfig:
     # server; the proxy refreshes the token, so no URL/bearer header here.
     PROXY_ARGV = ["ucode", "mcp-proxy", "--url", f"{WS}/api/2.0/mcp/functions/system/ai"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_builds_local_server_entry_from_proxy_argv(self):
         entry = copilot.build_mcp_server_entry(self.PROXY_ARGV)
 
@@ -1321,6 +1424,7 @@ class TestMcpServerConfig:
             "tools": ["*"],
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_writes_mcp_server_without_clobbering_existing_config(self, tmp_path, monkeypatch):
         import ucode.agents.copilot as cp_mod
         import ucode.config_io as config_io_mod
@@ -1352,6 +1456,7 @@ class TestMcpServerConfig:
             "tools": ["*"],
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_reports_replaced_mcp_server(self, tmp_path, monkeypatch):
         import ucode.agents.copilot as cp_mod
         import ucode.config_io as config_io_mod
@@ -1371,6 +1476,7 @@ class TestMcpServerConfig:
         written = json.loads(config_file.read_text())
         assert written["mcpServers"]["github"]["command"] == self.PROXY_ARGV[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_removes_mcp_server_without_clobbering_others(self, tmp_path, monkeypatch):
         import ucode.agents.copilot as cp_mod
 
@@ -1401,6 +1507,7 @@ class TestMcpServerConfig:
 class TestCopilotUserMcpConfig:
     ENTRY = {"type": "local", "command": "ug", "args": ["mcp-proxy"], "tools": ["*"]}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_honors_copilot_home(self, tmp_path, monkeypatch):
         monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "copilot-home"))
 
@@ -1409,6 +1516,7 @@ class TestCopilotUserMcpConfig:
         written = json.loads((tmp_path / "copilot-home" / "mcp-config.json").read_text())
         assert written["mcpServers"] == {"svc": self.ENTRY}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_config_ug_cannot_parse_is_left_alone(self):
         path = copilot.copilot_mcp_config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1422,6 +1530,7 @@ class TestCopilotUserMcpConfig:
         assert path.read_text(encoding="utf-8") == jsonc
         assert copilot.LEGACY_MCP_CONFIG_PATH.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_failed_write_keeps_the_legacy_side_file(self, monkeypatch):
         def fail(path, payload):
             raise RuntimeError(f"Failed to write config file: {path}")
@@ -1435,6 +1544,7 @@ class TestCopilotUserMcpConfig:
 
         assert copilot.LEGACY_MCP_CONFIG_PATH.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_legacy_side_file_that_cannot_be_deleted_raises_a_runtime_error(self, monkeypatch):
         copilot.LEGACY_MCP_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         copilot.LEGACY_MCP_CONFIG_PATH.write_text("{}")
@@ -1447,6 +1557,7 @@ class TestCopilotUserMcpConfig:
         with pytest.raises(RuntimeError, match="Failed to remove"):
             copilot.remove_legacy_mcp_config()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_empty_legacy_side_file_is_removed_without_a_write(self):
         copilot.LEGACY_MCP_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         copilot.LEGACY_MCP_CONFIG_PATH.write_text("{}")
@@ -1456,6 +1567,7 @@ class TestCopilotUserMcpConfig:
         assert not copilot.LEGACY_MCP_CONFIG_PATH.exists()
         assert not copilot.copilot_mcp_config_path().exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_moves_legacy_side_file_servers_into_the_user_config(self):
         path = copilot.copilot_mcp_config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1474,6 +1586,7 @@ class TestCopilotUserMcpConfig:
         assert not copilot.LEGACY_MCP_CONFIG_PATH.exists()
         assert not copilot.LEGACY_MCP_BACKUP_PATH.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_migration_is_a_no_op_without_a_legacy_side_file(self):
         copilot.migrate_legacy_mcp_config()
 
@@ -1496,6 +1609,7 @@ def isolate_copilot_config_paths(monkeypatch, tmp_path):
 
 
 class TestWriteToolConfig:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_records_the_default_model_and_drops_stale_provider_settings(
         self, tmp_path, monkeypatch
     ):
@@ -1518,6 +1632,7 @@ class TestWriteToolConfig:
         }
         assert state["managed_configs"]["copilot"]["keys"] == copilot.MANAGED_KEYS
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(("reported", "recorded"), [("1.0.98", "1.0.98"), ("unknown", None)])
     def test_records_the_cli_version_it_found(self, tmp_path, monkeypatch, reported, recorded):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
@@ -1527,6 +1642,7 @@ class TestWriteToolConfig:
 
         assert state.get(copilot.VERSION_STATE_KEY) == recorded
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_scrubs_a_token_an_earlier_version_wrote(self, tmp_path, monkeypatch):
         env_path = isolate_copilot_config_paths(monkeypatch, tmp_path)
         env_path.parent.mkdir(parents=True)
@@ -1539,6 +1655,7 @@ class TestWriteToolConfig:
 
         assert "old-token" not in env_path.read_text(encoding="utf-8")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_does_not_back_up_its_own_file_on_reconfigure(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
 
@@ -1549,6 +1666,7 @@ class TestWriteToolConfig:
 
 
 class TestScrubStoredCredentials:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_drops_a_token_bearing_backup_so_revert_cannot_restore_it(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         backup = copilot.COPILOT_BACKUP_PATH
@@ -1559,6 +1677,7 @@ class TestScrubStoredCredentials:
 
         assert not backup.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_keeps_a_backup_without_credentials(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         backup = copilot.COPILOT_BACKUP_PATH
@@ -1569,6 +1688,7 @@ class TestScrubStoredCredentials:
 
         assert backup.read_text(encoding="utf-8") == 'USER_SETTING="keep"\n'
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_leaves_a_credential_free_env_file_untouched(self, tmp_path, monkeypatch):
         env_path = isolate_copilot_config_paths(monkeypatch, tmp_path)
         env_path.parent.mkdir(parents=True)
@@ -1580,6 +1700,7 @@ class TestScrubStoredCredentials:
 
 
 class TestProxyHeaders:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_identifies_ucode_and_copilot(self, monkeypatch):
         monkeypatch.setattr(copilot, "agent_version", lambda binary: "1.0.91")
         monkeypatch.setattr(copilot, "ug_version", lambda: "0.9.0")
@@ -1588,6 +1709,7 @@ class TestProxyHeaders:
 
         assert headers["User-Agent"] == f"ucode/0.9.0 copilot/1.0.91 {client_platform()}"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_asks_the_gateway_for_coding_agent_mode(self, monkeypatch):
         monkeypatch.setattr(copilot, "agent_version", lambda binary: "1")
 
@@ -1595,6 +1717,7 @@ class TestProxyHeaders:
 
         assert headers["x-databricks-use-coding-agent-mode"] == "true"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_adds_request_tags(self, monkeypatch):
         monkeypatch.setattr(copilot, "agent_version", lambda binary: "1")
         monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", '{"team":"ug"}')
@@ -1603,6 +1726,7 @@ class TestProxyHeaders:
 
         assert headers["Databricks-Ai-Gateway-Request-Tags"] == '{"team":"ug"}'
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_managed_headers_win_by_name_but_never_replace_authorization(self, monkeypatch):
         monkeypatch.setattr(copilot, "agent_version", lambda binary: "1")
         monkeypatch.delenv("AI_GATEWAY_REQUEST_TAGS", raising=False)
@@ -1623,6 +1747,7 @@ class TestProxyHeaders:
             "X-Team": "data",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_leaves_out_ugs_user_agent_but_not_an_admins(self, monkeypatch):
         def no_version_lookup(binary):
             raise AssertionError("no User-Agent, so no `--version` run")
@@ -1638,6 +1763,7 @@ class TestProxyHeaders:
 
 
 class TestTokenProvider:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_uses_the_cli_profile(self, monkeypatch):
         calls = []
 
@@ -1652,6 +1778,7 @@ class TestTokenProvider:
         assert token == "profile-token"
         assert calls == [(WS, "dev", True)]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_uses_custom_oauth_when_configured(self, monkeypatch):
         calls = []
 
@@ -1723,6 +1850,7 @@ STATE = {"workspace": WS, "copilot_catalog": {"models": [SONNET, GPT]}}
 
 
 class TestLaunch:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilot_gets_the_registry_and_never_the_token(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         seen = _stub_launch(monkeypatch, token="dbx-token")
@@ -1743,6 +1871,7 @@ class TestLaunch:
         assert seen["wrong_secret_status"] == 401
         assert not os.path.exists(seen["registry_path"])
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_tracing_exports_to_the_session_proxy(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         seen = _stub_launch(monkeypatch)
@@ -1758,6 +1887,7 @@ class TestLaunch:
         assert seen["metrics_status"] == 200
         assert seen["unsigned_traces_status"] == 401
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_without_tracing_the_proxy_serves_no_otel_path(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         seen = _stub_launch(monkeypatch)
@@ -1768,6 +1898,7 @@ class TestLaunch:
         assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in seen["env"]
         assert "COPILOT_OTEL_ENABLED" not in seen["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_explicit_model_is_rewritten_to_the_registry_ref(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         seen = _stub_launch(monkeypatch)
@@ -1791,6 +1922,7 @@ class TestLaunch:
         ]
         assert seen["env"]["COPILOT_MODEL"] == GPT_REF
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_the_proxy_rewords_context_overflows_and_drops_reasoning_effort(
         self, tmp_path, monkeypatch
     ):
@@ -1813,6 +1945,7 @@ class TestLaunch:
         assert seen["bad_request_rewriter"] is copilot.recognizable_context_overflow
         assert tuple(seen["dropped_chat_completions_fields"]) == ("reasoning_effort",)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_the_proxy_sends_the_session_id_and_marks_subagents(self, tmp_path, monkeypatch):
         from ucode import gateway_proxy
 
@@ -1839,6 +1972,7 @@ class TestLaunch:
             f"{session_id}-"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_starts_on_the_requested_launch_model(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         seen = _stub_launch(monkeypatch)
@@ -1848,6 +1982,7 @@ class TestLaunch:
 
         assert seen["env"]["COPILOT_MODEL"] == GPT_REF
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_wire_model_override_applies_to_the_start_model(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         monkeypatch.setenv("COPILOT_PROVIDER_WIRE_MODEL", "main.models.my-gpt")
@@ -1861,6 +1996,7 @@ class TestLaunch:
         assert wire_models["claude-sonnet-5-5"] == SONNET
         assert "COPILOT_PROVIDER_WIRE_MODEL" not in seen["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_unknown_model_fails_before_starting_copilot(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         seen = _stub_launch(monkeypatch)
@@ -1871,6 +2007,7 @@ class TestLaunch:
         assert seen == {}
         assert not list(copilot.COPILOT_CONFIG_DIR.glob("ug-providers-*"))
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_warns_about_managed_models_copilot_cannot_use(self, tmp_path, monkeypatch, capsys):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         _stub_launch(monkeypatch)
@@ -1881,6 +2018,7 @@ class TestLaunch:
 
         assert "Skipping system.ai.gemini-3-flash" in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_launch_persists_no_state_and_no_token(self, tmp_path, monkeypatch):
         env_path = isolate_copilot_config_paths(monkeypatch, tmp_path)
         _stub_launch(monkeypatch, token="dbx-token")
@@ -1893,6 +2031,7 @@ class TestLaunch:
         assert saved == []
         assert not env_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_ctrl_c_keeps_waiting_for_copilot(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         _stub_launch(monkeypatch, process=_ExitedProcess(returncode=130, interrupts=2))
@@ -1902,6 +2041,7 @@ class TestLaunch:
 
         assert exit_info.value.code == 130
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_proxy_and_registry_stop_when_copilot_cannot_start(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *args, **kwargs: "tok")
@@ -1923,6 +2063,7 @@ class TestLaunch:
         with pytest.raises(httpx.ConnectError):
             httpx.post(f"{seen['base']}/v1/messages", content=b"{}", timeout=10)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_provider_service_launch_registers_its_models(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         seen = _stub_launch(monkeypatch)
@@ -1942,6 +2083,7 @@ class TestLaunch:
         assert seen["env"]["COPILOT_MODEL"] == "databricks/claude-sonnet-5"
         assert copilot.LAUNCH_PROVIDER_SERVICE_KEY not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_model_location_launch_registers_the_schemas_services(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         seen = _stub_launch(monkeypatch)
@@ -1962,6 +2104,7 @@ class TestLaunch:
         assert seen["env"]["COPILOT_MODEL"] == "databricks/main.ucode.claude-sonnet-4-6"
         assert copilot.LAUNCH_MODEL_LOCATION_KEY not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_provider_service_launch_rejects_a_model_it_does_not_serve(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         seen = _stub_launch(monkeypatch)
@@ -1976,6 +2119,7 @@ class TestLaunch:
 
         assert "argv" not in seen
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_no_model_is_a_launch_error(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
 
@@ -1984,11 +2128,13 @@ class TestLaunch:
 
 
 class TestManagedKeys:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_only_the_model_and_offline_mode(self):
         assert copilot.MANAGED_KEYS == ["COPILOT_MODEL", "COPILOT_OFFLINE"]
 
 
 class TestMinimumVersion:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("version", "blocked"),
         [
@@ -2009,14 +2155,17 @@ class TestMinimumVersion:
 
 
 class TestValidateCmd:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_starts_with_binary(self):
         cmd = copilot.validate_cmd("copilot")
         assert cmd[0] == "copilot"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_has_prompt_flag(self):
         cmd = copilot.validate_cmd("copilot")
         assert "--prompt" in cmd
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_lets_mcp_server_instructions_reach_the_model(self):
         cmd = copilot.validate_cmd("copilot")
 
@@ -2025,6 +2174,7 @@ class TestValidateCmd:
 
 
 class TestWriteUserMcpServers:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_batched_add_remove_preserves_other_keys(self, tmp_path, monkeypatch):
         path = tmp_path / "mcp-config.json"
         path.write_text(
@@ -2047,12 +2197,14 @@ SESSION = "0b6f3a52-2c5e-4d1e-9a51-1f2b8e4c7d90"
 
 
 class TestSessionArgs:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_new_session_gets_a_new_id_that_copilot_uses_too(self):
         args, session_id = copilot.session_args(["-p", "hi"])
 
         assert args == ["--session-id", session_id, "-p", "hi"]
         assert str(uuid.UUID(session_id)) == session_id
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "args",
         [
@@ -2066,6 +2218,7 @@ class TestSessionArgs:
     def test_a_session_named_by_uuid_keeps_its_id(self, args):
         assert copilot.session_args(args) == (args, SESSION)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "args",
         [["--continue"], ["--resume"], ["-r", "-p", "hi"], ["--resume=my-session"], ["sessions"]],
@@ -2088,6 +2241,7 @@ class TestSubagentHeaders:
         raw = body if isinstance(body, bytes) else json.dumps(body).encode()
         return self.adder(headers, raw).get("thread-id")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_each_subagent_keeps_one_id_over_its_turns(self):
         first = {
             "messages": [{"role": "user", "content": [{"type": "text", "text": "find tests"}]}]
@@ -2114,6 +2268,7 @@ class TestSubagentHeaders:
         assert self._id(first).startswith(f"{SESSION}-")
         assert self._id(other) != self._id(first)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_reads_the_first_user_message_of_each_api(self):
         prompt = "find tests"
         anthropic = {"system": "s", "messages": [{"role": "user", "content": prompt}]}
@@ -2137,6 +2292,7 @@ class TestSubagentHeaders:
         assert self._id(anthropic) == self._id(completions) == self._id(responses)
         assert self._id({"input": prompt}) == self._id(anthropic)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("headers", "body"),
         [
@@ -2153,11 +2309,13 @@ class TestSubagentHeaders:
     def test_no_id_for_the_main_agent_or_a_body_it_cannot_read(self, headers, body):
         assert self._id(body, headers) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_lone_surrogate_still_gets_an_id(self):
         body = b'{"messages": [{"role": "user", "content": "cut \\ud83d"}]}'
 
         assert self._id(body).startswith(f"{SESSION}-")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_the_id_is_keyed_for_the_launch(self):
         body = json.dumps({"messages": [{"role": "user", "content": "find tests"}]}).encode()
         one, other = copilot.subagent_headers(SESSION), copilot.subagent_headers(SESSION)
@@ -2165,6 +2323,7 @@ class TestSubagentHeaders:
         assert one(self.SUBAGENT, body) == one(self.SUBAGENT, body)
         assert one(self.SUBAGENT, body) != other(self.SUBAGENT, body)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_without_a_launch_session_the_id_is_under_the_requests_own_session(self):
         adder = copilot.subagent_headers()
         body = json.dumps({"messages": [{"role": "user", "content": "find tests"}]}).encode()
@@ -2179,6 +2338,7 @@ class TestSubagentHeaders:
 
 
 class TestWithSessionId:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_adds_the_session_id_unless_an_admin_header_sets_it(self):
         assert copilot.with_session_id({"User-Agent": "u"}, SESSION) == {
             "session-id": SESSION,
@@ -2195,6 +2355,7 @@ class TestSeatRuntimeHeaders:
     def _ug_version(self, monkeypatch):
         monkeypatch.setattr(copilot, "ug_version", lambda: "0.9.0")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("runtime", "expected"),
         [
@@ -2211,6 +2372,7 @@ class TestSeatRuntimeHeaders:
             f"ucode/0.9.0 {expected} {client_platform()}"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_each_call_gets_its_own_chats_session_id(self):
         adder = copilot.seat_runtime_headers()
         other_chat = str(uuid.uuid4())
@@ -2225,6 +2387,7 @@ class TestSeatRuntimeHeaders:
         }
         assert other["session-id"] == other_chat
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("value", [None, "", "not-a-uuid"])
     def test_a_call_without_a_session_gets_no_session_id(self, value):
         headers = {"User-Agent": VSCODE_RUNTIME_UA}
@@ -2236,6 +2399,7 @@ class TestSeatRuntimeHeaders:
         assert "session-id" not in added
         assert added["User-Agent"].startswith("ucode/0.9.0 copilot/1.0.111-0 ")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_subagent_call_gets_an_id_under_its_chat(self):
         body = json.dumps({"messages": [{"role": "user", "content": "find tests"}]}).encode()
         headers = {
@@ -2272,6 +2436,7 @@ def _stub_seat_launch(monkeypatch, *, returncode=0, host="api.business.githubcop
 
 
 class TestSeatRelay:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_env_signs_copilot_in_and_sends_its_calls_to_the_relay(self, monkeypatch):
         for key in ("COPILOT_OFFLINE", "COPILOT_MODEL", "COPILOT_PROVIDERS_CONFIG"):
             monkeypatch.setenv(key, "x")
@@ -2288,6 +2453,7 @@ class TestSeatRelay:
         assert "COPILOT_PROVIDER_API_KEY" not in env
         assert "GITHUB_MCP_URL_OVERRIDE" not in copilot.seat_relay_env("u", mcp_host=None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_env_keeps_a_proxy_away_from_the_loopback_relay(self, monkeypatch):
         monkeypatch.delenv("NO_PROXY", raising=False)
         monkeypatch.delenv("no_proxy", raising=False)
@@ -2303,12 +2469,14 @@ class TestSeatRelay:
         env = copilot.seat_relay_env("http://127.0.0.1:9/s", mcp_host=None)
         assert env["NO_PROXY"] == env["no_proxy"] == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_service_lookup_error_is_raised_not_read_as_no_seat_relay(self, monkeypatch):
         _stub_provider_service(monkeypatch, None)
 
         with pytest.raises(RuntimeError, match="was not found"):
             copilot.uses_seat_relay(dict(STATE), SEAT_MPS)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_launch_runs_copilot_signed_in_through_the_relay(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "copilot-home"))
@@ -2334,6 +2502,7 @@ class TestSeatRelay:
         assert seen["unsigned_status"] == 401
         assert copilot.LAUNCH_PROVIDER_SERVICE_KEY not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_env_traces_to_the_relay_when_the_workspace_traces_copilot(self, monkeypatch):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.example")
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer other")
@@ -2351,15 +2520,18 @@ class TestSeatRelay:
         assert "COPILOT_OTEL_ENABLED" not in untraced
         assert not any(key.startswith(copilot._INHERITED_OTEL_PREFIXES) for key in untraced)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_keep_inherited_otel_is_exclusive_with_tracing(self):
         with pytest.raises(ValueError):
             copilot.seat_relay_env("u", mcp_host=None, tracing=True, keep_inherited_otel=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_relay_serves_copilots_otel_path(self):
         from ucode import copilot_relay
 
         assert copilot_relay.OTEL_PATH == copilot.OTEL_PATH
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_traced_launch_exports_to_the_live_relay(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "copilot-home"))
@@ -2391,6 +2563,7 @@ class TestSeatRelay:
         assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == f"{env['COPILOT_API_URL']}/ai-gateway/otel"
         assert seen["metrics_status"] == 200
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_launch_warns_about_copilots_own_api_url_setting(self, tmp_path, monkeypatch, capsys):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         home = tmp_path / "copilot-home"
@@ -2407,6 +2580,7 @@ class TestSeatRelay:
         printed = " ".join(capsys.readouterr().out.split())
         assert "`copilotUrl` setting (https://example.test)" in printed
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_service_that_doesnt_relay_a_seat_launches_offline(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         seen = _stub_launch(monkeypatch)
@@ -2420,6 +2594,7 @@ class TestSeatRelay:
 
         assert seen["env"]["COPILOT_OFFLINE"] == "true"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_vscode_runtime_runs_through_the_relay_and_keeps_stdout_clear(
         self, tmp_path, monkeypatch, capsys
     ):
@@ -2439,6 +2614,7 @@ class TestSeatRelay:
         assert seen["unsigned_status"] == 401
         assert capsys.readouterr().out == ""
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_vscode_runtime_keeps_the_otel_settings_vscode_gave_it(self, tmp_path, monkeypatch):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **_: "dbx-token")
@@ -2455,6 +2631,7 @@ class TestSeatRelay:
         assert seen["env"]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == "http://127.0.0.1:4318/t"
         assert "COPILOT_PROVIDER_BASE_URL" not in seen["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.skipif(
         sys.platform != "win32", reason="only Windows leaves a terminated process's children up"
     )
@@ -2498,6 +2675,7 @@ class TestSeatRelay:
             time.sleep(0.2)
         assert stopped.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_wrapper_pid_that_isnt_a_number_starts_no_watch(self, monkeypatch):
         monkeypatch.setattr(copilot.sys, "platform", "win32")
         monkeypatch.setenv(copilot.RUNTIME_WRAPPER_PID_ENV, "not-a-pid")
@@ -2509,6 +2687,7 @@ class TestSeatRelay:
 
         copilot._stop_with_wrapper(object())
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_vscode_runtime_relay_labels_each_call_and_lets_admin_headers_win(
         self, tmp_path, monkeypatch
     ):
@@ -2535,6 +2714,7 @@ class TestSeatRelay:
         )
         assert added["User-Agent"].startswith("ucode/0.9.0 copilot/1.0.111-0 ")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_vscode_runtime_that_cant_start_reports_it_on_stderr(
         self, tmp_path, monkeypatch, capsys
     ):
@@ -2551,6 +2731,7 @@ class TestSeatRelay:
         assert captured.out == ""
         assert "Couldn't start the Copilot runtime /missing" in captured.err
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "failure",
         [
@@ -2586,6 +2767,7 @@ class TestSeatRelayJourney:
     """`ug copilot` on a seat relay, against a fake gateway, with a client that honours the launch
     environment's proxy variables the way Copilot does."""
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_launch_relays_the_signed_in_calls_and_keeps_a_proxy_off_the_relay(
         self, tmp_path, monkeypatch
     ):
@@ -2662,6 +2844,7 @@ class TestSeatRelayJourney:
 
 
 class TestExternalClaudeModel:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("target", "expected"),
         [
@@ -2681,6 +2864,7 @@ class TestExternalClaudeModel:
     def test_returns_the_claude_model_a_target_names(self, target, expected):
         assert copilot.external_claude_model(target) == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "target",
         [

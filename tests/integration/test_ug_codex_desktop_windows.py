@@ -25,6 +25,8 @@ from utils.evidence import (
 from utils.managed import use_managed_config_fixture
 from utils.windows_app import WindowsApp
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.managed_fixture, pytest.mark.windows_desktop, pytest.mark.codex]
 
 # The CI job installs this MSIX package at a pinned version.
@@ -38,6 +40,7 @@ MODEL_PICKER = f"{MANAGED_CODEX_MODEL_LABEL} Light"
 ANSWER_TIMEOUT = 240
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_ug_codex_desktop_windows_completes_a_gateway_turn(live_session, workspace):
     """Scenario: configure managed Codex, open the ChatGPT desktop app, and ask Codex for a value.
 
@@ -113,6 +116,7 @@ def test_ug_codex_desktop_windows_completes_a_gateway_turn(live_session, workspa
     assert_completed_task_model(session, "codex", marker, MANAGED_CODEX_MODEL)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_ug_codex_desktop_windows_skill_calls_mcp(live_session, workspace):
     """Scenario: use an authenticated profile, add web_search, and invoke a skill in the desktop GUI.
 

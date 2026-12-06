@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.agents import kilo, opencode
 
 AGENTS = [pytest.param(opencode, "OpenCode", id="opencode"), pytest.param(kilo, "Kilo", id="kilo")]
@@ -17,6 +18,7 @@ AUTH = "for renewable Databricks authentication."
 
 
 class TestVersionGate:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("module", "installed", "message", "package"),
         [
@@ -42,6 +44,7 @@ class TestVersionGate:
             f"{message} Update it with `npm install -g {package}`."
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("module", "installed"),
         [
@@ -58,6 +61,7 @@ class TestVersionGate:
 
         assert module.minimum_version_error() is None
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("module", [opencode, kilo])
     def test_parse_version(self, module):
         assert module._parse_version("v10.20.30-beta") == (10, 20, 30)
@@ -65,6 +69,7 @@ class TestVersionGate:
 
 
 class TestExplicitModel:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(("module", "display"), AGENTS)
     def test_empty_model_is_rejected(self, module, display):
         with pytest.raises(RuntimeError) as error:
@@ -72,6 +77,7 @@ class TestExplicitModel:
 
         assert str(error.value) == f"{display} model must not be empty."
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("module", [opencode, kilo])
     @pytest.mark.parametrize(
         ("model", "resolved"),
@@ -84,6 +90,7 @@ class TestExplicitModel:
     def test_bare_id_gets_its_managed_provider(self, module, model, resolved):
         assert module.resolve_explicit_model(model, {"opencode_models": MODELS}) == resolved
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("module", [opencode, kilo])
     def test_first_bucket_wins_and_a_prefixed_id_is_not_prefixed_again(self, module):
         both = {"anthropic": ["shared"], "gemini": ["shared"], "oss": ["shared"]}
@@ -98,6 +105,7 @@ class TestExplicitModel:
         )
         assert module._resolve_model_selector("databricks-oss/x", listed) == "databricks-oss/x"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(("module", "display"), AGENTS)
     def test_unknown_bare_id_with_models_listed(self, module, display):
         with pytest.raises(RuntimeError) as error:
@@ -105,6 +113,7 @@ class TestExplicitModel:
 
         assert str(error.value) == f"{display} model 'missing' is not configured. {CHOOSE}"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_unknown_bare_id_without_models_hints_at_configure_for_kilo_only(self):
         with pytest.raises(RuntimeError) as kilo_error:
             kilo.resolve_explicit_model("missing", {})
@@ -114,6 +123,7 @@ class TestExplicitModel:
         assert str(kilo_error.value) == f"Kilo model 'missing' is not configured. {KILO_HINT}"
         assert str(opencode_error.value) == f"OpenCode model 'missing' is not configured. {CHOOSE}"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(("module", "display"), AGENTS)
     def test_selector_needs_provider_and_model(self, module, display):
         with pytest.raises(RuntimeError) as error:
@@ -121,6 +131,7 @@ class TestExplicitModel:
 
         assert str(error.value) == f"{display} model selector must use provider/model form."
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(("module", "display"), AGENTS)
     def test_managed_provider_with_a_model_it_does_not_list(self, module, display):
         with pytest.raises(RuntimeError) as error:
@@ -133,6 +144,7 @@ class TestExplicitModel:
             "for managed provider 'databricks-google'."
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("module", [opencode, kilo])
     @pytest.mark.parametrize(
         "selector",
@@ -144,6 +156,7 @@ class TestExplicitModel:
 
 
 class TestDefaultModel:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("module", [opencode, kilo])
     def test_buckets_are_tried_in_order(self, module):
         assert module.default_model({"opencode_models": MODELS}) == "claude-sonnet"
@@ -155,6 +168,7 @@ class TestDefaultModel:
         assert module.default_model({"opencode_models": {"anthropic": ["a", "b"]}}) == "a"
         assert module.default_model({}) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("value", "expected"), [("admin-pick", "admin-pick"), ("", ""), (5, "claude-sonnet")]
     )
@@ -163,11 +177,13 @@ class TestDefaultModel:
 
         assert opencode.default_model(state) == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("key", ["opencode_default_model", "kilo_default_model"])
     def test_kilo_ignores_a_default_in_state(self, key):
         assert kilo.default_model({key: "admin-pick", "opencode_models": MODELS}) == "claude-sonnet"
         assert kilo.default_model({key: "admin-pick"}) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(("module", "display"), AGENTS)
     def test_launch_without_any_model_names_the_agent(self, module, display):
         with pytest.raises(RuntimeError) as error:

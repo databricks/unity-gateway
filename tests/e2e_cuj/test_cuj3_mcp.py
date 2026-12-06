@@ -15,6 +15,7 @@ from tests.integration.utils.evidence import (
     is_child_session,
 )
 from tests.integration.utils.mcp import open_claude_mcp_inventory, open_codex_mcp_inventory
+from tests.owners import TestOwner
 
 from .base import BaseCujTest
 from .helpers.constants import CLAUDE, CODEX, COPILOT
@@ -245,6 +246,7 @@ def _revert_mcp_test_state(cuj):
 class TestMcpRegistration(BaseCujTest):
     WORKSPACE_URL = "https://dbc-bbdd5508-648e.cloud.databricks.com"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_mcp_list_reports_managed_fixture_servers(self, cuj):
         """Scenario: configure the workspace's three managed agents and inspect unscoped
         `ug mcp list` output.
@@ -260,6 +262,7 @@ class TestMcpRegistration(BaseCujTest):
         assert "ug_e2e.other_tools" not in output, output
         assert "ug_e2e-other_tools" not in output, output
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.claude
     @pytest.mark.tui
     def test_mcp_registration_claude_servers_connect_and_work(self, cuj):
@@ -308,6 +311,7 @@ class TestMcpRegistration(BaseCujTest):
         assert task.completed(session, CLAUDE)
         session.assert_not_routed()
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.codex
     @pytest.mark.tui
     def test_mcp_registration_codex_servers_connect_and_work(self, cuj):

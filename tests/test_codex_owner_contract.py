@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import skills
 from ucode.constants import (
     AGENT_CLAUDE,
@@ -66,6 +67,7 @@ def _delivered_skill() -> str:
     return entrypoint.read_text(encoding="utf-8")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_codex_context_carries_the_full_workflow_and_forwarding_instruction(monkeypatch):
     context = _context(monkeypatch, agent=AGENT_CODEX, version=config.SUBAGENT_ORCH_V2)
     workflow = _delivered_skill()
@@ -89,6 +91,7 @@ def test_codex_context_carries_the_full_workflow_and_forwarding_instruction(monk
         assert "<delegated_owner_contract sha256=" not in context
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_compact_hook_delivers_the_same_owner_contract_context(monkeypatch):
     compact = {"hook_event_name": "SessionStart", "source": "compact", "session_id": "s1"}
     _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V1)
@@ -105,6 +108,7 @@ def test_compact_hook_delivers_the_same_owner_contract_context(monkeypatch):
         assert context.count(FORWARDING_INSTRUCTION) == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_unreadable_or_corrupt_skill_never_activates(monkeypatch, tmp_path):
     _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V1)
     monkeypatch.setattr(
@@ -121,6 +125,7 @@ def test_unreadable_or_corrupt_skill_never_activates(monkeypatch, tmp_path):
     assert orchestrator.hook_output(_prompt_payload(), agent=AGENT_CODEX) is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_claude_context_carries_the_workflow_without_the_codex_appendix(monkeypatch):
     context = _context(monkeypatch, agent=AGENT_CLAUDE, version=config.SUBAGENT_ORCH_V1)
 
@@ -130,6 +135,7 @@ def test_claude_context_carries_the_workflow_without_the_codex_appendix(monkeypa
     assert FORWARDING_INSTRUCTION not in context
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_bound_owner_contract_extracts_the_hash_bound_marked_form():
     contract = bound_owner_contract({"body": MARKER_SKILL, "sha256": _digest(MARKER_SKILL)})
 
@@ -145,6 +151,7 @@ def test_bound_owner_contract_extracts_the_hash_bound_marked_form():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_bound_owner_contract_requires_the_complete_hash_bound_skill():
     with pytest.raises(ValueError, match="hash-bound"):
         bound_owner_contract({"body": MARKER_SKILL, "sha256": "wrong"})
@@ -158,12 +165,14 @@ def test_bound_owner_contract_requires_the_complete_hash_bound_skill():
         bound_owner_contract({"body": empty, "sha256": _digest(empty)})
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_bound_owner_contract_skips_skills_without_contract_markers():
     assert (
         bound_owner_contract({"body": NO_MARKER_SKILL, "sha256": _digest(NO_MARKER_SKILL)}) is None
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_shipped_skill_carries_at_most_one_intact_owner_contract():
     if CONTRACT_MARKER in SHIPPED_SKILL:
         assert (

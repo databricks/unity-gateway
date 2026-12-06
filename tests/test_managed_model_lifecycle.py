@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import databricks, managed_config, managed_files
 from ucode.agents import claude, codex
 from ucode.config_io import read_toml_safe
@@ -223,6 +224,7 @@ def harness(tmp_path, monkeypatch):
     return h
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_unmanaged_claude_picker_refreshes_on_repeated_launches(harness):
     state = {"workspace": WS, "claude_models": dict(DISCOVERED_CLAUDE)}
     for launch in range(3):
@@ -246,6 +248,7 @@ def test_unmanaged_claude_picker_refreshes_on_repeated_launches(harness):
             ] == catalog.model_ids
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_claude_model_lifecycle(harness):
     # Seed a user-owned key in the OS-managed file; it must survive every transition.
     harness.claude_managed.write_text(json.dumps({"env": {"MY_OWN": "keep"}}))
@@ -292,6 +295,7 @@ def test_claude_model_lifecycle(harness):
     assert managed["env"]["MY_OWN"] == "keep"
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_codex_model_lifecycle(harness):
     # State 0: no managed config -> no catalog, no pinned model.
     harness.apply_codex(None)
@@ -317,6 +321,7 @@ def test_codex_model_lifecycle(harness):
     assert "model_catalog_json" not in harness.codex_doc()
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_claude_model_source_mode_lifecycle(harness):
     # no config -> static -> model discovery via MPS -> no config. MPS routes by header and enforces
     # no list, so the static picker is pruned. (unity_catalog_location is not consumed on the apply
@@ -340,6 +345,7 @@ def test_claude_model_source_mode_lifecycle(harness):
         assert key not in managed
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_codex_model_source_mode_lifecycle(harness):
     # no config -> static -> model discovery via MPS -> no config. MPS discovers models at launch, so
     # the static catalog is pruned.
@@ -357,6 +363,7 @@ def test_codex_model_source_mode_lifecycle(harness):
     assert harness.codex_listed() == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_claude_configure_and_plain_launch_write_identical_files(harness, monkeypatch):
     """Both paths build their managed inputs with `managed_model_inputs`, so a plain launch after
     `ug configure` rewrites neither file; a launch-only model never reaches them."""
@@ -401,6 +408,7 @@ def test_claude_configure_and_plain_launch_write_identical_files(harness, monkey
     assert user_env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == CLAUDE_A[2]
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_managed_model_inputs_ignore_per_launch_choices():
     managed = normalize_managed_config(CLAUDE_CONFIG_A)
     inputs = claude.managed_model_inputs({"workspace": WS}, managed)
@@ -412,6 +420,7 @@ def test_managed_model_inputs_ignore_per_launch_choices():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_claude_writer_without_inputs_or_derive_flag_pins_no_model(harness, monkeypatch):
     """Omitting the inputs never silently pins ANTHROPIC_MODEL; configure must opt in."""
     base = {"workspace": WS, "codex_models": [], "claude_models": dict(DISCOVERED_CLAUDE)}

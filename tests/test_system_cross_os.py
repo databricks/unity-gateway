@@ -11,11 +11,13 @@ from types import SimpleNamespace
 import pytest
 
 import ucode.os_compatibility.system_cross_os as system_cross_os
+from tests.owners import TestOwner
 
 # Captured before the autouse conftest guard replaces it with a stub that always says "not admin".
 _REAL_IS_ADMIN = system_cross_os.is_admin
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(("shell_result", "expected"), [(1, True), (0, False)])
 def test_is_admin_on_windows_asks_the_shell(monkeypatch, shell_result, expected):
     shell32 = SimpleNamespace(IsUserAnAdmin=lambda: shell_result)
@@ -29,6 +31,7 @@ def test_is_admin_on_windows_asks_the_shell(monkeypatch, shell_result, expected)
     assert _REAL_IS_ADMIN() is expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(("euid", "expected"), [(0, True), (1000, False)])
 def test_is_admin_elsewhere_means_root(monkeypatch, euid, expected):
     monkeypatch.setattr(system_cross_os.sys, "platform", "linux")
@@ -37,6 +40,7 @@ def test_is_admin_elsewhere_means_root(monkeypatch, euid, expected):
     assert _REAL_IS_ADMIN() is expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("program_w6432", "program_files", "expected"),
     [
@@ -57,6 +61,7 @@ def test_windows_program_files_dir_prefers_the_64_bit_folder(
     assert system_cross_os.windows_program_files_dir() == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("program_data", "expected"),
     [(r"D:\Data", Path(r"D:\Data")), (None, Path(r"C:\ProgramData"))],
@@ -70,6 +75,7 @@ def test_windows_program_data_dir(monkeypatch, program_data, expected):
     assert system_cross_os.windows_program_data_dir() == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("system_root", "expected"),
     [(r"D:\Windows", Path(r"D:\Windows") / "System32"), (None, Path(r"C:\Windows") / "System32")],
@@ -83,6 +89,7 @@ def test_windows_system32_dir(monkeypatch, system_root, expected):
     assert system_cross_os.windows_system32_dir() == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
 @pytest.mark.parametrize(
     ("platform", "system_drive", "expected"),
     [
@@ -103,6 +110,7 @@ def test_user_profiles_dir(monkeypatch, platform, system_drive, expected):
     assert system_cross_os.user_profiles_dir() == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_process_running():
     assert system_cross_os.process_running(os.getpid())
     child = subprocess.Popen([sys.executable, "-c", "pass"])

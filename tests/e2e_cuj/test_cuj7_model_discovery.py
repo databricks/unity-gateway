@@ -15,6 +15,7 @@ from tests.integration.utils.model_discovery import (
     assert_codex_default_models,
 )
 from tests.integration.utils.terminal import TerminalProcess
+from tests.owners import TestOwner
 from ucode.smart_routing.config import SUBAGENT_AUTO_V0_CLAUDE_ONLY
 
 from .base import BaseCujTest, bearer
@@ -145,6 +146,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                 if not directory_existed and managed_directory.exists():
                     session.run("rmdir", str(managed_directory), binary="sudo")
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.claude
     @pytest.mark.tui
     def test_case_07_configured_claude_discovers_system_models(
@@ -244,6 +246,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             )
             tui.exit_normally()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.codex
     def test_case_08_configured_codex_uses_default_models(self, live_session):
         """Scenario: configure Codex, then launch without source overrides.
@@ -267,6 +270,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         models = session.codex_model_ids(["app-server", "--listen", "stdio://"])
         assert_codex_default_models(session, models)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.claude
     @pytest.mark.tui
     def test_ug_claude_saved_provider_smart_routing(self, live_session, request_recorder):
@@ -305,6 +309,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             tui.wait_for_background_tasks()
             tui.exit_normally()
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.codex
     @pytest.mark.tui
     def test_ug_codex_saved_provider_smart_routing(self, live_session, request_recorder):
@@ -342,6 +347,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             )
             tui.exit_normally()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.claude
     @pytest.mark.parametrize("model_owner", ["ug", "claude"])
     def test_ug_claude_headless_fresh_model_location(
@@ -382,6 +388,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         )
         session.assert_not_routed()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.claude
     @pytest.mark.parametrize("model_owner", ["ug", "claude"])
     def test_ug_claude_preserves_preexisting_managed_family_defaults(
@@ -421,6 +428,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         assert {key: settings.get("env", {}).get(key) for key in defaults} == defaults
         session.assert_not_routed()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.codex
     @pytest.mark.parametrize("model_position", ["before_separator", "exec"])
     def test_ug_codex_headless_fresh_model_location(

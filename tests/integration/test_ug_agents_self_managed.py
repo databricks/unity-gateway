@@ -10,6 +10,8 @@ import pytest
 from utils.evidence import FileTask
 from utils.managed import use_managed_config_fixture
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.managed_fixture, pytest.mark.opencode]
 
 DISABLED_MESSAGE = "doesn't enable OpenCode"
@@ -23,6 +25,7 @@ def _assert_opencode_rejected(session):
     assert ADD_HINT in result.stderr, result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_agents_self_managed_opencode_journey(live_session, workspace):
     """Scenario: on a workspace whose admin config does not enable OpenCode, a developer
     configures, sees OpenCode refused, adds it as self-managed, completes a real headless task,
@@ -67,6 +70,7 @@ def test_ug_agents_self_managed_opencode_journey(live_session, workspace):
     _assert_opencode_rejected(session)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_agents_admin_managed_guardrails(live_session, workspace):
     """Scenario: a developer tries to add or remove an agent the admin's config already enables.
 

@@ -25,6 +25,8 @@ from utils.model_discovery import claude_desktop_model_id
 from utils.provider_catalog import fetch_anthropic_parent_catalog
 from utils.terminal import ConfigureTerminal, TerminalProcess
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.claude]
 
 UG_PROFILE_ID = "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6"
@@ -260,6 +262,7 @@ def _assert_desktop_message(session, profile, model, headers, evidence_name, *, 
     return message
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_configure_claude_desktop_custom_model(
     live_session, unmanaged_workspace, parent_schema, claude_parent_model
 ):
@@ -351,6 +354,7 @@ def test_ug_configure_claude_desktop_custom_model(
     _revert_desktop(session, config_library, root, unrelated_plugin)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_configure_claude_desktop_profile_lifecycle(live_session, workspace):
     """Scenario: configure Desktop with system.ai models, use inference and MCPs, then revert.
 
@@ -429,6 +433,7 @@ def test_ug_configure_claude_desktop_profile_lifecycle(live_session, workspace):
     _revert_desktop(session, config_library, root, unrelated_plugin)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.tui
 def test_ug_configure_claude_desktop_subscription_relay(
     live_session, workspace, claude_relayed_provider, claude_oauth_token

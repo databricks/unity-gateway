@@ -8,12 +8,14 @@ import urllib.error
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.smart_routing import codex_routing, session_log
 from ucode.smart_routing.codex_hooks import routing_models
 
 WS = "https://example.databricks.com"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_routing_models_combines_and_deduplicates_codex_and_oss_models():
     assert routing_models(
         {
@@ -41,6 +43,7 @@ class _Response:
         return json.dumps(self.payload).encode("utf-8")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_routes_with_models_from_stored_state(monkeypatch):
     monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
     captured = {}
@@ -88,6 +91,7 @@ def test_routes_with_models_from_stored_state(monkeypatch):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_router_name_can_be_overridden_with_environment_variable(monkeypatch):
     captured = {}
     monkeypatch.setenv("SMART_ROUTER_NAME", "  custom_router  ")
@@ -109,12 +113,14 @@ def test_router_name_can_be_overridden_with_environment_variable(monkeypatch):
     assert captured["body"]["route_selector"] == {"router_name": "custom_router"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_blank_router_name_environment_variable_uses_default(monkeypatch):
     monkeypatch.setenv("SMART_ROUTER_NAME", "  ")
 
     assert codex_routing.routing.configured_router_name() == codex_routing.routing.ROUTER_NAME
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 def test_router_pick_that_was_not_offered_fails_open(monkeypatch):
     monkeypatch.setattr(
         codex_routing.urllib.request,
@@ -132,6 +138,7 @@ def test_router_pick_that_was_not_offered_fails_open(monkeypatch):
     assert error == "router selected a model it was not offered: 'gpt-5-6-sol'"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_router_failure_fails_open(monkeypatch):
     monkeypatch.setattr(
         codex_routing.urllib.request,
@@ -150,6 +157,7 @@ def test_router_failure_fails_open(monkeypatch):
     assert "offline" in str(error)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_spawn_rewrite_preserves_original_input(monkeypatch):
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
     assignment = "Review the parser's error handling."
@@ -202,6 +210,7 @@ def test_spawn_rewrite_preserves_original_input(monkeypatch):
     assert hook["permissionDecisionReason"] == expected_message
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_spawn_rewrite_can_hide_notice_without_changing_routed_model(monkeypatch):
     monkeypatch.setattr(
         codex_routing,
@@ -236,6 +245,7 @@ def test_spawn_rewrite_can_hide_notice_without_changing_routed_model(monkeypatch
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_spawn_rewrite_uses_codex_model_id_for_uc_endpoint(monkeypatch, tmp_path):
     session_file = tmp_path / "env.json"
     session_file.write_text("{}")
@@ -276,6 +286,7 @@ def test_spawn_rewrite_uses_codex_model_id_for_uc_endpoint(monkeypatch, tmp_path
     assert output["hookSpecificOutput"]["updatedInput"]["task_name"] == "routing-smoke-test"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_codex_model_id_maps_uc_gpt_models_to_codex_slugs():
     expected = {
         "system.ai.gpt-5-2": "gpt-5.2",
@@ -291,6 +302,7 @@ def test_codex_model_id_maps_uc_gpt_models_to_codex_slugs():
     assert codex_routing.codex_model_id("system.ai.glm-5-2") == "system.ai.glm-5-2"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_spawn_glm_decision_applies_glm_model(monkeypatch):
     # GLM is no longer skipped for Codex subagents: a GLM routing decision is
     # applied like any other arm.
@@ -323,6 +335,7 @@ def test_spawn_glm_decision_applies_glm_model(monkeypatch):
     assert "Selected Model : system.ai.glm-5-2" in output["systemMessage"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_non_spawn_tool_has_no_opinion():
     assert (
         codex_routing.route_pre_tool_use(
@@ -335,6 +348,7 @@ def test_non_spawn_tool_has_no_opinion():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_spawn_routes_on_plaintext_message_when_present(tmp_path, monkeypatch):
     # When the spawn's `message` is a plaintext string at PreToolUse (before
     # Codex encrypts it at send-time), routing uses it as the task — giving the
@@ -380,6 +394,7 @@ def test_spawn_routes_on_plaintext_message_when_present(tmp_path, monkeypatch):
     assert record["requested_model"] == "gpt-5.5"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     "message",
     [
@@ -421,6 +436,7 @@ def test_spawn_without_plaintext_keeps_requested_model(tmp_path, monkeypatch, me
     assert not decisions.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_canary_and_audit_are_written(tmp_path, monkeypatch):
     canary = tmp_path / "canary.json"
     audit = tmp_path / "audit.jsonl"
@@ -436,6 +452,7 @@ def test_canary_and_audit_are_written(tmp_path, monkeypatch):
     assert json.loads(audit.read_text().strip())["agent_id"] == "a1"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_decision_is_reconciled_with_actual_subagent_model(tmp_path, monkeypatch):
     decisions = tmp_path / "decisions.jsonl"
     audit = tmp_path / "audit.jsonl"
@@ -472,6 +489,7 @@ def test_decision_is_reconciled_with_actual_subagent_model(tmp_path, monkeypatch
     assert record["matches_router_decision"] is True
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     "rationale",
     ["", "Cross-cutting refactor needs the strongest model.", "x" * 10000],
@@ -517,6 +535,7 @@ def test_decision_record_persists_rationale(tmp_path, monkeypatch, rationale):
     assert logged["raw_rationale"] == "raw " + rationale
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_failed_subagent_routing_reports_reason_without_hook_response(monkeypatch, caplog):
     caplog.set_level("DEBUG", logger="ucode.smart_routing.routing")
     monkeypatch.setattr(
@@ -537,6 +556,7 @@ def test_failed_subagent_routing_reports_reason_without_hook_response(monkeypatc
     assert "Review the parser" not in caplog.text
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_audited_decision_is_appended_to_session_log(tmp_path, monkeypatch):
     monkeypatch.setattr(codex_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
@@ -567,6 +587,7 @@ def test_audited_decision_is_appended_to_session_log(tmp_path, monkeypatch):
     assert isinstance(record["routing_ms"], int)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_failed_routing_writes_no_session_log(tmp_path, monkeypatch):
     monkeypatch.setattr(codex_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
@@ -586,6 +607,7 @@ def test_failed_routing_writes_no_session_log(tmp_path, monkeypatch):
     assert session_log.read_decisions("codex", "s1") == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_codex_session_log_record_matches_claude_record_shape(tmp_path, monkeypatch):
     monkeypatch.setattr(codex_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")

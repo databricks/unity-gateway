@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.agents.desktop import cowork
 from ucode.agents.desktop import setup as desktop_setup
 
@@ -49,6 +50,7 @@ def _plugin_root():
     return cowork.config_io.APP_DIR / cowork.CODE_MARKETPLACE_DIRECTORY_NAME / "plugins" / "ug"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_code_plugin_uses_native_names_without_duplicate_servers_or_hooks(code_plugins):
     calls, installed = code_plugins
 
@@ -81,6 +83,7 @@ def test_code_plugin_uses_native_names_without_duplicate_servers_or_hooks(code_p
     assert installed == {"personal@other", cowork.PLUGIN_ID, cowork.CODE_PLUGIN_ID}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_auth_guidance_is_scoped_to_code(code_plugins):
     cowork.configure_code([_server("system-ai-gmail")])
     code_skill = (_plugin_root() / "skills" / cowork.CONNECTOR_SKILL_NAME / "SKILL.md").read_text()
@@ -94,6 +97,7 @@ def test_native_auth_guidance_is_scoped_to_code(code_plugins):
     assert "`gmail`" in cowork_skill
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_code_plugin_refresh_replaces_names_and_removes_stale_guidance(code_plugins):
     calls, _ = code_plugins
     assert cowork.configure_code([_server("old-workspace-slack")])
@@ -108,6 +112,7 @@ def test_code_plugin_refresh_replaces_names_and_removes_stale_guidance(code_plug
     assert (_plugin_root() / ".claude-plugin" / "plugin.json").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_code_plugin_no_servers_does_not_install_or_create_files(code_plugins):
     calls, _ = code_plugins
     assert not cowork.configure_code([_server("codex-only", clients=["codex"])])
@@ -115,6 +120,7 @@ def test_code_plugin_no_servers_does_not_install_or_create_files(code_plugins):
     assert calls == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_code_revert_preserves_cowork_and_other_plugins(code_plugins):
     calls, installed = code_plugins
     cowork.configure_code([_server("system-ai-slack")])
@@ -131,6 +137,7 @@ def test_code_revert_preserves_cowork_and_other_plugins(code_plugins):
     assert len(calls) == count
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_code_revert_failure_retains_source_for_retry(code_plugins, monkeypatch):
     cowork.configure_code([_server("system-ai-slack")])
 
@@ -143,6 +150,7 @@ def test_code_revert_failure_retains_source_for_retry(code_plugins, monkeypatch)
     assert _plugin_root().exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_code_revert_uses_saved_root_even_after_source_is_deleted(code_plugins, monkeypatch):
     cowork.configure_code([_server("system-ai-slack")])
     shutil.rmtree(_plugin_root().parent.parent)
@@ -155,6 +163,7 @@ def test_code_revert_uses_saved_root_even_after_source_is_deleted(code_plugins, 
     assert not (cowork.config_io.APP_DIR / cowork.CODE_STATE_FILENAME).exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_code_root_switch_removes_only_previous_code_registration(
     code_plugins, monkeypatch, tmp_path
 ):
@@ -185,6 +194,7 @@ def test_code_root_switch_removes_only_previous_code_registration(
     assert json.loads(state_path.read_text())["config_root"] == str(new_root)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_code_root_switch_install_failure_preserves_old_registration_and_retries(
     code_plugins, monkeypatch, tmp_path
 ):
@@ -238,6 +248,7 @@ def test_code_root_switch_install_failure_preserves_old_registration_and_retries
     assert not state_path.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_code_setup_is_best_effort_and_dry_run_does_not_install(code_plugins, monkeypatch, capsys):
     calls, _ = code_plugins
     monkeypatch.setattr(desktop_setup, "is_dry_run", lambda: True)
@@ -251,6 +262,7 @@ def test_code_setup_is_best_effort_and_dry_run_does_not_install(code_plugins, mo
     assert "Could not configure Claude Code connector plugin" in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_code_plugin_revert_runs_without_desktop_or_cowork(code_plugins, monkeypatch):
     cowork.configure_code([_server("system-ai-slack")])
     monkeypatch.setattr(desktop_setup, "claude_desktop_directory", lambda: None)
@@ -260,6 +272,7 @@ def test_code_plugin_revert_runs_without_desktop_or_cowork(code_plugins, monkeyp
     assert not _plugin_root().exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_cowork_failure_does_not_prevent_code_plugin_setup(code_plugins, monkeypatch, capsys):
     from ucode import cli
 

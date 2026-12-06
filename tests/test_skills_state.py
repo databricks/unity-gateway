@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import config_io, skills_state
 from ucode.skills_state import SkillInstall
 
@@ -43,6 +44,7 @@ def _write_dirs(install: SkillInstall) -> None:
 
 
 class TestReadWrite:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_record_round_trips(self, tmp_path):
         base = tmp_path / "proj"
         skills_state.record_downloads([_install(base, "main.default.triage", "triage")])
@@ -57,9 +59,11 @@ class TestReadWrite:
         ]
         assert "downloaded_at" in records[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_missing_file_is_empty(self):
         assert skills_state.list_downloaded() == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_corrupt_file_is_quarantined_then_reads_empty(self, capsys):
         (config_io.APP_DIR / "skills.json").write_text("{ not json")
 
@@ -69,6 +73,7 @@ class TestReadWrite:
         assert not (config_io.APP_DIR / "skills.json").exists()
         assert "Unreadable skills manifest" in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_write_after_corruption_starts_fresh(self, tmp_path):
         (config_io.APP_DIR / "skills.json").write_text("{ not json")
         skills_state.list_downloaded()
@@ -77,18 +82,21 @@ class TestReadWrite:
 
         assert [r["fqn"] for r in skills_state.list_downloaded()] == ["main.default.triage"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_unrecognized_version_reads_empty(self):
         (config_io.APP_DIR / "skills.json").write_text(
             json.dumps({"version": 999, "skill_downloads": [{"fqn": "a.b.c"}]})
         )
         assert skills_state.list_downloaded() == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_save_leaves_no_temp_files(self, tmp_path):
         skills_state.record_downloads([_install(tmp_path, "main.default.triage", "triage")])
 
         assert (config_io.APP_DIR / "skills.json").exists()
         assert not list(config_io.APP_DIR.glob(".skills.json.*"))
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_absent_uc_fields_are_omitted(self, tmp_path):
         install = SkillInstall(
             fqn="main.default.triage",
@@ -106,6 +114,7 @@ class TestReadWrite:
 
 
 class TestQueries:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_attribution_for_dir(self, tmp_path):
         base = tmp_path / "proj"
         skills_state.record_downloads([_install(base, "main.default.triage", "triage")])
@@ -115,6 +124,7 @@ class TestQueries:
         )
         assert skills_state.attribution_for_dir(base / ".claude/skills/other") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_records_for_schema_filters_location_and_base(self, tmp_path):
         home, proj = tmp_path / "home", tmp_path / "proj"
         skills_state.record_downloads(
@@ -133,6 +143,7 @@ class TestQueries:
         assert len(skills_state.records_for_schema("main.default", base=str(proj))) == 1
         assert skills_state.records_for_schema("ml.prod")[0]["fqn"] == "ml.prod.pii"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_records_for_fqns_filters_by_exact_name_and_base(self, tmp_path):
         home, proj = tmp_path / "home", tmp_path / "proj"
         skills_state.record_downloads(
@@ -149,6 +160,7 @@ class TestQueries:
         assert len(skills_state.records_for_fqns({"main.default.triage"}, base=str(proj))) == 1
         assert skills_state.records_for_fqns({"nope.nope.nope"}) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_forget_drops_only_named_records(self, tmp_path):
         home = tmp_path / "home"
         keep = _install(home, "ml.prod.pii", "pii")
@@ -162,6 +174,7 @@ class TestQueries:
 
 
 class TestReconciliation:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_batch_collision_then_rename_preserves_new_owner(self, tmp_path):
         first = _install(tmp_path, "main.default.first", "shared")
         owner = _install(tmp_path, "main.default.owner", "shared", metastore_id="other")
@@ -175,6 +188,7 @@ class TestReconciliation:
         ]
         assert all(Path(path).exists() for install in (owner, renamed) for path in install.dirs)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_duplicate_owners_and_metastore_identity_are_preserved(self, tmp_path):
         old = _install(tmp_path, "main.default.first", "old")
         duplicate = _install(tmp_path, "main.default.first", "also-old")
@@ -194,6 +208,7 @@ class TestReconciliation:
         assert all(not Path(path).exists() for i in (old, duplicate) for path in i.dirs)
         assert all(Path(path).exists() for i in (foreign, new) for path in i.dirs)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize(
         "invalid", [{"metastore_id": ["invalid"]}, {"base": None}, {"fqn": {}}]
     )
@@ -214,6 +229,7 @@ class TestReconciliation:
         assert len(records) == 2
         assert all(Path(path).exists() for path in current.dirs)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_re_download_same_name_keeps_single_record(self, tmp_path):
         base = tmp_path / "proj"
         first = _install(base, "main.default.triage", "triage")
@@ -222,6 +238,7 @@ class TestReconciliation:
 
         assert len(skills_state.list_downloaded()) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize("invalid_dirs", ["invalid", {"invalid": "ignored"}, 42])
     def test_rename_ignores_non_list_directories(self, tmp_path, monkeypatch, invalid_dirs):
         old = _install(tmp_path, "main.default.triage", "old")
@@ -237,6 +254,7 @@ class TestReconciliation:
         assert len(records) == 1
         assert records[0]["dirs"] == list(new.dirs)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize(
         ("same_batch", "malformed_orphan"),
         [(False, False), (True, False), (False, True)],
@@ -267,6 +285,7 @@ class TestReconciliation:
         assert all(not Path(path).exists() for path in old.dirs)
         assert all(Path(path).exists() for path in new.dirs)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_target_dir_claimed_by_other_skill_drops_stale_record_keeps_files(self, tmp_path):
         base = tmp_path / "proj"
         existing = _install(base, "main.default.old", "shared", metastore_id="metastore-1")
@@ -282,6 +301,7 @@ class TestReconciliation:
 
 
 class TestRemoveDownloads:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_deletes_dirs_and_drops_records(self, tmp_path):
         base = tmp_path / "proj"
         keep = _install(base, "ml.prod.pii", "pii")
@@ -296,10 +316,12 @@ class TestRemoveDownloads:
         assert not Path(drop.dirs[0]).exists()
         assert Path(keep.dirs[0]).exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_empty_is_a_noop(self):
         skills_state.remove_downloads([])
         assert skills_state.list_downloaded() == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_symlinked_dir_is_unlinked_not_its_target(self, tmp_path):
         base = tmp_path / "proj"
         install = _install(base, "main.default.triage", "triage")
@@ -318,6 +340,7 @@ class TestRemoveDownloads:
         assert target.exists()
         assert skills_state.list_downloaded() == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_warns_on_undeletable_dir(self, tmp_path, monkeypatch):
         base = tmp_path / "proj"
         install = _install(base, "main.default.triage", "triage")
@@ -339,20 +362,24 @@ class TestRemoveDownloads:
 
 
 class TestUpdateCheck:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_missing_reads_none(self):
         assert skills_state.last_update_check() is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_round_trips(self):
         when = datetime(2026, 9, 18, 17, 4, tzinfo=UTC)
         skills_state.set_last_update_check(when)
         assert skills_state.last_update_check() == when
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_malformed_reads_none(self):
         (config_io.APP_DIR / "skills.json").write_text(
             json.dumps({"version": 1, "last_update_check": "not-a-time"})
         )
         assert skills_state.last_update_check() is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_reads_subsecond_form(self):
         (config_io.APP_DIR / "skills.json").write_text(
             json.dumps({"version": 1, "last_update_check": "2026-09-18T17:04:25.400Z"})
@@ -361,11 +388,13 @@ class TestUpdateCheck:
             2026, 9, 18, 17, 4, 25, 400000, tzinfo=UTC
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_normalizes_non_utc_stamp_to_utc(self):
         when = datetime(2026, 9, 18, 22, 4, tzinfo=timezone(timedelta(hours=5)))
         skills_state.set_last_update_check(when)
         assert skills_state.last_update_check() == datetime(2026, 9, 18, 17, 4, tzinfo=UTC)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_recording_downloads_preserves_stamp(self, tmp_path):
         when = datetime(2026, 9, 18, 17, 4, tzinfo=UTC)
         skills_state.set_last_update_check(when)
@@ -374,6 +403,7 @@ class TestUpdateCheck:
 
         assert skills_state.last_update_check() == when
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_stamping_preserves_downloads(self, tmp_path):
         skills_state.record_downloads([_install(tmp_path, "main.default.triage", "triage")])
 

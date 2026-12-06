@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from tests import tls_ca
+from tests.owners import TestOwner
 
 # A directory holding a CA (see tests/tls_ca.py) that this machine's OS trust store already
 # trusts. CI sets it on the runners where that store is not a file OpenSSL reads.
@@ -195,6 +196,7 @@ def _outcomes(results: dict[str, str]) -> dict[str, str]:
     return {client: results[client] for client in CLIENTS}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_python_chain_with_ssl_cert_file_leaves_requests_clients_failing(
     https_server, ca_directory, tmp_path
 ):
@@ -214,6 +216,7 @@ def test_python_chain_with_ssl_cert_file_leaves_requests_clients_failing(
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_python_chain_with_both_bundle_variables_verifies_every_client(
     https_server, ca_directory, tmp_path
 ):
@@ -228,6 +231,7 @@ def test_python_chain_with_both_bundle_variables_verifies_every_client(
     assert _outcomes(results) == dict.fromkeys(CLIENTS, "ok")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("trust_store", ["os", "python"])
 def test_untrusted_ca_fails_every_client_with_an_actionable_reason(
     untrusted_https_server, tmp_path, trust_store
@@ -242,6 +246,7 @@ def test_untrusted_ca_fails_every_client_with_an_actionable_reason(
     assert "SSL_CERT_FILE and REQUESTS_CA_BUNDLE" in reason
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_os_store_verifies_every_client_by_default(https_server, ca_directory, tmp_path):
     """The inspection-proxy case: the root is in the OS store only, and nothing else is set."""
     environment = {}

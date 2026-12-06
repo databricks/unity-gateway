@@ -22,6 +22,7 @@ from tests.integration.utils.provider_catalog import (
     parse_codex_provider_catalog,
 )
 from tests.integration.utils.terminal import AgentTerminal
+from tests.owners import TestOwner
 
 from .base import BaseCujTest
 from .helpers.constants import (
@@ -231,6 +232,7 @@ def _assert_copilot_selection(session, task, model, models):
 class TestModelSources(BaseCujTest):
     WORKSPACE_URL = "https://dbc-93fdd3cb-4b13.cloud.databricks.com"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.claude
     @pytest.mark.tui
     def test_sources_claude_discovers_mixed_models_and_uses_custom_default(
@@ -264,6 +266,7 @@ class TestModelSources(BaseCujTest):
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, CLAUDE_SONNET_MODEL_SERVICE)
         _assert_no_routes(recorder, checkpoint)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.codex
     @pytest.mark.tui
     def test_sources_codex_discovers_mixed_models_and_uses_custom_default(self, cuj):
@@ -296,6 +299,7 @@ class TestModelSources(BaseCujTest):
         assert_inference_evidence(recorder, checkpoint, CODEX, task, CODEX_LUNA_MODEL_SERVICE)
         _assert_no_routes(recorder, checkpoint)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.copilot
     @pytest.mark.tui
     def test_sources_copilot_discovers_mixed_models_and_uses_service_default(
@@ -359,6 +363,7 @@ class TestModelSources(BaseCujTest):
         _assert_no_routes(recorder, checkpoint)
         assert_no_session_registry_left(session)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.claude
     @pytest.mark.parametrize("model", CLAUDE_MODELS)
     def test_sources_claude_inference_on_each_source_model(self, cuj, model, source_contract):
@@ -391,6 +396,7 @@ class TestModelSources(BaseCujTest):
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, model)
         _assert_no_routes(recorder, checkpoint)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.codex
     @pytest.mark.parametrize("model", CODEX_MODELS)
     def test_sources_codex_inference_on_each_source_model(self, cuj, model):
@@ -423,6 +429,7 @@ class TestModelSources(BaseCujTest):
     # TODO(AIGTWY-5588): investigate GPT luna on Copilot. The gateway rejects the
     # provider-service gpt-6-luna request with 400 "Unsupported native_api_type for
     # OpenAI v1 surface: mlflow/v1/responses"; re-enable once the route is fixed.
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.skip(reason="TODO(AIGTWY-5588): investigate Copilot GPT luna 400")
     @pytest.mark.copilot
     @pytest.mark.parametrize("model", COPILOT_MODELS)
@@ -449,6 +456,7 @@ class TestModelSources(BaseCujTest):
         _assert_no_routes(recorder, checkpoint)
         assert_no_session_registry_left(session)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.claude
     @pytest.mark.tui
     def test_sources_claude_routing_response_selects_an_expanded_source(self, cuj, source_contract):

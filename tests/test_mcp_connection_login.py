@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import databricks as db_mod
 from ucode import mcp_connection_login as mcl
 from ucode.os_compatibility import browser_cross_os
@@ -23,15 +24,19 @@ FAILED = {"provisioning_info": {"state": "FAILED"}}
 
 
 class TestConnectionFromUrl:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_plain_endpoint(self):
         assert mcl.connection_from_url(AIGW_URL) == "system.ai.github"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_with_trailing_path_and_query(self):
         assert mcl.connection_from_url(f"{AIGW_URL}/tools/list?x=1") == "system.ai.github"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_non_aigw_url_is_none(self):
         assert mcl.connection_from_url(f"{WS}/api/2.0/mcp/functions/system/ai") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_missing_service_is_none(self):
         assert mcl.connection_from_url(f"{WS}/ai-gateway/mcp-services/") is None
 
@@ -76,6 +81,7 @@ def sign_in(monkeypatch):
 
 
 class TestRunConnectionLogin:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("credential", [ACTIVE, 403, FAILED])
     def test_browser_sign_in_preserves_workspace_profile(
         self, sign_in, monkeypatch, tmp_path, credential
@@ -96,6 +102,7 @@ class TestRunConnectionLogin:
         memo = db_mod._memoized_token(db_mod._token_memo_key(WS, "selected"))
         assert memo is not None and memo.token == "selected-user-token"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_opens_workspace_page_then_checks_selected_user(self, sign_in, capsys):
         states, requests, launches, _ = sign_in
         states[:] = [404, FAILED, ACTIVE]
@@ -124,6 +131,7 @@ class TestRunConnectionLogin:
         assert "selected" in output.err
         assert db_mod._memoized_token(db_mod._token_memo_key(WS, "selected")) is not None
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_percent_encoded_name_and_workspace_origin(self, sign_in):
         _, requests, launches, _ = sign_in
         db_mod._remember_token(
@@ -139,6 +147,7 @@ class TestRunConnectionLogin:
         assert parse_qs(parsed.query) == {"name": ["my catalog.schema.slack+prod"], "o": ["12345"]}
         assert requests[0].full_url.endswith("/my%20catalog.schema.slack%2Bprod")
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_cached_workspace_id_still_validates_service(self, sign_in):
         _, requests, _, _ = sign_in
         db_mod._WORKSPACE_ORG_IDS[urlsplit(WS).hostname] = "777"
@@ -147,6 +156,7 @@ class TestRunConnectionLogin:
             f"{SERVICE_URL}/user-credentials"
         ] * 2
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "outcome", [1, OSError("no browser"), subprocess.TimeoutExpired("browser", 10)]
     )
@@ -163,6 +173,7 @@ class TestRunConnectionLogin:
         assert "manually" in output.err
         assert f"{WS}/mcp-service-login?name=system.ai.github&o=12345" in output.err
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("state", [404, FAILED])
     def test_browser_login_for_another_user_does_not_succeed(self, sign_in, state):
         states, requests, _, _ = sign_in
@@ -175,6 +186,7 @@ class TestRunConnectionLogin:
         assert "/mcp-service-login?" in message
         assert len(requests) == 5
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "failure",
         [
@@ -198,6 +210,7 @@ class TestRunConnectionLogin:
         assert "could not check connection sign-in" in message
         assert len(requests) == 3
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("credential", [{}, {"provisioning_info": {"state": []}}])
     def test_malformed_initial_credential_fails_before_browser(self, sign_in, credential):
         states, requests, launches, _ = sign_in
@@ -210,6 +223,7 @@ class TestRunConnectionLogin:
         assert len(requests) == 2
         assert launches == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "failure",
         [429, 500, 501, 502, 503, 504, 599, urllib_error.URLError("offline"), TimeoutError("slow")],
@@ -219,6 +233,7 @@ class TestRunConnectionLogin:
         states[:] = [404, failure, ACTIVE]
         assert mcl.run_connection_login(AIGW_URL, WS, profile="selected")[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("failure", [429, 503, urllib_error.URLError("offline")])
     def test_transient_pre_browser_credential_error_retries(self, sign_in, failure):
         states, _, launches, _ = sign_in
@@ -226,6 +241,7 @@ class TestRunConnectionLogin:
         assert mcl.run_connection_login(AIGW_URL, WS, profile="selected")[0]
         assert len(launches) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_transient_status_errors_are_bounded(self, sign_in):
         states, requests, _, _ = sign_in
         states[:] = [404, 503]
@@ -233,12 +249,14 @@ class TestRunConnectionLogin:
         assert not ok and "timed out" in message
         assert len(requests) == 5
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("state", ["PROVISIONING", "UPDATING", "DELETING"])
     def test_pending_credential_state_waits_for_active(self, sign_in, state):
         states, _, _, _ = sign_in
         states[:] = [404, {"provisioning_info": {"state": state}}, ACTIVE]
         assert mcl.run_connection_login(AIGW_URL, WS, profile="selected")[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("changed", [False, True])
     def test_existing_active_credential_requires_observed_update(self, sign_in, changed):
         states, _, _, _ = sign_in
@@ -248,6 +266,7 @@ class TestRunConnectionLogin:
         assert ok == changed
         assert ("timed out" in detail) == (not changed)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_missing_service_with_cached_workspace_id_fails_before_browser(self, sign_in):
         _, _, launches, metadata = sign_in
         db_mod._WORKSPACE_ORG_IDS[urlsplit(WS).hostname] = "777"
@@ -256,6 +275,7 @@ class TestRunConnectionLogin:
         assert not ok and "HTTP 404" in detail
         assert not launches
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_missing_workspace_id_does_not_open_wrong_workspace(self, sign_in, monkeypatch):
         _, _, launches, _ = sign_in
 
@@ -269,6 +289,7 @@ class TestRunConnectionLogin:
         assert not ok and "workspace ID" in message
         assert not launches
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_metadata_denied_does_not_open_browser(self, sign_in):
         _, _, launches, metadata = sign_in
         metadata[:] = [403]
@@ -276,6 +297,7 @@ class TestRunConnectionLogin:
         assert not ok and "HTTP 403" in message
         assert not launches
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_token_refresh_keeps_selected_profile(self, sign_in, monkeypatch):
         states, requests, _, _ = sign_in
         states[:] = [404, ACTIVE]
@@ -295,6 +317,7 @@ class TestRunConnectionLogin:
             "Bearer refreshed",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("fail_during_poll", [False, True])
     def test_workspace_auth_failure_is_reported(self, sign_in, monkeypatch, fail_during_poll):
         _, _, launches, _ = sign_in
@@ -311,6 +334,7 @@ class TestRunConnectionLogin:
         assert not ok and "sign-in expired" in message
         assert bool(launches) == fail_during_poll
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "url",
         [
@@ -326,6 +350,7 @@ class TestRunConnectionLogin:
         assert not ok and "catalog.schema.service" in message
         assert not requests and not launches
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_poll_finishing_after_deadline_never_reports_success(self, sign_in, monkeypatch):
         _, _, launches, _ = sign_in
         original = db_mod._http_open

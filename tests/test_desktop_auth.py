@@ -13,6 +13,7 @@ import pytest
 
 import ucode.databricks as databricks
 import ucode.desktop_auth as desktop_auth
+from tests.owners import TestOwner
 
 HOST = "https://workspace.example.com"
 PROFILE = "cowork-profile"
@@ -38,6 +39,7 @@ def cli(monkeypatch):
     monkeypatch.setattr(desktop_auth, "databricks_cli_path", lambda: CLI)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_valid_cached_token_is_clean_and_uses_selected_profile(cli, monkeypatch, capsys):
     calls = []
 
@@ -69,6 +71,7 @@ def test_valid_cached_token_is_clean_and_uses_selected_profile(cli, monkeypatch,
     assert kwargs["capture_output"] is True
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_omitted_profile_is_not_selected_from_host(cli, monkeypatch):
     seen = {}
 
@@ -82,6 +85,7 @@ def test_omitted_profile_is_not_selected_from_host(cli, monkeypatch):
     assert "--profile" not in seen["argv"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_external_bearer_uses_shared_token_path(monkeypatch):
     monkeypatch.setenv("DATABRICKS_BEARER", "external-token")
     token = Mock(return_value="external-token")
@@ -96,6 +100,7 @@ def test_external_bearer_uses_shared_token_path(monkeypatch):
     token.assert_called_once_with(HOST, PROFILE, force_refresh=False)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_noninteractive_auth_failure_does_not_start_login(cli, monkeypatch):
     run = Mock(return_value=_result(1, stderr="expired OAuth session"))
     monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
@@ -106,6 +111,7 @@ def test_noninteractive_auth_failure_does_not_start_login(cli, monkeypatch):
     assert "login" not in run.call_args.args[0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_interactive_recovery_opens_one_browser_and_prints_no_token(
     cli, monkeypatch, tmp_path, capsys
 ):
@@ -144,6 +150,7 @@ def test_interactive_recovery_opens_one_browser_and_prints_no_token(
     assert output.err == ""
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_interactive_browser_login_routes_both_streams_to_stderr(cli, monkeypatch):
     seen = {}
 
@@ -165,6 +172,7 @@ def test_interactive_browser_login_routes_both_streams_to_stderr(cli, monkeypatc
     assert seen["timeout"] == desktop_auth.CLAUDE_DESKTOP_AUTH_TIMEOUT_SECONDS
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_network_failure_does_not_trigger_login_or_browser(cli, monkeypatch):
     run = Mock(return_value=_result(1, stderr="Could not resolve host"))
     monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
@@ -174,6 +182,7 @@ def test_network_failure_does_not_trigger_login_or_browser(cli, monkeypatch):
     run.assert_called_once()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("context", ["interactive", "mid-session-refresh"])
 @pytest.mark.parametrize("metadata_warning", [False, True])
 def test_long_dns_failure_does_not_trigger_login(
@@ -205,6 +214,7 @@ def test_long_dns_failure_does_not_trigger_login(
     assert run.call_args.args[0][1:3] == ["auth", "token"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_network_marker_in_credential_does_not_change_auth_failure(cli, monkeypatch):
     diagnostic = "Authentication failed. " * 20 + "access_token: fake-network-token"
     run = Mock(return_value=_result(1, stderr=diagnostic))
@@ -218,6 +228,7 @@ def test_network_marker_in_credential_does_not_change_auth_failure(cli, monkeypa
     run.assert_called_once()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("interactive", [False, True])
 def test_absent_cli_fails_before_starting_a_process(monkeypatch, interactive):
     monkeypatch.setattr(databricks, "_iter_databricks_executables", lambda: [])
@@ -231,6 +242,7 @@ def test_absent_cli_fails_before_starting_a_process(monkeypatch, interactive):
     run.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_gui_path_finds_user_local_cli_and_fetches_token(monkeypatch, tmp_path):
     monkeypatch.setattr(databricks.sys, "platform", "darwin")
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -263,6 +275,7 @@ def test_gui_path_finds_user_local_cli_and_fetches_token(monkeypatch, tmp_path):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("expired", [False, True])
 def test_shared_cli_discovery_pins_newest_binary_through_recovery(monkeypatch, tmp_path, expired):
     older_cli = str(tmp_path / "old cli" / "databricks")
@@ -291,6 +304,7 @@ def test_shared_cli_discovery_pins_newest_binary_through_recovery(monkeypatch, t
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_cancelled_interactive_login_is_actionable(cli, monkeypatch, tmp_path, capsys):
     monkeypatch.setenv(desktop_auth.CLAUDE_HELPER_CONTEXT_ENV, "interactive")
     monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
@@ -310,6 +324,7 @@ def test_cancelled_interactive_login_is_actionable(cli, monkeypatch, tmp_path, c
     assert capsys.readouterr().err == ""
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_malformed_token_is_rejected_without_leaking_value(cli, monkeypatch, capsys):
     run = Mock(return_value=_result(token="token\nwith-newline"))
     monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
@@ -320,6 +335,7 @@ def test_malformed_token_is_rejected_without_leaking_value(cli, monkeypatch, cap
     assert "token\nwith-newline" not in output.out + output.err
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_force_refresh_is_forwarded_to_token_command(cli, monkeypatch):
     seen = {}
 
@@ -335,6 +351,7 @@ def test_force_refresh_is_forwarded_to_token_command(cli, monkeypatch):
     assert seen["argv"][-1] == "--force-refresh"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_token_rechecked_under_lock_avoids_second_browser(cli, monkeypatch, tmp_path):
     monkeypatch.setenv(desktop_auth.CLAUDE_HELPER_CONTEXT_ENV, "interactive")
     lock_path = tmp_path / "auth.lock"
@@ -359,6 +376,7 @@ def test_token_rechecked_under_lock_avoids_second_browser(cli, monkeypatch, tmp_
         desktop_auth.release_file_lock(lock_file)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("stage", ["initial", "recheck", "login", "final"])
 @pytest.mark.parametrize(
     ("failure", "kind", "message"),
@@ -395,6 +413,7 @@ def test_recovery_failure_stops_and_releases_lock(
         desktop_auth.release_file_lock(lock_file)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_waiting_for_login_lock_stops_at_deadline(cli, monkeypatch, tmp_path):
     monkeypatch.setenv(desktop_auth.CLAUDE_HELPER_CONTEXT_ENV, "interactive")
     lock_path = tmp_path / "auth.lock"
@@ -426,6 +445,7 @@ def test_waiting_for_login_lock_stops_at_deadline(cli, monkeypatch, tmp_path):
             desktop_auth.release_file_lock(held_lock)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "stdout",
     [
@@ -453,6 +473,7 @@ def test_invalid_token_output_stays_out_of_errors(cli, monkeypatch, capsys, stdo
     run.assert_called_once()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_browser_and_token_fetch_share_remaining_budget(cli, monkeypatch, tmp_path):
     monkeypatch.setenv(desktop_auth.CLAUDE_HELPER_CONTEXT_ENV, "interactive")
     monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
@@ -486,6 +507,7 @@ def test_browser_and_token_fetch_share_remaining_budget(cli, monkeypatch, tmp_pa
     assert timeouts == [15.0, 15.0, 250.0, 10.0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_budget_exhausted_after_login_stops_before_final_fetch(cli, monkeypatch, tmp_path):
     monkeypatch.setenv(desktop_auth.CLAUDE_HELPER_CONTEXT_ENV, "interactive")
     lock_path = tmp_path / "auth.lock"
@@ -514,6 +536,7 @@ def test_budget_exhausted_after_login_stops_before_final_fetch(cli, monkeypatch,
         desktop_auth.release_file_lock(lock_file)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_relay_credential_combines_keychain_and_databricks_tokens(monkeypatch):
     monkeypatch.setattr(desktop_auth, "_credential_storage_platform", lambda: "darwin")
     monkeypatch.setenv("USER", "desktop-user")
@@ -552,6 +575,7 @@ def test_relay_credential_combines_keychain_and_databricks_tokens(monkeypatch):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_relay_credential_uses_custom_config_keychain_service(monkeypatch):
     monkeypatch.setattr(desktop_auth, "_credential_storage_platform", lambda: "darwin")
     monkeypatch.setenv("USER", "desktop-user")
@@ -579,6 +603,7 @@ def test_relay_credential_uses_custom_config_keychain_service(monkeypatch):
     assert run.call_args.args[0][5] == "Claude Code-credentials-7427f042"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("platform", ["linux", "win32"])
 @pytest.mark.parametrize("custom_config_dir", [False, True])
 @pytest.mark.parametrize("with_bom", [False, True])
@@ -627,6 +652,7 @@ def test_relay_credential_reads_file_credentials_on_linux_and_windows(
     run.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("expires_at", [None, "1770000000000", True, float("nan"), float("inf")])
 def test_subscription_credential_rejects_invalid_expiry(monkeypatch, expires_at):
     monkeypatch.setattr(
@@ -644,6 +670,7 @@ def test_subscription_credential_rejects_invalid_expiry(monkeypatch, expires_at)
         desktop_auth._claude_subscription_token()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_relay_credential_uses_explicit_claude_oauth_token(monkeypatch):
     monkeypatch.setenv(desktop_auth.CLAUDE_CODE_OAUTH_TOKEN_ENV, "anthropic-token")
     monkeypatch.setattr(
@@ -662,6 +689,7 @@ def test_relay_credential_uses_explicit_claude_oauth_token(monkeypatch):
     run.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("configured_token", ["", " \t "])
 def test_relay_credential_ignores_empty_explicit_claude_oauth_token(monkeypatch, configured_token):
     monkeypatch.setenv(desktop_auth.CLAUDE_CODE_OAUTH_TOKEN_ENV, configured_token)
@@ -679,6 +707,7 @@ def test_relay_credential_ignores_empty_explicit_claude_oauth_token(monkeypatch,
     assert desktop_auth._claude_subscription_token() == "stored-token"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_relay_credential_rejects_invalid_explicit_claude_oauth_token(monkeypatch):
     monkeypatch.setenv(desktop_auth.CLAUDE_CODE_OAUTH_TOKEN_ENV, "invalid token")
     monkeypatch.setattr(
@@ -710,6 +739,7 @@ def _subscription_credentials(expires_in_seconds: int, token: str) -> str:
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("helper_context", [None, "background", "mid-session-refresh"])
 def test_relay_credential_silently_refreshes_expiring_token(monkeypatch, tmp_path, helper_context):
     monkeypatch.setattr(desktop_auth, "_credential_storage_platform", lambda: "darwin")
@@ -752,6 +782,7 @@ def test_relay_credential_silently_refreshes_expiring_token(monkeypatch, tmp_pat
     assert run.call_args_list[2].args[0][1:3] == ["auth", "status"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_relay_credential_rediscovers_stale_claude_binary(monkeypatch, tmp_path):
     monkeypatch.setattr(desktop_auth, "_credential_storage_platform", lambda: "darwin")
     monkeypatch.setenv("USER", "desktop-user")
@@ -783,6 +814,7 @@ def test_relay_credential_rediscovers_stale_claude_binary(monkeypatch, tmp_path)
     assert run.call_args_list[3].args[0][0] == desktop_auth.os.path.abspath("/new/bin/claude")
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_relay_credential_noninteractive_refresh_failure_does_not_open_browser(
     monkeypatch, tmp_path
 ):
@@ -813,6 +845,7 @@ def test_relay_credential_noninteractive_refresh_failure_does_not_open_browser(
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_relay_credential_logs_in_when_silent_refresh_does_not_renew(monkeypatch, tmp_path):
     monkeypatch.setattr(desktop_auth, "_credential_storage_platform", lambda: "darwin")
     monkeypatch.setenv("USER", "desktop-user")
@@ -849,6 +882,7 @@ def test_relay_credential_logs_in_when_silent_refresh_does_not_renew(monkeypatch
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_relay_claude_refresh_and_login_share_helper_budget(monkeypatch, tmp_path):
     monkeypatch.setattr(desktop_auth, "_credential_storage_platform", lambda: "darwin")
     monkeypatch.setenv("USER", "desktop-user")
@@ -892,6 +926,7 @@ def test_relay_claude_refresh_and_login_share_helper_budget(monkeypatch, tmp_pat
     assert auth_timeouts == [("status", 15), ("login", 230)]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_relay_credential_reports_failed_claude_login(monkeypatch, tmp_path):
     monkeypatch.setattr(desktop_auth, "_credential_storage_platform", lambda: "darwin")
     monkeypatch.setenv("USER", "desktop-user")

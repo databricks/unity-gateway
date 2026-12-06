@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.integration.utils import harness
+from tests.owners import TestOwner
 
 
 @pytest.fixture
@@ -21,6 +22,7 @@ def session(tmp_path):
     return user
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_successful_record_keeps_redaction_and_does_not_inspect_storage(session, monkeypatch):
     def unexpected(*args):
         pytest.fail("Storage inspection must only run after an I/O failure")
@@ -32,6 +34,7 @@ def test_successful_record_keeps_redaction_and_does_not_inspect_storage(session,
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_failed_report_does_not_mask_original_error(session, monkeypatch, capsys):
     path = session.artifacts / "evidence.json"
     failure = PermissionError(errno.EACCES, "locked", str(path))
@@ -55,6 +58,7 @@ def test_failed_report_does_not_mask_original_error(session, monkeypatch, capsys
     assert "<redacted>" in output and "private-storage-test-token" not in output
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_broken_stdout_does_not_mask_original_error(session, monkeypatch):
     path = session.artifacts / "evidence.json"
     failure = PermissionError(errno.EACCES, "locked", str(path))
@@ -75,6 +79,7 @@ def test_broken_stdout_does_not_mask_original_error(session, monkeypatch):
     assert caught.value is failure
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_repeated_failures_report_storage_state_once(session, monkeypatch, capsys):
     path = session.artifacts / "evidence.json"
     failure = OSError(errno.EIO, "io error", str(path))
@@ -103,6 +108,7 @@ def test_repeated_failures_report_storage_state_once(session, monkeypatch, capsy
     assert output.count("Unwritten integration evidence") == 2
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_failed_write_keeps_real_local_disk_state(session, monkeypatch, capsys):
     path = session.artifacts / "evidence.json"
     failure = PermissionError(errno.EACCES, "locked", str(path))
@@ -127,6 +133,7 @@ def test_failed_write_keeps_real_local_disk_state(session, monkeypatch, capsys):
     assert "Windows storage inspection" not in output
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("inspection", ["success", "exit", "unavailable", "timeout"])
 def test_failed_write_logs_path_volume_and_windows_events_without_masking_error(
     session, monkeypatch, capsys, inspection

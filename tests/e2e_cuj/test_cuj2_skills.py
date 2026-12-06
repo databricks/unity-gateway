@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.skills_api import fetch_skill_bundle
 
 from .helpers.constants import (
@@ -39,6 +40,7 @@ class TestCuj2Skills(_Cuj2Base):
         )
         return cuj
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_named_skill_matches_live_fixture_and_siblings_are_absent(self, configured):
         """Scenario: configure with `skills.names` selecting only fixture-summary.
 
@@ -56,6 +58,7 @@ class TestCuj2Skills(_Cuj2Base):
             assert bundles_on_disk(session, root) == {FIXTURE_SUMMARY}
             assert bundle_files(session, root, FIXTURE_SUMMARY) == live
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
     def test_agent_lists_only_the_named_skill(self, configured, agent):
         """Scenario: open /skills in each agent.
@@ -67,6 +70,7 @@ class TestCuj2Skills(_Cuj2Base):
         for other in OTHER_SKILLS:
             assert other not in screen, f"{agent} /skills:\n{screen}"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
     def test_agent_invokes_the_named_skill(self, configured, agent):
         """Scenario: ask each agent, headless, to use fixture-summary.

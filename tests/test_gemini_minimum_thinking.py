@@ -4,11 +4,15 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tests import test_e2e
+from tests.owners import TestOwner
 from tests.test_e2e import _configure_gemini_minimal_thinking
 from ucode.agents import gemini
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_launch_thinking_defaults_to_low_with_older_model_overrides(tmp_path):
     path = tmp_path / "settings.json"
     settings = {
@@ -42,6 +46,7 @@ def test_launch_thinking_defaults_to_low_with_older_model_overrides(tmp_path):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_unknown_model_launch_uses_low_default(tmp_path, monkeypatch):
     model = "custom.schema.future-gemini"
     workspace = "https://example.invalid"
@@ -80,6 +85,7 @@ def test_unknown_model_launch_uses_low_default(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_launch_thinking_creates_model_config_when_absent(tmp_path):
     path = tmp_path / "settings.json"
     path.write_text('{"security":{"auth":{"selectedType":"gemini-api-key"}}}', encoding="utf-8")

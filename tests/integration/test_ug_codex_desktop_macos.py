@@ -24,6 +24,8 @@ from utils.evidence import (
 from utils.macos_app import OSASCRIPT, MacApp, matches
 from utils.managed import use_managed_config_fixture
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.managed_fixture, pytest.mark.macos_desktop, pytest.mark.codex]
 
 # The CI job installs this app at a pinned version and the harness launches it with its updater
@@ -85,6 +87,7 @@ def type_prompt(app: MacApp, prompt: str) -> None:
                 raise
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace):
     """Scenario: configure managed Codex, open the ChatGPT desktop app, and ask Codex for a value.
 
@@ -167,6 +170,7 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         assert any(row.split("\t")[0].startswith("AX") for row in tree_rows), tree_rows
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_ug_codex_desktop_macos_skill_calls_mcp(live_session, workspace):
     """Scenario: use an authenticated profile, add web_search, and invoke a skill in the desktop GUI.
 

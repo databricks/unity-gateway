@@ -21,6 +21,7 @@ import pytest
 
 from tests import tls_ca
 from tests.conftest import metric_observations
+from tests.owners import TestOwner
 from ucode import databricks, metrics
 from ucode.constants import AGENT_CODEX, ROUTER_HARNESS_CLAUDE_CODE
 from ucode.smart_routing import route_validation as validation
@@ -135,6 +136,7 @@ def _run_check(workspace, tmp_path, available_harness=ROUTER_HARNESS_CLAUDE_CODE
     return controls, _wait_for_result(validation_result_path(controls))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("document", ["controls", "result"])
 def test_publication_replaces_a_snapshot_held_open_by_a_reader(document, tmp_path, monkeypatch):
     controls = tmp_path / "env.json"
@@ -194,6 +196,7 @@ def _failed(reason):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize(
     "reply,failure,error",
     [
@@ -291,6 +294,7 @@ def test_failed_check_turns_routing_off_except_for_a_flag_off_404(
     assert session_routing_enabled(controls) is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_request_uses_existing_http_auth_and_workspace_selection(tmp_path, router):
     activate(router.url, "111")
     controls = tmp_path / "env.json"
@@ -312,6 +316,7 @@ def test_request_uses_existing_http_auth_and_workspace_selection(tmp_path, route
     assert headers["Databricks-model-provider-service"] == "main.default.mps"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_a_check_past_the_deadline_publishes_a_timeout_that_a_late_result_cannot_overwrite(
     tmp_path, monkeypatch, router, metrics_recorder
 ):
@@ -337,6 +342,7 @@ def test_a_check_past_the_deadline_publishes_a_timeout_that_a_late_result_cannot
     assert session_routing_enabled(controls) is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_router_verdict_keeps_untrusted_reason_separate_from_diagnostics():
     reason = "network error: timed out; diagnostics: synthetic-secret"
     result = validation._verdict(
@@ -347,6 +353,7 @@ def test_router_verdict_keeps_untrusted_reason_separate_from_diagnostics():
     assert "synthetic-secret" not in json.dumps(result)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_http_error_with_timeout_text_does_not_become_a_timeout_diagnostic():
     result = validation._verdict(
         None,
@@ -360,6 +367,7 @@ def test_http_error_with_timeout_text_does_not_become_a_timeout_diagnostic():
     assert "validation_diagnostics" not in result
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_timeout_diagnostics_exclude_untrusted_reason_text():
     reason = (
         "network error: timed out; diagnostics: synthetic-secret; diagnostics: connect_dns_tcp=42ms"
@@ -374,6 +382,7 @@ def test_timeout_diagnostics_exclude_untrusted_reason_text():
     assert "validation_diagnostics" not in plain
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_validation_probe_does_not_install_a_global_profiler(router, monkeypatch):
     monkeypatch.setattr(
         sys, "setprofile", lambda *_: pytest.fail("global profiling is not allowed")
@@ -384,6 +393,7 @@ def test_validation_probe_does_not_install_a_global_profiler(router, monkeypatch
     assert outcome["response"] == ({"is_supported": True}, None)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_validation_probe_preserves_response_when_diagnostics_raise(router, monkeypatch):
     monkeypatch.setattr(databricks, "_use_pooled_client", lambda: True)
     timings = validation._NetworkTimings()
@@ -397,6 +407,7 @@ def test_validation_probe_preserves_response_when_diagnostics_raise(router, monk
     assert outcome["response"] == ({"is_supported": True}, None)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_validation_probe_restores_request_trace_after_success_and_failure(router, monkeypatch):
     monkeypatch.setattr(databricks, "_use_pooled_client", lambda: True)
     events = []
@@ -435,6 +446,7 @@ def test_validation_probe_restores_request_trace_after_success_and_failure(route
         databricks._HTTP_TRACE.reset(token)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_network_trace_records_real_loopback_transport(router, monkeypatch):
     monkeypatch.setattr(databricks, "_use_pooled_client", lambda: True)
     timings = validation._NetworkTimings()
@@ -454,6 +466,7 @@ def test_network_trace_records_real_loopback_transport(router, monkeypatch):
     assert "request_id=test-request-id" in summary
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("status", [400, 500])
 def test_urllib_error_response_preserves_request_id(router, monkeypatch, status):
     monkeypatch.setattr(databricks, "_use_pooled_client", lambda: False)
@@ -470,6 +483,7 @@ def test_urllib_error_response_preserves_request_id(router, monkeypatch, status)
     assert "request_id=test-request-id" in timings.summary()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_network_trace_records_real_connection_closed_before_response(monkeypatch):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -497,6 +511,7 @@ def test_network_trace_records_real_connection_closed_before_response(monkeypatc
     assert "ttfb_source=headers-failed" in timings.summary()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("disable_pool", [True, False], ids=["urllib", "httpcore"])
 def test_network_trace_records_https_transport(tmp_path, disable_pool):
     ca = tmp_path / "ca"
@@ -562,6 +577,7 @@ print(json.dumps({'payload': payload, 'reason': reason, 'summary': trace.summary
     assert "request_id=test-request-id" in summary
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_network_trace_records_request_id_and_connection_reuse():
     timings = validation._NetworkTimings()
     timings.trace("transport.pooled", {})
@@ -585,6 +601,7 @@ def test_network_trace_records_request_id_and_connection_reuse():
     assert "Bearer secret" not in timings.summary()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_network_trace_distinguishes_failed_response_headers():
     timings = validation._NetworkTimings()
     timings.trace("http11.receive_response_headers.started", {})
@@ -595,6 +612,7 @@ def test_network_trace_distinguishes_failed_response_headers():
     assert "ttfb_source=headers-complete" not in summary
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_network_trace_prefers_same_safe_request_id_as_forwarder():
     timings = validation._NetworkTimings()
     timings.trace(
@@ -624,6 +642,7 @@ class _SynchronousThread:
         pass
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize("failing", ["result", "controls"])
 def test_failed_write_is_isolated_and_keeps_the_result_honest(
     failing, tmp_path, monkeypatch, router
@@ -655,6 +674,7 @@ def test_failed_write_is_isolated_and_keeps_the_result_honest(
         assert controls.is_dir()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize("harness", [ROUTER_HARNESS_CLAUDE_CODE, AGENT_CODEX])
 def test_unsupported_result_carries_the_details_for_the_logs_row(harness, tmp_path, router):
     payload = {
@@ -712,6 +732,7 @@ def _validate(response, monkeypatch, available_harness=ROUTER_HARNESS_CLAUDE_COD
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize(
     ("response", "failure"),
     [
@@ -733,6 +754,7 @@ def test_validate_disables_routing_when_the_toggle_check_fails(response, failure
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize(
     "response",
     [({"is_supported": True}, None), (None, "HTTP 404 NOT_FOUND")],
@@ -742,6 +764,7 @@ def test_validate_keeps_routing_on_for_a_supported_list_or_a_flag_off_404(respon
     assert _validate(response, monkeypatch) == {"routing_disabled": False}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_validate_disables_routing_with_the_unsupported_details(monkeypatch):
     payload = {
         "is_supported": False,
@@ -759,6 +782,7 @@ def test_validate_disables_routing_with_the_unsupported_details(monkeypatch):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
@@ -770,6 +794,7 @@ def test_enabled_skips_omnigent(source, expected):
     assert validation.is_route_validation_enabled(source) is expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("recovers", [False, True], ids=["persistent-denial", "transient-denial"])
 def test_result_reader_retries_denial_only_within_its_deadline(monkeypatch, recovers):
     clock = [0.0]
@@ -796,6 +821,7 @@ def test_result_reader_retries_denial_only_within_its_deadline(monkeypatch, reco
         assert 3 <= clock[0] < 3.02
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_late_validation_does_not_recreate_an_exited_launch(tmp_path, monkeypatch):
     launch = tmp_path / "launch"
     launch.mkdir()
@@ -820,6 +846,7 @@ def test_late_validation_does_not_recreate_an_exited_launch(tmp_path, monkeypatc
     assert not launch.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_closed_launch_rejects_late_validation_without_changing_existing_files(
     tmp_path, monkeypatch
 ):

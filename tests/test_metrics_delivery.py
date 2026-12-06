@@ -20,6 +20,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
 
+from tests.owners import TestOwner
+
 
 @pytest.fixture
 def localhost_certificate(tmp_path):
@@ -58,6 +60,7 @@ def localhost_certificate(tmp_path):
     return path
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("handoff", [False, True], ids=["command-exit", "agent-launch"])
 def test_short_command_delivers_final_metric_after_parent_exits(
     tmp_path, handoff, localhost_certificate
@@ -222,6 +225,7 @@ print('command completed')
             server_thread.join(timeout=2)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_idle_signal_is_allocated_only_for_diagnostics(tmp_path, monkeypatch):
     from ucode.metrics import Recorder
 
@@ -231,6 +235,7 @@ def test_idle_signal_is_allocated_only_for_diagnostics(tmp_path, monkeypatch):
     assert isinstance(Recorder("command", 0).test_idle, threading.Event)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_exporter_diagnostics_record_state_without_credentials(tmp_path, monkeypatch):
     import io
 
@@ -257,6 +262,7 @@ def test_exporter_diagnostics_record_state_without_credentials(tmp_path, monkeyp
     assert "synthetic-secret" not in text and "private.example" not in text
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("data", "failure"),
     [(b"incomplete", "invalid-frame"), (b"not-json\n", "read-error")],
@@ -276,6 +282,7 @@ def test_exporter_diagnostics_do_not_label_failed_reads_as_eof(
     assert "eof" not in events
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_exporter_frame_diagnostics_snapshot_counts_under_lock(monkeypatch):
     from ucode.metrics import exporter
 
@@ -301,6 +308,7 @@ def test_exporter_frame_diagnostics_snapshot_counts_under_lock(monkeypatch):
     assert events == [("frame", {"pending": 1, "credentials": 1, "flush": False})]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_exporter_drain_diagnostics_snapshot_remaining_count_under_lock(monkeypatch):
     from ucode.metrics import exporter
 
@@ -323,6 +331,7 @@ def test_exporter_drain_diagnostics_snapshot_remaining_count_under_lock(monkeypa
     assert events == [("drain", {"batches": 0, "pending": 1, "closed": False})]
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_exporter_buffer_bounds_unbound_observations_and_preserves_workspace_tokens():
     from ucode.metrics.exporter import ExportBuffer
 
@@ -355,6 +364,7 @@ def test_exporter_buffer_bounds_unbound_observations_and_preserves_workspace_tok
     assert buffer.drain()[0]["token"] == "second-token"
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_incomplete_frame_is_not_interpreted_as_a_second_batch():
     import io
 

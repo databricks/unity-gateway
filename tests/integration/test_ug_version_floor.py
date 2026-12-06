@@ -16,6 +16,8 @@ import time
 import pytest
 from utils.terminal import TerminalProcess
 
+from tests.owners import TestOwner
+
 pytestmark = pytest.mark.installation
 
 _FLOORS = {"claude": (2, 1, 290), "codex": (0, 156, 0)}
@@ -107,6 +109,7 @@ def _check_version_floor(session, agent: str) -> None:
         _assert_gate_holds_after_failed_upgrade(tui, agent)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.claude
 def test_claude_launch_below_version_floor(session):
     """Scenario: launch Claude Code pinned below the version floor.
@@ -118,6 +121,7 @@ def test_claude_launch_below_version_floor(session):
     _check_version_floor(session, "claude")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.codex
 def test_codex_launch_below_version_floor(session):
     """Scenario: launch Codex pinned below the version floor.

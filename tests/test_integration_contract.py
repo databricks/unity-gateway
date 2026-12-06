@@ -24,6 +24,7 @@ import pytest
 from scripts.run_integration import select_marker
 from tests.integration.utils.harness import UserSession, clean_environment
 from tests.integration.utils.managed import assert_no_managed_config
+from tests.owners import TestOwner
 
 
 def _markers(nodes):
@@ -39,6 +40,7 @@ def _markers(nodes):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("policy", ["true", "false"])
 @pytest.mark.parametrize("failing", ["", "npm", "uv", "sudo", "bwrap"])
 def test_native_mod_setup_propagates_parallel_failures(policy, failing):
@@ -73,6 +75,7 @@ def test_native_mod_setup_propagates_parallel_failures(policy, failing):
         assert ("bwrap" in recorded) == (policy == "true")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_integration_model_ledger_captures_before_session_cleanup():
     source = (Path(__file__).parent / "integration/conftest.py").read_text()
     assert 'os.environ.get("UG_MODEL_LEDGER")' in source
@@ -80,6 +83,7 @@ def test_integration_model_ledger_captures_before_session_cleanup():
     assert 'request.node.get_closest_marker("workspace_switch")' in source
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_desktop_experiment_keeps_visible_setup_before_the_restart_gate():
     source = Path(__file__).parent / "integration/test_ug_codex_desktop_windows.py"
     cases = source.read_text().split("    with WindowsApp(")[1:]
@@ -95,6 +99,7 @@ def test_windows_desktop_experiment_keeps_visible_setup_before_the_restart_gate(
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_uia_observer_is_compiled_before_desktop_launch():
     workflow = _workflow("integration.yml")
     windows_job = workflow.split("  codex-desktop-windows:\n", 1)[1]
@@ -113,6 +118,7 @@ def test_windows_uia_observer_is_compiled_before_desktop_launch():
     assert "shell: powershell" in observer
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_unit_shards_upload_junit_evidence_even_when_a_test_fails():
     workflow = _workflow("ci.yml")
     report = workflow.split("      - &unit-report\n", 1)[1].split("\n\n  unit-windows:", 1)[0]
@@ -120,6 +126,7 @@ def test_unit_shards_upload_junit_evidence_even_when_a_test_fails():
     assert "${{ runner.temp }}/junit.xml" in report
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_quota_diagnostics_emit_only_rate_and_caller_permission_fields():
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     assert script.is_file()
@@ -146,6 +153,7 @@ def test_quota_diagnostics_emit_only_rate_and_caller_permission_fields():
     assert "caller-id" not in repr(summary)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_provider_quota_reports_only_safe_rate_fields(monkeypatch):
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     diagnostics = runpy.run_path(str(script))
@@ -175,6 +183,7 @@ def test_staging_provider_quota_reports_only_safe_rate_fields(monkeypatch):
     assert "private" not in repr(result) and "caller-id-secret" not in repr(result)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_provider_quota_does_not_treat_denial_as_no_limit(monkeypatch):
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     provider_limits = runpy.run_path(str(script))["provider_limits"]
@@ -186,6 +195,7 @@ def test_staging_provider_quota_does_not_treat_denial_as_no_limit(monkeypatch):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_provider_quota_uses_existing_m2m_and_no_inference(monkeypatch, capsys):
     from types import SimpleNamespace
 
@@ -213,6 +223,7 @@ def test_staging_provider_quota_uses_existing_m2m_and_no_inference(monkeypatch, 
     assert json.loads(capsys.readouterr().out) == {"status": 200}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_quota_diagnostics_report_malformed_json_without_failing(monkeypatch):
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     diagnostics = runpy.run_path(str(script))
@@ -227,6 +238,7 @@ def test_quota_diagnostics_report_malformed_json_without_failing(monkeypatch):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_quota_diagnostics_report_truncated_response_without_failing(monkeypatch):
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     diagnostics = runpy.run_path(str(script))
@@ -244,6 +256,7 @@ def test_quota_diagnostics_report_truncated_response_without_failing(monkeypatch
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("error", [ConnectionResetError("connection"), TimeoutError("timeout")])
 def test_quota_diagnostics_report_connection_failures_without_failing(monkeypatch, error):
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
@@ -259,6 +272,7 @@ def test_quota_diagnostics_report_connection_failures_without_failing(monkeypatc
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_quota_diagnostics_handle_absent_optional_rate_configuration():
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     diagnostics = runpy.run_path(str(script))
@@ -266,6 +280,7 @@ def test_quota_diagnostics_handle_absent_optional_rate_configuration():
     assert diagnostics["summarize_endpoint"]({"ai_gateway": None}, "caller") == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_quota_diagnostics_read_ai_gateway_endpoint_limits():
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     diagnostics = runpy.run_path(str(script))
@@ -275,6 +290,7 @@ def test_quota_diagnostics_read_ai_gateway_endpoint_limits():
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_quota_diagnostics_use_m2m_and_do_not_print_credentials(monkeypatch, capsys):
     from types import SimpleNamespace
 
@@ -297,6 +313,7 @@ def test_quota_diagnostics_use_m2m_and_do_not_print_credentials(monkeypatch, cap
         assert value not in output
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(("config", "present"), [({}, False), ({"rate_limits": []}, True)])
 def test_quota_diagnostics_distinguish_omitted_from_empty_limits(
     monkeypatch, capsys, config, present
@@ -320,6 +337,7 @@ def test_quota_diagnostics_distinguish_omitted_from_empty_limits(
     assert rows[0]["model_service_rate_limits_present"] is present
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_claude_quota_diagnostics_include_models_used_by_managed_fixtures(monkeypatch, capsys):
     from types import SimpleNamespace
 
@@ -338,6 +356,7 @@ def test_claude_quota_diagnostics_include_models_used_by_managed_fixtures(monkey
     assert {"system.ai.claude-opus-4-8", "system.ai.claude-sonnet-4-6"} <= models
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_quota_probe_runs_exactly_three_concurrent_requests_and_redacts(monkeypatch):
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     probe = runpy.run_path(str(script))["probe_model"]
@@ -370,6 +389,7 @@ def test_quota_probe_runs_exactly_three_concurrent_requests_and_redacts(monkeypa
     assert "private.example" not in repr(results) and "secret" not in repr(results)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_quota_probe_rejects_unknown_agent_without_sending_requests(monkeypatch):
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     probe = runpy.run_path(str(script))["probe_model"]
@@ -380,6 +400,7 @@ def test_quota_probe_rejects_unknown_agent_without_sending_requests(monkeypatch)
     assert not requests
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_quota_probe_marks_truncated_response_without_claiming_success(monkeypatch):
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     probe = runpy.run_path(str(script))["probe_model"]
@@ -397,6 +418,7 @@ def test_quota_probe_marks_truncated_response_without_claiming_success(monkeypat
     assert all(row["status"] == 200 and row["error"] == "incomplete-read" for row in results)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_quota_probe_records_connection_errors_without_retry(monkeypatch):
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     probe = runpy.run_path(str(script))["probe_model"]
@@ -413,6 +435,7 @@ def test_quota_probe_records_connection_errors_without_retry(monkeypatch):
     assert "private diagnostic" not in repr(results)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_quota_probe_never_retries_429(monkeypatch):
     script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
     probe = runpy.run_path(str(script))["probe_model"]
@@ -428,6 +451,7 @@ def test_quota_probe_never_retries_429(monkeypatch):
     assert all(row["status"] == 429 and row["headers"]["retry-after"] == "9" for row in results)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_managed_quota_probe_runs_once_after_gate_without_blocking_e2e():
     ci = _workflow("ci.yml").split("\njobs:\n", 1)[1]
     jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", ci))
@@ -450,6 +474,7 @@ def test_managed_quota_probe_runs_once_after_gate_without_blocking_e2e():
         assert "managed-quota-diagnostics" not in _integration_jobs()[name]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("name", "value"),
     [("AGY_CLI_DISABLE_AUTO_UPDATE", "true"), ("CODEX_SPARKLE_ENABLED", "false")],
@@ -460,6 +485,7 @@ def test_isolated_sessions_disable_agent_updates(tmp_path, monkeypatch, name, va
     assert clean_environment(tmp_path)[name] == value
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_isolated_sessions_share_npm_download_cache_without_inheriting_npm_settings(
     tmp_path, monkeypatch
 ):
@@ -478,6 +504,7 @@ def test_isolated_sessions_share_npm_download_cache_without_inheriting_npm_setti
     assert env["HOME"] == str(tmp_path / "home")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("caller", ["launch", "live", "managed"])
 def test_opencode_dependency_caches_save_only_from_trusted_main(caller):
     source = {
@@ -494,6 +521,7 @@ def test_opencode_dependency_caches_save_only_from_trusted_main(caller):
         assert "inputs.ref == ''" in condition
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_claude_launch_smoke_does_not_inherit_repo_instructions(tmp_path, monkeypatch):
     from tests import test_e2e
     from ucode.agents import claude
@@ -523,6 +551,7 @@ def test_claude_launch_smoke_does_not_inherit_repo_instructions(tmp_path, monkey
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_claude_gateway_cache_diagnostics_capture_missing_and_present_cache(tmp_path, monkeypatch):
     root, project = tmp_path / "session", tmp_path / "project"
     root.mkdir()
@@ -554,6 +583,7 @@ def test_claude_gateway_cache_diagnostics_capture_missing_and_present_cache(tmp_
     assert secret not in contents
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_claude_gateway_diagnostics_capture_native_startup_error(tmp_path):
     root, project = tmp_path / "session", tmp_path / "project"
     root.mkdir()
@@ -572,6 +602,7 @@ def test_claude_gateway_diagnostics_capture_native_startup_error(tmp_path):
     assert "�" in captured["startup_debug_tail"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("unreadable", [False, True])
 def test_claude_gateway_diagnostics_survive_missing_or_unreadable_startup_log(tmp_path, unreadable):
     root, project = tmp_path / "session", tmp_path / "project"
@@ -592,6 +623,7 @@ def test_claude_gateway_diagnostics_survive_missing_or_unreadable_startup_log(tm
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_claude_gateway_diagnostics_redact_before_bounding_startup_log(tmp_path, monkeypatch):
     secret = "synthetic-startup-credential-" * 4
     monkeypatch.setenv("DATABRICKS_BEARER", secret)
@@ -613,6 +645,7 @@ def test_claude_gateway_diagnostics_redact_before_bounding_startup_log(tmp_path,
     assert "startup-credential" not in tail
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_isolated_sessions_capture_proxy_diagnostics(tmp_path, monkeypatch):
     monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "0")
     root, project = tmp_path / "session", tmp_path / "project"
@@ -636,6 +669,7 @@ def test_isolated_sessions_capture_proxy_diagnostics(tmp_path, monkeypatch):
     assert recorded["stderr"] == result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_integration_ci_pins_a_skills_capable_databricks_cli():
     from ucode.databricks import SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION
 
@@ -668,6 +702,7 @@ def test_integration_ci_pins_a_skills_capable_databricks_cli():
     assert "continue-on-error" not in action
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_live_host_lanes_use_shared_databricks_cli_setup():
     jobs = _integration_jobs()
     setup = "- uses: ./.ug-ci-trusted/.github/actions/setup-test-tools"
@@ -696,6 +731,7 @@ def test_live_host_lanes_use_shared_databricks_cli_setup():
         assert "- uses: ./.github/actions/setup-test-tools" in source
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_model_ledger_case_directories_do_not_collide():
     jobs = _integration_jobs()
     for job_name in ("managed-smart", "codex-desktop-macos", "codex-desktop-windows"):
@@ -704,6 +740,7 @@ def test_model_ledger_case_directories_do_not_collide():
         assert len(names) == len(set(names)), job_name
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_managed_smart_old_codex_pin_matches_the_version_aware_test():
     job = _integration_jobs()["managed"]
     pinned = re.search(r"@openai/codex@(\d+)\.(\d+)\.(\d+)", job)
@@ -714,6 +751,7 @@ def test_managed_smart_old_codex_pin_matches_the_version_aware_test():
     assert tuple(map(int, pinned.groups())) == tuple(map(int, expected.groups()))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_managed_smart_uses_a_cached_side_by_side_old_codex():
     job = _integration_jobs()["managed"]
     assert "Cache Codex 0.156.0" in job
@@ -723,6 +761,7 @@ def test_managed_smart_uses_a_cached_side_by_side_old_codex():
     assert "env.UG_MODEL_LEDGER == 'smart'" in job
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_managed_smart_overlap_keeps_model_guard_and_required_rollup():
     jobs = _integration_jobs()
     assert not re.search(r"(?m)^    needs:", jobs["managed-smart"])
@@ -745,6 +784,7 @@ def test_managed_smart_overlap_keeps_model_guard_and_required_rollup():
     assert '--lane "$UG_MODEL_LEDGER"' in jobs["managed"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_managed_integration_ci_is_blocking():
     jobs = _integration_jobs()
     managed, smart, gate = jobs["managed"], jobs["managed-smart"], jobs["cujs"]
@@ -792,6 +832,7 @@ def test_managed_integration_ci_is_blocking():
     ) in routing
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_managed_smart_runs_both_of_its_balanced_shards_at_once():
     jobs = _integration_jobs()
     job = jobs["managed-smart"]
@@ -885,6 +926,7 @@ def _ci_marker_expression(job, agent, *, smart_routing=False):
     return select_marker(expression)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_codex_desktop_macos_ci_is_blocking_and_installs_a_pinned_app():
     jobs = _integration_jobs()
     job = jobs["codex-desktop-macos"]
@@ -903,6 +945,7 @@ def test_codex_desktop_macos_ci_is_blocking_and_installs_a_pinned_app():
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_codex_desktop_windows_ci_is_blocking_and_installs_a_pinned_app():
     jobs = _integration_jobs()
     job = jobs["codex-desktop-windows"]
@@ -922,6 +965,7 @@ def test_codex_desktop_windows_ci_is_blocking_and_installs_a_pinned_app():
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_latest_harness_runs_the_newest_signed_chatgpt_app():
     workflow = _workflow("harness-latest.yml")
     entry = re.search(
@@ -944,6 +988,7 @@ def test_latest_harness_runs_the_newest_signed_chatgpt_app():
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_advisory_cases_stay_in_the_scheduled_advisory_workflow():
     # The Claude Smart Router toggle journeys still fail too often to gate merges,
     # so they keep the advisory marker: the required workflow deselects the
@@ -1018,6 +1063,7 @@ def _collect_integration_cases(expression):
     return frozenset(cases)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_live_ci_lanes_together_cover_every_blocking_live_case(agent):
     if agent == "codex":
@@ -1088,6 +1134,7 @@ def test_live_ci_lanes_together_cover_every_blocking_live_case(agent):
     assert selected == _collect_integration_cases(f"live and {agent} and not advisory")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_codex_relay_ci_uses_allowlisted_runner_and_blocks_gate():
     jobs = _integration_jobs()
     relay = jobs["codex-relay"]
@@ -1104,6 +1151,7 @@ def test_codex_relay_ci_uses_allowlisted_runner_and_blocks_gate():
     assert "codex-relay" in {name.strip() for name in needs.group(1).split(",")}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_anthropic_mps_ci_uses_staging_service_principal_and_preserves_coverage(monkeypatch):
     monkeypatch.setenv("UG_INTEGRATION_AGENTS", "claude,codex,copilot")
     jobs = _integration_jobs()
@@ -1155,6 +1203,7 @@ def test_anthropic_mps_ci_uses_staging_service_principal_and_preserves_coverage(
     assert {"anthropic-mps", "anthropic-mps-copilot"} <= _cujs_needs()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_usage_and_provider_quota_are_collected_without_inference():
     jobs = _integration_jobs()
     staging = jobs["anthropic-mps"]
@@ -1175,6 +1224,7 @@ def test_staging_usage_and_provider_quota_are_collected_without_inference():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_windows_node_toolcache_is_restored_before_setup():
     jobs = _integration_jobs()
     staging = jobs["anthropic-mps"]
@@ -1198,6 +1248,7 @@ def test_staging_windows_node_toolcache_is_restored_before_setup():
     assert "steps.node-toolcache.outputs.cache-hit != 'true'" in live_steps[save:]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_anthropic_mps_fixtures_use_the_same_service():
     from scripts.run_integration import arguments
     from tests.integration.utils.constants import MANAGED_CLAUDE_PROVIDER_SERVICE
@@ -1212,6 +1263,7 @@ def test_anthropic_mps_fixtures_use_the_same_service():
         assert config["enabled_agents"][0]["config"]["models"]["model_provider_service"] == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_smoke_and_full_journeys_run_every_agent_and_os_in_parallel():
     jobs = _integration_jobs()
     assert "concurrency:" not in jobs["smoke"]
@@ -1225,6 +1277,7 @@ def test_smoke_and_full_journeys_run_every_agent_and_os_in_parallel():
     assert "E2E_ADMIN_SP_CLIENT_ID" not in jobs["full"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_full_codex_windows_runs_all_its_balanced_shards_at_once():
     jobs = _integration_jobs()
     job = jobs["full-codex-windows"]
@@ -1250,6 +1303,7 @@ def test_full_codex_windows_runs_all_its_balanced_shards_at_once():
         assert "full-codex-windows" in {name.strip() for name in needs.split(",")}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_full_claude_lane_includes_both_desktop_journeys():
     full = _integration_jobs()["full"]
     cases = _collect_integration_cases(_ci_marker_expression(full, "claude"))
@@ -1262,6 +1316,7 @@ def test_full_claude_lane_includes_both_desktop_journeys():
     assert "CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}" in full
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("job_name", "agent", "smart_routing", "retained_test"),
     [
@@ -1306,6 +1361,7 @@ def _discover_cujs(root, output):
     return json.loads(output.read_text().removeprefix("cujs=")), result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_dedicated_cuj_ci_runs_each_discovered_file_on_its_own_runner():
     job = _workflow_job("dedicated-cuj", "cujs")
 
@@ -1324,6 +1380,7 @@ def test_dedicated_cuj_ci_runs_each_discovered_file_on_its_own_runner():
     ) in job
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_latest_harness_is_scheduled_and_opt_in():
     workflow = _workflow("harness-latest.yml")
     trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
@@ -1354,6 +1411,7 @@ def _assert_slack_notify_wiring(notify):
     assert "run: python3 .github/scripts/slack-notify/notify.py" in notify
 
 
+@pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
 def test_terminal_bench_runs_twice_daily_and_notifies_slack():
     workflow = _workflow("terminal-bench.yml")
     assert "cron: '0 7,19 * * *'" in workflow
@@ -1368,6 +1426,7 @@ def test_terminal_bench_runs_twice_daily_and_notifies_slack():
     _assert_slack_notify_wiring(notify)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("result", "claude_version", "job_conclusion", "api_error", "slack_error"),
     [
@@ -1458,6 +1517,7 @@ def test_latest_harness_slack_notification(
     assert expected in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.skipif(sys.platform == "win32", reason="dedicated-cuj-plan runs on Linux")
 def test_every_cuj_file_is_discovered_with_a_unique_check_name(tmp_path):
     root = Path(__file__).parent.parent
@@ -1488,6 +1548,7 @@ def test_every_cuj_file_is_discovered_with_a_unique_check_name(tmp_path):
                 assert "shard" not in entry and "shard_index" not in entry
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.skipif(sys.platform == "win32", reason="dedicated-cuj-plan runs on Linux")
 def test_cuj_discovery_fails_for_a_file_without_a_check_name(tmp_path):
     cujs = tmp_path / "tests/e2e_cuj"
@@ -1554,6 +1615,7 @@ def _skips_fork_prs(jobs, name):
     return False
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_integration_jobs_that_run_on_fork_pull_requests_need_no_credentials():
     # The integration suite must keep the fork guards: the workflow may not gain
     # a job that runs fork PR code with credentials.
@@ -1576,6 +1638,7 @@ def _workflow(name):
     return (Path(__file__).parent.parent / ".github/workflows" / name).read_text()
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_fork_integration_runs_only_authorized_pr_heads():
     workflow = _workflow("fork-integration.yml")
     authorize = workflow.split("\n  authorize:\n", 1)[1].split("\n  reject:\n", 1)[0]
@@ -1624,6 +1687,7 @@ HEAD = "0123456789abcdef0123456789abcdef01234567"
 PR_HEAD_JQ = '[.head.sha, (.head.repo.full_name // "")] | @tsv'
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.skipif(sys.platform == "win32", reason="the authorize step runs bash on Linux")
 @pytest.mark.parametrize(
     ("comment", "head_repo", "accepted", "reason"),
@@ -1683,6 +1747,7 @@ def test_fork_integration_authorize_pins_the_pr_head_or_the_reviewed_commit(
         assert reason in calls and "statuses/" not in calls
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_fork_integration_github_api_jobs_run_on_allowlisted_runners():
     # The org IP allow list rejects GitHub API calls from GitHub-hosted runners.
     workflow = _workflow("fork-integration.yml")
@@ -1693,6 +1758,7 @@ def test_fork_integration_github_api_jobs_run_on_allowlisted_runners():
     assert not re.search(r"(?m)^\s*[^#\n]*\bjq\s+-", workflow)
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_no_workflow_uses_pull_request_target():
     # GitHub disables pull_request_target by default in public repos from 2026-11-02.
     workflows = sorted((Path(__file__).parent.parent / ".github/workflows").glob("*.yml"))
@@ -1733,6 +1799,7 @@ def _requires_gate_success(header):
     return not quoted and depth == 0 and "needs.security-gate.result == 'success'" in terms
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
@@ -1752,6 +1819,7 @@ def test_gate_success_condition_requires_a_top_level_guard(expression, expected)
     assert _requires_gate_success(f"    if: ${{{{ {expression} }}}}\n") is expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_pr_jobs_with_credentials_require_a_successful_security_gate():
     workflows = Path(__file__).parent.parent / ".github/workflows"
     credential = re.compile(
@@ -1824,6 +1892,7 @@ def test_pr_jobs_with_credentials_require_a_successful_security_gate():
         assert not credential.search(job), name
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_credential_contract_rejects_replacing_an_empty_budget_secret(monkeypatch):
     workflow = _workflow
 
@@ -1844,6 +1913,7 @@ def test_credential_contract_rejects_replacing_an_empty_budget_secret(monkeypatc
         test_pr_jobs_with_credentials_require_a_successful_security_gate()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     "prerequisites",
     [
@@ -1869,6 +1939,7 @@ def test_credential_contract_rejects_a_new_ungated_job(monkeypatch, prerequisite
         test_pr_jobs_with_credentials_require_a_successful_security_gate()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("job_name", "credential"),
     [
@@ -1892,6 +1963,7 @@ def test_credential_contract_rejects_write_or_token_bypasses(monkeypatch, job_na
         test_pr_jobs_with_credentials_require_a_successful_security_gate()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_gate_contract_rejects_an_audit_condition_that_bypasses_the_gate(monkeypatch):
     workflow = _workflow
     ci = workflow("ci.yml").replace(
@@ -1906,6 +1978,7 @@ def test_gate_contract_rejects_an_audit_condition_that_bypasses_the_gate(monkeyp
         test_pr_jobs_with_credentials_require_a_successful_security_gate()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_credential_contract_rejects_secrets_in_the_gate(monkeypatch):
     workflow = _workflow
     ci = workflow("ci.yml").replace(
@@ -1920,6 +1993,7 @@ def test_credential_contract_rejects_secrets_in_the_gate(monkeypatch):
         test_pr_jobs_with_credentials_require_a_successful_security_gate()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_publisher_contract_rejects_a_new_ungated_job(monkeypatch):
     workflow = _workflow
     publish = (
@@ -1934,6 +2008,7 @@ def test_publisher_contract_rejects_a_new_ungated_job(monkeypatch):
         test_security_scan_provenance_and_gate()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_security_scan_provenance_and_gate():
     gate_job = (
         "  security-gate:\n    name: Security Gate\n    permissions:\n"
@@ -1988,6 +2063,7 @@ def test_security_scan_provenance_and_gate():
     assert scan.count("--disable-nosem --metrics=off") == 2
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     ("responses", "accepted", "polls"),
     [
@@ -2022,6 +2098,7 @@ def test_security_gate_waits_for_the_current_scan(monkeypatch, responses, accept
     assert calls == polls
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     ("context", "trusted"),
     [
@@ -2168,6 +2245,7 @@ def _run_security_gate(
     return result.value.code, max(calls.values())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "change",
     [
@@ -2183,6 +2261,7 @@ def test_security_gate_rejects_a_scan_for_another_request(monkeypatch, change):
     assert code != 0 and calls == 27
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("matches_commit", [True, False])
 def test_security_gate_comment_requires_existing_scan_of_authorized_commit(
     monkeypatch, matches_commit
@@ -2196,18 +2275,21 @@ def test_security_gate_comment_requires_existing_scan_of_authorized_commit(
     assert calls == (1 if matches_commit else 27)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(("pr", "sha"), [("", HEAD), ("0", HEAD), ("7", ""), ("7", "main")])
 def test_security_gate_rejects_missing_or_invalid_authorized_commit(monkeypatch, pr, sha):
     code, calls = _run_security_gate(monkeypatch, [[{}]], updated="", pr=pr, sha=sha)
     assert code != 0 and calls == 0
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("authenticated", [True, False])
 def test_security_gate_supports_anonymous_and_authenticated_requests(monkeypatch, authenticated):
     code, _ = _run_security_gate(monkeypatch, [[{}]], authenticated=authenticated)
     assert code == 0
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_security_gate_logs_each_scan_observation(monkeypatch, capsys):
     code, _ = _run_security_gate(monkeypatch, [[{"status": "queued", "conclusion": None}], [{}]])
     assert code == 0
@@ -2215,6 +2297,7 @@ def test_security_gate_logs_each_scan_observation(monkeypatch, capsys):
     assert "Scan poll: queued" in output and "Scan poll: completed" in output
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_security_gate_waits_through_anonymous_server_error_without_quota_headers(monkeypatch):
     error = urllib.error.HTTPError("https://api.github.com", 503, "failure", {}, None)
     observed = {}
@@ -2224,6 +2307,7 @@ def test_security_gate_waits_through_anonymous_server_error_without_quota_header
     assert code == 0 and observed["sleeps"] == [10]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_security_gate_explains_anonymous_primary_rate_limit(monkeypatch):
     error = urllib.error.HTTPError(
         "https://api.github.com",
@@ -2236,6 +2320,7 @@ def test_security_gate_explains_anonymous_primary_rate_limit(monkeypatch):
     assert "60 requests/hour per IP" in str(code)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "error",
     [
@@ -2253,6 +2338,7 @@ def test_security_gate_api_errors_block_ci(monkeypatch, error):
     assert "tests remain blocked" in code and "re-run failed CI jobs" in code
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     "failure",
     [ConnectionResetError("body-secret"), http.client.IncompleteRead(b"body-secret", 1)],
@@ -2275,6 +2361,7 @@ def test_security_gate_fails_closed_when_forbidden_body_read_fails(monkeypatch, 
     assert all(secret not in output for secret in ("test-token", "header-secret", "body-secret"))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("status", [500, 502, 503, 504])
 @pytest.mark.parametrize("failure_call", [1, 3, 4])
 def test_security_gate_waits_through_transient_server_error(monkeypatch, status, failure_call):
@@ -2287,6 +2374,7 @@ def test_security_gate_waits_through_transient_server_error(monkeypatch, status,
     assert observed["sleeps"] == [10]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("status", [500, 503, 504])
 def test_security_gate_persistent_server_errors_still_fail_closed(monkeypatch, status):
     error = urllib.error.HTTPError("https://api.github.com", status, "failure", {}, None)
@@ -2299,6 +2387,7 @@ def test_security_gate_persistent_server_errors_still_fail_closed(monkeypatch, s
     assert len(observed["fetches"]) == 27
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("status", [403, 429])
 @pytest.mark.parametrize("failure_call", [1, 3, 4])
 @pytest.mark.parametrize(("reset", "wait"), [(1794602003, 10), (1794602050, 51)])
@@ -2322,6 +2411,7 @@ def test_security_gate_waits_through_rate_limits(monkeypatch, status, failure_ca
     assert observed["sleeps"] == [wait]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("reset", [None, "1794605000"])
 def test_security_gate_waits_through_a_secondary_limit_without_retry_headers(monkeypatch, reset):
     headers = {"X-RateLimit-Remaining": "42"}
@@ -2342,6 +2432,7 @@ def test_security_gate_waits_through_a_secondary_limit_without_retry_headers(mon
     assert observed["sleeps"] == [60]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("status", [403, 429])
 @pytest.mark.parametrize(("retry_after", "wait"), [(3, 10), (45, 45)])
 def test_security_gate_honors_retry_after_without_a_reset_header(
@@ -2356,6 +2447,7 @@ def test_security_gate_honors_retry_after_without_a_reset_header(
     assert observed["sleeps"] == [wait]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("status", [403, 429])
 @pytest.mark.parametrize(
     ("reset", "retry_after", "wait"),
@@ -2381,6 +2473,7 @@ def test_security_gate_waits_for_both_rate_limit_headers(
     assert observed["sleeps"] == [wait]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("status", [429, 403])
 def test_security_gate_waits_at_least_one_minute_without_rate_limit_headers(monkeypatch, status):
     body = io.BytesIO(b'{"message":"You have exceeded a secondary rate limit."}')
@@ -2391,6 +2484,7 @@ def test_security_gate_waits_at_least_one_minute_without_rate_limit_headers(monk
     assert observed["sleeps"] == [60]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_security_gate_ignores_primary_reset_when_secondary_retry_after_is_present(monkeypatch):
     error = urllib.error.HTTPError(
         "https://api.github.com",
@@ -2405,6 +2499,7 @@ def test_security_gate_ignores_primary_reset_when_secondary_retry_after_is_prese
     assert observed["sleeps"] == [60]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_security_gate_backs_off_repeated_secondary_limits_within_budget(monkeypatch):
     errors = {
         call: urllib.error.HTTPError("https://api.github.com", 429, "rate limited", {}, None)
@@ -2417,6 +2512,7 @@ def test_security_gate_backs_off_repeated_secondary_limits_within_budget(monkeyp
     assert len(observed["fetches"]) == 5
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_security_gate_reserves_its_final_poll_after_repeated_rate_limits(monkeypatch):
     errors = {
         call: urllib.error.HTTPError(
@@ -2438,6 +2534,7 @@ def test_security_gate_reserves_its_final_poll_after_repeated_rate_limits(monkey
     assert sum(observed["sleeps"]) == 20 * 60
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_security_gate_does_not_trust_a_partial_rate_limited_scan_listing(monkeypatch):
     error = urllib.error.HTTPError(
         "https://api.github.com", 429, "rate limited", {"X-RateLimit-Reset": "1794602003"}, None
@@ -2451,6 +2548,7 @@ def test_security_gate_does_not_trust_a_partial_rate_limited_scan_listing(monkey
     assert code == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("status", [403, 429])
 @pytest.mark.parametrize("reset", [1794602003, 1794604000])
 def test_security_gate_rate_limit_persists_until_the_existing_deadline(monkeypatch, status, reset):
@@ -2475,6 +2573,7 @@ def test_security_gate_rate_limit_persists_until_the_existing_deadline(monkeypat
         assert len(observed["fetches"]) == 27
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("status", [403, 429])
 def test_security_gate_fails_immediately_when_retry_after_exceeds_budget(monkeypatch, status):
     error = urllib.error.HTTPError(
@@ -2487,6 +2586,7 @@ def test_security_gate_fails_immediately_when_retry_after_exceeds_budget(monkeyp
     assert not observed["sleeps"] and len(observed["fetches"]) == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_security_gate_supports_required_workflow_events():
     workflow = _workflow("security-gate.yml")
     trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
@@ -2503,6 +2603,7 @@ def test_security_gate_supports_required_workflow_events():
         assert f"          {variable}: ${{{{ {expression} }}}}" in workflow
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     ("event_name", "head_repo", "hosted", "waits"),
     [
@@ -2547,6 +2648,7 @@ def test_security_gate_runner_and_token_respect_event_trust(event_name, head_rep
     assert evaluate(condition) == waits
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.skipif(sys.platform == "win32", reason="the report step runs bash on Linux")
 @pytest.mark.parametrize(
     ("scan_result", "integration_result", "state", "message"),
@@ -2588,6 +2690,7 @@ def test_fork_integration_reports_scan_failure_on_authorized_commit(
     assert message in calls
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_user_journey_gate_runs_for_in_repo_prs_or_a_member_command():
     workflow = _workflow("user-journey-test-required.yml")
     trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
@@ -2600,6 +2703,7 @@ def test_user_journey_gate_runs_for_in_repo_prs_or_a_member_command():
     assert "concurrency:" not in workflow.split("\njobs:\n", 1)[0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_user_journey_fork_report_uses_the_evaluated_commit():
     report = _workflow("user-journey-test-required.yml").split(
         "Report the result on the fork PR", 1
@@ -2610,6 +2714,7 @@ def test_user_journey_fork_report_uses_the_evaluated_commit():
     assert "/pulls/" not in report and ".head.sha" not in report
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_review_accepts_member_comments_and_in_repo_labels_with_trusted_checkout():
     workflow = _workflow("ug-review.yml")
 
@@ -2632,6 +2737,7 @@ def test_ug_review_accepts_member_comments_and_in_repo_labels_with_trusted_check
     assert "concurrency:" not in workflow.split("\njobs:\n", 1)[0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
     # The workflow and the shared live-steps action must pin the ref, keep
     # checkout credentials out of PR hands, and skip the cache for pinned refs.
@@ -2663,6 +2769,7 @@ def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
         ), block
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_windows_integration_ci_uses_shared_claude_version():
     contents = WORKFLOW.read_text()
 
@@ -2670,6 +2777,7 @@ def test_windows_integration_ci_uses_shared_claude_version():
     assert contents.count('"--claude-version", $env:CLAUDE_VERSION,') == 2
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "failed_job",
     [
@@ -2746,6 +2854,7 @@ def test_integration_ci_gate_requires_every_job(failed_job, job_result):
         assert f"Integration jobs did not pass: {failed_job}" in result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_integration_suite_uses_only_public_process_boundaries():
     violations = []
     for path in (Path(__file__).parent / "integration").rglob("*.py"):
@@ -2781,6 +2890,7 @@ def test_integration_suite_uses_only_public_process_boundaries():
     assert not violations, "\n".join(violations)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_live_integration_cases_belong_to_exactly_one_ci_agent():
     for path in (Path(__file__).parent / "integration").glob("test_*.py"):
         tree = ast.parse(path.read_text())
@@ -2806,6 +2916,7 @@ def test_live_integration_cases_belong_to_exactly_one_ci_agent():
                     ), node.name
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_model_discovery_cases_match_current_launch_contract():
     root = Path(__file__).parent
     seen = []
@@ -2860,11 +2971,13 @@ def test_model_discovery_cases_match_current_launch_contract():
         assert seen.count(case) == (1 if 7 <= case <= 10 else 2), case
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("payload", [{}, {"coding_agent_configs": []}, []])
 def test_unmanaged_discovery_accepts_an_empty_config_listing(payload):
     assert_no_managed_config(payload)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "payload",
     [
@@ -2877,12 +2990,14 @@ def test_unmanaged_discovery_reports_published_config(payload):
         assert_no_managed_config(payload)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("payload", [None, "invalid", {"coding_agent_configs": {}}, [None]])
 def test_unmanaged_discovery_rejects_malformed_config_listings(payload):
     with pytest.raises(AssertionError, match="Invalid CodingAgentConfig listing"):
         assert_no_managed_config(payload)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_smoke_covers_hosted_custom_oauth_and_headless_for_both_agents():
     smoke = set()
     for path in (Path(__file__).parent / "integration").glob("test_*.py"):
@@ -2899,6 +3014,7 @@ def test_smoke_covers_hosted_custom_oauth_and_headless_for_both_agents():
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_integration_tests_describe_the_scenario_and_expected_result():
     root = Path(__file__).parent / "integration"
     violations = []
@@ -2914,6 +3030,7 @@ def test_integration_tests_describe_the_scenario_and_expected_result():
     assert not violations, "\n".join(violations)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
 def test_live_suites_use_fresh_id_for_random_ids():
     root = Path(__file__).parent
     helper = root / "integration/utils/evidence.py"
@@ -2926,6 +3043,7 @@ def test_live_suites_use_fresh_id_for_random_ids():
     assert not offenders, f"Use fresh_id() from integration/utils/evidence.py: {offenders}"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.skipif(sys.platform == "win32", reason="CI parses these on Linux runners")
 def test_cowork_shell_scripts_parse():
     # The ${VAR:?message} word re-parses quotes, so an apostrophe in it breaks the whole script;
@@ -2939,6 +3057,7 @@ def test_cowork_shell_scripts_parse():
         assert result.returncode == 0, f"{path}: {result.stderr}"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("job_name", ["cowork-inference-windows", "cowork-inference-macos"])
 def test_cowork_ci_permissions_and_required_gate(job_name):
     jobs = _integration_jobs()
@@ -2962,6 +3081,7 @@ def test_cowork_ci_permissions_and_required_gate(job_name):
         assert "id-token:" not in integration
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("job_name", ["cowork-inference-windows", "cowork-inference-macos"])
 def test_cowork_ci_covers_each_claude_model_source(job_name):
     job = _integration_jobs()[job_name]
@@ -2995,6 +3115,7 @@ def test_cowork_ci_covers_each_claude_model_source(job_name):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("job_name", ["cowork-inference-windows", "cowork-inference-macos"])
 def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
     job = _integration_jobs()[job_name]
@@ -3031,6 +3152,7 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
     assert "      UG_COWORK_MCP: true\n" in job
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners():
     jobs = _integration_jobs()
     job = jobs["cowork-inference-staging"]
@@ -3102,6 +3224,7 @@ def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.skipif(sys.platform == "win32", reason="required-e2e runs on Linux")
 @pytest.mark.parametrize(
     ("event", "integration_result", "passes"),
@@ -3140,6 +3263,7 @@ def test_required_e2e_enforces_integration_result(
     assert (result.returncode == 0) is (passes and gate_result == "success"), result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_vscode_lane_pins_vscode_and_copilot_and_blocks_the_gate():
     # The VS Code lane's runner setup and the version plumbing it shares with
     # every live lane live in the action.
@@ -3171,6 +3295,7 @@ def test_vscode_lane_pins_vscode_and_copilot_and_blocks_the_gate():
     assert "needs: workspace" in windows
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_latest_harness_drives_the_newest_vscode_and_copilot():
     workflow = _workflow("harness-latest.yml")
     resolver, harness = workflow.split("\n  harness-latest:\n", 1)
@@ -3187,6 +3312,7 @@ def test_latest_harness_drives_the_newest_vscode_and_copilot():
     assert "if: ${{ matrix.suite == 'vscode' }}" in harness
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.skipif(sys.platform == "win32", reason="required-tests runs on Linux")
 @pytest.mark.parametrize(
     "failing",
@@ -3239,6 +3365,7 @@ def test_required_tests_enforces_lint_result(tmp_path, failing, bad):
     assert (result.returncode == 0) is (failing is None), result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_integration_requires_a_passing_security_gate():
     # `!cancelled()` alone would let integration receive secrets after a failed scan.
     integration = (
@@ -3249,6 +3376,7 @@ def test_integration_requires_a_passing_security_gate():
     assert "security-gate" in re.search(r"(?m)^    needs: (.*)$", integration).group(1)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("args", "workspace", "workers"),
     [
@@ -3269,6 +3397,7 @@ def test_live_runs_stay_serial_under_xdist(monkeypatch, args, workspace, workers
     assert conftest.pytest_xdist_auto_num_workers(SimpleNamespace(args=args)) == workers
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("args", "parallel"),
     [
@@ -3297,6 +3426,7 @@ def test_pytest_discovers_the_serial_live_hook(args, parallel):
     assert ("workers [" in result.stdout) is parallel, result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_unit_shards_run_every_test_exactly_once():
     from tests import shard
 
@@ -3333,6 +3463,7 @@ def test_unit_shards_run_every_test_exactly_once():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_unit_shard_loads_stay_balanced():
     from tests import shard
 
@@ -3355,6 +3486,7 @@ def test_unit_shard_loads_stay_balanced():
         assert max(weights) - min(weights) <= max(times["slow"].values()), weights
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("spec", ["0/4", "5/4", "x/4"])
 def test_unit_shard_spec_rejects_bad_values(spec):
     from tests import shard
@@ -3424,6 +3556,7 @@ def _audit_unit_shards(tmp_path):
     return result, output
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("retry", [False, True])
 def test_unit_test_times_accepts_a_complete_shard_run(tmp_path, retry):
     """Each case counts once per shard, including retried class-qualified tests."""
@@ -3456,6 +3589,7 @@ def test_unit_test_times_accepts_a_complete_shard_run(tmp_path, retry):
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     "defect",
     ["a test ran twice", "a test never ran", "an OS never reported"],
@@ -3518,6 +3652,7 @@ def _times_os(os_value):
     return "Windows" if os_value == "windows-latest" else "Linux"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(("job_name", "lane", "agent", "os_value"), LIVE_SHARD_LANES)
 def test_live_shards_run_every_case_exactly_once(job_name, lane, agent, os_value):
     from tests import live_shard, shard
@@ -3537,6 +3672,7 @@ def test_live_shards_run_every_case_exactly_once(job_name, lane, agent, os_value
     assert sorted(case for owned in owners for case in owned) == cases
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(("lane", "os_value"), [(entry[1], entry[3]) for entry in LIVE_SHARD_LANES])
 def test_live_shard_loads_stay_balanced(lane, os_value):
     from tests import live_shard, shard
@@ -3568,6 +3704,7 @@ def test_live_shard_loads_stay_balanced(lane, os_value):
         assert max(weights) <= WINDOWS_SHARD_TEST_LOAD_BUDGET_SECONDS, weights
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(("job_name", "lane", "agent", "os_value"), LIVE_SHARD_LANES)
 def test_live_shard_matrix_matches_the_recorded_shard_count(job_name, lane, agent, os_value):
     from tests import live_shard
@@ -3602,6 +3739,7 @@ def test_live_shard_matrix_matches_the_recorded_shard_count(job_name, lane, agen
 LAUNCH_SHARD_LANE = "launch-opencode"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_e2e_launch_shards_own_every_recorded_case_once():
     """The recorded weights partition the lane: every case in exactly one shard.
 
@@ -3636,6 +3774,7 @@ def test_e2e_launch_shards_own_every_recorded_case_once():
     assert [unit[1] for unit in chunks] == list(range(1, count + 1))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_e2e_launch_shard_loads_stay_balanced():
     from tests import live_shard, shard
 
@@ -3664,6 +3803,7 @@ def test_e2e_launch_shard_loads_stay_balanced():
     assert max(weights) <= WINDOWS_SHARD_TEST_LOAD_BUDGET_SECONDS, weights
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_e2e_launch_shard_matrix_matches_the_recorded_shard_count():
     from tests import live_shard
 
@@ -3717,6 +3857,7 @@ def _launch_shard_evidence(tmp_path, owned, cases):
     return str(path), str(junit)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_live_shard_verify_accepts_the_owned_slice_and_ignores_reruns(tmp_path):
     from tests import live_shard
 
@@ -3725,6 +3866,7 @@ def test_live_shard_verify_accepts_the_owned_slice_and_ignores_reruns(tmp_path):
     live_shard.verify_shard(*_launch_shard_evidence(tmp_path, ["a", "b"], ["a", "a", "b"]))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("owned", "cases", "message"),
     [
@@ -3742,6 +3884,7 @@ def test_live_shard_verify_rejects_wrong_slices(tmp_path, owned, cases, message)
         live_shard.verify_shard(*_launch_shard_evidence(tmp_path, owned, cases))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_cuj_shards_run_every_case_exactly_once():
     from tests import live_shard, shard
 
@@ -3774,6 +3917,7 @@ def test_cuj_shards_run_every_case_exactly_once():
     assert sorted(case for owned in owners for case in owned) == cases
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.skipif(sys.platform == "win32", reason="the CUJ lanes run on Linux")
 def test_cuj_shards_deselect_through_a_real_pytest_run(tmp_path):
     # Drive the real collection hooks: each shard keeps only its cases, writes its report, and
@@ -3839,6 +3983,7 @@ def test_cuj_shards_deselect_through_a_real_pytest_run(tmp_path):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_run_integration_accepts_both_shard_flags():
     # The flags left the mutually exclusive group once (argparse: "not allowed with argument"),
     # which failed every Full journeys - Claude - Windows shard in 28 s.
@@ -3865,6 +4010,7 @@ def test_run_integration_accepts_both_shard_flags():
         run_integration.arguments(base + ["--test-shard", "1/4"])
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_live_shard_coverage_gate_downloads_every_shard_artifact():
     job = _workflow_job("live-shard-times", "cujs")
     for pattern in (
@@ -3921,6 +4067,7 @@ def _fake_lane_artifacts(root, lane, system, total):
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_live_shard_times_verifies_coverage_and_records(tmp_path):
     from tests import live_shard
 
@@ -3977,6 +4124,7 @@ def _run_live_shard_times(*args):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_live_shard_times_counts_an_integration_retry_once(tmp_path):
     from tests import live_shard
 
@@ -3999,6 +4147,7 @@ def test_live_shard_times_counts_an_integration_retry_once(tmp_path):
     assert "case test_x.py::c1 ran 2 times" in result.stdout + result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_live_shard_times_launch_proves_only_the_ci_launch_lanes(tmp_path):
     """`--launch` proves CI's launch lanes, which Integration's coverage no longer expects."""
     from tests import live_shard
@@ -4021,6 +4170,7 @@ def test_live_shard_times_launch_proves_only_the_ci_launch_lanes(tmp_path):
     assert "full-claude/Windows: no shard artifacts downloaded" in result.stdout + result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_live_shard_times_counts_a_rerun_once_but_not_a_case_in_two_shards(tmp_path):
     from tests import live_shard
 
@@ -4063,6 +4213,7 @@ def test_live_shard_times_counts_a_rerun_once_but_not_a_case_in_two_shards(tmp_p
     assert "case tests/test_e2e.py::T::c1 ran 2 times" in result.stdout + result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_checks_run_exactly_the_just_lint_commands():
     """`Checks` runs ruff and ty without just; the commands must not drift from `just lint`."""
     justfile = (Path(__file__).parent.parent / "justfile").read_text()
@@ -4077,6 +4228,7 @@ def test_checks_run_exactly_the_just_lint_commands():
     assert "lint: ruff-check ruff-format-check ty\n" in justfile
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.skipif(sys.platform == "win32", reason="required-tests runs on Linux")
 @pytest.mark.parametrize("coverage", ["success", "skipped", "failure"])
 def test_required_tests_requires_unit_shard_coverage(tmp_path, coverage):
@@ -4111,6 +4263,7 @@ def test_required_tests_requires_unit_shard_coverage(tmp_path, coverage):
     assert (result.returncode == 0) is (coverage == "success"), result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_desktop_and_basic_lanes_run_independently():
     jobs = _integration_jobs()
     assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-macos"])
@@ -4120,6 +4273,7 @@ def test_desktop_and_basic_lanes_run_independently():
     assert "      max-parallel: 1\n" not in jobs["managed"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_ci_runs_every_integration_lane_after_security_gate():
     workflow = _workflow("ci.yml")
     jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", workflow))
@@ -4132,6 +4286,7 @@ def test_ci_runs_every_integration_lane_after_security_gate():
     assert "needs: [security-gate, e2e, integration]" in jobs["required-e2e"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_integration_suite_holds_exactly_its_lanes():
     """Every lane runs in the one reusable workflow, so a PR run instantiates no
     mode-skipped twin rows and `e2e` waits on all of them.
@@ -4183,6 +4338,7 @@ def test_integration_suite_holds_exactly_its_lanes():
     assert _cujs_needs() == expected - {"cujs"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_promoted_lanes_start_alongside_their_required_siblings():
     """The lanes promoted from the advisory workflow start in the same parallel
     wave as their established siblings, not serially after them.
@@ -4206,6 +4362,7 @@ def test_promoted_lanes_start_alongside_their_required_siblings():
         assert "concurrency:" not in lane, promoted
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_advisory_workflow_runs_the_flaky_tail_every_six_hours():
     """The two flakiest lanes live outside the required suite entirely.
 
@@ -4226,6 +4383,7 @@ def test_advisory_workflow_runs_the_flaky_tail_every_six_hours():
         assert not re.search(r"(?m)^    continue-on-error:", job), name
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_no_pr_triggered_workflow_selects_the_flaky_tail():
     """The flaky tail never runs on PRs.
 
@@ -4294,6 +4452,7 @@ def test_no_pr_triggered_workflow_selects_the_flaky_tail():
             assert not re.search(r"(?m)^    runs-on: windows-latest", job), (name, job_id)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_live_composite_action_is_checked_out_after_budget_clock_starts():
     for name, job in _integration_jobs().items():
         if LIVE_STEPS_USE not in job:
@@ -4334,6 +4493,7 @@ def test_live_composite_action_is_checked_out_after_budget_clock_starts():
         assert "persist-credentials: false" in checkout
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_integration_dispatch_pins_every_tool_version():
     # The workflow's input defaults and env fallbacks must agree; a version bump
     # must land in both or a lane silently tests an old release.
@@ -4371,6 +4531,7 @@ def test_integration_dispatch_pins_every_tool_version():
         assert advisory_pins[env_name] == match.group(1), env_name
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_manual_integration_dispatch_keeps_every_lane_input():
     workflow = WORKFLOW.read_text()
     # One dispatch runs every lane.
@@ -4391,6 +4552,7 @@ def test_manual_integration_dispatch_keeps_every_lane_input():
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     job = _integration_jobs()["cowork-inference-macos"]
     assert "        check: [file, skill, mcp]\n" in job
@@ -4448,6 +4610,7 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
     job = _integration_jobs()["cowork-inference-macos"]
     cli_restore = job.index("      - name: Restore pinned Claude CLI\n")
@@ -4491,6 +4654,7 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
     assert "/usr/sbin/spctl --assess" in desktop
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_macos_cowork_setup_reuses_exact_trusted_caches():
     job = _integration_jobs()["cowork-inference-macos"]
     assert job.index("Restore pinned Node") < job.index("Discard partial Node")
@@ -4539,6 +4703,7 @@ def test_macos_cowork_setup_reuses_exact_trusted_caches():
     assert "pip install --disable-pip-version-check uv==0.13.5" not in dependencies
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     "name",
     [
@@ -4576,6 +4741,7 @@ def test_session_artifacts_redact_workflow_credentials(tmp_path, monkeypatch, na
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_session_artifacts_redact_overlapping_and_json_escaped_credentials(tmp_path, monkeypatch):
     root, project = tmp_path / "session", tmp_path / "project"
     root.mkdir()
@@ -4589,6 +4755,7 @@ def test_session_artifacts_redact_overlapping_and_json_escaped_credentials(tmp_p
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_cowork_reuses_only_trusted_setup_and_keeps_checkout_fresh():
     job = _integration_jobs()["cowork-inference-staging"]
     for name in (
@@ -4669,6 +4836,7 @@ def test_staging_cowork_reuses_only_trusted_setup_and_keeps_checkout_fresh():
     assert "download-desktop.ps1" in setup
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_cowork_onboards_each_leg_without_repeating_inference():
     job = _integration_jobs()["cowork-inference-staging"]
     assert "if ($env:UG_COWORK_TASK -ne 'skill') { $inferenceArgs += '-OnboardingOnly' }" in job
@@ -4695,6 +4863,7 @@ def test_staging_cowork_onboards_each_leg_without_repeating_inference():
     assert "if (-not $report.vmReady) { throw" in full_inference
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_macos_cowork_evidence_upload_runs_after_probe_failure():
     upload = _integration_jobs()["cowork-inference-macos"].split(
         "      - name: Upload Cowork inference evidence\n", 1
@@ -4703,6 +4872,7 @@ def test_macos_cowork_evidence_upload_runs_after_probe_failure():
     assert "path: ${{ runner.temp }}/macos-cowork-evidence/" in upload
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_cowork_tasks_enable_expected_response_model_checks():
     jobs = _integration_jobs()
     for name in ("cowork-inference-windows", "cowork-inference-macos"):
@@ -4723,6 +4893,7 @@ def test_cowork_tasks_enable_expected_response_model_checks():
         assert entry.startswith("file\n")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_all_cowork_desktop_lanes_install_update_policy_before_launch():
     root = Path(__file__).parent.parent
     windows = (root / "scripts/cowork-inference/install-desktop.ps1").read_text()

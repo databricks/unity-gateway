@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from typer.testing import CliRunner
 
+from tests.owners import TestOwner
 from ucode import cli
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import codex_interposer, session_env, session_log
@@ -22,6 +23,7 @@ from ucode.smart_routing.codex_metadata import (
 )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("name", ["reviewer", "reviewer__sr_on", "reviewer__sr_on__sr_off"])
 def test_spawn_stamp_preserves_routed_model_and_opaque_input(enabled, name):
@@ -46,6 +48,7 @@ def test_spawn_stamp_preserves_routed_model_and_opaque_input(enabled, name):
     assert (payload, output) == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("mode", ["routed", "disabled", "no-token", "no-route"])
 def test_real_hook_stamps_latest_state_and_records_routing_outcome(tmp_path, monkeypatch, mode):
     enabled = mode != "disabled"
@@ -98,6 +101,7 @@ def test_real_hook_stamps_latest_state_and_records_routing_outcome(tmp_path, mon
     assert route.call_count == int(mode in ("routed", "no-route"))
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("failure", ["transient", "permission", "invalid", "missing"])
 def test_hook_controls_failure_never_stamps_inherited_launch_state(tmp_path, monkeypatch, failure):
     controls = tmp_path / "controls.json"
@@ -155,6 +159,7 @@ def controller(tmp_path):
     return metadata, tui, controls
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("entrypoint", ["read", "turn"])
 def test_controls_read_retries_denial_and_uses_latest_state(tmp_path, monkeypatch, entrypoint):
     async def run():
@@ -181,6 +186,7 @@ def test_controls_read_retries_denial_and_uses_latest_state(tmp_path, monkeypatc
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize(
     ("validation", "logged"),
     [
@@ -295,6 +301,7 @@ def running_interposer(tmp_path, monkeypatch):
     return run
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("savings,stall", [(False, None), (True, "controls"), (True, "accounting")])
 @pytest.mark.parametrize("native_raw", [False, True])
 def test_native_usage_opt_in_and_forwarding_survive_stalled_accounting(
@@ -357,6 +364,7 @@ def test_native_usage_opt_in_and_forwarding_survive_stalled_accounting(
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_auto_savings_prices_real_models_before_presentation(
     running_interposer, tmp_path, monkeypatch
 ):
@@ -496,6 +504,7 @@ def test_auto_savings_prices_real_models_before_presentation(
         release.set()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("params", [{}, {"params": None}, {"params": []}])
 def test_savings_preserves_invalid_start_requests_for_native_errors(running_interposer, params):
     async def run():
@@ -511,6 +520,7 @@ def test_savings_preserves_invalid_start_requests_for_native_errors(running_inte
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_controls_recovery_gates_main_input_and_preserves_forwarding(
     running_interposer, monkeypatch
 ):
@@ -588,6 +598,7 @@ def test_controls_recovery_gates_main_input_and_preserves_forwarding(
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("controls_text", [None, "{invalid"])
 def test_bad_controls_do_not_prevent_connection(running_interposer, controls_text):
     async def run():
@@ -605,6 +616,7 @@ def test_bad_controls_do_not_prevent_connection(running_interposer, controls_tex
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "error",
     [
@@ -658,6 +670,7 @@ def test_controls_failure_is_silent_and_recovers_on_next_turn(
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("existing_patch", [None, {"other": "kept"}])
 def test_turn_metadata_preserves_other_fields_and_does_not_modify_child_input(
     tmp_path, existing_patch
@@ -697,6 +710,7 @@ def test_turn_metadata_preserves_other_fields_and_does_not_modify_child_input(
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_toggle_finishes_normally_and_next_turn_uses_latest_state(running_interposer):
     async def run():
         async with running_interposer() as (task, upstream, tui, controls):
@@ -736,6 +750,7 @@ def test_toggle_finishes_normally_and_next_turn_uses_latest_state(running_interp
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_child_navigation_does_not_change_child_attribution(tmp_path):
     metadata, _, _ = controller(tmp_path)
     metadata.observe({"id": 1, "result": {"thread": {"id": "main", "source": "cli"}}})
@@ -799,6 +814,7 @@ def native_tool_request(thread_id, action="off"):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_tool_is_serviced_by_host_and_other_requests_forward(
     running_interposer, monkeypatch
 ):
@@ -829,6 +845,7 @@ def test_native_tool_is_serviced_by_host_and_other_requests_forward(
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("method", ["thread/start", "thread/resume"])
 def test_caller_owned_smart_router_calls_and_replies_forward(
     running_interposer, monkeypatch, method
@@ -909,6 +926,7 @@ def test_caller_owned_smart_router_calls_and_replies_forward(
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "method,params",
     [
@@ -966,6 +984,7 @@ def test_malformed_feedback_frames_preserve_relay_and_subsequent_toggle(
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_tool_preparation_does_not_block_interrupts_or_other_frames(
     running_interposer, monkeypatch
 ):
@@ -1003,6 +1022,7 @@ def test_native_tool_preparation_does_not_block_interrupts_or_other_frames(
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "delivery,error", [("submitted", False), ("unconfirmed", False), ("unconfirmed", True)]
 )
@@ -1055,6 +1075,7 @@ def test_native_delivery_notice_after_turn_without_model_or_shell(
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_overlapping_pending_deliveries_keep_each_process_during_backpressure(
     running_interposer, monkeypatch
 ):
@@ -1119,6 +1140,7 @@ def test_overlapping_pending_deliveries_keep_each_process_during_backpressure(
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_turn_completed_prunes_feedback_turn_state(running_interposer, monkeypatch):
     inputs = []
 
@@ -1171,6 +1193,7 @@ def test_turn_completed_prunes_feedback_turn_state(running_interposer, monkeypat
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("ending", ["cancel", "interrupt", "completed", "disconnect", "error"])
 def test_native_selector_replies_stay_local_and_cancel_cleanly(
     running_interposer, monkeypatch, ending
@@ -1408,6 +1431,7 @@ async def reselect_auto_with_placeholder(
     return saved
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_auto_catalog_never_uses_advanced_effort(running_interposer):
     async def run():
         async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
@@ -1419,6 +1443,7 @@ def test_auto_catalog_never_uses_advanced_effort(running_interposer):
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("turn_id", [None, "previous-turn"])
 def test_auto_picker_interrupt_restores_input_and_can_reopen(running_interposer, turn_id):
     from ucode.smart_routing.codex_auto import AUTO_MODEL
@@ -1463,6 +1488,7 @@ def test_auto_picker_interrupt_restores_input_and_can_reopen(running_interposer,
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_auto_mode_switch_preserves_collaboration_and_config_opens_picker(running_interposer):
     from ucode.smart_routing.codex_auto import AUTO_MODEL
 
@@ -1508,6 +1534,7 @@ def test_auto_mode_switch_preserves_collaboration_and_config_opens_picker(runnin
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("explicit_model", [False, True])
 @pytest.mark.parametrize("current_effort", [None, "medium"])
 def test_auto_session_effort_update_does_not_open_picker(
@@ -1581,6 +1608,7 @@ def test_auto_session_effort_update_does_not_open_picker(
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("notification_before_save", [False, True])
 @pytest.mark.parametrize("real_effort", [None, "high"])
 def test_reselect_auto_cancel_keeps_real_effort(
@@ -1614,6 +1642,7 @@ def test_reselect_auto_cancel_keeps_real_effort(
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_reselect_auto_capture_survives_intervening_request(running_interposer):
     async def run():
         async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
@@ -1637,6 +1666,7 @@ def test_reselect_auto_capture_survives_intervening_request(running_interposer):
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_reselect_auto_controls_read_failure_warns(running_interposer):
     async def run():
         async with running_interposer(auto_picker=True) as (_, upstream, tui, controls):
@@ -1656,6 +1686,7 @@ def test_reselect_auto_controls_read_failure_warns(running_interposer):
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("real_effort,chosen", [(None, "medium"), ("high", "high")])
 def test_reselect_auto_confirmation_saves_real_effort(running_interposer, real_effort, chosen):
     async def run():
@@ -1695,6 +1726,7 @@ def test_reselect_auto_confirmation_saves_real_effort(running_interposer, real_e
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_reselect_auto_failed_save_keeps_real_effort(running_interposer):
     from ucode.smart_routing.codex_auto import AUTO_MODEL
 
@@ -1716,6 +1748,7 @@ def test_reselect_auto_failed_save_keeps_real_effort(running_interposer):
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_reselect_auto_lone_model_save_keeps_real_effort(running_interposer):
     from ucode.smart_routing.codex_auto import AUTO_MODEL, PLACEHOLDER_EFFORT
 
@@ -1766,6 +1799,7 @@ def test_reselect_auto_lone_model_save_keeps_real_effort(running_interposer):
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_auto_selection_ignores_synthetic_effort(running_interposer):
     from ucode.smart_routing.codex_auto import AUTO_MODEL
 
@@ -1787,6 +1821,7 @@ def test_auto_selection_ignores_synthetic_effort(running_interposer):
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("ending", ["save", "reject", "cancel", "unsupported"])
 def test_auto_effort_selection_applies_and_saves_or_rolls_back(running_interposer, ending):
     reject = ending == "reject"
@@ -1854,6 +1889,7 @@ def test_auto_effort_selection_applies_and_saves_or_rolls_back(running_interpose
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("accept", [False, True])
 def test_auto_manual_selection_feedback_preserves_effort_and_monitors_delivery(
     running_interposer, monkeypatch, accept
@@ -2081,6 +2117,7 @@ THREAD_START_RESULT = {
 }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize("pick", list(STALE_AUTO_PICKS))
 def test_stale_auto_pick_after_unsupported_verdict_is_rejected_not_forwarded(
     running_interposer, pick
@@ -2109,6 +2146,7 @@ def test_stale_auto_pick_after_unsupported_verdict_is_rejected_not_forwarded(
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_late_startup_refusal_turns_routing_off_and_resyncs_tui(running_interposer):
     startup = Future()
 
@@ -2129,6 +2167,7 @@ def test_late_startup_refusal_turns_routing_off_and_resyncs_tui(running_interpos
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_auto_pick_with_saved_supported_verdict_skips_validation(running_interposer):
     startup = Future()
     startup.set_result(PASSED)
@@ -2147,6 +2186,7 @@ def test_auto_pick_with_saved_supported_verdict_skips_validation(running_interpo
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_auto_pick_during_pending_check_routes_without_second_check(running_interposer):
     startup = Future()
     validate = Mock(return_value=PASSED)
@@ -2169,6 +2209,7 @@ def test_auto_pick_during_pending_check_routes_without_second_check(running_inte
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize(
     ("verdict", "listed"),
     [(LATE_FAILED, True), (LATE_UNSUPPORTED, False)],
@@ -2194,6 +2235,7 @@ def test_auto_row_is_listed_unless_the_verdict_is_unsupported(running_interposer
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize(
     ("recheck", "verdict"), [("passed", PASSED), ("unsupported", LATE_UNSUPPORTED)]
 )
@@ -2226,6 +2268,7 @@ def test_auto_pick_after_failed_check_routes_now_and_rechecks_in_background(
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_recheck_routing_off_survives_a_tui_disconnect(running_interposer):
     startup = Future()
     validate_mock, release, called, finished = blocked_recheck(LATE_UNSUPPORTED)
@@ -2252,6 +2295,7 @@ def test_recheck_routing_off_survives_a_tui_disconnect(running_interposer):
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_second_auto_pick_during_a_recheck_does_not_start_another_check(running_interposer):
     startup = Future()
     validate_mock, release, called, finished = blocked_recheck(PASSED)
@@ -2274,6 +2318,7 @@ def test_second_auto_pick_during_a_recheck_does_not_start_another_check(running_
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_same_model_repick_clears_the_error_and_resyncs(running_interposer):
     startup = Future()
 
@@ -2310,6 +2355,7 @@ def test_same_model_repick_clears_the_error_and_resyncs(running_interposer):
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize(
     ("update", "routing_on"),
     [(EFFORT_ONLY_UPDATE, True), (MODE_ONLY_UPDATE, False)],
@@ -2350,6 +2396,7 @@ def test_update_without_a_model_is_not_a_pick(running_interposer, update, routin
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_non_string_collaboration_model_is_forwarded_without_ending_the_session(
     running_interposer,
 ):
@@ -2383,6 +2430,7 @@ def test_non_string_collaboration_model_is_forwarded_without_ending_the_session(
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize(
     ("result", "expected_mode"),
     [
@@ -2451,6 +2499,7 @@ def _complete(metadata, turn_id):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_warning_hides_when_the_prompt_sent_while_it_showed_completes(tmp_path):
     metadata, _, _ = controller(tmp_path)
     session_env.validation_result_path(metadata.controls).write_text(
@@ -2461,6 +2510,7 @@ def test_warning_hides_when_the_prompt_sent_while_it_showed_completes(tmp_path):
     assert session_env.validation_dismissed_path(metadata.controls).exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_warning_stays_through_a_turn_already_running_when_it_arrives(tmp_path):
     metadata, _, _ = controller(tmp_path)
     dismissed = session_env.validation_dismissed_path(metadata.controls)

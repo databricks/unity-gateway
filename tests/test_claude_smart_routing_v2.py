@@ -16,6 +16,7 @@ from unittest.mock import ANY, Mock, patch
 import pytest
 
 from tests.conftest import metric_observations
+from tests.owners import TestOwner
 from ucode import custom_oauth, databricks, gateway_proxy, metrics, workspace
 from ucode.agents import LaunchOptions, claude
 from ucode.constants import (
@@ -73,6 +74,7 @@ _EXPLANATION = {
 }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("explanation", "retained"),
     [
@@ -173,6 +175,7 @@ def test_explanation_roundtrip_does_not_change_subagent_selection(
     assert "private-invalid-metadata" not in caplog.text
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     "explanation",
     [
@@ -377,6 +380,7 @@ def test_parse_routing_explanation_rejects_invalid_metadata(explanation):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     "identity_fields",
     [
@@ -447,6 +451,7 @@ def test_explanation_roundtrip_rejects_stale_identity_before_audit(
     assert "session or tool-call identity does not match request" in caplog.text
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_explanation_sanitizes_allowlisted_fields_without_mutating_input():
     selected = {
         **_EXPLANATION["models"][0],
@@ -549,6 +554,7 @@ def test_explanation_sanitizes_allowlisted_fields_without_mutating_input():
     assert normalized_null_identity["evidence"] == {"session_id": None, "tool_use_id": None}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("selected", "execution_model", "explanation_id"),
     [
@@ -638,6 +644,7 @@ def test_gateway_wrappers_and_context_hint_preserve_valid_explanation(
     assert records[0]["explanation"] == explanation
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_custom_twenty_model_menu_keeps_preselector_filtered_rows(tmp_path, monkeypatch, wrapped):
     model_ids = [f"custom.catalog.model-{index:02d}" for index in range(20)]
@@ -720,6 +727,7 @@ def test_custom_twenty_model_menu_keeps_preselector_filtered_rows(tmp_path, monk
     assert record["explanation"] == explanation
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("catalog_size", [128, 129, 256])
 def test_claude_route_options_keep_latest_families_within_api_limit(catalog_size):
     preferred = [
@@ -757,6 +765,7 @@ def _plugin_agent_models(plugin_dir: Path) -> set[str]:
 
 
 class TestManagedModelPicker:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_reads_model_ids_from_managed_picker(self, tmp_path, monkeypatch):
         path = tmp_path / "managed-settings.json"
         path.write_text(
@@ -782,6 +791,7 @@ class TestManagedModelPicker:
             "system.ai.claude-sonnet-5": "Sonnet",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_ignores_empty_or_missing_picker(self, tmp_path, monkeypatch):
         path = tmp_path / "managed-settings.json"
         path.write_text(json.dumps({"env": {}}))
@@ -790,6 +800,7 @@ class TestManagedModelPicker:
 
         assert v2._model_picker_catalog() is None
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_falls_back_to_ucode_settings_picker(self, tmp_path, monkeypatch):
         managed = tmp_path / "managed-settings.json"
         managed.write_text(json.dumps({"env": {}}))
@@ -805,6 +816,7 @@ class TestManagedModelPicker:
         assert catalog is not None
         assert catalog.model_ids == ["system.ai.claude-opus-5"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_falls_back_to_user_settings_picker(self, tmp_path, monkeypatch):
         user_settings = tmp_path / "settings.json"
         user_settings.write_text(
@@ -822,6 +834,7 @@ class TestManagedModelPicker:
 
 @requires_pty
 class TestDirectModelCommand:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         "name",
         ["system.ai.claude-opus-4-8[1m]", "databricks-claude-sonnet-5", "opus"],
@@ -829,12 +842,14 @@ class TestDirectModelCommand:
     def test_accepts_model_names(self, name):
         assert claude_pty.valid_model_name(name)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("name", ["", "a b", "a\nb", "x" * 201, None])
     def test_rejects_unsafe_model_names(self, name):
         assert not claude_pty.valid_model_name(name)
 
 
 class TestFirstPromptHook:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @requires_pty
     def test_renders_boxed_router_notice(self):
         model = "system.ai.claude-sonnet-4-6[1m]"
@@ -848,6 +863,7 @@ class TestFirstPromptHook:
             "reason": v2.format_routing_notice(model, reason),
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @requires_pty
     def test_omits_reason_when_router_returns_none(self):
         result = claude_pty.first_prompt_hook_output(
@@ -856,6 +872,7 @@ class TestFirstPromptHook:
 
         assert "Reason" not in result["reason"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @requires_pty
     def test_displays_catalog_name_while_retaining_routable_model(self):
         result = claude_pty.first_prompt_hook_output(
@@ -869,6 +886,7 @@ class TestFirstPromptHook:
         assert "Selected Model : GLM 5.3 Flash" in result["reason"]
         assert "anthropic-aigw-77df06ea" not in result["reason"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @requires_pty
     def test_blocks_once_then_allows_replay(self, tmp_path):
         socket_path = tmp_path / "first.sock"
@@ -904,6 +922,7 @@ class TestFirstPromptHook:
         finally:
             stop.set()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @requires_pty
     def test_orchestrator_context_survives_the_first_prompt_hold(self, tmp_path, monkeypatch):
         monkeypatch.setenv(
@@ -947,6 +966,7 @@ class TestFirstPromptHook:
         assert "Smart Router Orchestrator is on for this session" in context
         assert orchestrator.CLAUDE_AGENT_DESCRIPTION in context
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_first_prompt_hook_is_per_launch(self):
         settings = {
             "hooks": {
@@ -965,6 +985,7 @@ class TestFirstPromptHook:
 
 
 class TestSmartRoutingEnvVars:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_either_flag_enables_smart_routing(self, monkeypatch):
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.delenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, raising=False)
@@ -974,6 +995,7 @@ class TestSmartRoutingEnvVars:
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         assert v2.smart_routing_enabled(None, default=False, agent=AGENT_CLAUDE)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_subagent_only_flag_suppresses_first_prompt_routing(self, monkeypatch):
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
@@ -992,6 +1014,7 @@ class TestV2Launch:
         # Native cache I/O is covered by TestGatewayModelsCache; these tests own routing.
         monkeypatch.setattr(claude, "_refresh_gateway_models_cache", Mock(return_value=None))
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("mode", "catalog_source"),
         [
@@ -1133,6 +1156,7 @@ class TestV2Launch:
         server.server_close.assert_called_once()
         client.close.assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("setup_failure", [False, True])
     def test_relayed_routing_failure_cleans_proxy_and_preserves_subscription_fallback(
         self, tmp_path, monkeypatch, setup_failure
@@ -1184,6 +1208,7 @@ class TestV2Launch:
         assert server.server_close.call_count == proxy.call_count
         assert client.close.call_count == proxy.call_count
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_relayed_setup_fallback_reuses_listener_and_releases_port(self, monkeypatch):
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
         monkeypatch.setattr(claude, "native_settings_paths", lambda: ())
@@ -1258,10 +1283,12 @@ class TestV2Launch:
             for server in servers:
                 server.server_close()
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_strips_gateway_prefix_for_interposer(self):
         model = "anthropic-aigw-73ea02b2-system.ai.glm-5-2"
         assert v2._unwrapped_claude_model_id(model) == "system.ai.glm-5-2"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.skipif(os.name == "nt", reason="Claude smart routing requires Unix PTY support")
     def test_non_setup_failure_does_not_launch_claude_again(self, monkeypatch):
         monkeypatch.setattr(v2, "launch_claude", Mock(side_effect=RuntimeError("process failed")))
@@ -1272,6 +1299,7 @@ class TestV2Launch:
 
         claude.exec_or_spawn.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_setup_failure_launches_claude_unrouted_with_a_warning(self, monkeypatch):
         error = v2.ClaudeRoutingSetupError("Smart routing could not start its socket")
         monkeypatch.setattr(v2, "launch_claude", Mock(side_effect=error))
@@ -1289,6 +1317,7 @@ class TestV2Launch:
             "Smart routing could not start its socket; starting Claude Code without Smart Routing."
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @requires_pty
     @pytest.mark.parametrize("savings_enabled", [False, True])
     def test_restores_model_captured_immediately_before_switch(
@@ -1473,6 +1502,7 @@ class TestV2Launch:
             "new": True,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @requires_pty
     def test_does_not_restore_when_wrapper_never_switches(self, tmp_path, monkeypatch):
         user_settings = tmp_path / "settings.json"
@@ -1508,6 +1538,7 @@ class TestV2Launch:
 
         assert json.loads(user_settings.read_text()) == {"model": "user-selected"}
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @requires_pty
     def test_restores_after_routed_model_persists_and_preserves_later_choice(
         self, tmp_path, monkeypatch
@@ -1555,6 +1586,7 @@ class TestV2Launch:
             "theme": "dark",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("omnigent", [False, True])
     @pytest.mark.parametrize("auto_picker", [False, True])
     def test_subagent_only_launch_skips_first_prompt_routing(
@@ -1707,6 +1739,7 @@ class TestV2Launch:
         # The model-setting guard is a first-prompt concern; user settings stay untouched.
         assert json.loads(user_settings.read_text()) == {"model": "opus"}
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("replace", "managed_policy", "auto_enabled"),
         [
@@ -1782,6 +1815,7 @@ class TestV2Launch:
             auto_variant(rows[0]): models[0]
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_auto_launch_serves_configured_static_catalog_row(self, tmp_path, monkeypatch):
         """A managed static Auto catalog drives the mod without a custom-model slot.
 
@@ -1862,6 +1896,7 @@ class TestV2Launch:
         # The managed aliases stay in the managed file; launch settings carry no copies.
         assert not any(is_auto_model(k) for k in captured.get("modelOverrides", {}))
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("launch_model", "tool_args", "expected_model"),
         [
@@ -1938,6 +1973,7 @@ class TestV2Launch:
         assert argv.count("--model") == 1
         assert auto["preferSaved"] is (launch_model is None)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("version", [None, "", "unknown_v99", "subagent_orch_v0_claude_only"])
     def test_static_auto_row_without_auto_version_stays_ordinary(
         self, tmp_path, monkeypatch, version
@@ -1997,6 +2033,7 @@ class TestV2Launch:
         assert captured["env"]["ENABLE_SMART_ROUTER_AUTO_MODE"] == "0"
         assert os.environ["ENABLE_SMART_ROUTER_AUTO_MODE"] == "1"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_subagent_only_launch_keeps_the_forwarded_model(self, tmp_path, monkeypatch):
         model = "system.ai.claude-opus-5-5"
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
@@ -2052,6 +2089,7 @@ class TestV2Launch:
 
 
 class TestSavingsModelServices:
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_prices_routable_and_main_models_by_system_ai_name(self):
         services = v2._savings_model_services(
             [
@@ -2125,6 +2163,7 @@ class TestV2ModelPickerDiscovery:
         assert exc.value.code == 0
         return discovery_calls
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     @pytest.mark.parametrize(
         ("provider", "model", "expected"),
         [
@@ -2156,6 +2195,7 @@ class TestV2ModelPickerDiscovery:
             provider=provider,
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_startup_validation_is_skipped_for_omnigent(self, tmp_path, monkeypatch):
         validation_start = Mock()
         monkeypatch.setattr(v2.route_validation, "start", validation_start)
@@ -2166,6 +2206,7 @@ class TestV2ModelPickerDiscovery:
 
         validation_start.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_model_picker_disables_model_discovery(self, tmp_path, monkeypatch):
         discovery_calls = self._launch(
             monkeypatch,
@@ -2181,6 +2222,7 @@ class TestV2ModelPickerDiscovery:
         assert "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" not in os.environ
         assert "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY" not in os.environ
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_no_model_picker_enables_model_discovery(self, tmp_path, monkeypatch):
         discovery_calls = self._launch(monkeypatch, tmp_path, picker_catalog=None)
         # Without a picker the router falls back to gateway discovery and enables Claude
@@ -2191,6 +2233,7 @@ class TestV2ModelPickerDiscovery:
 
 
 class TestSubagentRouting:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_offers_gateway_alias_ids_unchanged(self, monkeypatch):
         gateway_alias = "anthropic-aigw-73ea02b2-system.ai.glm-5-2"
         captured = {}
@@ -2222,6 +2265,7 @@ class TestSubagentRouting:
             "router_name": "task_v2",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         "assignment",
         [
@@ -2288,6 +2332,7 @@ class TestSubagentRouting:
         assert decision_record["original_subagent_type"] == "Explore"
         assert decision_record["tool_use_id"] == "original-sonnet-call"
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     def test_label_only_agent_keeps_requested_model(self, tmp_path, monkeypatch):
         decisions_path = tmp_path / "decisions.jsonl"
         monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions_path)
@@ -2313,6 +2358,7 @@ class TestSubagentRouting:
         assert json.dumps(payload) == original
         assert not decisions_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_decision_log_keeps_the_request_menu_and_router(self, tmp_path, monkeypatch):
         monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
         decisions_path = tmp_path / "decisions.jsonl"
@@ -2354,6 +2400,7 @@ class TestSubagentRouting:
         assert record["router_name"] == body["route_selector"]["router_name"]
         assert record["router_name"] == routing.ROUTER_NAME
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_legacy_hook_notice_shows_the_unwrapped_gateway_model(self, monkeypatch):
         gateway_model = "anthropic-aigw-77df06ea-system.ai.glm-5-3"
         monkeypatch.setattr(
@@ -2375,6 +2422,7 @@ class TestSubagentRouting:
 
         assert "Selected Model : system.ai.glm-5-3 " in output["systemMessage"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("selected_model", "spawn_model"),
         [
@@ -2419,6 +2467,7 @@ class TestSubagentRouting:
         }
         assert not any(path.is_file() for path in tmp_path.rglob("*"))
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_mod_replaces_legacy_pretooluse_hook_and_preserves_user_hooks(self):
         settings = {
             "hooks": {
@@ -2435,6 +2484,7 @@ class TestSubagentRouting:
         assert "session-start" in str(settings["hooks"]["SessionStart"])
         assert "record-subagent" in str(settings["hooks"]["SubagentStart"])
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("orchestrator_enabled", ["0", "1"])
     def test_routed_agent_details_match_executed_agent(
         self, tmp_path, monkeypatch, orchestrator_enabled
@@ -2491,6 +2541,7 @@ class TestSubagentRouting:
             assert requested_agent not in notice
             assert ("[orchestrator on]" in notice) == (orchestrator_enabled == "1")
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     @pytest.mark.parametrize("orchestration", ["0", "1"])
     def test_native_plugin_offers_roles_without_model_specific_agent_types(
         self, tmp_path, monkeypatch, orchestration
@@ -2508,6 +2559,7 @@ class TestSubagentRouting:
         )
         assert (tmp_path / "hooks/subagent-routing.ts").is_file()
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_writes_routed_agents_as_launch_scoped_plugin(self, tmp_path):
         plugin_dir = tmp_path / "routing-plugin"
         models = ["databricks-claude-opus-4-8", "system.ai.glm-5-3", "system.ai.gpt-5-6-sol"]
@@ -2528,11 +2580,13 @@ class TestSubagentRouting:
             assert v2.CLAUDE_ROUTED_AGENT_PROMPT in agent
             assert v2._routed_claude_agent_name(model) == f"{manifest['name']}:{slug}"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_leaves_non_claude_custom_agent_model_unchanged(self):
         definitions = v2._routed_claude_agent_definitions(["catalog.schema.gpt-5"])
 
         assert next(iter(definitions.values()))["model"] == "catalog.schema.gpt-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_maps_gateway_claude_ids_to_known_model_metadata(self):
         assert v2._claude_model_overrides(
             [
@@ -2545,6 +2599,7 @@ class TestSubagentRouting:
             "claude-sonnet-5": "system.ai.claude-sonnet-5",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_model_switch_lock_serializes_routed_sessions(self, tmp_path, monkeypatch):
         user_settings = tmp_path / "settings.json"
         user_settings.write_text(json.dumps({"model": "haiku"}))
@@ -2573,6 +2628,7 @@ class TestSubagentRouting:
 
 @requires_pty
 class TestPtyFlow:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_does_not_launch_when_socket_startup_fails(self, tmp_path, monkeypatch):
         class StoppedThread:
             @staticmethod
@@ -2599,6 +2655,7 @@ class TestPtyFlow:
                 socket_path=tmp_path / "missing.sock",
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_direct_switch_restore_and_replay(self, tmp_path):
         fake_claude = tmp_path / "fake_claude.py"
         capture = tmp_path / "capture.json"
@@ -2746,6 +2803,7 @@ class TestV2HeadlessClaude:
         assert exc.value.code == 0
         return launched, prompts
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_stdin_prompt_is_routed_and_passed_to_claude(self, tmp_path, monkeypatch):
         launched, prompts = self._launch(
             monkeypatch, tmp_path, ["-p", "--output-format", "json"], stdin=b"fix the parser\n"
@@ -2759,6 +2817,7 @@ class TestV2HeadlessClaude:
         assert launched["settings"]["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
         assert v2.FIRST_PROMPT_SOCKET_ENV not in launched["settings"]["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_prompt_argument_is_routed_without_reading_stdin(self, tmp_path, monkeypatch):
         launched, prompts = self._launch(
             monkeypatch, tmp_path, ["-p", "fix the parser", "--output-format", "json"]
@@ -2769,6 +2828,7 @@ class TestV2HeadlessClaude:
         assert argv[argv.index("--model") + 1] == "system.ai.claude-sonnet-5[1m]"
         assert argv[-4:] == ["-p", "fix the parser", "--output-format", "json"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_explicit_model_skips_routing(self, tmp_path, monkeypatch):
         launched, prompts = self._launch(
             monkeypatch, tmp_path, ["-p", "fix the parser", "--model", "opus"]
@@ -2777,6 +2837,7 @@ class TestV2HeadlessClaude:
         assert prompts == []
         assert launched["argv"].count("--model") == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_router_failure_launches_on_claude_default(self, tmp_path, monkeypatch, capsys, caplog):
         caplog.set_level("DEBUG", logger="ucode.smart_routing.v2")
 
@@ -2794,6 +2855,7 @@ class TestV2HeadlessClaude:
         assert "router timed out" in caplog.text
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_routing_hook_command_keeps_posix_quoting_on_windows(monkeypatch):
     """Claude Code runs hooks through Git Bash on Windows, which strips unquoted backslashes."""
     from ucode.os_compatibility import subprocess_cross_os
@@ -2804,6 +2866,7 @@ def test_routing_hook_command_keeps_posix_quoting_on_windows(monkeypatch):
     assert hook["command"] == r"'C:\Users\me\.local\bin\ug.EXE' route-subagent"
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "rates",
     [
@@ -2849,6 +2912,7 @@ def test_savings_refresh_removes_unpriced_models(tmp_path, monkeypatch, rates):
     assert pricing.read_price_cache(path) == {"other": old}
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "failure",
     [
@@ -2937,6 +3001,7 @@ def test_savings_refresh_failure_preserves_cache_and_reports_fallback(
     assert "test-token" not in json.dumps(list(metrics_recorder.pending))
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("failure_at", ["construction", "start"])
 def test_optional_savings_worker_failure_preserves_launch(
     tmp_path, monkeypatch, metrics_recorder, failure_at
@@ -2966,6 +3031,7 @@ def test_optional_savings_worker_failure_preserves_launch(
     assert "test-token" not in json.dumps(list(metrics_recorder.pending))
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_savings_refresh_success_is_not_an_error(tmp_path, monkeypatch, metrics_recorder):
     path = tmp_path / "prices.json"
     monkeypatch.setattr(
@@ -2995,6 +3061,7 @@ def test_savings_refresh_success_is_not_an_error(tmp_path, monkeypatch, metrics_
     assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("existing_cache", [False, True])
 def test_savings_refresh_without_models_preserves_cache(tmp_path, metrics_recorder, existing_cache):
     path = tmp_path / "prices.json"
@@ -3008,6 +3075,7 @@ def test_savings_refresh_without_models_preserves_cache(tmp_path, metrics_record
     assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_late_savings_prices_do_not_recreate_an_exited_launch(
     tmp_path, monkeypatch, metrics_recorder
 ):
@@ -3027,6 +3095,7 @@ def test_late_savings_prices_do_not_recreate_an_exited_launch(
     assert any(labels["operation"] == "savings_price_refresh" for _, labels in errors)
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_launch_closes_price_publication_without_waiting_for_the_response(tmp_path, monkeypatch):
     writer = session_env.SessionFileWrites()
     started, release = threading.Event(), threading.Event()
@@ -3054,6 +3123,7 @@ def test_launch_closes_price_publication_without_waiting_for_the_response(tmp_pa
     assert not path.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_failed_refresh_does_not_repeat_gateway_discovery(monkeypatch, tmp_path):
     monkeypatch.setattr(v2, "_model_picker_catalog", lambda **kwargs: None)
     monkeypatch.setattr(v2, "launch_token", lambda *_args: "token")

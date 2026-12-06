@@ -14,6 +14,7 @@ import pytest
 import ucode.agents as agents_mod
 import ucode.databricks as db_mod
 from tests.conftest import metric_observations
+from tests.owners import TestOwner
 from ucode import managed_files, metrics
 from ucode.agents import (
     DEFAULT_TOOL,
@@ -35,6 +36,7 @@ from ucode.ui import redirect_output_to_stderr
 
 
 class TestModelArgumentParsing:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("tool_args", "expected"),
         [
@@ -51,12 +53,14 @@ class TestModelArgumentParsing:
     def test_explicit_model_arg_value(self, tool_args, expected):
         assert explicit_model_arg_value(tool_args) == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_has_explicit_model_arg_stops_at_harness_separator(self):
         assert has_explicit_model_arg(["--", "--model", "model-a"]) is False
         assert has_explicit_model_arg(["--model", "model-a", "--", "--model", "model-b"])
 
 
 class TestToolSpecs:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_all_tools_present(self):
         assert set(TOOL_SPECS) == {
             "codex",
@@ -69,16 +73,19 @@ class TestToolSpecs:
             "antigravity",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_each_spec_has_required_keys(self):
         required = {"binary", "package", "display", "config_path", "backup_path"}
         for tool, spec in TOOL_SPECS.items():
             missing = required - set(spec)
             assert not missing, f"{tool} spec missing: {missing}"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_default_tool_is_codex(self):
         assert DEFAULT_TOOL == "codex"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_launch_dispatches_invocation_options(monkeypatch):
     calls = []
     options = LaunchOptions(launch_smart_routing=True)
@@ -108,6 +115,7 @@ class TestInstallAiToolsForAgents:
         )
         return captured
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_maps_supported_tools_and_drops_others(self, monkeypatch):
         captured = self._capture(monkeypatch)
         # Gemini and Pi aren't supported by `databricks aitools`, so they drop.
@@ -117,11 +125,13 @@ class TestInstallAiToolsForAgents:
         )
         assert captured == {"agents": ["claude-code", "codex"], "profile": "prof"}
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_skipped_by_default(self, monkeypatch):
         captured = self._capture(monkeypatch)
         install_databricks_ai_tools_for_agents(["claude"], {"profile": "p"})
         assert captured == {}  # install_ai_tools never called
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_installed_when_enabled(self, monkeypatch):
         captured = self._capture(monkeypatch)
         install_databricks_ai_tools_for_agents(
@@ -129,6 +139,7 @@ class TestInstallAiToolsForAgents:
         )
         assert captured == {"agents": ["claude-code"], "profile": "p"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_skipped_when_disabled(self, monkeypatch):
         # `configure --disable-databricks-ai-tools` persists this False.
         captured = self._capture(monkeypatch)
@@ -137,6 +148,7 @@ class TestInstallAiToolsForAgents:
         )
         assert captured == {}  # install_ai_tools never called
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_skipped_under_managed_config(self, monkeypatch):
         # An admin's managed config governs the workspace; skip even when enabled.
         captured = self._capture(monkeypatch, managed={"enabled_agents": {"claude": {}}})
@@ -145,6 +157,7 @@ class TestInstallAiToolsForAgents:
         )
         assert captured == {}  # install_ai_tools never called
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_skipped_under_empty_managed_config(self, monkeypatch):
         # A published-but-empty config still means the admin defined one; a present
         # manifest (even {}) skips, while a truly absent config (None) does not.
@@ -154,6 +167,7 @@ class TestInstallAiToolsForAgents:
         )
         assert captured == {}  # install_ai_tools never called
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_forwards_force_refresh_to_managed_read(self, monkeypatch):
         # The gate forwards force_refresh so `ug configure --agent` (no prior refresh) reads fresh,
         # while the main configure path (already refreshed) reuses its read instead of re-fetching.
@@ -195,6 +209,7 @@ class TestConfigureWiresAiToolsInstall:
         )
         return captured
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_configure_single_tool_does_not_install(self, monkeypatch):
         # Launch auto-configures through configure_single_tool, so it must not
         # install skills — that would put skill installation on the launch path.
@@ -202,6 +217,7 @@ class TestConfigureWiresAiToolsInstall:
         agents_mod.configure_single_tool("codex", {"codex_models": ["m"], "profile": "myprof"})
         assert captured == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_managed_parent_skips_global_availability_and_writes_header(self, monkeypatch):
         state = {"workspace": "https://x.databricks.com"}
         monkeypatch.setattr(
@@ -219,6 +235,7 @@ class TestConfigureWiresAiToolsInstall:
 
         configure.assert_called_once_with("claude", state, parent_schema="main.default")
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_explicit_relayed_provider_configures_relayed(self, monkeypatch):
         state = {"workspace": "https://x.databricks.com"}
         monkeypatch.setattr(
@@ -237,6 +254,7 @@ class TestConfigureWiresAiToolsInstall:
             "claude", state, None, provider="main.default.relay", provider_models=None, relayed=True
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_configure_selected_tools_records_failures_without_raising(self, monkeypatch):
         # The CLI fails a `--global` run once every agent and the MCP/skills setup have run, so the
         # dispatcher reports failures through `last_configured_tools` instead of raising.
@@ -256,6 +274,7 @@ class TestConfigureWiresAiToolsInstall:
         assert state["last_configured_tools"] == ["codex"]
         assert state["available_tools"] == ["codex"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_configure_selected_tools_triggers_install(self, monkeypatch):
         captured = self._stub_configure(monkeypatch)
         agents_mod.configure_selected_tools(
@@ -263,11 +282,13 @@ class TestConfigureWiresAiToolsInstall:
         )
         assert captured == {"agents": ["codex"], "profile": "myprof"}
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_configure_selected_tools_skips_install_by_default(self, monkeypatch):
         captured = self._stub_configure(monkeypatch)
         agents_mod.configure_selected_tools({"profile": "myprof"}, ["codex"])
         assert captured == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_configure_selected_tools_can_defer_install(self, monkeypatch):
         captured = self._stub_configure(monkeypatch)
         agents_mod.configure_selected_tools(
@@ -277,6 +298,7 @@ class TestConfigureWiresAiToolsInstall:
 
 
 class TestNormalizeTool:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize(
         "alias,expected",
         [
@@ -295,125 +317,157 @@ class TestNormalizeTool:
     def test_known_aliases(self, alias, expected):
         assert normalize_tool(alias) == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_unknown_raises(self):
         with pytest.raises(RuntimeError, match="Unsupported"):
             normalize_tool("unknown-agent")
 
 
 class TestCheckGatewayEndpoint:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_claude_available_when_models_present(self):
         assert check_gateway_endpoint({"claude_models": {"sonnet": "s4"}}, "claude") is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_claude_unavailable_when_no_models(self):
         assert check_gateway_endpoint({"claude_models": {}}, "claude") is False
         assert check_gateway_endpoint({}, "claude") is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_codex_available(self):
         assert check_gateway_endpoint({"codex_models": ["model-a"]}, "codex") is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_gemini_available(self):
         assert check_gateway_endpoint({"gemini_models": ["gemini-2"]}, "gemini") is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_opencode_available(self):
         state = {"opencode_models": {"anthropic": ["claude-sonnet"]}}
         assert check_gateway_endpoint(state, "opencode") is True
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilot_available_with_claude(self):
         state = {"claude_models": {"sonnet": "system.ai.claude-sonnet-4-6"}}
         assert check_gateway_endpoint(state, "copilot") is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_copilot_available_with_codex(self):
         assert check_gateway_endpoint({"codex_models": ["system.ai.gpt-5-4"]}, "copilot") is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_copilot_unavailable_with_only_gemini(self):
         # Gemini is intentionally excluded from Copilot.
         assert check_gateway_endpoint({"gemini_models": ["g"]}, "copilot") is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_copilot_unavailable_when_no_models(self):
         assert check_gateway_endpoint({}, "copilot") is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_pi_available_with_claude(self):
         assert check_gateway_endpoint({"claude_models": {"sonnet": "s4"}}, "pi") is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_pi_available_with_codex(self):
         assert check_gateway_endpoint({"codex_models": ["m"]}, "pi") is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_pi_available_with_gemini(self):
         assert check_gateway_endpoint({"gemini_models": ["gemini-2"]}, "pi") is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_pi_unavailable_when_no_models(self):
         assert check_gateway_endpoint({}, "pi") is False
 
 
 class TestDefaultModelForTool:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_codex_returns_none_without_a_configured_model(self):
         models = ["databricks-gpt-5", "databricks-gpt-5-5"]
         assert default_model_for_tool("codex", {"codex_models": models}) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_codex_returns_none_when_no_models(self):
         assert default_model_for_tool("codex", {}) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_claude_prefers_opus(self):
         state = {"claude_models": {"sonnet": "s4", "opus": "o4", "haiku": "h4"}}
         assert default_model_for_tool("claude", state) == "o4"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_claude_falls_back_to_sonnet(self):
         state = {"claude_models": {"sonnet": "s4"}}
         assert default_model_for_tool("claude", state) == "s4"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_claude_falls_back_to_haiku(self):
         state = {"claude_models": {"haiku": "h4"}}
         assert default_model_for_tool("claude", state) == "h4"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_claude_returns_none_when_no_models(self):
         assert default_model_for_tool("claude", {}) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_gemini_returns_first_model(self):
         state = {"gemini_models": ["gemini-2", "gemini-1"]}
         assert default_model_for_tool("gemini", state) == "gemini-2"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_gemini_returns_none_when_no_models(self):
         assert default_model_for_tool("gemini", {}) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_opencode_prefers_anthropic(self):
         state = {"opencode_models": {"anthropic": ["claude-sonnet"], "gemini": ["gemini-2"]}}
         assert default_model_for_tool("opencode", state) == "claude-sonnet"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_opencode_falls_back_to_gemini(self):
         state = {"opencode_models": {"gemini": ["gemini-2"]}}
         assert default_model_for_tool("opencode", state) == "gemini-2"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_pi_prefers_claude_opus(self):
         state = {"claude_models": {"opus": "o4", "sonnet": "s4"}, "codex_models": ["c"]}
         assert default_model_for_tool("pi", state) == "o4"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_pi_falls_back_to_codex(self):
         state = {"claude_models": {}, "codex_models": ["c1"]}
         assert default_model_for_tool("pi", state) == "c1"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_pi_falls_back_to_gemini(self):
         state = {"claude_models": {}, "codex_models": [], "gemini_models": ["gemini-2"]}
         assert default_model_for_tool("pi", state) == "gemini-2"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_pi_returns_none_when_no_models(self):
         assert default_model_for_tool("pi", {}) is None
 
 
 class TestResolveLaunchModel:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_codex_default_model_used_when_no_explicit(self):
         state = {"codex_models": ["databricks-gpt-5"]}
         _, model = resolve_launch_model("codex", state, None)
         assert model is None
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_explicit_model_used_when_provided(self):
         _, model = resolve_launch_model("claude", {}, "my-model")
         assert model == "my-model"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_default_model_used_when_no_explicit(self):
         state = {"claude_models": {"sonnet": "s4"}}
         _, model = resolve_launch_model("claude", state, None)
         assert model == "s4"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_raises_when_no_models_available(self):
         with pytest.raises(RuntimeError, match="No models available"):
             resolve_launch_model("claude", {}, None)
@@ -428,10 +482,12 @@ class TestResolveProviderModels:
             agents_mod, "resolve_provider_service", lambda t, n, w, tok: (service, error)
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_none_provider_returns_none(self):
         models, error, relayed = agents_mod.resolve_provider_models("claude", self._STATE, None)
         assert (models, error, relayed) == (None, None, False)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_anthropic_pins_family_targets(self, monkeypatch):
         # An API-key Anthropic service pins its declared targets by family, so the client sends
         # exactly the ids the MPS allows rather than Claude Code's canonical names (which may not
@@ -455,6 +511,7 @@ class TestResolveProviderModels:
         assert models == {"sonnet": "claude-sonnet-5", "haiku": "claude-haiku-4-5"}
         assert relayed is False
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_anthropic_with_no_claude_targets_pins_nothing(self, monkeypatch):
         self._patch(
             monkeypatch,
@@ -466,6 +523,7 @@ class TestResolveProviderModels:
         )
         assert (models, error, relayed) == (None, None, False)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_relayed_allow_all_pins_nothing(self, monkeypatch):
         # allow_all relay declares no Claude targets: nothing pinned, still flagged relayed.
         self._patch(
@@ -485,6 +543,7 @@ class TestResolveProviderModels:
         assert models is None
         assert relayed is True
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_relayed_anthropic_with_targets_pins_family(self, monkeypatch):
         # A curated relay maps its declared targets by family so --model can resolve against them.
         self._patch(
@@ -507,6 +566,7 @@ class TestResolveProviderModels:
         assert models == {"opus": "claude-opus-4-8", "haiku": "claude-haiku-4-5"}
         assert relayed is True
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_bedrock_returns_pinned_models(self, monkeypatch):
         service = {
             "provider_type": "amazon_bedrock",
@@ -527,6 +587,7 @@ class TestResolveProviderModels:
             "opus": "global.anthropic.claude-opus-4-8",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_bedrock_ignores_gpt_targets(self, monkeypatch):
         service = {
             "provider_type": "amazon_bedrock",
@@ -549,6 +610,7 @@ class TestResolveProviderModels:
         assert models == {"opus": "global.anthropic.claude-opus-4-8"}
         assert relayed is False
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_foundry_preserves_deployment_ids_and_filters_other_apis(self, monkeypatch):
         service = {
             "provider_type": "microsoft_foundry",
@@ -569,6 +631,7 @@ class TestResolveProviderModels:
         assert models == {"sonnet": "team-claude-sonnet-5-5"}
         assert relayed is False
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_invalid_provider_returns_error(self, monkeypatch):
         self._patch(monkeypatch, None, "boom")
         models, error, relayed = agents_mod.resolve_provider_models(
@@ -578,6 +641,7 @@ class TestResolveProviderModels:
         assert error == "boom"
         assert relayed is False
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "provider_type",
         ["anthropic", "amazon_bedrock", "bedrock_mantle", "microsoft_foundry", "custom"],
@@ -610,6 +674,7 @@ class TestResolveProviderModels:
         assert db_mod.resolve_provider_launch_model(None, models) == (family_model or "team-coding")
         assert db_mod.resolve_provider_launch_model("backup-coding", models) == "backup-coding"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("tool", ["gemini", "codex"])
     def test_non_claude_pins_no_family_map(self, monkeypatch, tool):
         # Only claude pins a per-family map; codex ignores it and gemini resolves its own
@@ -626,6 +691,7 @@ class TestResolveProviderModels:
 class TestConfigureOneGeminiProvider:
     _STATE = {"workspace": "https://ws.databricks.com", "profile": None}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_gemini_provider_resolves_target_before_configure(self, monkeypatch):
         # Regression: configuring gemini through a provider must resolve a target model rather
         # than passing model=None into configure_tool (whose gemini branch requires one).
@@ -654,6 +720,7 @@ class TestConfigureOneGeminiProvider:
             "provider": "c.s.g",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_gemini_provider_resolution_error_raises(self, monkeypatch):
         monkeypatch.setattr(
             agents_mod,
@@ -678,6 +745,7 @@ class TestPersistedModelLocation:
         monkeypatch.setattr(agents_mod, "managed_write_batch", lambda *_a: nullcontext())
         return calls
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize("tool", ["claude", "codex"])
     def test_configure_selected_tools_uses_saved_location(self, monkeypatch, tool):
         calls = self._capture(monkeypatch)
@@ -687,6 +755,7 @@ class TestPersistedModelLocation:
 
         assert calls == [(tool, {"parent_schema": "main.models"})]
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_saved_provider_wins_over_location(self, monkeypatch):
         calls = self._capture(monkeypatch)
         monkeypatch.setattr(
@@ -703,6 +772,7 @@ class TestPersistedModelLocation:
         assert calls[0][1]["provider"] == "main.default.mps"
         assert "parent_schema" not in calls[0][1]
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_explicit_provider_wins_over_saved_location(self, monkeypatch):
         calls = self._capture(monkeypatch)
         monkeypatch.setattr(
@@ -717,6 +787,7 @@ class TestPersistedModelLocation:
         assert calls[0][1]["provider"] == "main.default.mps"
         assert "parent_schema" not in calls[0][1]
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_gemini_ignores_saved_location(self):
         state = {**self._STATE, "model_locations": {"gemini": "main.models"}}
         assert agents_mod._persisted_model_location("gemini", state, None) is None
@@ -733,17 +804,20 @@ class TestResolveGeminiProviderModel:
         # Hermetic: never read the developer's real ~/.gemini/ucode.env.
         monkeypatch.setattr(agents_mod.gemini, "persisted_provider_model", lambda: persisted)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_sole_target_used_by_default(self, monkeypatch):
         self._patch(monkeypatch, {"name": "c.s.g", "targets": ["gemini-3.5-flash"]})
         model, error = agents_mod.resolve_gemini_provider_model(self._STATE, "c.s.g", None)
         assert (model, error) == ("gemini-3.5-flash", None)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_explicit_model_not_a_target_errors(self, monkeypatch):
         self._patch(monkeypatch, {"name": "c.s.g", "targets": ["gemini-3.5-flash"]})
         model, error = agents_mod.resolve_gemini_provider_model(self._STATE, "c.s.g", "gpt-5")
         assert model is None
         assert "is not a target" in error
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_persisted_target_reused_for_multi_target(self, monkeypatch):
         # A bare relaunch (no --model) of a multi-target service reuses the pinned model.
         self._patch(
@@ -754,6 +828,7 @@ class TestResolveGeminiProviderModel:
         model, error = agents_mod.resolve_gemini_provider_model(self._STATE, "c.s.g", None)
         assert (model, error) == ("gemini-3.5-pro", None)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_allow_all_service_accepts_any_named_model(self, monkeypatch):
         # An allow-all service declares few targets but serves its provider's whole catalog.
         self._patch(
@@ -765,6 +840,7 @@ class TestResolveGeminiProviderModel:
         )
         assert (model, error) == ("gemini-4-argon", None)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_allow_all_service_reuses_a_pinned_model_it_does_not_declare(self, monkeypatch):
         self._patch(
             monkeypatch,
@@ -774,12 +850,14 @@ class TestResolveGeminiProviderModel:
         model, _ = agents_mod.resolve_gemini_provider_model(self._STATE, "c.s.g", None)
         assert model == "gemini-3.8-flash"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_allow_all_service_without_targets_asks_for_a_model(self, monkeypatch):
         self._patch(monkeypatch, {"name": "c.s.g", "targets": [], "allow_all_targets": True})
         model, error = agents_mod.resolve_gemini_provider_model(self._STATE, "c.s.g", None)
         assert model is None
         assert "pass --model" in error
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_configure_pins_the_newest_of_several_targets(self, monkeypatch):
         # Configure has no --model; a launch would still ask for one (below).
         self._patch(
@@ -795,6 +873,7 @@ class TestResolveGeminiProviderModel:
         )
         assert (model, error) == ("gemini-4-argon", None)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_configure_keeps_a_previously_pinned_target(self, monkeypatch):
         self._patch(
             monkeypatch,
@@ -806,6 +885,7 @@ class TestResolveGeminiProviderModel:
         )
         assert model == "gemini-3.8-flash"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_multi_target_without_choice_errors(self, monkeypatch):
         # Multiple targets, nothing pinned, no --model → ask the user to choose.
         self._patch(
@@ -817,6 +897,7 @@ class TestResolveGeminiProviderModel:
         assert model is None
         assert "exposes several models" in error
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_stale_persisted_ignored_falls_back_to_sole(self, monkeypatch):
         # A pinned model that is no longer a target (e.g. after switching services) is ignored.
         self._patch(
@@ -827,6 +908,7 @@ class TestResolveGeminiProviderModel:
         model, error = agents_mod.resolve_gemini_provider_model(self._STATE, "c.s.g", None)
         assert (model, error) == ("gemini-3.5-flash", None)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_prefetched_service_skips_lookup(self, monkeypatch):
         # Passing a service dict must not trigger a token fetch or control-plane lookup.
         def _boom(*a, **k):  # pragma: no cover - must never run
@@ -842,6 +924,7 @@ class TestResolveGeminiProviderModel:
 
 
 class TestBootstrapStdout:
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize("tool", ["claude", "codex"])
     @pytest.mark.parametrize("installed", [False, True], ids=["install", "upgrade"])
     @pytest.mark.parametrize("child_owns_stdout", [False, True], ids=["interactive", "protocol"])
@@ -953,11 +1036,13 @@ class TestInstallToolBinary:
         )
         return shared_path
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_non_strict_returns_false_when_npm_missing(self, monkeypatch):
         monkeypatch.setattr("ucode.agents.shutil.which", lambda _: None)
 
         assert install_tool_binary("opencode", strict=False) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     @pytest.mark.parametrize(
         "install_error",
         [
@@ -985,6 +1070,7 @@ class TestInstallToolBinary:
         else:
             assert install_tool_binary("opencode", strict=False) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("required", [False, True], ids=["optional", "required"])
     def test_update_failure_labels_recovery_by_caller(
         self, monkeypatch, metrics_recorder, required
@@ -1011,6 +1097,7 @@ class TestInstallToolBinary:
         assert labels["operation"] == metrics.DEPENDENCY_INSTALL_OPERATION
         assert labels["continued_with_fallback"] is (not required)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_existing_binary_does_not_prompt_for_optional_update(self, monkeypatch, capsys):
         calls: list[list[str]] = []
 
@@ -1033,6 +1120,7 @@ class TestInstallToolBinary:
         assert calls == []
         assert "Updating OpenCode..." not in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("tool", "command"),
         [
@@ -1060,6 +1148,7 @@ class TestInstallToolBinary:
         assert calls == [command]
         assert prompts == [(f"Upgrade {TOOL_SPECS[tool]['display']} if available?", True)]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize(
         ("tool", "command"),
         [
@@ -1086,6 +1175,7 @@ class TestInstallToolBinary:
         assert install_tool_binary(tool) is True
         assert calls == [command]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_auto_upgrade_still_fails_when_upgrade_leaves_tool_below_floor(self, monkeypatch):
         monkeypatch.setenv("UG_AUTO_UPGRADE_AGENT", "1")
         monkeypatch.setattr("ucode.agents.shutil.which", lambda binary: f"/usr/bin/{binary}")
@@ -1099,6 +1189,7 @@ class TestInstallToolBinary:
         with pytest.raises(RuntimeError, match="must upgrade"):
             install_tool_binary("claude")
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         "catalog_ref",
         [None, "/user/isaac-app-model-catalog.json"],
@@ -1126,6 +1217,7 @@ class TestInstallToolBinary:
         assert agents_mod._update_installed_tool_binary("codex") is True
         assert calls == [["codex", "update"]]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("installed", [False, True], ids=["install", "update"])
     def test_codex_install_or_update_failure_leaves_catalog_detached(self, monkeypatch, installed):
         shared_path = self._seed_codex_catalog_reference()
@@ -1149,6 +1241,7 @@ class TestInstallToolBinary:
             assert install_tool_binary("codex", strict=False) is False
         assert "model_catalog_json" not in shared_path.read_text(encoding="utf-8")
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_catalog_detach_failure_blocks_codex_binary_mutation(self, monkeypatch):
         calls = []
 
@@ -1166,6 +1259,7 @@ class TestInstallToolBinary:
             agents_mod._update_installed_tool_binary("codex")
         assert calls == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_claude_update_does_not_detach_codex_catalog(self, monkeypatch):
         shared_path = self._seed_codex_catalog_reference()
         calls = []
@@ -1181,6 +1275,7 @@ class TestInstallToolBinary:
         assert calls == [["claude", "upgrade"]]
         assert "model_catalog_json" in shared_path.read_text(encoding="utf-8")
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("tool", ["claude", "codex"])
     def test_required_update_declined_blocks_launch(self, monkeypatch, tool):
         monkeypatch.setattr("ucode.agents.shutil.which", lambda binary: f"/usr/bin/{binary}")
@@ -1195,6 +1290,7 @@ class TestInstallToolBinary:
         with pytest.raises(RuntimeError, match="must upgrade"):
             install_tool_binary(tool)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_required_update_runs_without_prompt_for_npm_tools(self, monkeypatch):
         calls = []
         monkeypatch.setattr("ucode.agents.shutil.which", lambda binary: f"/usr/bin/{binary}")
@@ -1213,6 +1309,7 @@ class TestInstallToolBinary:
         assert install_tool_binary("opencode") is True
         assert calls == [["npm", "install", "-g", "opencode-ai@1"]]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("update_succeeds", [False, True])
     def test_required_update_must_clear_version_blocker(self, monkeypatch, update_succeeds):
         monkeypatch.setattr("ucode.agents.shutil.which", lambda binary: f"/usr/bin/{binary}")
@@ -1227,6 +1324,7 @@ class TestInstallToolBinary:
         with pytest.raises(RuntimeError, match="still too old"):
             install_tool_binary("claude")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("tool", list(TOOL_SPECS))
     def test_compatible_tool_does_not_check_update_or_prompt(self, monkeypatch, tool):
         monkeypatch.setattr("ucode.agents.shutil.which", lambda binary: f"/usr/bin/{binary}")
@@ -1240,6 +1338,7 @@ class TestInstallToolBinary:
 
         assert install_tool_binary(tool) is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_too_new_tool_warns_and_downgrades_on_confirm(self, monkeypatch, capsys):
         """An installed build past its supported ceiling is offered as a
         downgrade (to a pinned working version), not an upgrade."""
@@ -1266,6 +1365,7 @@ class TestInstallToolBinary:
         out = capsys.readouterr().out
         assert "newer than the latest version known to work" in out
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_too_new_tool_warns_but_keeps_version_on_decline(self, monkeypatch, capsys):
         calls: list[list[str]] = []
 
@@ -1285,6 +1385,7 @@ class TestInstallToolBinary:
         assert calls == []
         assert "newer than the latest version known to work" in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_ensure_tool_binary_available_raises_when_missing(self, monkeypatch):
         monkeypatch.setattr("ucode.agents.shutil.which", lambda _: None)
 
@@ -1292,6 +1393,7 @@ class TestInstallToolBinary:
             ensure_tool_binary_available("opencode")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("tool", ["claude", "opencode", "copilot", "pi"])
 def test_fable_only_workspace_has_a_default(tool):
     state = {
@@ -1302,6 +1404,7 @@ def test_fable_only_workspace_has_a_default(tool):
     assert default_model_for_tool(tool, state) == "system.ai.claude-fable-5"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("tool", ["copilot", "pi"])
 def test_fable_does_not_displace_existing_default(tool):
     state = {
@@ -1312,6 +1415,7 @@ def test_fable_does_not_displace_existing_default(tool):
 
 
 class TestConfigureSelectedTools:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_groups_managed_permission_notice(self, monkeypatch):
         batches: list[list[str]] = []
 
@@ -1331,6 +1435,7 @@ class TestConfigureSelectedTools:
 
         assert batches == [["Codex", "Claude Code"]]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_merges_with_existing_available_tools(self, monkeypatch):
         """Configuring a new tool should not drop previously-configured tools
         from state['available_tools']."""
@@ -1347,6 +1452,7 @@ class TestConfigureSelectedTools:
         result = configure_selected_tools(state, ["claude"])
         assert set(result["available_tools"]) == {"codex", "claude"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_adds_new_tool_to_available_tools(self, monkeypatch):
         monkeypatch.setattr(
             "ucode.agents.configure_tool", lambda tool, state, model=None, **_kw: state
@@ -1361,6 +1467,7 @@ class TestConfigureSelectedTools:
         result = configure_selected_tools(state, ["claude"])
         assert set(result["available_tools"]) == {"codex", "claude"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_empty_selection_preserves_existing(self, monkeypatch):
         monkeypatch.setattr(
             "ucode.agents.configure_tool", lambda tool, state, model=None, **_kw: state
@@ -1371,6 +1478,7 @@ class TestConfigureSelectedTools:
         result = configure_selected_tools(state, [])
         assert result["available_tools"] == ["codex"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_one_tool_failing_warns_and_configures_the_rest(self, monkeypatch):
         warnings: list[str] = []
         installed: list[list[str]] = []
@@ -1397,6 +1505,7 @@ class TestConfigureSelectedTools:
         assert installed == [["claude"]]
         assert warnings == ["Could not configure Codex: boom. Continuing."]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_all_tools_failing_does_not_raise(self, monkeypatch):
         monkeypatch.setattr(
             agents_mod,
@@ -1415,6 +1524,7 @@ class TestConfigureSelectedTools:
 
 
 class TestConfiguredPaths:
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_claude_reports_its_settings_file_home_abbreviated(self, tmp_path, monkeypatch):
         from pathlib import Path
 
@@ -1428,6 +1538,7 @@ class TestConfiguredPaths:
         ]
         assert paths[0].startswith(f"~{os.sep}")
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_appends_os_managed_file_recorded_in_state(self):
         from ucode.agents import configured_paths
         from ucode.agents.codex import CODEX_CONFIG_PATH
@@ -1439,6 +1550,7 @@ class TestConfiguredPaths:
 
 
 class TestConfigureToolUserScope:
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     @pytest.mark.parametrize(
         "tool,path_attr",
         [("claude", "_managed_settings_path"), ("codex", "codex_managed_config_path")],
@@ -1460,6 +1572,7 @@ class TestConfigureToolUserScope:
         else:
             agents_mod.refuse_user_scope_over_managed_files([tool])
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_windows_codex_requirements_blocks_user_scope(self, monkeypatch, tmp_path):
         import ucode.codex_config as codex_config
         from ucode.os_compatibility import system_cross_os
@@ -1476,6 +1589,7 @@ class TestConfigureToolUserScope:
         with pytest.raises(RuntimeError, match="requirements.toml"):
             agents_mod.refuse_user_scope_over_managed_files(["codex"])
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_managed_config_blocks_user_scope(self):
         managed_files.set_config_scope("user")
         with pytest.raises(
@@ -1486,20 +1600,24 @@ class TestConfigureToolUserScope:
         # `--global` writes only machine-wide settings now, so it is no longer the default.
         assert "the default" not in str(excinfo.value)
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize("scope", ["user", "global"])
     def test_no_managed_config_does_not_block(self, scope):
         managed_files.set_config_scope(scope)
         agents_mod.refuse_user_scope_over_managed_config("https://ws.example.com", None)
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_global_scope_does_not_block_managed_config(self):
         managed_files.set_config_scope("global")
         agents_mod.refuse_user_scope_over_managed_config("https://ws.example.com", {"x": 1})
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_no_managed_path_is_not_checked(self, monkeypatch):
         monkeypatch.setattr(agents_mod.codex, "codex_managed_config_path", lambda: None)
         managed_files.set_config_scope("user")
         agents_mod.refuse_user_scope_over_managed_files(["codex"])
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_launch_does_not_refuse_over_managed_file(self, monkeypatch, tmp_path):
         managed = tmp_path / "managed"
         managed.write_text("x", encoding="utf-8")
@@ -1518,10 +1636,12 @@ class TestConfigureToolUserScope:
 class TestAntigravityDispatch:
     _STATE = {"workspace": "https://ws.databricks.com", "profile": None}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("alias", ["antigravity", "agy", "Antigravity-CLI"])
     def test_aliases_normalize(self, alias):
         assert agents_mod.normalize_tool(alias) == "antigravity"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_available_only_with_agent_capable_gemini_models(self):
         assert agents_mod.check_gateway_endpoint(
             {"gemini_models": ["system.ai.gemini-3-8-flash"]}, "antigravity"
@@ -1530,6 +1650,7 @@ class TestAntigravityDispatch:
             {"gemini_models": ["system.ai.gemini-3-pro-image"]}, "antigravity"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_provider_configure_resolves_target_for_antigravity(self, monkeypatch):
         seen = {}
 
@@ -1556,6 +1677,7 @@ class TestAntigravityDispatch:
             "provider": "c.s.g",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_provider_model_reuses_antigravity_pinned_target(self, monkeypatch):
         monkeypatch.setattr(agents_mod, "get_databricks_token", lambda w, p: "token")
         looked_up = {}
@@ -1574,6 +1696,7 @@ class TestAntigravityDispatch:
         assert (model, error) == ("gemini-3.1-pro-preview", None)
         assert looked_up["tool"] == "antigravity"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_configure_tool_writes_antigravity_config(self, monkeypatch):
         captured = {}
         monkeypatch.setattr(
@@ -1588,6 +1711,7 @@ class TestAntigravityDispatch:
 
         assert captured == {"model": "system.ai.gemini-3-8-flash", "provider": None}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_missing_binary_uses_native_installer_not_npm(self, monkeypatch):
         installed = []
         monkeypatch.setattr(agents_mod.shutil, "which", lambda b: None)
@@ -1607,6 +1731,7 @@ class TestAntigravityDispatch:
         assert installed == [True]
         run.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_old_off_path_install_is_caught_and_upgraded_in_place(self, monkeypatch):
         # `~/.local/bin` is not on PATH: probing bare `agy` would read "unknown" and pass.
         installed = "/home/u/.local/bin/agy"
@@ -1628,6 +1753,7 @@ class TestAntigravityDispatch:
         assert run.call_args.args[0] == [installed, "update"]
         assert probed == [installed, installed]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_native_installer_failure_is_actionable(self, monkeypatch):
         monkeypatch.setattr(agents_mod.shutil, "which", lambda b: None)
         monkeypatch.setattr(agents_mod.antigravity, "resolve_binary", lambda: None)
@@ -1641,12 +1767,14 @@ class TestAntigravityDispatch:
             agents_mod.install_tool_binary("antigravity")
         assert agents_mod.install_tool_binary("antigravity", strict=False) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_pinned_version_is_reported_as_unsupported(self, monkeypatch, capsys):
         monkeypatch.setattr(agents_mod.shutil, "which", lambda b: "/usr/bin/agy")
 
         assert agents_mod._update_installed_tool_binary("antigravity", version="1.2.15") is False
         assert "can't be installed at a specific version (1.2.15)" in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_missing_binary_hint_names_installer(self, monkeypatch):
         monkeypatch.setattr(agents_mod.shutil, "which", lambda b: None)
         monkeypatch.setattr(agents_mod.antigravity, "resolve_binary", lambda: None)

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import cli
 from ucode import state as state_module
 from ucode.agents import claude
@@ -68,6 +69,7 @@ def search_setup(tmp_path, monkeypatch):
     return SimpleNamespace(config_path=config_path, isaac_entry=isaac_entry)
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.parametrize("provider_mode", [False, True])
 @pytest.mark.parametrize(
     ("discovery", "model_names", "expected_name"),
@@ -131,6 +133,7 @@ def test_claude_only_setup_registers_search_without_prior_codex_setup(
     assert "WebSearch" in settings["permissions"]["deny"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_claude_only_setup_without_search_models_preserves_existing_search(
     search_setup, monkeypatch
 ):
@@ -150,6 +153,7 @@ def test_claude_only_setup_without_search_models_preserves_existing_search(
     assert state_module.load_state()["claude_models"] == {"opus": CLAUDE_MODEL}
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_claude_only_setup_preserves_explicit_search_model(search_setup):
     state_module.save_state({"workspace": WORKSPACE, "web_search_model": "custom-search-model"})
 

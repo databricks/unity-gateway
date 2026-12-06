@@ -8,6 +8,7 @@ from click import unstyle
 from typer import rich_utils
 from typer.testing import CliRunner
 
+from tests.owners import TestOwner
 from ucode.cli import app
 
 
@@ -16,6 +17,7 @@ def runner():
     return CliRunner()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_desktop_auth_emits_only_token_and_keeps_diagnostics_on_stderr(monkeypatch, runner):
     from ucode import desktop_auth
 
@@ -41,6 +43,7 @@ def test_desktop_auth_emits_only_token_and_keeps_diagnostics_on_stderr(monkeypat
     assert "Sign-in diagnostic" in result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("pat", ["dapi-profile-pat", None])
 def test_desktop_auth_use_pat_returns_the_profile_pat(monkeypatch, runner, tmp_path, pat):
     config = tmp_path / "databrickscfg"
@@ -86,6 +89,7 @@ def test_desktop_auth_use_pat_returns_the_profile_pat(monkeypatch, runner, tmp_p
         assert "has no personal access token" in unstyle(result.stderr)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_desktop_auth_emits_relay_credential_json(monkeypatch, runner):
     from ucode import desktop_auth
 
@@ -117,6 +121,7 @@ def test_desktop_auth_emits_relay_credential_json(monkeypatch, runner):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("claude_binary", [None, "claude"])
 def test_desktop_auth_relay_requires_absolute_claude_binary(monkeypatch, runner, claude_binary):
     from ucode import desktop_auth
@@ -142,6 +147,7 @@ def test_desktop_auth_relay_requires_absolute_claude_binary(monkeypatch, runner,
     credential.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("missing", ["host", "profile"])
 @pytest.mark.parametrize("color", [False, True], ids=["plain", "ansi"])
 def test_desktop_auth_requires_explicit_workspace_and_profile(monkeypatch, runner, missing, color):
@@ -160,6 +166,7 @@ def test_desktop_auth_requires_explicit_workspace_and_profile(monkeypatch, runne
     assert f"Missing option '--{missing}'." in unstyle(result.stderr)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("error", [RuntimeError("Login required"), ValueError("Invalid host")])
 def test_desktop_auth_failure_is_actionable_and_never_emits_token(monkeypatch, runner, error):
     from ucode import desktop_auth
@@ -177,6 +184,7 @@ def test_desktop_auth_failure_is_actionable_and_never_emits_token(monkeypatch, r
     assert str(error) in result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_desktop_auth_cancelled_login_is_reported_on_stderr(monkeypatch, runner):
     from ucode import desktop_auth
 
@@ -193,6 +201,7 @@ def test_desktop_auth_cancelled_login_is_reported_on_stderr(monkeypatch, runner)
     assert "cancelled" in result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_desktop_auth_is_hidden_from_public_help(runner):
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0

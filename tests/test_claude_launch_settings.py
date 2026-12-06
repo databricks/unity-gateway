@@ -12,6 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import gateway_proxy, launcher
 from ucode.agents import LaunchOptions, claude
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
@@ -21,6 +22,7 @@ from ucode.managed_files import OS
 PINNED_MODEL = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_auto_window_respects_limits_and_native_settings(tmp_path, monkeypatch):
     path = tmp_path / "settings.json"
     monkeypatch.setattr(claude, "native_settings_paths", lambda: (path,))
@@ -65,6 +67,7 @@ def large_settings(tmp_path, monkeypatch):
     return path, settings
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("outcome", [0, 7, "interrupt", "spawn-error"])
 def test_windows_pinned_model_spills_settings_until_process_exits(
     large_settings, monkeypatch, outcome
@@ -118,6 +121,7 @@ def test_windows_pinned_model_spills_settings_until_process_exits(
     assert saved_path.read_bytes() == saved_bytes
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("spawn_failure", [False, True])
 def test_windows_relayed_settings_and_proxy_are_cleaned_up(
     large_settings, monkeypatch, spawn_failure
@@ -187,6 +191,7 @@ def test_windows_relayed_settings_and_proxy_are_cleaned_up(
     assert saved_path.read_bytes() == saved_bytes
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("payload_kind", ["large-catalog", "unicode-prompt"])
 def test_spilled_settings_are_readable_by_a_real_child(large_settings, payload_kind):
     saved_path, original = large_settings
@@ -221,6 +226,7 @@ def test_spilled_settings_are_readable_by_a_real_child(large_settings, payload_k
     assert not settings_path.parent.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_simultaneous_launches_keep_separate_settings(large_settings):
     saved_path, _ = large_settings
     saved_bytes = saved_path.read_bytes()
@@ -247,6 +253,7 @@ def test_simultaneous_launches_keep_separate_settings(large_settings):
     assert saved_path.read_bytes() == saved_bytes
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("platform", [OS.LINUX, OS.MACOS])
 def test_posix_launch_keeps_inline_settings(large_settings, monkeypatch, platform):
     _, original = large_settings
@@ -256,6 +263,7 @@ def test_posix_launch_keeps_inline_settings(large_settings, monkeypatch, platfor
         assert argv[-2:] == ["--print", "hello"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("platform", [OS.LINUX, OS.MACOS, OS.WINDOWS])
 def test_relayed_inline_settings_are_private_and_cleaned_up(large_settings, monkeypatch, platform):
     saved_path, _ = large_settings
@@ -277,6 +285,7 @@ def test_relayed_inline_settings_are_private_and_cleaned_up(large_settings, monk
     assert not settings_path.parent.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_short_windows_launch_keeps_inline_settings(large_settings):
     saved_path, _ = large_settings
     saved_path.write_text('{"env":{"USER_SETTING":"keep"}}', encoding="utf-8")

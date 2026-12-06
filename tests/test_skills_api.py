@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 import ucode.skills_api as sa
+from tests.owners import TestOwner
 from ucode.skills_api import SkillRef
 
 WS = "https://example.databricks.com"
@@ -33,6 +34,7 @@ def ref(
 
 
 class TestListSchemaSkills:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_keeps_finalized_skills_only(self, monkeypatch):
         payload = {
             "skills": [
@@ -56,6 +58,7 @@ class TestListSchemaSkills:
         assert reason is None
         assert refs == [ref("pii-handling"), ref("triage")]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_carries_description_when_present(self, monkeypatch):
         payload = {
             "skills": [
@@ -73,6 +76,7 @@ class TestListSchemaSkills:
 
         assert refs == [ref("triage", description="Routes tickets by severity.")]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_keeps_both_names_when_bundle_differs_from_securable(self, monkeypatch):
         # bundle_name comes from the bundle's SKILL.md frontmatter, so it can
         # differ from the securable it was created under.
@@ -92,6 +96,7 @@ class TestListSchemaSkills:
         assert reason is None
         assert refs == [ref("task-prioritizer", "task-triage")]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize(
         ("skill", "expected_missing"),
         [
@@ -117,6 +122,7 @@ class TestListSchemaSkills:
         assert len(warnings) == 1
         assert f"no {expected_missing}." in warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_unfinalized_skill_is_skipped_without_a_warning(self, monkeypatch):
         # An unfinalized skill simply has no bundle yet, which is not an anomaly.
         payload = {"skills": [{"name": "skills/main.default.draft"}]}
@@ -130,6 +136,7 @@ class TestListSchemaSkills:
         assert refs == []
         assert warnings == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize(
         "bundle_name",
         ["..", "../escape", "nested/../escape", "a/b", "/abs"],
@@ -156,6 +163,7 @@ class TestListSchemaSkills:
         assert len(warnings) == 1
         assert "unsafe bundle name" in warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_follows_pagination(self, monkeypatch):
         pages = [
             {
@@ -184,6 +192,7 @@ class TestListSchemaSkills:
         assert refs == [ref("a"), ref("b")]
         assert captured_tokens == [False, True]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_targets_uc_skills_api_for_the_schema(self, monkeypatch):
         captured = {}
 
@@ -198,6 +207,7 @@ class TestListSchemaSkills:
         assert "/api/2.1/unity-catalog/skills?" in captured["url"]
         assert "parent=schemas%2Fmain.default" in captured["url"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_http_failure_propagates_reason(self, monkeypatch):
         monkeypatch.setattr(
             sa, "_http_get_json", lambda url, token, timeout=30: (None, "HTTP 500 Server Error")
@@ -210,6 +220,7 @@ class TestListSchemaSkills:
 
 
 class TestListSkillFiles:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_lists_under_the_skills_place(self, monkeypatch):
         captured = {}
 
@@ -224,6 +235,7 @@ class TestListSkillFiles:
         assert captured["url"] == f"{WS}/api/2.0/fs/directories/Skills/main/default/triage"
         assert captured["max_retries"] == sa._FILES_API_MAX_RETRIES
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_flat_skill_returns_all_files(self, monkeypatch):
         skill = "/Skills/main/default/triage"
         monkeypatch.setattr(
@@ -246,6 +258,7 @@ class TestListSkillFiles:
         assert reason is None
         assert set(paths) == {"SKILL.md", "README.md", "config.yaml"}
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_nested_tree_returns_all_files_across_levels(self, monkeypatch):
         skill = "/Skills/main/default/triage"
         listings = {
@@ -285,6 +298,7 @@ class TestListSkillFiles:
             "references/secondary.md",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_pagination_collects_files_from_all_pages(self, monkeypatch):
         skill = "/Skills/main/default/triage"
         pages = [
@@ -302,6 +316,7 @@ class TestListSkillFiles:
         assert reason is None
         assert set(paths) == {"a.md", "b.md"}
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_any_directory_failure_returns_empty_and_reason(self, monkeypatch):
         monkeypatch.setattr(
             sa, "_http_get_json", lambda url, token, **kwargs: (None, "HTTP 404 Not Found")
@@ -312,6 +327,7 @@ class TestListSkillFiles:
         assert paths == []
         assert reason == "HTTP 404 Not Found"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_one_subdir_failure_aborts_whole_listing(self, monkeypatch):
         skill = "/Skills/main/default/triage"
         listings = {
@@ -339,6 +355,7 @@ class TestListSkillFiles:
         assert paths == []
         assert reason == "HTTP 500 Server Error"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_three_level_deep_tree_returns_all_files(self, monkeypatch):
         skill = "/Skills/main/default/triage"
         listings = {
@@ -372,6 +389,7 @@ class TestListSkillFiles:
         assert reason is None
         assert set(paths) == {"SKILL.md", "agents/main.py", "agents/tools/search.py"}
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_wave_three_failure_discards_partial_results(self, monkeypatch):
         skill = "/Skills/main/default/triage"
         listings = {
@@ -411,6 +429,7 @@ class TestListSkillFiles:
         assert paths == []
         assert reason == "HTTP 500 Server Error"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_concurrency_cap_not_exceeded_during_listing(self, monkeypatch):
         skill = "/Skills/main/default/triage"
         subdirs = [f"dir_{i}" for i in range(40)]
@@ -438,6 +457,7 @@ class TestListSkillFiles:
         assert paths == []
         assert state["peak"] <= sa._MAX_CONCURRENT_FILES_API_REQUESTS
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_queued_listings_are_cancelled_after_a_failure(self, monkeypatch):
         skill = "/Skills/main/default/triage"
         subdirs = ["fail"] + [f"dir_{i}" for i in range(6)]
@@ -471,6 +491,7 @@ class TestListSkillFiles:
 
 
 class TestFetchSkillFile:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_returns_raw_bytes_from_files_api(self, monkeypatch):
         captured = {}
 
@@ -487,6 +508,7 @@ class TestFetchSkillFile:
         assert captured["url"] == f"{WS}/api/2.0/fs/files/Skills/main/default/triage/SKILL.md"
         assert captured["max_retries"] == sa._FILES_API_MAX_RETRIES
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_http_failure_propagates_reason(self, monkeypatch):
         monkeypatch.setattr(
             sa, "_http_get_bytes", lambda url, token, **kwargs: (None, "HTTP 404 Not Found")
@@ -499,6 +521,7 @@ class TestFetchSkillFile:
 
 
 class TestFetchSkillBundle:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_assembles_relpath_to_bytes_map(self, monkeypatch):
         contents = {"SKILL.md": b"# skill", "references/a.md": b"aaa"}
         monkeypatch.setattr(sa, "list_skill_files", lambda *a, **k: (list(contents), None))
@@ -511,6 +534,7 @@ class TestFetchSkillBundle:
         assert reason is None
         assert bundle == contents
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_listing_failure_propagates_reason(self, monkeypatch):
         monkeypatch.setattr(sa, "list_skill_files", lambda *a, **k: ([], "HTTP 404 Not Found"))
 
@@ -519,6 +543,7 @@ class TestFetchSkillBundle:
         assert bundle is None
         assert reason == "HTTP 404 Not Found"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_file_failure_aborts_whole_bundle(self, monkeypatch):
         monkeypatch.setattr(
             sa, "list_skill_files", lambda *a, **k: (["SKILL.md", "broken.md"], None)
@@ -536,6 +561,7 @@ class TestFetchSkillBundle:
         assert bundle is None
         assert reason == "HTTP 500 Server Error"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_concurrent_bundle_assembles_correctly(self, monkeypatch):
         paths = [f"file_{i}.md" for i in range(10)]
         content_map = {p: f"content {i}".encode() for i, p in enumerate(paths)}
@@ -549,6 +575,7 @@ class TestFetchSkillBundle:
         assert reason is None
         assert bundle == content_map
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_any_file_failure_returns_none_not_partial(self, monkeypatch):
         paths = ["a.md", "b.md", "c.md", "bad.md"]
         monkeypatch.setattr(sa, "list_skill_files", lambda *a, **k: (paths, None))
@@ -565,6 +592,7 @@ class TestFetchSkillBundle:
         assert bundle is None
         assert reason == "HTTP 500"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_listing_failure_does_not_call_fetch(self, monkeypatch):
         fetched = []
         monkeypatch.setattr(sa, "list_skill_files", lambda *a, **k: ([], "listing failed"))
@@ -578,6 +606,7 @@ class TestFetchSkillBundle:
         assert reason == "listing failed"
         assert fetched == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_concurrency_cap_never_exceeded(self, monkeypatch):
         paths = [f"file_{i}.md" for i in range(50)]
         monkeypatch.setattr(sa, "list_skill_files", lambda *a, **k: (paths, None))
@@ -602,6 +631,7 @@ class TestFetchSkillBundle:
         assert len(bundle) == 50
         assert state["max_in_flight"] <= sa._MAX_CONCURRENT_FILES_API_REQUESTS
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_failure_returns_before_blocked_fetches_complete(self, monkeypatch):
         blocker = threading.Event()
         paths = ["fail.md", "slow_a.md", "slow_b.md"]
@@ -634,6 +664,7 @@ class TestFetchSkillBundle:
             blocker.set()
             t.join()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_queued_fetches_are_cancelled_after_a_failure(self, monkeypatch):
         paths = ["fail.md"] + [f"file_{i}.md" for i in range(6)]
         release = threading.Event()
@@ -661,6 +692,7 @@ class TestFetchSkillBundle:
 
 
 class TestGetSkill:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_returns_ref_with_location_parsed_from_fqn(self, monkeypatch):
         captured = {}
 
@@ -679,6 +711,7 @@ class TestGetSkill:
         assert result == ref("pii-handling", catalog="ml", schema="prod")
         assert captured["url"] == f"{WS}/api/2.1/unity-catalog/skills/ml.prod.pii-handling"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_not_found_returns_none(self, monkeypatch):
         monkeypatch.setattr(
             sa, "_http_get_json", lambda url, token, timeout=30: (None, "HTTP 404 Not Found")
@@ -686,6 +719,7 @@ class TestGetSkill:
 
         assert sa.get_skill(WS, "token", "main.default.gone") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_unfinalized_skill_returns_none(self, monkeypatch):
         monkeypatch.setattr(
             sa,
@@ -697,6 +731,7 @@ class TestGetSkill:
 
 
 class TestSkillRefMetadata:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_captures_uc_attribution_fields(self, monkeypatch):
         payload = {
             "skills": [
@@ -733,6 +768,7 @@ def _walk_stub(schemas, reason=None):
 
 
 class TestListAllSkills:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_flattens_and_streams_across_schemas(self, monkeypatch):
         monkeypatch.setattr(
             sa, "walk_catalog_schemas", _walk_stub([("main", "default"), ("ml", "prod")])
@@ -766,6 +802,7 @@ class TestListAllSkills:
         ]
         assert progress == [(1, 2, 2), (2, 2, 3)]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_dedupes_repeated_fqns(self, monkeypatch):
         monkeypatch.setattr(
             sa, "walk_catalog_schemas", _walk_stub([("main", "default"), ("main", "default")])
@@ -778,6 +815,7 @@ class TestListAllSkills:
         assert [r.fqn for r in refs] == ["main.default.triage"]
         assert streamed == [[ref("triage")]]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_walk_failure_returns_its_reason(self, monkeypatch):
         monkeypatch.setattr(
             sa, "walk_catalog_schemas", _walk_stub([], reason="no UC catalogs found")
@@ -785,12 +823,14 @@ class TestListAllSkills:
 
         assert sa.list_all_skills(WS, "token") == ([], "no UC catalogs found")
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_empty_walk_reports_no_skills(self, monkeypatch):
         monkeypatch.setattr(sa, "walk_catalog_schemas", _walk_stub([("main", "default")]))
         monkeypatch.setattr(sa, "list_schema_skills", lambda *a, **k: ([], None))
 
         assert sa.list_all_skills(WS, "token") == ([], "no skills found")
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_timeout_returns_partial_results_with_reason(self, monkeypatch):
         monkeypatch.setattr(
             sa,
@@ -804,6 +844,7 @@ class TestListAllSkills:
         assert [r.fqn for r in refs] == ["main.default.triage"]
         assert reason == sa._SKILLS_WALK_TIMEOUT_REASON
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_catalog_listing_timeout_uses_picker_timeout_reason(self, monkeypatch):
         monkeypatch.setattr(
             sa,

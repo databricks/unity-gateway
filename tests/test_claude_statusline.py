@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.smart_routing import claude_statusline
 
 
@@ -34,6 +35,7 @@ def active(tmp_path):
     return controls, segment, env
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("saved,color,label", [(True, 42, "savings"), (False, 43, "extra cost")])
 def test_colored_estimate_and_session_receipt(active, saved, color, label, monkeypatch):
     controls, segment, env = active
@@ -56,6 +58,7 @@ def test_colored_estimate_and_session_receipt(active, saved, color, label, monke
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_pending_estimate_renews_reader_without_display(active, monkeypatch):
     controls, segment, env = active
     now = time.time()
@@ -75,6 +78,7 @@ def test_pending_estimate_renews_reader_without_display(active, monkeypatch):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "change",
     [
@@ -102,6 +106,7 @@ def test_unreliable_or_other_session_estimate_is_omitted(active, change):
     assert not claude_statusline.receipt_path(controls).exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "controls_value",
     [
@@ -121,6 +126,7 @@ def test_off_or_unreadable_controls_hide_the_estimate(active, controls_value):
     assert claude_statusline.render({"session_id": "native-session"}, env) == ""
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_default_off_missing_payload_and_subcent_amount(active):
     _, segment, env = active
     assert claude_statusline.render({"session_id": "native-session"}, {}) == ""
@@ -130,6 +136,7 @@ def test_default_off_missing_payload_and_subcent_amount(active):
     assert "savings: <$0.01" in claude_statusline.render({"session_id": "native-session"}, env)
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_receipt_failure_preserves_the_segment(active, monkeypatch):
     _, _, env = active
 
@@ -140,6 +147,7 @@ def test_receipt_failure_preserves_the_segment(active, monkeypatch):
     assert "savings: $0.05" in claude_statusline.render({"session_id": "native-session"}, env)
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("fresh", [True, False], ids=["initialized-reader", "expired-cli"])
 def test_native_command_reads_stdin_and_emits_only_the_colored_segment(active, fresh):
     controls, _, env = active

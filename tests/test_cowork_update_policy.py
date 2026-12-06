@@ -6,10 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.owners import TestOwner
+
 SCRIPT = Path(__file__).parents[1] / "scripts/cowork-inference/update-policy.py"
 policy = runpy.run_path(str(SCRIPT))
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("existing", [None, {"disableAutoUpdates": False, "other": ["preserved"]}])
 def test_macos_update_policy_preserves_existing_preferences(tmp_path, existing):
     path = tmp_path / "managed/desktop.plist"
@@ -20,6 +23,7 @@ def test_macos_update_policy_preserves_existing_preferences(tmp_path, existing):
     assert plistlib.loads(path.read_bytes()) == {**(existing or {}), "disableAutoUpdates": True}
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("original", [b"invalid plist", plistlib.dumps(["not a dictionary"])])
 def test_macos_update_policy_does_not_replace_malformed_preferences(tmp_path, original):
     path = tmp_path / "desktop.plist"
@@ -29,6 +33,7 @@ def test_macos_update_policy_does_not_replace_malformed_preferences(tmp_path, or
     assert path.read_bytes() == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_macos_update_policy_preserves_original_when_replacement_fails(tmp_path, monkeypatch):
     path = tmp_path / "managed/desktop.plist"
     path.parent.mkdir()
@@ -49,6 +54,7 @@ def test_macos_update_policy_preserves_original_when_replacement_fails(tmp_path,
     assert list(path.parent.iterdir()) == [path]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("retained", [True, False])
 def test_windows_update_policy_preserves_unrelated_values_and_checks_readback(
     monkeypatch, retained
@@ -93,6 +99,7 @@ def test_windows_update_policy_preserves_unrelated_values_and_checks_readback(
     assert opened == [(registry.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Claude", 259)]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_update_policy_refuses_to_modify_non_ci_machines(monkeypatch):
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     with pytest.raises(RuntimeError, match="disposable GitHub Actions runner"):

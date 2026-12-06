@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
+
 ROOT = Path(__file__).parent.parent
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "polly-review.yml"
 SUMMARY_PATH = ROOT / ".github" / "scripts" / "polly-review" / "summary.py"
@@ -24,6 +26,7 @@ def _workflow() -> str:
     return WORKFLOW_PATH.read_text()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_workflow_triggers_match_ug_review():
     workflow = _workflow()
     ug_review = (ROOT / ".github" / "workflows" / "ug-review.yml").read_text()
@@ -42,6 +45,7 @@ def test_workflow_triggers_match_ug_review():
     assert "cancel-in-progress: true" in workflow
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_workflow_uses_protected_runner_trusted_checkout_and_gateway_token():
     workflow = _workflow()
     assert "group: databricks-protected-runner-group" in workflow
@@ -67,6 +71,7 @@ def test_workflow_uses_protected_runner_trusted_checkout_and_gateway_token():
     assert "contents: write" not in workflow
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_workflow_pins_actions_omnigent_and_models():
     workflow = _workflow()
     refs = re.findall(r"uses: [\w.-]+/[\w.-]+@(\S+)", workflow)
@@ -91,6 +96,7 @@ def test_workflow_pins_actions_omnigent_and_models():
     assert "REVIEW_ALLOWLIST" not in workflow
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_workflow_installs_packages_only_through_jfrog_proxies():
     workflow = _workflow()
     assert "jfrog/setup-jfrog-cli@279b1f629f43dd5bc658d8361ac4802a7ef8d2d5" in workflow
@@ -116,6 +122,7 @@ def test_workflow_installs_packages_only_through_jfrog_proxies():
     assert "${{ runner." not in job_environment
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_workflow_versions_match_integration_workflow():
     workflow = _workflow()
     integration = (ROOT / ".github" / "workflows" / "integration.yml").read_text()
@@ -125,6 +132,7 @@ def test_workflow_versions_match_integration_workflow():
         assert f"'{pinned[1]}'" in integration
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_workflow_prompt_uses_trusted_policy_and_marks_pr_content_untrusted():
     workflow = _workflow()
     assert "ug-review-instructions.md" in workflow
@@ -140,6 +148,7 @@ def test_workflow_prompt_uses_trusted_policy_and_marks_pr_content_untrusted():
         assert omnigent_only not in workflow
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_workflow_skips_reviewed_heads_and_posts_with_markers_and_token_scan():
     workflow = _workflow()
     assert 'select(.user.type == "Bot")' in workflow
@@ -165,6 +174,7 @@ def _step(name: str) -> str:
     return next(step for step in steps if step.startswith(name))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_package_credentials_are_gone_before_agents_run_and_never_exported():
     workflow = _workflow()
     assert "NPM_CONFIG_USERCONFIG=" not in workflow.replace("NPM_CONFIG_USERCONFIG: ", "")
@@ -181,6 +191,7 @@ def test_package_credentials_are_gone_before_agents_run_and_never_exported():
         assert 'ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""' in _step(step)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_one_frozen_head_sha_is_used_by_gate_diff_and_marker():
     workflow = _workflow()
     assert "head_sha=" not in workflow.replace('head_sha="$(jq', "")
@@ -193,6 +204,7 @@ def test_one_frozen_head_sha_is_used_by_gate_diff_and_marker():
     assert "HEAD_SHA: ${{ steps.pr.outputs.head }}" in _step("Post review comment")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_final_comment_body_is_bounded_not_the_raw_review():
     workflow = _workflow()
     assert "[:61440]" not in workflow
@@ -203,6 +215,7 @@ def test_final_comment_body_is_bounded_not_the_raw_review():
     assert "--body-file /tmp/comment.md" in post
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_embedded_python_blocks_are_syntactically_valid():
     workflow = _workflow()
     blocks = re.findall(
@@ -215,6 +228,7 @@ def test_embedded_python_blocks_are_syntactically_valid():
         ast.parse("\n".join(line[indent:] for line in lines))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     ("filename", "expected"),
     [
@@ -229,6 +243,7 @@ def test_category(filename, expected):
     assert summary.category(filename) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_diff_stats_counts_lines_by_category(tmp_path):
     diff = tmp_path / "pr.diff"
     diff.write_text(
@@ -264,12 +279,14 @@ No unrelated changes.
 STATS = {"markdown": "**Diff size (computed):** 2 files", "test_files": ["tests/test_a.py"]}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_compose_inserts_stats_and_collapses_tests():
     result = summary.compose_review(REVIEW, STATS)
     assert result.index("## Summary") < result.index("**Diff size (computed):**")
     assert "<summary>Test-by-test assessment</summary>" in result
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     ("review", "message"),
     [
@@ -284,11 +301,13 @@ def test_compose_rejects_incomplete_reviews(review, message):
         summary.compose_review(review, STATS)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_compose_rejects_oversized_reviews():
     with pytest.raises(ValueError, match="comment budget"):
         summary.compose_review(REVIEW + "x" * 61000, STATS)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_linked_issues_parses_graphql_and_truncates_bodies(monkeypatch):
     payload = {
         "data": {
@@ -325,6 +344,7 @@ def test_linked_issues_parses_graphql_and_truncates_bodies(monkeypatch):
     assert "number=9" in calls[0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_linked_issues_reports_unavailable_lookup(monkeypatch, capsys):
     def run(command, **kwargs):
         raise subprocess.CalledProcessError(1, command, stderr="boom")

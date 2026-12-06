@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import gateway_proxy
 from ucode.agents import antigravity
 
@@ -152,6 +153,7 @@ def _results(stdout: str) -> list[dict]:
     return [e.get("result") or {} for e in _events(stdout) if e.get("event") == "result"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_agy_waits_for_gemini_headers_past_its_60s_timeout_without_retrying(tmp_path):
     """Scenario: the Gemini upstream holds its response headers for 75 s, then streams a reply.
 
@@ -171,6 +173,7 @@ def test_agy_waits_for_gemini_headers_past_its_60s_timeout_without_retrying(tmp_
     assert REPLY in str(final[-1].get("response")), final
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_agy_surfaces_a_gemini_error_that_arrives_after_early_headers(tmp_path):
     """Scenario: the upstream answers 404 after 32 s, when ug has already sent its early 200.
 

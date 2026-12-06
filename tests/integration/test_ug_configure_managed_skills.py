@@ -13,6 +13,8 @@ import pytest
 from utils.managed import use_managed_config_fixture
 from utils.terminal import AgentTerminal
 
+from tests.owners import TestOwner
+
 # A real finalized skill in the managed e2e workspace's `main.default`, named by the skills fixtures
 # (`main.default.forkable-meals`); `forkable-meals` is the bundle name the agent lists (they match
 # for this skill). Update the fixtures and this name if the workspace's skills change.
@@ -29,6 +31,7 @@ def _bundles_on_disk(session) -> set[str]:
     return {child.name for child in root.iterdir() if child.is_dir()} if root.exists() else set()
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.managed_fixture
 @pytest.mark.claude
 def test_managed_fixture_claude_skills_lists_downloaded_skill(live_session, workspace):
@@ -53,6 +56,7 @@ def test_managed_fixture_claude_skills_lists_downloaded_skill(live_session, work
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.managed_fixture
 @pytest.mark.codex
 def test_managed_fixture_codex_skills_lists_downloaded_skill(live_session, workspace):
@@ -79,6 +83,7 @@ def test_managed_fixture_codex_skills_lists_downloaded_skill(live_session, works
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.managed_fixture
 @pytest.mark.claude
 def test_managed_skills_reconcile_lifecycle(live_session, workspace):

@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import codex_config
 from ucode.smart_routing import codex_routing, routing, v2
 
@@ -64,6 +65,7 @@ def _sent(captured) -> dict[str, str]:
 
 
 class TestAttributionHeaders:
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_claude_copies_harness_headers_and_ids(self):
         headers = routing.attribution_headers(
             "claude",
@@ -84,6 +86,7 @@ class TestAttributionHeaders:
             "x-claude-code-agent-id": "agent-7",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_payload_ids_replace_harness_headers_of_the_same_name(self):
         headers = routing.attribution_headers(
             "codex", session_id="cx-1", harness_headers={"Session-Id": "stale", "X-Bad": "a\nb"}
@@ -93,12 +96,14 @@ class TestAttributionHeaders:
         assert "Session-Id" not in headers
         assert "X-Bad" not in headers
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_absent_values_are_omitted_not_sent_empty(self):
         headers = routing.attribution_headers("claude", session_id=None, agent_id="")
 
         assert set(headers) == {"User-Agent"}
         assert headers["User-Agent"].startswith("ucode/")
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_missing_harness_user_agent_falls_back_to_ucode(self):
         headers = routing.attribution_headers(
             "claude",
@@ -109,11 +114,13 @@ class TestAttributionHeaders:
         assert headers["User-Agent"].startswith("ucode/")
         assert headers["Databricks-Custom-Client-Surfaces"] == "cli"
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_unsendable_id_is_omitted(self):
         headers = routing.attribution_headers("codex", session_id="bad\nvalue")
 
         assert "session-id" not in headers
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_codex_uses_generic_session_and_thread_names(self):
         headers = routing.attribution_headers("codex", session_id="cx-1", agent_id="th-2")
 
@@ -124,6 +131,7 @@ class TestAttributionHeaders:
 
 
 class TestSelectRouteHeaders:
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_attribution_is_sent_and_authorization_is_unaffected(self, monkeypatch):
         captured = _capture_select(monkeypatch)
 
@@ -141,6 +149,7 @@ class TestSelectRouteHeaders:
         assert sent["authorization"] == "Bearer tok-secret"
         assert sent["content-type"] == "application/json"
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_ug_headers_override_attribution(self, monkeypatch):
         monkeypatch.setenv(
             "UG_HEADERS", "x-claude-code-session-id: override\nUser-Agent: custom-ua"
@@ -163,6 +172,7 @@ class TestSelectRouteHeaders:
         assert sent["x-claude-code-session-id"] == "override"
         assert sent["user-agent"] == "custom-ua"
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_no_attribution_sends_no_session_header(self, monkeypatch):
         captured = _capture_select(monkeypatch)
 
@@ -178,6 +188,7 @@ class TestSelectRouteHeaders:
 
 
 class TestHarnessCallers:
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_claude_subagent_routing_sends_session_agent_and_surface(self, monkeypatch):
         monkeypatch.setenv(
             "ANTHROPIC_CUSTOM_HEADERS",
@@ -205,6 +216,7 @@ class TestHarnessCallers:
         assert sent["x-team"] == "eng"
         assert sent["authorization"] == "Bearer tok"
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     @pytest.mark.parametrize("agent_id", [None, "agent-parent"])
     def test_claude_mod_payload_attributes_the_calling_subagent(self, monkeypatch, agent_id):
         captured = _capture_select(monkeypatch)
@@ -227,6 +239,7 @@ class TestHarnessCallers:
         assert sent["x-claude-code-session-id"] == "claude-sess"
         assert sent.get("x-claude-code-agent-id") == agent_id
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_claude_first_prompt_routing_has_no_session_header(self, monkeypatch):
         captured = _capture_select(monkeypatch)
 
@@ -237,6 +250,7 @@ class TestHarnessCallers:
         assert "databricks-custom-coding-agent" not in sent
         assert sent["user-agent"].startswith("ucode/")
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     @pytest.mark.parametrize(
         ("session_id", "agent_id", "expected_thread_id"),
         [
@@ -269,6 +283,7 @@ class TestHarnessCallers:
         assert sent.get("thread-id") == expected_thread_id
         assert sent["user-agent"] == "ucode/9.9 codex/0.150.0"
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_ug_headers_override_codex_config_headers(self, monkeypatch, codex_layers):
         codex_layers("ucode", {"Databricks-Custom-Coding-Agent": "codex"})
         monkeypatch.setenv("UG_HEADERS", "Databricks-Custom-Coding-Agent: other-agent")
@@ -287,6 +302,7 @@ class TestHarnessCallers:
 
         assert _sent(captured)["databricks-custom-coding-agent"] == "other-agent"
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_codex_request_without_session_omits_session_header(self, monkeypatch, codex_layers):
         codex_layers("ucode", {"User-Agent": "ucode/9.9 codex/0.150.0"})
         captured = _capture_select(monkeypatch)
@@ -300,6 +316,7 @@ class TestHarnessCallers:
 
 
 class TestCodexProviderHeaders:
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_higher_layers_win_per_header_in_any_case(self, codex_layers):
         codex_layers("default", {"User-Agent": "default-ua", "X-Default": "1"})
         codex_layers("ucode", {"user-agent": "ucode-ua", "X-Team": "ucode"})
@@ -311,6 +328,7 @@ class TestCodexProviderHeaders:
             "X-TEAM": "managed",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_env_http_headers_read_set_variables_only(self, monkeypatch, codex_layers):
         monkeypatch.setenv("UG_TEST_TAGS", "team=eng")
         monkeypatch.delenv("UG_TEST_UNSET", raising=False)
@@ -325,6 +343,7 @@ class TestCodexProviderHeaders:
             "Databricks-Ai-Gateway-Request-Tags": "team=eng",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_other_providers_and_missing_files_are_ignored(self, codex_layers):
         codex_layers("ucode", {"User-Agent": "relay-ua"}, provider="DatabricksRelay")
 

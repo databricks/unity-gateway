@@ -32,8 +32,10 @@ from tests.e2e_cuj.test_cuj4_smart_routing import (
 )
 from tests.integration.utils.evidence import FileTask, read_jsonl
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
+from tests.owners import TestOwner
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize(
     "delivery_workspace", ["https://ws.example.com", "https://other.example.com"]
 )
@@ -64,6 +66,7 @@ def test_recorder_retargets_only_current_workspace_mcp_delivery(
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_recorder_retargets_machine_mcp_urls_with_session(tmp_path, monkeypatch):
     upstream = "https://ws.example.com"
     managed = tmp_path / "managed_config.toml"
@@ -130,6 +133,7 @@ def test_recorder_retargets_machine_mcp_urls_with_session(tmp_path, monkeypatch)
         ]["codex"]["fingerprint"]["exists"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_cuj4_savings_matches_the_selection_in_the_native_footer_not_quoted_prose():
     prompt = "› Ask Codex to do anything\n\n"
     estimate = "smart router ON · est. saved $0.53 (53% vs main model) · Main model"
@@ -151,6 +155,7 @@ def test_cuj4_savings_matches_the_selection_in_the_native_footer_not_quoted_pros
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_cuj4_claude_savings_requires_numeric_native_band_or_cost_line():
     footer = "❯ \n────────────────────\nAuto (Sonnet) · smart router ON\n"
     band = "💰 Est. saved with smart routing $0.53 (53%) — Unity Gateway Smart Router v1\n"
@@ -182,6 +187,7 @@ def test_cuj4_claude_savings_requires_numeric_native_band_or_cost_line():
         assert not _claude_savings_matches_selection(screen, model_changed=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("enabled, first_prompt", [(True, True), (True, False), (False, False)])
 def test_cuj4_status_band_requires_current_state_and_scope(enabled, first_prompt):
     state = "ON" if enabled else "OFF"
@@ -201,6 +207,7 @@ def test_cuj4_status_band_requires_current_state_and_scope(enabled, first_prompt
     assert not _smart_router_band_shown(tui, enabled=enabled, first_prompt=first_prompt)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("state", ["ON", "OFF"])
 def test_cuj4_band_hidden_ignores_the_hint_row_and_toggle_reply(state):
     tui = SimpleNamespace(
@@ -263,6 +270,7 @@ def write_rows(path, rows):
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", ["", "claud", "unsupported"])
 def test_cuj_evidence_rejects_unknown_agents(tmp_path, agent):
     task = SimpleNamespace(prompt="prompt", value="answer")
@@ -276,6 +284,7 @@ def test_cuj_evidence_rejects_unknown_agents(tmp_path, agent):
         get_cuj_helper(agent)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent, helper", [(CLAUDE, ClaudeCujHelper), (CODEX, CodexCujHelper)])
 def test_cuj_evidence_dispatches_to_agent_helper(tmp_path, agent, helper):
     task = SimpleNamespace(prompt="prompt", value="answer")
@@ -288,6 +297,7 @@ def test_cuj_evidence_dispatches_to_agent_helper(tmp_path, agent, helper):
     assert boundary.directory == tmp_path / helper.session_directory
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
 def test_cuj_evidence_completed_native_turn(tmp_path, agent):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
@@ -299,6 +309,7 @@ def test_cuj_evidence_completed_native_turn(tmp_path, agent):
     assert result["selected_model"] == model
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
 @pytest.mark.parametrize("answer", ["Hello!", "", " \n "])
 def test_cuj_inference_requires_nonempty_final_answer(agent, answer):
@@ -312,6 +323,7 @@ def test_cuj_inference_requires_nonempty_final_answer(agent, answer):
         assert turn is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
 def test_cuj_file_task_still_requires_hidden_value(tmp_path, agent):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
@@ -319,6 +331,7 @@ def test_cuj_file_task_still_requires_hidden_value(tmp_path, agent):
     assert completed_turn(agent, rows, task) is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_cuj_evidence_claude_real_user_message_ends_parent_turn():
     task = SimpleNamespace(
         prompt="Delegate reading the file to one subagent.", value="hidden-value"
@@ -337,6 +350,7 @@ def test_cuj_evidence_claude_real_user_message_ends_parent_turn():
     assert completed_turn(CLAUDE, [prompt, user, answer], task) is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
 @pytest.mark.parametrize("require_value", [True, False], ids=["file", "inference"])
 @pytest.mark.parametrize(
@@ -380,6 +394,7 @@ def test_cuj_evidence_rejects_false_positives(tmp_path, agent, require_value, fa
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("require_value", [True, False], ids=["file", "inference"])
 def test_cuj_evidence_codex_rejects_wrong_turn(tmp_path, require_value):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
@@ -417,6 +432,7 @@ def _codex_parent_delegation_records(task, model):
     return rows
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_cuj_evidence_codex_delegated_parent_turn(tmp_path):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
     task.prompt = task.delegate_prompt
@@ -431,6 +447,7 @@ def test_cuj_evidence_codex_delegated_parent_turn(tmp_path):
     assert (turn.turn_id, turn.answer) == ("delegate", task.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("case", ["aborted", "later", "notification", "duplicate"])
 def test_cuj_evidence_codex_rejects_follow_up_false_positives(tmp_path, case):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
@@ -462,6 +479,7 @@ def _inference_request(agent, sequence, prompt, tools):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
 @pytest.mark.parametrize(
     ("method", "path", "sequence"),
@@ -473,6 +491,7 @@ def test_cuj_task_inference_skips_unrelated_empty_bodies(agent, method, path, se
     assert task_inference_request([unrelated, task], agent, "task prompt", after=1) is task
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_cuj_task_inference_selection_uses_exact_tool_prompt():
     prompt = "Read input-file.txt using a tool. Reply with only its contents."
     claude = [
@@ -491,6 +510,7 @@ def test_cuj_task_inference_selection_uses_exact_tool_prompt():
         task_inference_request([parent, child], CODEX, child_prompt, after=5)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("lite", [False, True], ids=["codex-0.154.0", "codex-0.162.1"])
 def test_cuj_codex_task_inference_accepts_both_tool_formats(lite):
     prompt = "Read input-file.txt using a tool. Reply with only its contents."
@@ -515,6 +535,7 @@ def test_cuj_codex_task_inference_accepts_both_tool_formats(lite):
             task_inference_request([request], CODEX, prompt)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
 @pytest.mark.parametrize("after", [0, 1])
 @pytest.mark.parametrize("suffix", ["\n", "\n\n", " ", "\nDifferent task."])
@@ -528,6 +549,7 @@ def test_cuj_task_inference_only_allows_claude_child_transport_newline(agent, af
             task_inference_request([request], agent, prompt, after=after)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("suffix", ["", "__sr_on"])
 def test_cuj_codex_encrypted_child_inference_matches_routed_task_name(suffix):
     request = _inference_request(CODEX, 3, "parent prompt", [{"name": "exec"}])
@@ -561,6 +583,7 @@ def test_cuj_codex_encrypted_child_inference_matches_routed_task_name(suffix):
         task_inference_request([request], CODEX, "read_file", after=2)
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("lite", [False, True], ids=["top-level-tools", "responses-lite"])
 def test_cuj_codex_plaintext_child_inference_matches_routed_task(lite):
     prompt = "Read input-file.txt using a tool.\nReturn only its contents. Do not delegate."
@@ -615,6 +638,7 @@ def test_cuj_codex_plaintext_child_inference_matches_routed_task(lite):
             task_inference_request([request], CODEX, prompt, after=2)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_cuj_evidence_ignores_existing_session(tmp_path):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
     first = SessionEvidence(tmp_path, CLAUDE)
@@ -623,6 +647,7 @@ def test_cuj_evidence_ignores_existing_session(tmp_path):
     assert boundary.completed(task) is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
@@ -639,6 +664,7 @@ def test_cuj_evidence_only_normalizes_known_aliases(raw, expected):
     assert canonical_model(raw) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_cuj_evidence_shared_jsonl_reader_handles_partial_and_complete_final_lines(tmp_path):
     path = tmp_path / "events.jsonl"
     path.write_text('{"a": 1}\n{"partial":')
@@ -650,6 +676,7 @@ def test_cuj_evidence_shared_jsonl_reader_handles_partial_and_complete_final_lin
         read_jsonl(path)
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 def test_cuj_evidence_shared_jsonl_reader_decodes_utf8_regardless_of_locale(tmp_path):
     # Agent transcripts are UTF-8; Windows' cp1252 default cannot decode `”` (ends in 0x9d).
     path = tmp_path / "events.jsonl"
@@ -657,6 +684,7 @@ def test_cuj_evidence_shared_jsonl_reader_decodes_utf8_regardless_of_locale(tmp_
     assert read_jsonl(path) == [{"text": "the value is “42” — done"}]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_cuj_uses_shared_file_task_without_exposing_answer(tmp_path):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
     task.prompt += " Do not delegate."
@@ -665,6 +693,7 @@ def test_cuj_uses_shared_file_task_without_exposing_answer(tmp_path):
     assert "Do not delegate." in task.prompt
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("answer", ["complete", "truncated", "tool-only"])
 def test_copilot_file_task_requires_complete_hidden_answer(tmp_path, answer):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
@@ -686,6 +715,7 @@ def test_copilot_file_task_requires_complete_hidden_answer(tmp_path, answer):
             task.assert_headless_answer("copilot", result)
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
 @pytest.mark.parametrize("failure", [None, "role", "prompt", "model", "schema", "status", "body"])
 def test_cuj_inference_evidence_requires_exact_task_model_schema_and_response(agent, failure):
@@ -736,6 +766,7 @@ def test_cuj_inference_evidence_requires_exact_task_model_schema_and_response(ag
             )
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.parametrize("failure", [None, "model", "tokens", "error", "side_model"])
 def test_cuj_claude_headless_model_requires_expected_model_output_tokens(failure):
     model = "ug_e2e.models.claude_haiku"
@@ -762,6 +793,7 @@ def test_cuj_claude_headless_model_requires_expected_model_output_tokens(failure
             assert_claude_headless_model(result, model)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("enabled", [True, False])
 def test_cuj4_hint_row_requires_the_current_state(enabled):
     state, other = ("ON", "OFF") if enabled else ("OFF", "ON")

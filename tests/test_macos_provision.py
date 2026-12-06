@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
+
 SCRIPT = Path(__file__).parent.parent / "scripts/mdm/macos-provision.sh"
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell component tests")
 
@@ -117,6 +119,7 @@ def provision(tmp_path):
     return run, tmp_path
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_provision_delegates_agents_and_marks_mdm(provision):
     run, root = provision
     result = run()
@@ -144,6 +147,7 @@ def test_provision_delegates_agents_and_marks_mdm(provision):
         assert "alias codex='UG_SKIP_OS_SETTINGS=1 ug codex'" in content
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_provision_reuses_shared_node_and_rewrites_aliases(provision):
     run, root = provision
     for result in (run(node_present=True), run()):
@@ -153,6 +157,7 @@ def test_provision_reuses_shared_node_and_rewrites_aliases(provision):
         assert (root / "etc" / name).read_text().count("# BEGIN unity-gateway") == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_provision_accepts_a_single_agent_workspace(provision, agent):
     run, root = provision
@@ -162,12 +167,14 @@ def test_provision_accepts_a_single_agent_workspace(provision, agent):
     assert "# BEGIN unity-gateway" in (root / "etc/zshrc").read_text()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_provision_propagates_configure_failure(provision):
     run, root = provision
     assert run(UG_EXIT="42").returncode == 42
     assert "# BEGIN unity-gateway" not in (root / "etc/zshrc").read_text()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_provision_rejects_bad_node_checksum(provision):
     run, root = provision
     _executable(root / "mocks/curl", 'printf "corrupt installer" > "$3"\n')

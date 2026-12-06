@@ -14,6 +14,7 @@ from unittest.mock import Mock
 import pytest
 import tomlkit
 
+from tests.owners import TestOwner
 from ucode import custom_oauth, databricks, gateway_proxy, managed_files, ui
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.config_io import read_toml_safe
@@ -24,17 +25,21 @@ WS = "https://example.databricks.com"
 
 
 class TestCodexSpec:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_binary(self):
         assert codex.SPEC["binary"] == "codex"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_package(self):
         assert codex.SPEC["package"] == "@openai/codex"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_display(self):
         assert codex.SPEC["display"] == "Codex"
 
 
 class TestMinimumVersion:
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize(
         "version,smart_routing_allowed",
         [
@@ -60,12 +65,14 @@ class TestMinimumVersion:
             codex.minimum_version_error(smart_routing_enabled=True) is None
         ) == smart_routing_allowed
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_older_version_requires_update(self, monkeypatch):
         monkeypatch.setattr(codex, "agent_version", lambda _binary: "0.155.0")
 
         expected = "ug requires Codex 0.156.0 or newer; found 0.155.0."
         assert codex.minimum_version_error() == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_unknown_version_does_not_block(self, monkeypatch):
         monkeypatch.setattr(codex, "agent_version", lambda _binary, **_kwargs: "unknown")
 
@@ -73,6 +80,7 @@ class TestMinimumVersion:
         with pytest.raises(RuntimeError, match="codex --version"):
             codex.minimum_version_error(smart_routing_enabled=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize(
         ("version", "allowed"),
         [("0.171.0", True), ("0.170.0", False), ("unknown", False), (None, False)],
@@ -106,6 +114,7 @@ class TestMinimumVersion:
 
 
 class TestHasUcodeConfig:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_detects_profile_config(self, tmp_path, monkeypatch):
         config_path = tmp_path / "ucode.config.toml"
         legacy_path = tmp_path / "config.toml"
@@ -118,6 +127,7 @@ class TestHasUcodeConfig:
 
         assert codex.has_ucode_config() is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_ignores_unrelated_legacy_config(self, tmp_path, monkeypatch):
         config_path = tmp_path / "ucode.config.toml"
         legacy_path = tmp_path / "config.toml"
@@ -129,29 +139,35 @@ class TestHasUcodeConfig:
 
 
 class TestRenderOverlay:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_uses_profile_file_shape_without_legacy_profiles(self):
         overlay = codex.render_overlay(WS)
         assert "profile" not in overlay
         assert "profiles" not in overlay
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_sets_model_provider(self):
         overlay = codex.render_overlay(WS)
         assert overlay["model_provider"] == "Databricks"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_sets_model_when_provided(self):
         overlay = codex.render_overlay(WS, "databricks-gpt-5")
         assert overlay["model"] == "databricks-gpt-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_provider_base_url(self):
         overlay = codex.render_overlay(WS)
         provider = overlay["model_providers"]["Databricks"]
         assert provider["base_url"] == f"{WS}/ai-gateway/codex/v1"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_provider_wire_api(self):
         overlay = codex.render_overlay(WS)
         provider = overlay["model_providers"]["Databricks"]
         assert provider["wire_api"] == "responses"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_auth_runs_ug_auth_token(self, monkeypatch):
         # The auth command runs the `ug auth-token` executable directly
         # (not `sh -c`), so it works on Windows where there is no POSIX shell.
@@ -162,11 +178,13 @@ class TestRenderOverlay:
         assert auth["args"][0] == "auth-token"
         assert auth["command"] != "sh"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_auth_contains_workspace(self):
         overlay = codex.render_overlay(WS)
         auth = overlay["model_providers"]["Databricks"]["auth"]
         assert any(WS in arg for arg in auth["args"])
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_auth_uses_custom_oauth_options(self):
         overlay = codex.render_overlay(
             WS,
@@ -189,11 +207,13 @@ class TestRenderOverlay:
             "offline_access,model-serving",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_auth_refresh_interval(self):
         overlay = codex.render_overlay(WS)
         auth = overlay["model_providers"]["Databricks"]["auth"]
         assert auth["refresh_interval_ms"] == 900_000
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("render", [codex.render_overlay, codex.render_legacy_overlay])
     @pytest.mark.parametrize("custom", [False, True])
     def test_auth_timeout_allows_browser_login(self, render, custom):
@@ -211,6 +231,7 @@ class TestRenderOverlay:
         assert auth["timeout_ms"] == 180_000
         assert ("--browser-login" in auth["args"]) is not custom
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("render", [codex.render_overlay, codex.render_legacy_overlay])
     def test_pat_auth_skips_browser_login(self, render):
         overlay = render(WS, use_pat=True)
@@ -218,20 +239,24 @@ class TestRenderOverlay:
         assert auth["timeout_ms"] == 5000
         assert "--browser-login" not in auth["args"]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_provider_adds_routing_header(self):
         overlay = codex.render_overlay(WS, provider="main.aarushi.aarushi-openai")
         headers = overlay["model_providers"]["Databricks"]["http_headers"]
         assert headers["Databricks-Model-Provider-Service"] == "main.aarushi.aarushi-openai"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_provider_omits_model(self):
         overlay = codex.render_overlay(WS, model=None, provider="main.aarushi.aarushi-openai")
         assert "model" not in overlay
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_no_provider_header_without_flag(self):
         overlay = codex.render_overlay(WS)
         headers = overlay["model_providers"]["Databricks"]["http_headers"]
         assert "Databricks-Model-Provider-Service" not in headers
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     def test_request_tags_header_added_when_env_set(self, monkeypatch):
         # A JSON value stored as a TOML http_headers string is preserved verbatim.
         tags = '{"team":"infra","env":"prod"}'
@@ -240,17 +265,20 @@ class TestRenderOverlay:
         headers = overlay["model_providers"]["Databricks"]["http_headers"]
         assert headers["Databricks-Ai-Gateway-Request-Tags"] == tags
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     def test_request_tags_header_absent_when_env_unset(self, monkeypatch):
         monkeypatch.delenv("AI_GATEWAY_REQUEST_TAGS", raising=False)
         overlay = codex.render_overlay(WS)
         headers = overlay["model_providers"]["Databricks"]["http_headers"]
         assert "Databricks-Ai-Gateway-Request-Tags" not in headers
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_parent_adds_discovery_header(self):
         overlay = codex.render_overlay(WS, parent_schema="main.default")
         headers = overlay["model_providers"]["Databricks"]["http_headers"]
         assert headers["Databricks-Model-Service-Parent-Schema"] == "main.default"
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_managed_http_headers_added(self):
         overlay = codex.render_overlay(
             WS, managed_http_headers={"x-databricks-workspace": "eng-ml-inference"}
@@ -259,6 +287,7 @@ class TestRenderOverlay:
         assert headers["x-databricks-workspace"] == "eng-ml-inference"
         assert "User-Agent" in headers  # ucode's own header is retained alongside.
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_managed_http_headers_override_ucode_header(self, monkeypatch):
         monkeypatch.setattr(codex, "ug_version", lambda: "0.1.0")
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.123.0")
@@ -276,6 +305,7 @@ class TestRenderOverlay:
 
 
 class TestRenderOverlayUserAgent:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_user_agent_set_on_provider(self, monkeypatch):
         monkeypatch.setattr(codex, "ug_version", lambda: "0.1.0")
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.123.0")
@@ -286,6 +316,7 @@ class TestRenderOverlayUserAgent:
             == f"ucode/0.1.0 codex/0.123.0 {client_platform()}"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_managed_keys_include_http_headers(self):
         # Revert must clean up the new key.
         assert ["model_providers", "Databricks", "http_headers"] in codex.MANAGED_KEYS
@@ -293,6 +324,7 @@ class TestRenderOverlayUserAgent:
 
 
 class TestCodexWriteConfig:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_writes_ucode_profile_config_file(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         backup_path = tmp_path / "codex-ucode-config.backup.toml"
@@ -309,6 +341,7 @@ class TestCodexWriteConfig:
         assert "model_reasoning_effort" not in doc
         assert "profiles" not in doc
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_smart_routing_preserves_configured_startup_model(self, tmp_path, monkeypatch):
         config_path = tmp_path / "ucode.config.toml"
         config_path.write_text('model = "gpt-5.6-sol"\n')
@@ -325,6 +358,7 @@ class TestCodexWriteConfig:
         assert read_toml_safe(config_path)["model"] == "gpt-5.6-sol"
         assert codex._smart_routing_config_model(state) == "gpt-5.6-sol"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_removes_discovered_model_id(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         backup_path = tmp_path / "codex-ucode-config.backup.toml"
@@ -340,6 +374,7 @@ class TestCodexWriteConfig:
         doc = read_toml_safe(config_path)
         assert "model" not in doc
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_removes_uc_model_services_id(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         backup_path = tmp_path / "codex-ucode-config.backup.toml"
@@ -355,6 +390,7 @@ class TestCodexWriteConfig:
         doc = read_toml_safe(config_path)
         assert "model" not in doc
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_smart_routing_prunes_stale_catalog_reference(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -371,6 +407,7 @@ class TestCodexWriteConfig:
         # Smart routing selects dynamically, so a leftover static catalog is not kept.
         assert "model_catalog_json" not in read_toml_safe(config_path)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_unmanaged_configure_prunes_catalog_reference(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -386,6 +423,7 @@ class TestCodexWriteConfig:
         # An unmanaged configure builds no catalog, so a prior config's catalog reference is dropped.
         assert "model_catalog_json" not in read_toml_safe(config_path)
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_provider_drops_stale_model_without_persisting_header(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         backup_path = tmp_path / "codex-ucode-config.backup.toml"
@@ -409,6 +447,7 @@ class TestCodexWriteConfig:
         headers = doc["model_providers"]["Databricks"]["http_headers"]
         assert "Databricks-Model-Provider-Service" not in headers
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_non_provider_write_removes_stale_provider_header(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", config_path)
@@ -423,6 +462,7 @@ class TestCodexWriteConfig:
         headers = read_toml_safe(config_path)["model_providers"]["Databricks"]["http_headers"]
         assert "Databricks-Model-Provider-Service" not in headers
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_replaces_stale_routing_headers(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", config_path)
@@ -444,6 +484,7 @@ class TestCodexWriteConfig:
         assert "Databricks-Model-Service-Parent-Schema" not in headers
         assert "Databricks-Model-Provider-Service" not in headers
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_writes_admin_http_headers(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", config_path)
@@ -462,6 +503,7 @@ class TestCodexWriteConfig:
         assert headers["x-databricks-workspace"] == "eng-ml-inference"  # admin header applied
         assert "User-Agent" in headers  # ucode's own header kept
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_drops_admin_http_header_after_removal(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", config_path)
@@ -483,6 +525,7 @@ class TestCodexWriteConfig:
         assert "x-databricks-workspace" not in headers  # dropped on removal
         assert "User-Agent" in headers
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_legacy_replaces_stale_routing_headers(self, tmp_path, monkeypatch):
         config_dir = tmp_path / ".codex"
         legacy_path = config_dir / "config.toml"
@@ -506,6 +549,7 @@ class TestCodexWriteConfig:
         assert "Databricks-Model-Service-Parent-Schema" not in headers
         assert "Databricks-Model-Provider-Service" not in headers
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_clears_profile_model_preferences_before_launch(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         config_path.parent.mkdir()
@@ -522,6 +566,7 @@ class TestCodexWriteConfig:
         assert "model" not in doc
         assert "model_reasoning_effort" not in doc
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_preserves_profile_without_model_preferences(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         config_path.parent.mkdir()
@@ -532,6 +577,7 @@ class TestCodexWriteConfig:
         assert codex.clear_model_preferences({}) is False
         assert not (tmp_path / "backup.toml").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_preserves_profile_model_for_managed_default(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         config_path.parent.mkdir()
@@ -541,6 +587,7 @@ class TestCodexWriteConfig:
         assert codex.clear_model_preferences({"codex_default_model": "managed-default"}) is False
         assert read_toml_safe(config_path)["model"] == "managed-default"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_removes_legacy_ucode_profile_from_shared_config(self, tmp_path, monkeypatch):
         config_dir = tmp_path / ".codex"
         config_dir.mkdir()
@@ -569,6 +616,7 @@ class TestCodexWriteConfig:
         assert doc["profiles"]["other"]["model_provider"] == "keep"
         assert legacy_backup_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_writes_legacy_shared_config_when_codex_too_old(self, tmp_path, monkeypatch):
         config_dir = tmp_path / ".codex"
         legacy_path = config_dir / "config.toml"
@@ -594,6 +642,7 @@ class TestCodexWriteConfig:
         assert provider["base_url"] == f"{WS}/ai-gateway/codex/v1"
         assert provider["wire_api"] == "responses"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_config_write_does_not_persist_smart_routing_hooks(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         config_path.parent.mkdir()
@@ -627,6 +676,7 @@ class TestCodexWriteConfig:
         ]
         assert pre_tool_commands == ["user-policy"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_config_write_removes_legacy_routing_hooks(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         backup_path = tmp_path / "backup.toml"
@@ -653,6 +703,7 @@ class TestCodexWriteConfig:
 
         assert "hooks" not in read_toml_safe(config_path)
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_config_write_strips_codex_hook_trust_state(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         config_path.parent.mkdir()
@@ -685,6 +736,7 @@ class TestCodexWriteConfig:
         assert pre_tool_commands == ["user-policy"]
         assert doc["model_provider"] == "Databricks"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_legacy_write_preserves_other_profiles_in_shared_config(self, tmp_path, monkeypatch):
         config_dir = tmp_path / ".codex"
         config_dir.mkdir()
@@ -711,16 +763,19 @@ class TestCodexWriteConfig:
 
 
 class TestCodexLegacyLayoutDetection:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_new_codex_uses_modern_layout(self, monkeypatch):
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.134.0")
 
         assert codex._use_legacy_layout() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_old_codex_uses_legacy_layout(self, monkeypatch):
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.133.0")
 
         assert codex._use_legacy_layout() is True
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_unknown_version_uses_modern_layout(self, monkeypatch):
         monkeypatch.setattr(codex, "agent_version", lambda binary: "unknown")
 
@@ -728,6 +783,7 @@ class TestCodexLegacyLayoutDetection:
 
 
 class TestCodexSmartRouting:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_disable_removes_only_ucode_hooks(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         legacy_path = tmp_path / ".codex" / "config.toml"
@@ -764,6 +820,7 @@ class TestCodexSmartRouting:
 
 
 class TestCodexRemoveLegacyProfile:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("old_ucode_entries", [False, True])
     def test_preserves_users_databricks_provider(self, tmp_path, monkeypatch, old_ucode_entries):
         profile_path = tmp_path / "ucode.config.toml"
@@ -798,6 +855,7 @@ class TestCodexRemoveLegacyProfile:
         if not old_ucode_entries:
             assert shared_path.read_text() == original
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_drops_provider_block_on_modern_path(self, tmp_path, monkeypatch):
         config_dir = tmp_path / ".codex"
         config_dir.mkdir()
@@ -829,6 +887,7 @@ class TestCodexRemoveLegacyProfile:
 
 
 class TestCodexRevertLegacySharedConfig:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_strips_all_ucode_entries(self, tmp_path, monkeypatch):
         config_dir = tmp_path / ".codex"
         config_dir.mkdir()
@@ -854,6 +913,7 @@ class TestCodexRevertLegacySharedConfig:
         assert doc["profiles"]["other"]["model_provider"] == "keep"
         assert "model_providers" not in doc
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_returns_false_when_no_ucode_entries(self, tmp_path, monkeypatch):
         config_dir = tmp_path / ".codex"
         config_dir.mkdir()
@@ -867,12 +927,14 @@ class TestCodexRevertLegacySharedConfig:
         doc = read_toml_safe(legacy_path)
         assert doc["profiles"]["other"]["model_provider"] == "keep"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_returns_false_when_no_shared_config(self, tmp_path, monkeypatch):
         profile_path = tmp_path / ".codex" / "ucode.config.toml"
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", profile_path)
 
         assert codex.revert_legacy_shared_config() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_strips_ucode_app_catalog_reference(self, capsys):
         shared_path = codex.CODEX_CONFIG_PATH.parent / "config.toml"
         shared_path.parent.mkdir()
@@ -895,6 +957,7 @@ class TestCodexRevertLegacySharedConfig:
 
 
 class TestCodexAppCatalog:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_publish_refresh_and_reattach_preserve_settings_and_report_restart(self, capsys):
         shared_path = codex.CODEX_CONFIG_PATH.parent / "config.toml"
         shared_path.parent.mkdir()
@@ -933,6 +996,7 @@ class TestCodexAppCatalog:
         assert shared_path.read_text() == first_config
         assert "codex app-server daemon restart" in " ".join(capsys.readouterr().err.split())
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_invalid_shared_config_is_not_overwritten(self):
         shared_path = codex.CODEX_CONFIG_PATH.parent / "config.toml"
         shared_path.parent.mkdir()
@@ -946,6 +1010,7 @@ class TestCodexAppCatalog:
         assert shared_path.read_text() == original
         assert codex.CODEX_MODEL_CATALOG_PATH.read_text() == "previous catalog"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("previous_catalog", [False, True])
     def test_custom_provider_keeps_its_own_model_discovery(self, previous_catalog, capsys):
         if previous_catalog:
@@ -973,6 +1038,7 @@ class TestCodexAppCatalog:
         else:
             assert "daemon restart" not in output
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_dry_run_leaves_config_and_catalog_unchanged(self, monkeypatch):
         codex.sync_app_model_catalog({"models": [{"slug": "previous"}]})
         shared_path = codex.CODEX_CONFIG_PATH.parent / "config.toml"
@@ -985,6 +1051,7 @@ class TestCodexAppCatalog:
         assert shared_path.read_bytes() == original
         assert codex.CODEX_MODEL_CATALOG_PATH.read_bytes() == catalog_before
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_reconfigure_clears_discovered_app_catalog(self, monkeypatch):
         codex.sync_app_model_catalog({"models": [{"slug": "previous-workspace"}]})
         monkeypatch.setattr(codex, "agent_version", lambda _: "0.154.0")
@@ -996,6 +1063,7 @@ class TestCodexAppCatalog:
         assert "model_catalog_json" not in read_toml_safe(shared_path)
         assert not codex.CODEX_MODEL_CATALOG_PATH.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_global_flag_keeps_app_catalog_reference(self, monkeypatch):
         monkeypatch.setattr(
             codex,
@@ -1005,6 +1073,7 @@ class TestCodexAppCatalog:
         managed_files.set_machine_wide_only(True)
         assert codex.detach_app_model_catalog() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_failed_static_validation_detaches_previous_app_catalog(self, monkeypatch):
         codex.sync_app_model_catalog({"models": [{"slug": "old-model"}]})
         original_catalog = codex.CODEX_MODEL_CATALOG_PATH.read_bytes()
@@ -1022,6 +1091,7 @@ class TestCodexAppCatalog:
         )
         assert codex.CODEX_MODEL_CATALOG_PATH.read_bytes() == original_catalog
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_revert_preserves_subsequent_user_catalog(self, tmp_path):
         codex.sync_app_model_catalog({"models": [{"slug": "gpt-mps"}]})
         shared_path = codex.CODEX_CONFIG_PATH.parent / "config.toml"
@@ -1038,6 +1108,7 @@ class TestCodexDefaultModel:
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "ucode.config.toml")
         monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "backup.toml")
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_reads_without_touching_profile_model_preferences(self, tmp_path):
         original = 'model = "gpt-5.6-sol"\nmodel_reasoning_effort = "medium"\n'
         codex.CODEX_CONFIG_PATH.write_text(original, encoding="utf-8")
@@ -1045,9 +1116,11 @@ class TestCodexDefaultModel:
         assert codex.default_model({"codex_models": ["system.ai.gpt-5-6-luna"]}) is None
         assert codex.CODEX_CONFIG_PATH.read_text(encoding="utf-8") == original
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_none_when_no_configured_model(self):
         assert codex.default_model({}) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_managed_default_model_takes_priority(self):
         state = {
             "codex_default_model": "admin-chosen-default",
@@ -1057,22 +1130,27 @@ class TestCodexDefaultModel:
 
 
 class TestCodexValidateCmd:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_starts_with_binary(self):
         cmd = codex.validate_cmd("codex")
         assert cmd[0] == "codex"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_uses_exec_subcommand(self):
         cmd = codex.validate_cmd("codex")
         assert "exec" in cmd
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_uses_ucode_profile(self):
         cmd = codex.validate_cmd("codex")
         assert cmd[:3] == ["codex", "--profile", "ucode"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_has_prompt(self):
         cmd = codex.validate_cmd("codex")
         assert len(cmd) > 2
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_skips_git_repo_check(self):
         # Validation runs in arbitrary cwd (e.g., ~/Documents); without this
         # flag Codex refuses to run outside a trusted/git directory.
@@ -1116,6 +1194,7 @@ class TestCodexLaunch:
         )
         return launches
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("launch_state", "provider_env", "parent_env"),
         [
@@ -1156,6 +1235,7 @@ class TestCodexLaunch:
         assert "UG_CODEX_SMART_ROUTER_RECIPE" not in os.environ
         assert "UG_CODEX_REQUEST_TAGS" not in os.environ
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_smart_routing_overlay_exports_launch_headers(self, monkeypatch):
         monkeypatch.setenv("UG_CODEX_SMART_ROUTER_RECIPE", "stale")
         monkeypatch.setenv("UG_CODEX_REQUEST_TAGS", "stale")
@@ -1175,6 +1255,7 @@ class TestCodexLaunch:
         assert os.environ["UG_CODEX_SMART_ROUTER_RECIPE"] == "task_v3"
         assert os.environ["UG_CODEX_REQUEST_TAGS"] == tags
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_sets_oauth_token(self, tmp_path, monkeypatch):
         monkeypatch.delenv("OAUTH_TOKEN", raising=False)
         launches = self._patch(tmp_path, monkeypatch)
@@ -1188,6 +1269,7 @@ class TestCodexLaunch:
         assert os.environ["OAUTH_TOKEN"] == "fresh-token"
         assert launches[0][-1] == "--search"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("custom_catalog", [None, "/user/isaac-app-model-catalog.json"])
     def test_native_update_detaches_catalog_without_discovery(
         self, tmp_path, monkeypatch, custom_catalog
@@ -1232,6 +1314,7 @@ class TestCodexLaunch:
         assert launches[0][-1] == "update"
         assert read_toml_safe(shared_path).get("model_catalog_json") == custom_catalog
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_provider_discovery_uses_authoritative_catalog(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
         catalog_path = tmp_path / "models.json"
@@ -1278,6 +1361,7 @@ class TestCodexLaunch:
         )
         assert 'Databricks-Model-Provider-Service = "main.default.openai"' in provider_arg
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("custom_catalog", [None, "/user/isaac-app-model-catalog.json"])
     def test_incompatible_discovery_removes_only_ug_reference(
         self, tmp_path, monkeypatch, custom_catalog
@@ -1309,6 +1393,7 @@ class TestCodexLaunch:
         assert codex.CODEX_MODEL_CATALOG_PATH.read_bytes() == original_catalog
         assert not list(codex.CODEX_MODEL_CATALOG_PATH.parent.glob("codex-model-catalog-*.json"))
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_provider_discovery_preserves_custom_app_catalog(self, tmp_path, monkeypatch, capsys):
         launches = self._patch(tmp_path, monkeypatch)
         catalog_path = tmp_path / "models.json"
@@ -1335,6 +1420,7 @@ class TestCodexLaunch:
         assert "leaving it unchanged" in " ".join(output.err.split())
         assert "daemon restart" not in output.err
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_provider_pins_first_catalog_model(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
         catalog = {"models": [{"slug": "gpt-primary"}, {"slug": "gpt-secondary"}]}
@@ -1353,6 +1439,7 @@ class TestCodexLaunch:
 
         assert 'model="gpt-primary"' in launches[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("model_args", [["--model", "gpt-chosen"], ["-m", "gpt-chosen"]])
     def test_provider_does_not_override_user_model(self, tmp_path, monkeypatch, model_args):
         launches = self._patch(tmp_path, monkeypatch)
@@ -1373,6 +1460,7 @@ class TestCodexLaunch:
         assert not any(arg.startswith("model=") for arg in launches[0])
         assert launches[0][-len(model_args) :] == model_args
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_provider_keeps_managed_default_model(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
         # Top-level `model` (a managed default) must precede the table header so it
@@ -1404,6 +1492,7 @@ class TestCodexLaunch:
         assert 'model="managed-default"' in launches[0]
         assert 'model="gpt-mps"' not in launches[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_parent_discovery_uses_authoritative_catalog(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
         catalog_path = tmp_path / "models.json"
@@ -1433,6 +1522,7 @@ class TestCodexLaunch:
         )
         assert 'Databricks-Model-Service-Parent-Schema = "main.default"' in parent_arg
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_transient_parent_suppresses_persisted_provider(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
         seen = {}
@@ -1465,6 +1555,7 @@ class TestCodexLaunch:
         assert 'Databricks-Model-Service-Parent-Schema = "main.managed"' in provider_arg
         assert "Databricks-Model-Provider-Service" not in provider_arg
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_parent_discovery_refreshes_when_parent_changes(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "CODEX_MODEL_CATALOG_PATH", tmp_path / "models.json")
@@ -1496,6 +1587,7 @@ class TestCodexLaunch:
             codex.CODEX_MODEL_CATALOG_PATH
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("tool_args", [[], ["--model", "gpt-mps"]])
     def test_provider_launches_when_discovery_is_unavailable(
         self, tmp_path, monkeypatch, tool_args
@@ -1549,6 +1641,7 @@ class TestCodexLaunch:
         )
         return launches[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_bedrock_runtime_swaps_builtin_web_search_for_mcp(self, tmp_path, monkeypatch):
         args = self._launch_with_provider_type(tmp_path, monkeypatch, "amazon_bedrock")
 
@@ -1558,6 +1651,7 @@ class TestCodexLaunch:
         assert "mcp-proxy" in entry
         assert not any(a == "mcp_servers={}" or a.startswith("mcp_servers=") for a in args)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "provider_type", ["bedrock_mantle", "openai", "azure_openai", "microsoft_foundry"]
     )
@@ -1567,6 +1661,7 @@ class TestCodexLaunch:
         assert not any(a.startswith("web_search=") for a in args)
         assert not any(a.startswith("mcp_servers") for a in args)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_bedrock_runtime_does_not_duplicate_user_mcp(self, tmp_path, monkeypatch):
         (tmp_path / "user.config.toml").write_text(
             '[mcp_servers.my-search]\ncommand = "ug"\n'
@@ -1578,6 +1673,7 @@ class TestCodexLaunch:
         assert 'web_search="disabled"' in args
         assert not any(a.startswith("mcp_servers") for a in args)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_bedrock_runtime_does_not_duplicate_managed_mcp(self, tmp_path, monkeypatch):
         args = self._launch_with_provider_type(
             tmp_path,
@@ -1597,6 +1693,7 @@ class TestCodexLaunch:
         assert 'web_search="disabled"' in args
         assert not any(a.startswith("mcp_servers") for a in args)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_unknown_provider_type_leaves_launch_unchanged(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "CODEX_MODEL_CATALOG_PATH", tmp_path / "app-catalog.json")
@@ -1618,6 +1715,7 @@ class TestCodexLaunch:
 
         assert not any(a.startswith(("web_search=", "mcp_servers")) for a in launches[0])
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_provider_keeps_other_discovery_failures_fatal(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
         monkeypatch.setattr(
@@ -1635,6 +1733,7 @@ class TestCodexLaunch:
 
         assert launches == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_discovery_error_survives_unreadable_shared_config(self, tmp_path, monkeypatch, capsys):
         launches = self._patch(tmp_path, monkeypatch)
         shared_path = tmp_path / "config.toml"
@@ -1656,6 +1755,7 @@ class TestCodexLaunch:
         assert shared_path.read_text() == original
         assert "Cannot update Codex App settings" in " ".join(capsys.readouterr().err.split())
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_provider_rejects_managed_model_catalog(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
         managed_path = tmp_path / "managed_config.toml"
@@ -1671,6 +1771,7 @@ class TestCodexLaunch:
 
         assert launches == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_non_provider_launch_removes_stale_provider_header(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
         profile_path = tmp_path / "ucode.config.toml"
@@ -1688,6 +1789,7 @@ class TestCodexLaunch:
         )
         assert "Databricks-Model-Provider-Service" not in provider_arg
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_launch_adds_ug_headers_without_writing_the_profile(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
         profile_path = tmp_path / "ucode.config.toml"
@@ -1703,6 +1805,7 @@ class TestCodexLaunch:
         assert "testenv://liteswap/a" in provider_arg
         assert profile_path.read_text(encoding="utf-8") == before
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_smart_routing_overlay_adds_ug_headers_keeping_existing_ones(self, monkeypatch):
         monkeypatch.setenv("UG_HEADERS", "x-team: other\nX-New: 1")
         monkeypatch.setattr(
@@ -1720,6 +1823,7 @@ class TestCodexLaunch:
             "X-New": "1",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_managed_run_drops_ug_headers_once_with_a_warning(self, monkeypatch):
         warnings: list[str] = []
         monkeypatch.setenv("UG_HEADERS", "X-New: 1")
@@ -1742,6 +1846,7 @@ class TestCodexLaunch:
         assert len(warnings) == 1
         assert "published agent configuration" in warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_provider_discovery_uses_custom_oauth_token(self, tmp_path, monkeypatch):
         self._patch(tmp_path, monkeypatch)
         catalog_path = tmp_path / "models.json"
@@ -1787,6 +1892,7 @@ class TestCodexLaunch:
         }
         assert os.environ["OAUTH_TOKEN"] == "custom-token"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_catalog_paths_are_provider_scoped(self, tmp_path, monkeypatch):
         monkeypatch.setattr(codex, "CODEX_MODEL_CATALOG_PATH", tmp_path / "models.json")
 
@@ -1796,6 +1902,7 @@ class TestCodexLaunch:
         assert first != second
         assert first == codex._model_catalog_path(WS, "provider:main.default.first")
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_catalog_write_is_complete_and_atomic(self, tmp_path):
         path = tmp_path / "models.json"
         catalog = {"models": [{"slug": "gpt-mps"}]}
@@ -1805,6 +1912,7 @@ class TestCodexLaunch:
         assert json.loads(path.read_text(encoding="utf-8")) == catalog
         assert list(tmp_path.glob(".models.json.*.tmp")) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_catalog_write_reports_path_on_failure(self, tmp_path, monkeypatch):
         path = tmp_path / "models.json"
         monkeypatch.setattr(codex.os, "replace", lambda *args: (_ for _ in ()).throw(OSError()))
@@ -1814,6 +1922,7 @@ class TestCodexLaunch:
 
         assert list(tmp_path.glob(".models.json.*.tmp")) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_catalog_cleanup_does_not_mask_write_failure(self, tmp_path, monkeypatch):
         path = tmp_path / "models.json"
         monkeypatch.setattr(codex.os, "replace", lambda *args: (_ for _ in ()).throw(OSError()))
@@ -1826,6 +1935,7 @@ class TestCodexLaunch:
         with pytest.raises(RuntimeError, match=re.escape(str(path))):
             codex._write_model_catalog(path, {"models": [{"slug": "gpt-mps"}]})
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_injects_otel_config_when_tracing_enabled(self, tmp_path, monkeypatch):
         self._patch(tmp_path, monkeypatch)
         server = Mock(server_address=("127.0.0.1", 54321))
@@ -1862,6 +1972,7 @@ class TestCodexLaunch:
         assert "Authorization" not in otel  # no credential in argv; the proxy injects it
         assert argv[-2:] == ["exec", "hi"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("signed_in", [True, False])
     @pytest.mark.parametrize("selection", [None, "system.ai.gpt"])
     @pytest.mark.parametrize("default_model", [None, "system.ai.gpt", "cat.s.seat"])
@@ -1891,6 +2002,7 @@ class TestCodexLaunch:
         assert cached == auth
         detect.assert_called_once_with(WS, "tok", "cat.s.seat", use_cache=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_invalid_saved_entries_and_token_failure_are_retried(
         self, tmp_path, monkeypatch, capsys
     ):
@@ -1920,6 +2032,7 @@ class TestCodexLaunch:
         assert discover() == names
         assert [call.args[2] for call in lookup.call_args_list] == names[:2]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("configuring", [False, True])
     @pytest.mark.parametrize("source", ["explicit", "default", "list"])
     def test_signed_out_relay_only_selects_browser_login_for_explicit_model(
@@ -1950,6 +2063,7 @@ class TestCodexLaunch:
         assert ("codex login" in output) is (not auth.relayed)
         assert "cat.s.seat" not in output
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("selected", [None, "explicit", "default"])
     def test_model_service_relay_when_managed_config_cannot_be_read(
         self, tmp_path, monkeypatch, selected
@@ -1980,6 +2094,7 @@ class TestCodexLaunch:
                 state, selected_model=None, configuring=False, selected_only=False
             ).relayed
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("selected", [None, "explicit", "default"])
     @pytest.mark.parametrize("filename", ["managed_config.toml", "requirements.toml"])
     def test_enforced_auth_keeps_gateway_even_when_writes_are_skipped(
@@ -2016,6 +2131,7 @@ class TestCodexLaunch:
                 state, selected_model=None, configuring=False, selected_only=False
             ).relayed
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("provider", "checked", "saved"),
         [
@@ -2087,6 +2203,7 @@ class TestCodexLaunch:
         cache.stop.assert_called_once_with()
         server.shutdown.assert_called_once_with()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_relayed_launch_logs_in_when_not_chatgpt(self, tmp_path, monkeypatch):
         self._patch(tmp_path, monkeypatch)
         run = Mock(return_value=Mock(returncode=0, stdout="", stderr="Logged in using an API key"))
@@ -2109,6 +2226,7 @@ class TestCodexLaunch:
         with pytest.raises(RuntimeError, match="`codex login` failed"):
             codex._ensure_chatgpt_login("codex")
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_access_token_env_skips_the_chatgpt_login(self, tmp_path, monkeypatch):
         self._patch(tmp_path, monkeypatch)
         run = Mock()
@@ -2122,6 +2240,7 @@ class TestCodexLaunch:
         codex._ensure_chatgpt_login("codex")
         assert run.call_args.args[0][1:] == ["login"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_relayed_launch_rejects_smart_routing(self, tmp_path, monkeypatch):
         self._patch(tmp_path, monkeypatch)
         with pytest.raises(RuntimeError, match="Smart routing can't be used"):
@@ -2131,6 +2250,7 @@ class TestCodexLaunch:
                 options=LaunchOptions(launch_smart_routing=True),
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_no_otel_config_when_tracing_disabled(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
 
@@ -2138,6 +2258,7 @@ class TestCodexLaunch:
 
         assert not any(arg.startswith("otel=") for arg in launches[0])
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         "tool_args",
         [
@@ -2166,6 +2287,7 @@ class TestCodexLaunch:
         assert 'base_url = "https://example.databricks.com/ai-gateway/codex/v1"' in provider_arg
         assert "Upgrade Codex" not in capsys.readouterr().err
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_launch_does_not_forward_hook_trust_state(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
         profile_path = tmp_path / "ucode.config.toml"
@@ -2195,6 +2317,7 @@ class TestCodexLaunch:
         pre_tool_override = next(arg for arg in argv if arg.startswith("hooks.PreToolUse="))
         assert "route-subagent" in pre_tool_override
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("tool_args", [[], ["exec", "hi"]])
     @pytest.mark.parametrize("stale_profile", [False, True])
     @pytest.mark.parametrize("version", ["0.129.0", "0.133.0"])
@@ -2232,6 +2355,7 @@ class TestCodexLaunch:
         assert "Upgrade Codex to 0.134.0 or newer" in warning
         assert "codex --version" in warning
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_requires_populated_ucode_profile(self, tmp_path, monkeypatch):
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "missing.config.toml")
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.134.0")
@@ -2274,6 +2398,7 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(managed_files, "managed_writes_allowed", lambda **kwargs: True)
         return config_path, managed_path
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_writes_managed_config_by_default(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         state = {"workspace": WS, "codex_models": ["gpt-5"]}
@@ -2285,6 +2410,7 @@ class TestCodexManagedConfig:
         assert "Databricks" in doc["model_providers"]
         assert read_toml_safe(config_path)["model_provider"] == "Databricks"
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_global_flag_writes_only_managed_config(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         desktop: list = []
@@ -2323,6 +2449,7 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(managed_files, "reconcile_privileged_files", fake_privileged)
         return managed_path.parent / codex.MANAGED_MODEL_CATALOG_NAME
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_static_list_is_enforced_through_managed_catalog(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
@@ -2336,6 +2463,7 @@ class TestCodexManagedConfig:
             codex.CODEX_MODEL_CATALOG_PATH
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_static_catalog_uses_workspace_launch_credentials(self, tmp_path, monkeypatch):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         self._patch_catalog(tmp_path, monkeypatch, managed_path)
@@ -2359,6 +2487,7 @@ class TestCodexManagedConfig:
 
         assert credentials == [("chosen", WS)]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         "kwargs", [{}, {"provider": "main.default.openai"}, {"parent_schema": "main.models"}]
     )
@@ -2376,6 +2505,7 @@ class TestCodexManagedConfig:
         assert "model_catalog_json" not in read_toml_safe(managed_path)
         assert not catalog_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_failed_catalog_write_leaves_managed_file_unreferenced(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
@@ -2395,6 +2525,7 @@ class TestCodexManagedConfig:
             codex.CODEX_MODEL_CATALOG_PATH
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("replacement", [None, {"models": [{"slug": "gpt-6"}]}])
     def test_second_user_revert_restores_catalog_before_reference(
         self, tmp_path, monkeypatch, replacement
@@ -2429,6 +2560,7 @@ class TestCodexManagedConfig:
         assert catalog_path.read_text() == original_catalog
         assert json.loads((backups / "manifest.json").read_text())["files"] == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         "error", [PermissionError("denied"), RuntimeError("verification failed")]
     )
@@ -2454,6 +2586,7 @@ class TestCodexManagedConfig:
         assert managed_path.read_text() == original_toml
         assert catalog_path.read_text() == original_catalog
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("concurrent_edit", [False, True])
     def test_catalog_rollback_failure_is_reported(self, tmp_path, monkeypatch, concurrent_edit):
         _, managed_path = self._patch(tmp_path, monkeypatch)
@@ -2486,6 +2619,7 @@ class TestCodexManagedConfig:
             external if concurrent_edit else replacement
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("failure", ["catalog", "toml"])
     def test_failed_revert_retains_backup_and_can_retry(self, tmp_path, monkeypatch, failure):
         _, managed_path = self._patch(tmp_path, monkeypatch)
@@ -2521,6 +2655,7 @@ class TestCodexManagedConfig:
         assert managed_path.read_text() == original_toml
         assert catalog_path.read_text() == original_catalog
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_failed_first_catalog_install_removes_unreferenced_file(self, tmp_path, monkeypatch):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
@@ -2538,6 +2673,7 @@ class TestCodexManagedConfig:
         assert managed_path.read_text() == original_toml
         assert not catalog_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("existing_reference", [False, True])
     def test_revert_preserves_another_writers_catalog(
         self, tmp_path, monkeypatch, existing_reference
@@ -2563,6 +2699,7 @@ class TestCodexManagedConfig:
         assert json.loads(catalog_path.read_text()) == external
         assert managed_path.exists() is existing_reference
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("restored", [True, False])
     def test_revert_removes_managed_catalog_once_unreferenced(
         self, tmp_path, monkeypatch, restored
@@ -2582,6 +2719,7 @@ class TestCodexManagedConfig:
 
         assert catalog_path.exists() is not restored
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("state", "kwargs"),
         [({"codex_static_models": ["gpt-6"]}, {}), ({}, {"provider": "main.default.openai"})],
@@ -2606,6 +2744,7 @@ class TestCodexManagedConfig:
             assert "model_catalog_json" not in read_toml_safe(managed_path)
             assert not catalog_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_headless_launch_leaves_catalog_with_only_new_metadata(self, tmp_path, monkeypatch):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
@@ -2622,6 +2761,7 @@ class TestCodexManagedConfig:
 
         assert json.loads(catalog_path.read_text()) == self.CATALOG
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     def test_configure_refreshes_same_slug_managed_catalog_and_preserves_mcp(
         self, tmp_path, monkeypatch
     ):
@@ -2661,6 +2801,7 @@ class TestCodexManagedConfig:
         assert managed["custom"] == {"keep": "value"}
         assert managed["mcp_servers"]["admin"] == {"url": "https://admin.example/mcp"}
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_global_flag_rejects_relay_legacy_and_missing_managed_file(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         managed_files.set_machine_wide_only(True)
@@ -2677,6 +2818,7 @@ class TestCodexManagedConfig:
         assert not config_path.exists()
         assert not managed_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_relayed_writes_proxyless_provider_and_skips_managed_file(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         config_path.parent.mkdir(parents=True)
@@ -2707,6 +2849,7 @@ class TestCodexManagedConfig:
         assert "auth" in provider
         assert "codex_relayed" not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("provider", [None, "cat.s.mps"])
     @pytest.mark.parametrize("filename", ["managed_config.toml", "requirements.toml"])
     def test_configure_unlocks_relay_without_removing_gateway_auth(
@@ -2746,6 +2889,7 @@ class TestCodexManagedConfig:
         codex.revert_managed_config()
         assert read_toml_safe(managed_path) == tomlkit.parse(baseline)
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         "blocker",
         [
@@ -2788,6 +2932,7 @@ class TestCodexManagedConfig:
 
         assert managed_path.read_bytes() == before
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("failure", ["login", "privilege"])
     def test_failed_configure_preserves_gateway_auth(self, tmp_path, monkeypatch, failure):
         _, managed_path = self._patch(tmp_path, monkeypatch)
@@ -2808,6 +2953,7 @@ class TestCodexManagedConfig:
         assert managed_path.read_bytes() == original
         assert not managed_files.CODEX_SYSTEM_CONFIG_PATH.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_relay_migration_preserves_concurrent_policy_change(self, tmp_path, monkeypatch):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         codex.write_tool_config({"workspace": WS})
@@ -2830,6 +2976,7 @@ class TestCodexManagedConfig:
 
         assert managed_path.read_text() == policy
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_dry_run_configure_preserves_auth_without_login(self, tmp_path, monkeypatch):
         from ucode import config_io
 
@@ -2847,6 +2994,7 @@ class TestCodexManagedConfig:
         assert managed_path.read_bytes() == original
         assert not managed_files.CODEX_SYSTEM_CONFIG_PATH.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("entry_point", ["explicit_service", "static_list", "provider"])
     def test_requirements_blocker_preserves_ug_auth(self, tmp_path, monkeypatch, entry_point):
         _, path = self._patch(tmp_path, monkeypatch)
@@ -2875,6 +3023,7 @@ class TestCodexManagedConfig:
 
         assert (path.read_bytes(), requirements.read_bytes()) == before
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_relayed_rejects_managed_provider_override(self, tmp_path, monkeypatch):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         managed_path.parent.mkdir(parents=True)
@@ -2894,6 +3043,7 @@ class TestCodexManagedConfig:
         with pytest.raises(RuntimeError, match=r"define model_providers\.DatabricksRelay at"):
             codex.write_tool_config({"workspace": WS}, provider="cat.s.mps", relayed=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_relayed_state_requires_relay_compatible_scope(self, tmp_path, monkeypatch):
         self._patch(tmp_path, monkeypatch)
         scopes = []
@@ -2905,6 +3055,7 @@ class TestCodexManagedConfig:
         codex.managed_config_is_current({"codex_relayed": True})
         assert scopes == ["relay-compatible"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_windows_writes_requirements_shaped_config(self, tmp_path, monkeypatch):
         config_path, _ = self._patch(tmp_path, monkeypatch)
         managed_path = tmp_path / "ProgramData" / "requirements.toml"
@@ -2929,6 +3080,7 @@ class TestCodexManagedConfig:
         assert profile["model"] == "gpt-5"
         assert "env_http_headers" not in profile["model_providers"]["Databricks"]
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     @pytest.mark.parametrize("opt_out", ["env", "user_scope"])
     def test_skip_env_bypasses_managed_config(self, tmp_path, monkeypatch, opt_out):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
@@ -2947,6 +3099,7 @@ class TestCodexManagedConfig:
         assert read_toml_safe(config_path)["model_provider"] == "Databricks"
         assert not managed_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     def test_skip_env_trusts_a_stale_managed_file(self, tmp_path, monkeypatch):
         """The opt-out trusts whatever OS-managed file exists: no check, no write, no error."""
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
@@ -2967,6 +3120,7 @@ class TestCodexManagedConfig:
         assert config_path.exists()
         assert managed_path.read_text(encoding="utf-8") == stale
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_user_scope_launches_over_stale_managed_override(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         managed_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2983,6 +3137,7 @@ class TestCodexManagedConfig:
         assert read_toml_safe(config_path)["model_provider"] == "Databricks"
         assert "old-workspace" in managed_path.read_text(encoding="utf-8")
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     def test_skip_env_no_error_without_stale_override(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
@@ -2992,6 +3147,7 @@ class TestCodexManagedConfig:
         assert read_toml_safe(config_path)["model_provider"] == "Databricks"
         assert not managed_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("previous_provider", ["ucode-databricks", "databricks"])
     def test_reconfigure_selects_databricks_in_existing_profile_and_managed_config(
         self, tmp_path, monkeypatch, previous_provider
@@ -3012,6 +3168,7 @@ class TestCodexManagedConfig:
             assert doc["model_providers"]["Databricks"]["base_url"].startswith(WS)
             assert "auth" in doc["model_providers"]["Databricks"]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_managed_config_preserves_other_keys(self, tmp_path, monkeypatch):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         managed_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3072,6 +3229,7 @@ class TestCodexManagedConfig:
         )
         return managed_path, sudo_writes
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_reapply_unchanged_config_invokes_no_sudo(self, tmp_path, monkeypatch):
         # Codex parity: repeated launches with an unchanged config reach a fixed point with no
         # further privileged writes.
@@ -3086,6 +3244,7 @@ class TestCodexManagedConfig:
         assert len(sudo_writes) == baseline  # semantic no-op: no additional privileged writes
         assert managed_path.read_bytes() == first_bytes
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_admin_unrelated_edit_invokes_no_sudo(self, tmp_path, monkeypatch):
         # An admin's unrelated top-level key is preserved and does not force a ug rewrite.
         managed_path, sudo_writes = self._sudo_counting_env(tmp_path, monkeypatch)
@@ -3103,6 +3262,7 @@ class TestCodexManagedConfig:
         assert managed_path.read_bytes() == before
         assert read_toml_safe(managed_path)["approval_policy"] == "on-request"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         ("ug_version", "agent_version"),
         [("1.0", "0.135.0"), ("1.0", "unknown"), ("1.1", "0.134.0")],
@@ -3132,6 +3292,7 @@ class TestCodexManagedConfig:
             == f"ucode/{ug_version} codex/{agent_version} {client_platform()}"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_version_only_user_agent_change_is_not_a_noninteractive_conflict(
         self, tmp_path, monkeypatch
     ):
@@ -3146,6 +3307,7 @@ class TestCodexManagedConfig:
 
         assert managed_path.read_bytes() == before
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_user_agent_change_with_real_change_writes(self, tmp_path, monkeypatch):
         managed_path, sudo_writes = self._sudo_counting_env(tmp_path, monkeypatch)
         state = {"workspace": WS, "codex_models": ["gpt-5"]}
@@ -3163,6 +3325,7 @@ class TestCodexManagedConfig:
         assert headers["x-team"] == "eng-ml"
         assert headers["User-Agent"].endswith(f" codex/0.135.0 {client_platform()}")
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_provider_settings_stay_launch_scoped(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         managed_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3185,6 +3348,7 @@ class TestCodexManagedConfig:
         assert codex.MODEL_PROVIDER_SERVICE_HEADER not in managed_headers
         assert managed["model_catalog_json"] == "/tmp/stale.json"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_noninteractive_uses_local_config_when_managed_config_is_compatible(
         self, tmp_path, monkeypatch
     ):
@@ -3196,6 +3360,7 @@ class TestCodexManagedConfig:
 
         assert not managed_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_noninteractive_compatible_managed_config_is_read_only(self, tmp_path, monkeypatch):
         managed_path, sudo_writes = self._sudo_counting_env(
             tmp_path, monkeypatch, non_interactive=True
@@ -3216,6 +3381,7 @@ class TestCodexManagedConfig:
         assert state["managed_file_fingerprints"]["codex"]["scope"] == "local-compatible"
         assert codex.managed_config_is_current(state)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_headless_setup_outside_configure_warns_that_the_machine_file_was_not_updated(
         self, tmp_path, monkeypatch
     ):
@@ -3245,6 +3411,7 @@ class TestCodexManagedConfig:
         managed_files.request_explicit_managed_writes()
         return managed_path, sudo_writes
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_headless_configure_writes_the_machine_file(self, tmp_path, monkeypatch):
         # Same path as an interactive configure; the write itself settles privilege.
         managed_path, sudo_writes = self._headless_configure(tmp_path, monkeypatch)
@@ -3255,6 +3422,7 @@ class TestCodexManagedConfig:
         assert len(sudo_writes) == 1
         assert read_toml_safe(managed_path)["model_provider"] == codex.CODEX_MODEL_PROVIDER_NAME
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_headless_configure_fails_when_the_machine_file_cannot_be_written(
         self, tmp_path, monkeypatch
     ):
@@ -3277,6 +3445,7 @@ class TestCodexManagedConfig:
         assert "sudo: a password is required" in message
         assert "as root" in message and "`--user`" in message
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_noninteractive_repairs_conflicting_managed_config_without_prompting(
         self, tmp_path, monkeypatch
     ):
@@ -3297,6 +3466,7 @@ class TestCodexManagedConfig:
         assert written["model_providers"]["Databricks"] == local_provider
         assert len(sudo_writes) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_invalid_managed_toml_is_not_modified(self, tmp_path, monkeypatch):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         managed_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3307,6 +3477,7 @@ class TestCodexManagedConfig:
 
         assert managed_path.read_text(encoding="utf-8") == "[invalid"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_sudo_failure_uses_local_config_when_managed_config_is_compatible(
         self, tmp_path, monkeypatch
     ):
@@ -3335,6 +3506,7 @@ class TestCodexManagedConfig:
         assert "continuing with local settings" in warnings[0]
         assert verified == [{"scope": "local-compatible"}]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("interactive", [False, True])
     def test_sudo_failure_remains_fatal_when_managed_config_conflicts(
         self, tmp_path, monkeypatch, interactive
@@ -3356,6 +3528,7 @@ class TestCodexManagedConfig:
         with pytest.raises(managed_files.ManagedFileWriteUnavailable, match="sudo denied"):
             codex.write_tool_config({"workspace": WS, "codex_models": ["gpt-5"]})
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd configuration")
     def test_desktop_tracing_lifecycle(self, tmp_path, monkeypatch):
         managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
@@ -3418,6 +3591,7 @@ class TestCodexManagedConfig:
         assert "otel" not in read_toml_safe(app_path)
         assert not unit_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd configuration")
     @pytest.mark.parametrize("schema", [None, "main.team"])
     def test_desktop_model_service_relay_lifecycle(self, tmp_path, monkeypatch, schema):
@@ -3499,6 +3673,7 @@ class TestCodexManagedConfig:
         assert not path.exists()
         assert "model_catalog_json" not in read_toml_safe(app_path)
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         "failure", ["_launch_token", "_fetch_codex_model_catalog", "validate_codex_catalog"]
     )
@@ -3553,6 +3728,7 @@ class TestCodexManagedConfig:
         codex.write_tool_config(dict(state), parent_schema="main.team")
         assert {path: path.read_bytes() if path.exists() else None for path in paths} == configured
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_invalid_desktop_schema_catalog_keeps_cli_workspace_auth(
         self, tmp_path, monkeypatch, capsys
     ):
@@ -3577,6 +3753,7 @@ class TestCodexManagedConfig:
         assert "invalid catalog" in " ".join(capsys.readouterr().err.split())
         assert not codex._desktop_relay_catalog_path().exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         "value",
         [
@@ -3598,6 +3775,7 @@ class TestCodexManagedConfig:
         assert path.read_text() == value
         ensure.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_revert_detaches_relay_catalog_after_provider_table_is_removed(
         self, tmp_path, monkeypatch
     ):
@@ -3620,6 +3798,7 @@ class TestCodexManagedConfig:
         assert read_toml_safe(path) == {"projects": {"mine": {"trust_level": "trusted"}}}
         assert not catalog.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("inactive", [False, True])
     def test_reconfigure_removes_old_credential_export(self, tmp_path, monkeypatch, inactive):
         self._sudo_counting_env(tmp_path, monkeypatch)
@@ -3657,6 +3836,7 @@ class TestCodexManagedConfig:
             assert provider["requires_openai_auth"] and "auth" not in provider
             assert provider["base_url"] == "http://127.0.0.1:43198/v1"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_providerless_relay_retries_listener_cleanup_after_config_write(
         self, tmp_path, monkeypatch
     ):
@@ -3694,6 +3874,7 @@ class TestCodexManagedConfig:
         assert cleanup.call_count == 2
         write.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd configuration")
     def test_desktop_relay_lifecycle(self, tmp_path, monkeypatch):
         managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
@@ -3787,6 +3968,7 @@ class TestCodexManagedConfig:
         )
         assert f"--relay-port {port} " in unit_path.read_text()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd configuration")
     @pytest.mark.parametrize("long_path", [False, True], ids=["standard", "long-path"])
     def test_desktop_relay_preserves_user_provider_and_dry_run(
@@ -3828,6 +4010,7 @@ class TestCodexManagedConfig:
         )
         assert app_path.read_text() == ""
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("flag", ["--relay-port", "--model-service-relay-port"])
     def test_desktop_relay_service_argv_includes_relay_port(self, tmp_path, monkeypatch, flag):
         self._sudo_counting_env(tmp_path, monkeypatch)
@@ -3841,6 +4024,7 @@ class TestCodexManagedConfig:
             argv = ensure.call_args.args[1]
             assert argv[argv.index("--host") + 2 :] == [flag, "43198", "--port", "43199"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_desktop_tracing_launch_agent_lifecycle(self, tmp_path, monkeypatch):
         self._sudo_counting_env(tmp_path, monkeypatch)
         app_path = codex._legacy_config_path()
@@ -3907,6 +4091,7 @@ class TestCodexManagedConfig:
             ["bootout", target],
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_desktop_tracing_scheduled_task_lifecycle(self, tmp_path, monkeypatch):
         self._sudo_counting_env(tmp_path, monkeypatch)
         app_path = codex._legacy_config_path()
@@ -3977,6 +4162,7 @@ class TestWriteConfigBackup:
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.134.0")
         monkeypatch.setattr(codex, "save_state", lambda state: None)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_first_configure_backs_up_user_owned_profile(self, tmp_path, monkeypatch):
         self._patch(monkeypatch, tmp_path)
         (tmp_path / "ucode.config.toml").write_text("# user comment\n", encoding="utf-8")
@@ -3985,6 +4171,7 @@ class TestWriteConfigBackup:
 
         assert (tmp_path / "backup.toml").read_text(encoding="utf-8") == "# user comment\n"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_reconfigure_does_not_back_up_generated_profile(self, tmp_path, monkeypatch):
         self._patch(monkeypatch, tmp_path)
         state = {
@@ -3998,6 +4185,7 @@ class TestWriteConfigBackup:
 
         assert not (tmp_path / "backup.toml").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_clear_model_preferences_does_not_back_up_generated_profile(
         self, tmp_path, monkeypatch
     ):
@@ -4014,6 +4202,7 @@ class TestWriteConfigBackup:
 
 
 class TestCodexManagedMcpUsesManagedFile:
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_true_when_supported_and_interactive(self, monkeypatch):
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
@@ -4022,17 +4211,20 @@ class TestCodexManagedMcpUsesManagedFile:
         monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
         assert codex.managed_mcp_uses_managed_file() is True
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_false_without_a_codex_managed_path(self, monkeypatch):
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
         monkeypatch.setattr(codex, "managed_files_supported", lambda: True)
         monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
         assert codex.managed_mcp_uses_managed_file() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_false_when_non_interactive(self, monkeypatch):
         monkeypatch.setattr(codex, "managed_files_supported", lambda: True)
         monkeypatch.setattr(codex, "managed_writes_allowed", lambda: False)
         assert codex.managed_mcp_uses_managed_file() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_false_for_windows_requirements(self, monkeypatch, tmp_path):
         # requirements.toml's [mcp_servers] is an allowlist, not server definitions.
         monkeypatch.setattr(
@@ -4047,6 +4239,7 @@ class TestCodexManagedMcpUsesManagedFile:
 
 
 class TestCodexManagedMcpEntriesPresent:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize(
         "contents,expected",
         [
@@ -4062,6 +4255,7 @@ class TestCodexManagedMcpEntriesPresent:
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: path)
         assert codex.managed_mcp_entries_present() is expected
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_malformed_machine_file_does_not_appear_empty(self, tmp_path, monkeypatch):
         path = tmp_path / "managed_config.toml"
         path.write_text("not valid = = toml")
@@ -4087,6 +4281,7 @@ class TestCodexReconcileManagedMcp:
 
         monkeypatch.setattr(codex, "reconcile_managed_file", fake_reconcile)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_writes_mcp_servers_preserving_model_keys(self, monkeypatch):
         import tomllib
 
@@ -4108,6 +4303,7 @@ class TestCodexReconcileManagedMcp:
         assert captured["owned_paths"] == [["mcp_servers"]]
         assert captured["tool"] == "codex"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_drops_user_entry_of_the_other_transport(self, monkeypatch, tmp_path):
         # Codex merges the managed entry over a same-name user entry key by key, so a stdio user
         # copy under a managed HTTP one would carry both `command` and `url`.
@@ -4123,6 +4319,7 @@ class TestCodexReconcileManagedMcp:
         codex.reconcile_managed_mcp({}, {"stdio-now-http": http, "same": http})
         assert set(read_toml_safe(user_path)["mcp_servers"]) == {"same", "mine"}
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_global_flag_keeps_user_entry_and_skips_the_conflicting_server(
         self, monkeypatch, tmp_path, capsys
     ):
@@ -4143,6 +4340,7 @@ class TestCodexReconcileManagedMcp:
         assert set(tomllib.loads(captured["text"])["mcp_servers"]) == {"other"}
         assert "stdio-now-http" in " ".join(capsys.readouterr().err.split())
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize("machine_wide_only", [False, True])
     def test_denied_write_fails_only_a_global_run(self, monkeypatch, machine_wide_only):
         # Without --global the caller falls back to user scope; `--global` has none, so it fails.
@@ -4161,6 +4359,7 @@ class TestCodexReconcileManagedMcp:
         else:
             assert codex.reconcile_managed_mcp({}, servers) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_empty_map_clears_table_preserving_model_keys(self, monkeypatch):
         import tomllib
 
@@ -4173,6 +4372,7 @@ class TestCodexReconcileManagedMcp:
         assert "mcp_servers" not in doc
         assert doc["model_provider"] == "Databricks"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_clearing_an_absent_table_never_writes(self, monkeypatch):
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
@@ -4185,6 +4385,7 @@ class TestCodexReconcileManagedMcp:
         )
         assert codex.reconcile_managed_mcp({}, {}) is True
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_non_interactive_returns_false_without_writing(self, monkeypatch):
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
@@ -4195,6 +4396,7 @@ class TestCodexReconcileManagedMcp:
         )
         assert codex.reconcile_managed_mcp({}, {"s": codex.managed_mcp_entry(self.ARGV)}) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_user_scope_returns_false_without_touching_managed_file(self, monkeypatch):
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
@@ -4209,6 +4411,7 @@ class TestCodexReconcileManagedMcp:
         managed_files.set_config_scope("user")
         assert codex.reconcile_managed_mcp({}, {"s": codex.managed_mcp_entry(self.ARGV)}) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_preserves_prior_verification_scope(self, monkeypatch):
         # An MCP-only write must refresh the fingerprint without downgrading the model reconcile's
         # scope (e.g. local-compatible).
@@ -4232,6 +4435,7 @@ class TestCodexReconcileManagedMcp:
 
 
 class TestCodexReadManagedMcpUrls:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_reads_native_http_url(self, monkeypatch):
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
@@ -4243,6 +4447,7 @@ class TestCodexReadManagedMcpUrls:
         )
         assert codex.read_managed_mcp_urls() == {"gh": "https://w/mcp-services/x"}
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_reads_url_from_proxy_args(self, monkeypatch):
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
@@ -4254,6 +4459,7 @@ class TestCodexReadManagedMcpUrls:
         monkeypatch.setattr(codex, "read_managed_file", lambda path: text)
         assert codex.read_managed_mcp_urls() == {"gh": "https://w/mcp-services/x"}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_proxy_entry_only_matches_its_selected_workspace(self, monkeypatch):
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
@@ -4268,6 +4474,7 @@ class TestCodexReadManagedMcpUrls:
         assert codex.read_managed_mcp_urls("https://w?w=222") == {}
         assert codex.read_managed_mcp_urls("https://w") == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_native_http_entry_only_matches_its_selected_workspace(self, monkeypatch):
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
@@ -4280,6 +4487,7 @@ class TestCodexReadManagedMcpUrls:
         assert codex.read_managed_mcp_urls("https://w?w=111") == {"gh": "https://w/mcp-services/x"}
         assert codex.read_managed_mcp_urls("https://w?w=222") == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_empty_when_file_unreadable(self, monkeypatch):
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
@@ -4291,6 +4499,7 @@ class TestCodexReadManagedMcpUrls:
         monkeypatch.setattr(codex, "read_managed_file", boom)
         assert codex.read_managed_mcp_urls() == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_reads_system_config_toml_and_lets_managed_config_override(self, tmp_path, monkeypatch):
         sys_cfg = tmp_path / "config.toml"
         sys_cfg.write_text(
@@ -4324,6 +4533,7 @@ class TestCodexReadManagedMcpUrls:
             "ws": "https://w/api/2.0/mcp/functions/system/ai",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_unrelated_admin_mcp_in_system_config_is_excluded(self, tmp_path, monkeypatch):
         sys_cfg = tmp_path / "config.toml"
         sys_cfg.write_text(
@@ -4349,6 +4559,7 @@ class TestCodexReadManagedMcpUrls:
         assert codex.read_managed_mcp_urls() == {}
         assert codex.managed_mcp_entries_present() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_managed_config_entry_shadows_system_config_for_other_workspace(
         self, tmp_path, monkeypatch
     ):
@@ -4374,6 +4585,7 @@ class TestCodexReadManagedMcpUrls:
             "gh": "https://w/ai-gateway/mcp-services/x"
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_malformed_system_config_toml_fails_strict_presence_check(self, tmp_path, monkeypatch):
         sys_cfg = tmp_path / "config.toml"
         sys_cfg.write_text("not valid = = toml")
@@ -4388,6 +4600,7 @@ class TestCodexReadManagedMcpUrls:
 
 
 class TestOtelTokenProvider:
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_token_provider_uses_default_profile(self, monkeypatch):
         get_token = Mock(return_value="token")
         monkeypatch.setattr(custom_oauth, "get_databricks_token", get_token)
@@ -4395,6 +4608,7 @@ class TestOtelTokenProvider:
         assert provider(True) == "token"
         get_token.assert_called_once_with(WS, "myprof", force_refresh=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_token_provider_uses_custom_oauth_when_configured(self, monkeypatch):
         get_custom_token = Mock(return_value="custom-token")
         get_default_token = Mock()
@@ -4416,6 +4630,7 @@ class TestOtelTokenProvider:
 class TestWriteUserMcpServers:
     """Batched user-scope `[mcp_servers]` writes for the workspace-managed reconcile path."""
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_replaces_proxy_entry_without_starting_cli(self, tmp_path, monkeypatch):
         path = tmp_path / "config.toml"
         path.write_text(
@@ -4439,6 +4654,7 @@ class TestWriteUserMcpServers:
         assert doc["mcp_servers"]["mine"]["command"] == "x"
         assert dict(doc["mcp_servers"]["github"]) == entry
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_adds_and_preserves_other_tables(self, tmp_path, monkeypatch):
         path = tmp_path / "config.toml"
         path.write_text('model = "gpt-5"\n\n[mcp_servers.mine]\ncommand = "x"\nargs = []\n')
@@ -4463,6 +4679,7 @@ class TestWriteUserMcpServers:
             ],
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_removes_named_entries_only(self, tmp_path, monkeypatch):
         path = tmp_path / "config.toml"
         path.write_text('[mcp_servers.gone]\ncommand = "a"\n\n[mcp_servers.mine]\ncommand = "b"\n')
@@ -4474,6 +4691,7 @@ class TestWriteUserMcpServers:
         assert "gone" not in table
         assert "mine" in table
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_writes_to_a_missing_file(self, tmp_path, monkeypatch):
         path = tmp_path / "config.toml"
         monkeypatch.setattr(codex, "LEGACY_CODEX_CONFIG_PATH", path)
@@ -4482,6 +4700,7 @@ class TestWriteUserMcpServers:
 
         assert dict(read_toml_safe(path)["mcp_servers"]["a"]) == {"command": "ug", "args": ["x"]}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_unparseable_file_falls_back_to_cli_and_does_not_clobber(self, tmp_path, monkeypatch):
         path = tmp_path / "config.toml"
         path.write_text("this is = = not valid toml [[[")
@@ -4506,6 +4725,7 @@ class TestWriteUserMcpServers:
         assert added == [("svc", ["ug", "mcp-proxy", "u"])]
         assert removed == ["old"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_unparseable_file_does_not_start_native_oauth_login(self, tmp_path, monkeypatch):
         path = tmp_path / "config.toml"
         path.write_text("this is = = not valid toml [[[", encoding="utf-8")
@@ -4522,6 +4742,7 @@ class TestWriteUserMcpServers:
     def _clear_codex_home_env(self, monkeypatch):
         monkeypatch.delenv("CODEX_HOME", raising=False)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_honors_codex_home_env(self, tmp_path, monkeypatch):
         # Regression: `codex mcp add` writes config.toml under $CODEX_HOME when set, so a direct
         # write must too.
@@ -4542,6 +4763,7 @@ class TestWriteUserMcpServers:
 
 
 class TestManagedUserAgent:
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         ("content", "expected"),
         [

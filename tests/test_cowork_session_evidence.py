@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.smart_routing.routing import encode_anthropic_gateway_model
 
 session_evidence = runpy.run_path(
@@ -20,6 +21,7 @@ inspect_sessions = session_evidence["inspect_sessions"]
 evaluate_routing = session_evidence["evaluate_routing"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_transcript_checkpoint_ignores_trailing_native_metadata(tmp_path):
     transcript = tmp_path / "session.jsonl"
     rows = [
@@ -36,6 +38,7 @@ def test_transcript_checkpoint_ignores_trailing_native_metadata(tmp_path):
     assert session_evidence["read_records"](transcript) == rows
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "rows",
     [
@@ -54,6 +57,7 @@ def test_transcript_checkpoint_rejects_missing_or_invalid_uuids(tmp_path, rows):
         session_evidence["transcript_checkpoint"](transcript)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("audit", [False, True])
 @pytest.mark.parametrize(
     "invalid", [None, "command", "action", "model", "unbacked", "stderr", "malformed"]
@@ -186,10 +190,12 @@ def routed_evidence():
     return parent, children, decisions, task
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_native_routing_requires_correlated_models_and_a_completed_child(routed_evidence):
     assert evaluate_routing(*routed_evidence)["status"] == "passed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("requested", ["system.ai.claude-sonnet-4-6", "system.ai.gpt-6-luna", None])
 def test_native_routing_requires_the_requested_model_to_match_the_selected_route(
     routed_evidence, requested
@@ -204,6 +210,7 @@ def test_native_routing_requires_the_requested_model_to_match_the_selected_route
         assert result["error"] == "UG requested model differs from the selected route"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("where", "reported", "status"),
     [
@@ -227,6 +234,7 @@ def test_parent_and_child_share_generic_response_family_checks(
         assert f"{where.title()} response does not match" in result["error"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "answer", ["hidden-value", "The subagent says: hidden-value", "something else entirely"]
 )
@@ -256,6 +264,7 @@ def api_error_row(status):
     return row
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("marker", ["all", "flag", "status", "text"])
 @pytest.mark.parametrize("where", ["parent", "child"])
 def test_native_routing_fails_on_each_recorded_inference_error_marker(
@@ -280,6 +289,7 @@ def test_native_routing_fails_on_each_recorded_inference_error_marker(
     assert ("HTTP 400" in result["error"]) == (marker in {"all", "status"})
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_native_routing_ignores_an_api_error_in_a_failed_extra_child(routed_evidence):
     # Native recovery replaced the failed attempt; only completed delegations must succeed.
     parent, children, decisions, task = routed_evidence
@@ -296,6 +306,7 @@ def test_native_routing_ignores_an_api_error_in_a_failed_extra_child(routed_evid
     assert result["incompleteDelegations"] == ["extra"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_native_routing_allows_the_parent_to_read_the_file(routed_evidence):
     parent, children, decisions, task = routed_evidence
     parent[0]["message"]["content"].append(
@@ -304,6 +315,7 @@ def test_native_routing_allows_the_parent_to_read_the_file(routed_evidence):
     assert evaluate_routing(parent, children, decisions, task)["status"] == "passed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_native_routing_fails_when_the_parent_reply_is_an_api_error(routed_evidence):
     parent, children, decisions, task = routed_evidence
     parent[-1] = api_error_row(503)
@@ -313,6 +325,7 @@ def test_native_routing_fails_when_the_parent_reply_is_an_api_error(routed_evide
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("current_state", [None, "pending", "completed"])
 def test_session_selection_rejects_a_recently_rewritten_task_with_a_different_nonce(
     routed_evidence, tmp_path, current_state
@@ -366,6 +379,7 @@ def test_session_selection_rejects_a_recently_rewritten_task_with_a_different_no
     assert result.get("transcript") == (str(current) if current_state else None)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp_path):
     parent, children, decisions, task = copy.deepcopy(routed_evidence)
     root = tmp_path / "sessions"
@@ -413,12 +427,14 @@ def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp
     assert result["error"] == "Disabled routing produced a classifier decision"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_routing_waits_for_a_nonblank_answer(routed_evidence):
     parent, children, decisions, task = routed_evidence
     parent[-1]["message"]["content"] = []
     assert evaluate_routing(parent, children, decisions, task)["status"] == "pending"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("finished", [False, True])
 def test_native_routing_collects_only_its_own_children(routed_evidence, tmp_path, finished):
     parent, children, decisions, task = routed_evidence
@@ -449,6 +465,7 @@ def test_native_routing_collects_only_its_own_children(routed_evidence, tmp_path
     assert result["routingHistory"] == [{**row, "type": "decision"} for row in decisions]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("outcome", ["denied", "failed", "running", "missing"])
 @pytest.mark.parametrize("routed", [False, True])
 def test_native_routing_accepts_recovery_without_accepting_missing_route_evidence(
@@ -486,6 +503,7 @@ def test_native_routing_accepts_recovery_without_accepting_missing_route_evidenc
         assert result["incompleteDelegations"] == ([] if outcome == "missing" else ["extra"])
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("defect", ["assignment", "unoffered", "unknown_call", "only_failed_route"])
 def test_failed_delegations_cannot_hide_invalid_decisions_or_prove_routing(routed_evidence, defect):
     parent, children, decisions, task = routed_evidence
@@ -516,6 +534,7 @@ def test_failed_delegations_cannot_hide_invalid_decisions_or_prove_routing(route
     assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_disabled_routing_rejects_ug_roles_even_on_failed_extra_calls(routed_evidence):
     parent, children, decisions, task = routed_evidence
     task["routingEnabled"] = False
@@ -537,6 +556,7 @@ def test_disabled_routing_rejects_ug_roles_even_on_failed_extra_calls(routed_evi
     assert evaluate_routing(parent, children, [], task)["status"] == "failed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_routing_ignores_synthetic_models_but_requires_real_model_evidence(routed_evidence):
     parent, children, decisions, task = routed_evidence
     for records in (parent, children["child"]):
@@ -549,6 +569,7 @@ def test_native_routing_ignores_synthetic_models_but_requires_real_model_evidenc
     assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "defect",
     [
@@ -586,6 +607,7 @@ def test_native_routing_rejects_false_success(routed_evidence, defect):
     assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("agent_type", ["ug:ucode-route-sonnet", "ug:explorer", "ug:researcher"])
 @pytest.mark.parametrize("location", ["call", "receipt"])
 def test_native_routing_disabled_control_rejects_routed_roles(
@@ -662,6 +684,7 @@ def evidence():
     return records, task
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_pinned_task_rejects_missing_model_on_an_earlier_response(evidence):
     records, task = evidence
     task.update(
@@ -674,6 +697,7 @@ def test_pinned_task_rejects_missing_model_on_an_earlier_response(evidence):
     assert "pinned model" in result["error"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("kind", ["explicit", "routed"])
 @pytest.mark.parametrize(
     ("expected", "reported", "status"),
@@ -730,6 +754,7 @@ def test_model_response_requires_the_catalog_keyword(
     assert result["status"] == status
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("platform", ["macos", "windows"])
 @pytest.mark.parametrize(
     ("expected", "reported", "status"),
@@ -775,6 +800,7 @@ def test_explicit_task_loads_ug_profile_inventory_for_variant_checks(
     assert inspect_sessions(root, task)["status"] == status
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("defect", ["missing", "unreadable", "invalid", "empty"])
 def test_missing_or_unreadable_inventory_cannot_skip_model_variant_checks(
     tmp_path, monkeypatch, defect
@@ -802,6 +828,7 @@ def test_missing_or_unreadable_inventory_cannot_skip_model_variant_checks(
     assert "model inventory" in result["error"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("real_model", ["gpt-6-luna", "claude-haiku-4-5", None, "<synthetic>"])
 def test_completed_tool_task_requires_a_real_reply_despite_synthetic_records(evidence, real_model):
     records, task = evidence
@@ -821,6 +848,7 @@ def test_completed_tool_task_requires_a_real_reply_despite_synthetic_records(evi
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("capability", ["file", "skill"])
 def test_requires_completed_native_file_and_skill_results(evidence, capability):
     records, task = evidence
@@ -830,12 +858,14 @@ def test_requires_completed_native_file_and_skill_results(evidence, capability):
     assert evaluate(records, task)["status"] == "passed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_accepts_windows_path_separators_used_by_native_read(evidence):
     records, task = evidence
     records[1]["message"]["content"][1]["input"]["file_path"] = r"c:\\fixture\\facts.txt"
     assert evaluate(records, task)["status"] == "passed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("same_case", [True, False])
 def test_macos_file_paths_preserve_case(evidence, same_case):
     records, task = evidence
@@ -846,6 +876,7 @@ def test_macos_file_paths_preserve_case(evidence, same_case):
     assert evaluate(records, task)["status"] == ("passed" if same_case else "failed")
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "invalid",
     [
@@ -879,6 +910,7 @@ def test_rejects_invalid_tool_evidence(evidence, invalid):
     assert evaluate(records, task)["status"] == "failed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("tool_index", [0, 1], ids=["skill", "read"])
 @pytest.mark.parametrize("value", [None, [], 42, "invalid"])
 def test_malformed_tool_inputs_cannot_prove_execution(evidence, tool_index, value):
@@ -889,6 +921,7 @@ def test_malformed_tool_inputs_cannot_prove_execution(evidence, tool_index, valu
     assert "No successful" in result["error"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("value", [None, [], 42, {}])
 def test_malformed_read_paths_cannot_prove_execution(evidence, value):
     records, task = evidence
@@ -899,6 +932,7 @@ def test_malformed_read_paths_cannot_prove_execution(evidence, value):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("record_index, field", [(1, "id"), (2, "tool_use_id")])
 @pytest.mark.parametrize("value", [None, [], {}])
 def test_malformed_tool_ids_cannot_prove_execution(evidence, record_index, field, value):
@@ -907,6 +941,7 @@ def test_malformed_tool_ids_cannot_prove_execution(evidence, record_index, field
     assert evaluate(records, task)["status"] == "failed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("incomplete", ["other_prompt", "unfinished", "no_answer"])
 def test_unrelated_or_incomplete_sessions_cannot_pass(evidence, incomplete):
     records, task = evidence
@@ -919,6 +954,7 @@ def test_unrelated_or_incomplete_sessions_cannot_pass(evidence, incomplete):
     assert evaluate(records, task)["status"] == "pending"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "content", [None, [None, "unstructured text", {"type": "text", "text": None}]]
 )
@@ -929,6 +965,7 @@ def test_ignores_unrelated_non_message_content(evidence, content):
     assert evaluate(records, task)["status"] == "passed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("content", [None, ["proof-a12345"], [{"type": "text", "text": None}]])
 def test_unstructured_tool_result_cannot_prove_a_read(evidence, content):
     records, task = evidence
@@ -936,6 +973,7 @@ def test_unstructured_tool_result_cannot_prove_a_read(evidence, content):
     assert evaluate(records, task)["status"] == "failed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("missing_at", ["stat", "read_text"])
 @pytest.mark.parametrize("remaining_session", [False, True])
 def test_transcript_rotation_preserves_pending_and_valid_sessions(
@@ -964,6 +1002,7 @@ def test_transcript_rotation_preserves_pending_and_valid_sessions(
     assert result["status"] == ("passed" if remaining_session else "pending")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_pending_matching_transcript_is_available_for_timeout_evidence(mcp_evidence, tmp_path):
     records, task = mcp_evidence
     task["startedAfter"] = datetime.fromtimestamp(0, tz=UTC).isoformat()
@@ -977,6 +1016,7 @@ def test_pending_matching_transcript_is_available_for_timeout_evidence(mcp_evide
     assert result == {"status": "pending", "transcript": str(pending)}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("role", ["user", "assistant"])
 def test_pending_session_requires_the_task_prompt_from_the_user(mcp_evidence, tmp_path, role):
     _, task = mcp_evidence
@@ -993,6 +1033,7 @@ def test_pending_session_requires_the_task_prompt_from_the_user(mcp_evidence, tm
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_transcript_permission_errors_are_not_hidden(tmp_path, monkeypatch):
     directory = tmp_path / "projects" / "session"
     directory.mkdir(parents=True)
@@ -1006,6 +1047,7 @@ def test_transcript_permission_errors_are_not_hidden(tmp_path, monkeypatch):
         inspect_sessions(tmp_path, {"startedAfter": "1970-01-01T00:00:00+00:00"})
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("template", ["1\t{}", "```\n1\t{}\n```"])
 def test_tool_display_format_is_not_the_file_value(evidence, template):
     records, task = evidence
@@ -1061,6 +1103,7 @@ def mcp_evidence():
     return records, task
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_mcp_search_requires_a_shared_official_databricks_url(mcp_evidence):
     records, task = mcp_evidence
     result = evaluate(records, task)
@@ -1069,6 +1112,7 @@ def test_mcp_search_requires_a_shared_official_databricks_url(mcp_evidence):
     assert result["url"] == "https://www.databricks.com"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("model", ["gpt-6-luna", "claude-haiku-4-5", None])
 def test_mcp_search_requires_the_expected_non_claude_keyword(mcp_evidence, model):
     records, task = mcp_evidence
@@ -1083,6 +1127,7 @@ def test_mcp_search_requires_the_expected_non_claude_keyword(mcp_evidence, model
     assert result["assistantModels"] == [model, model]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_mcp_search_ignores_utm_source_attribution(mcp_evidence):
     records, task = mcp_evidence
     _search_result(records)["content"] = [
@@ -1093,6 +1138,7 @@ def test_mcp_search_ignores_utm_source_attribution(mcp_evidence):
     assert result["url"] == "https://www.databricks.com"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "search_url, answer_url, expected_status",
     [
@@ -1123,6 +1169,7 @@ def test_mcp_search_preserves_other_query_parameters_and_fragments(
     assert result["status"] == expected_status
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_mcp_search_requires_full_result_url_not_just_homepage(mcp_evidence):
     records, task = mcp_evidence
     result_url = "https://www.databricks.com/example/guide.pdf?source=search"
@@ -1135,6 +1182,7 @@ def test_mcp_search_requires_full_result_url_not_just_homepage(mcp_evidence):
     assert result["url"] == result_url
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_mcp_search_ignores_malformed_urls_beside_an_official_one(mcp_evidence):
     records, task = mcp_evidence
     _search_result(records)["content"] = [
@@ -1145,6 +1193,7 @@ def test_mcp_search_ignores_malformed_urls_beside_an_official_one(mcp_evidence):
     assert result["url"] == "https://www.databricks.com"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_mcp_search_accepts_a_url_from_a_later_search(mcp_evidence):
     records, task = mcp_evidence
     first_call, first_result = _search_call(records), _search_result(records)
@@ -1171,6 +1220,7 @@ def _search_result(records):
     return records[2]["message"]["content"][0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "invalid",
     [
@@ -1231,6 +1281,7 @@ def _without_search(records):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_mcp_session_without_the_connector_tool_reports_the_desktop_race(mcp_evidence):
     records, task = mcp_evidence
     records = [
@@ -1243,6 +1294,7 @@ def test_mcp_session_without_the_connector_tool_reports_the_desktop_race(mcp_evi
     assert result["error"] == "web_search connector not attached to session (Desktop race)"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     "shape", ["offered_without_search", "offered_with_failed_search", "no_tool_listing"]
 )
@@ -1262,6 +1314,7 @@ def test_mcp_connector_race_requires_proof_that_the_tool_was_never_offered(mcp_e
     assert result["error"] == "No successful MCP web search returned an official Databricks URL"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_offered_connector_still_requires_a_shared_official_url(mcp_evidence):
     records, task = mcp_evidence
     records = [_deferred_tools("mcp__web_search__web_search"), *records]
@@ -1276,6 +1329,7 @@ def local_time(value):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_timeout_progress_preserves_only_safe_signals_from_stalled_session(tmp_path):
     import subprocess
     import sys
@@ -1341,6 +1395,7 @@ def test_timeout_progress_preserves_only_safe_signals_from_stalled_session(tmp_p
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_timeout_progress_reports_later_assistant_inference_and_transport_errors(tmp_path):
     summarize = session_evidence["summarize_progress"]
     records = [
@@ -1392,6 +1447,7 @@ def test_timeout_progress_reports_later_assistant_inference_and_transport_errors
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     ("line", "request_at", "response_at", "observed"),
     [
@@ -1421,6 +1477,7 @@ def test_timeout_progress_distinguishes_ambiguous_timing_and_failed_requests(
         assert result["inferenceOrTransportErrorsAfterTool"][0]["inference"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_session_inspector_failure_has_nonzero_exit_and_stderr(tmp_path):
     import subprocess
     import sys

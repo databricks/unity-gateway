@@ -5,6 +5,7 @@ import os
 
 import pytest
 
+from tests.owners import TestOwner
 from tests.test_desktop_marketplace import desktop_environment
 from ucode import managed_files
 from ucode.agents.desktop import cowork
@@ -97,6 +98,7 @@ def _source(tmp_path):
     return source
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_publish_update_and_removal_preserve_other_plugins(system_source, tmp_path):
     source = _source(tmp_path)
     unrelated = system_source.parent / "personal"
@@ -127,6 +129,7 @@ def test_publish_update_and_removal_preserve_other_plugins(system_source, tmp_pa
     assert (unrelated / "keep").read_text() == "personal plugin"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_directory_is_replaced_without_ownership_hashes(system_source, tmp_path):
     source = _source(tmp_path)
     system_source.mkdir(parents=True)
@@ -143,6 +146,7 @@ def test_ug_directory_is_replaced_without_ownership_hashes(system_source, tmp_pa
     assert not system_source.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("entry_type", ["symlink", "hardlink", "fifo"])
 def test_macos_root_copy_rejects_linked_and_special_source_files(
     system_source, tmp_path, entry_type
@@ -166,6 +170,7 @@ def test_macos_root_copy_rejects_linked_and_special_source_files(
     assert not list(system_source.parent.glob(".ug-install*"))
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_macos_publication_accepts_non_root_caller(system_source, tmp_path, monkeypatch):
     monkeypatch.setattr(managed_files.system_cross_os, "is_admin", lambda: False)
     monkeypatch.setattr(managed_files, "_running_as_root", lambda: False)
@@ -176,6 +181,7 @@ def test_macos_publication_accepts_non_root_caller(system_source, tmp_path, monk
     assert not system_source.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_macos_worker_rejects_another_users_bundle(system_source, tmp_path, monkeypatch):
     command = managed_files._sudo_replace_command
 
@@ -190,6 +196,7 @@ def test_macos_worker_rejects_another_users_bundle(system_source, tmp_path, monk
     assert not system_source.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_failed_root_copy_can_be_retried(system_source, tmp_path, monkeypatch):
     source = _source(tmp_path)
     managed_files.replace_privileged_bundle(system_source, source)
@@ -205,6 +212,7 @@ def test_failed_root_copy_can_be_retried(system_source, tmp_path, monkeypatch):
     assert not list(system_source.parent.glob(".ug-install*"))
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_root_copy_rejects_unexpected_target(system_source, tmp_path):
     other = system_source.parent / "other-plugin"
     other.mkdir(parents=True)
@@ -214,6 +222,7 @@ def test_root_copy_rejects_unexpected_target(system_source, tmp_path):
     assert (other / "keep").read_text() == "Unrelated plugin"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_root_copy_preserves_linked_system_destination(system_source, tmp_path):
     foreign = tmp_path / "foreign"
     foreign.mkdir()
@@ -226,6 +235,7 @@ def test_root_copy_preserves_linked_system_destination(system_source, tmp_path):
     assert (foreign / "keep").read_text() == "untouched"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("manifest", ["version.json", ".claude-plugin/plugin.json"])
 def test_missing_manifest_reports_path_and_preserves_published_bundle(
     system_source, tmp_path, manifest

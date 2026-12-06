@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 import ucode.agents as agents_mod
 import ucode.cli as cli_mod
+from tests.owners import TestOwner
 from ucode import config_io
 from ucode import databricks as databricks_module
 from ucode.agents import copilot, vscode
@@ -98,6 +99,7 @@ def _printed(capsys) -> str:
 
 
 class TestConfigure:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_installs_the_extension_with_the_copilot_clis_models_and_limits(self, code, capsys):
         assert vscode.configure(STATE)
 
@@ -139,6 +141,7 @@ class TestConfigure:
         )
         assert "In VS Code: " in printed
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_models_with_the_same_label_show_their_ids(self, code):
         discovered = copilot.build_copilot_catalog(
             ["system.ai.gpt-6-luna", "main.models.gpt-6-luna", "system.ai.gpt-5-5"]
@@ -153,6 +156,7 @@ class TestConfigure:
             "GPT 5.5",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_open_models_use_chat_completions_with_their_limits(self, code):
         discovered = copilot.build_copilot_catalog(
             ["system.ai.kimi-k3-1-pro", "system.ai.deepseek-v4-1-flash-1017", "system.ai.gpt-5-5"]
@@ -180,6 +184,7 @@ class TestConfigure:
             },
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_provider_services_claude_targets_keep_their_ids_and_their_limits(
         self, code, monkeypatch, capsys
     ):
@@ -221,6 +226,7 @@ class TestConfigure:
         assert "with 2 models from main.default.bedrock" in printed
         assert "that VS Code can't use: openai.gpt-oss-120b-1:0" in printed
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_openai_provider_services_models_on_responses_and_chat_completions(
         self, code, monkeypatch
     ):
@@ -246,6 +252,7 @@ class TestConfigure:
             {"id": "gpt-4.1", "name": "gpt-4.1", "family": "gpt-4.1", "api": "completions"},
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("service", "error"),
         [
@@ -275,6 +282,7 @@ class TestConfigure:
         assert error in printed
         assert "VS Code was left unchanged." in printed
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_model_locations_services_with_their_listed_limits(self, code, monkeypatch):
         listed: list[str | None] = []
 
@@ -309,6 +317,7 @@ class TestConfigure:
             },
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_reruns_reinstall_with_the_new_setup(self, code):
         vscode.configure(STATE)
         code.calls.clear()
@@ -318,11 +327,13 @@ class TestConfigure:
         assert "--profile other" in code.config["authCommand"]
         assert [call[0] for call in code.calls] == ["--install-extension"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_warns_when_vscode_isnt_found(self, capsys):
         assert not vscode.configure(STATE)
 
         assert "`code` command wasn't found" in _printed(capsys)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("reason", ["the listing failed", None])
     def test_keeps_the_installed_setup_when_no_models_are_found(
         self, code, monkeypatch, capsys, reason
@@ -345,6 +356,7 @@ class TestConfigure:
             f"({reason or 'the workspace has none'})"
         ) in (_printed(capsys))
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_reports_a_code_command_that_cant_run(self, code, monkeypatch, capsys):
         def hang(*args, **kwargs):
             raise subprocess.TimeoutExpired("code", 120)
@@ -356,6 +368,7 @@ class TestConfigure:
 
         assert f"`{Path('/fake/bin/code')} --install-extension` failed" in _printed(capsys)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_reports_a_failed_install(self, code, capsys):
         code.fail = "--install-extension"
 
@@ -397,6 +410,7 @@ class TestSeatRelay:
     def _wrappers() -> list[Path]:
         return list(vscode._wrapper_dir(insiders=False).glob("ug-copilot-runtime*"))
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.skipif(
         sys.platform == "win32", reason="the seat relay wrapper is a POSIX shell script"
     )
@@ -422,6 +436,7 @@ class TestSeatRelay:
         assert "sign in to GitHub Copilot, then start a chat in a Copilot session" in printed
         assert "quit VS Code" not in printed
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.skipif(
         sys.platform == "win32", reason="the seat relay wrapper is a POSIX shell script"
     )
@@ -437,6 +452,7 @@ class TestSeatRelay:
             f'    "{vscode.RUNTIME_PATH_SETTING}": "{wrapper}",\n}}\n'
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_without_a_bundled_runtime_leaves_vscode_unchanged(
         self, code, seats, monkeypatch, capsys
     ):
@@ -448,6 +464,7 @@ class TestSeatRelay:
         assert not self._settings().exists()
         assert "no bundled Copilot runtime" in _printed(capsys)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_settings_file_ug_cant_edit_is_reported(self, code, seats, capsys):
         self._settings().parent.mkdir(parents=True)
         self._settings().write_text("[]")
@@ -459,6 +476,7 @@ class TestSeatRelay:
         assert vscode.RUNTIME_PATH_SETTING in printed
         assert self._settings().read_text() == "[]"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_failed_seat_relay_check_leaves_vscode_unchanged(self, code, monkeypatch, capsys):
         def uses_seat_relay(state, provider, tool):
             raise RuntimeError("DATABRICKS_BEARER_COMMAND failed.")
@@ -470,6 +488,7 @@ class TestSeatRelay:
         assert code.config is None
         assert "VS Code was left unchanged" in _printed(capsys)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_windows_routes_copilot_through_a_node_wrapper(
         self, code, seats, runtime, monkeypatch, capsys
     ):
@@ -496,6 +515,7 @@ class TestSeatRelay:
         assert f"routing Copilot through {self.SEATS}" in printed
         assert "can't route" not in printed
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("found", [r"C:\tools\ug.cmd", "ug"])
     def test_windows_uses_the_running_ug_exe_over_a_shim_node_cant_start(
         self, code, seats, monkeypatch, found
@@ -508,6 +528,7 @@ class TestSeatRelay:
 
         assert f"spawn({json.dumps(UG_EXE)}, " in self._wrapper().read_text()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_windows_without_a_ug_exe_leaves_vscode_unchanged(
         self, code, seats, monkeypatch, capsys
     ):
@@ -521,6 +542,7 @@ class TestSeatRelay:
         assert not self._settings().exists()
         assert "`ug.exe` wasn't found" in _printed(capsys)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_another_source_removes_the_route(self, code, seats, monkeypatch):
         assert vscode.configure(STATE, provider=self.SEATS)
         monkeypatch.setattr(vscode, "uses_seat_relay", lambda state, provider, tool: False)
@@ -530,6 +552,7 @@ class TestSeatRelay:
         assert json.loads(self._settings().read_text()) == {}
         assert not self._wrappers()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_revert_removes_the_route_but_not_a_developers_own_runtime(self, code, seats):
         assert vscode.configure(STATE, provider=self.SEATS)
 
@@ -544,6 +567,7 @@ class TestSeatRelay:
             vscode.RUNTIME_PATH_SETTING: "/opt/my/runtime"
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.skipif(
         sys.platform == "win32", reason="the seat relay wrapper is a POSIX shell script"
     )
@@ -558,6 +582,7 @@ class TestSeatRelay:
         }
         assert not self._wrappers()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.skipif(
         sys.platform == "win32", reason="the seat relay wrapper is a POSIX shell script"
     )
@@ -581,6 +606,7 @@ class TestSeatRelay:
         assert json.loads(self._settings().read_text()) == {}
         assert not old.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.skipif(
         sys.platform == "win32", reason="the seat relay wrapper is a POSIX shell script"
     )
@@ -596,6 +622,7 @@ class TestSeatRelay:
             vscode.RUNTIME_PATH_SETTING: str(second)
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.skipif(
         sys.platform == "win32", reason="the seat relay wrapper is a POSIX shell script"
     )
@@ -617,6 +644,7 @@ class TestSeatRelay:
             self._wrappers()[0]
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.skipif(
         sys.platform == "win32", reason="the seat relay wrapper is a POSIX shell script"
     )
@@ -630,6 +658,7 @@ class TestSeatRelay:
 
 
 class TestBundledRuntime:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("system", "machine", "layout", "target"),
         [
@@ -667,6 +696,7 @@ class TestBundledRuntime:
 
         assert vscode.bundled_runtime(link) == runtime
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_no_runtime_is_none(self, tmp_path, monkeypatch):
         monkeypatch.setattr(vscode, "current_os", lambda: vscode.OS.LINUX)
         (tmp_path / "bin").mkdir()
@@ -697,6 +727,7 @@ class TestBundledRuntime:
         )
         return cmd
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("machine", "target"), [("AMD64", "win32-x64"), ("ARM64", "win32-arm64")]
     )
@@ -715,6 +746,7 @@ class TestBundledRuntime:
         (tmp_path / "bin" / "code").write_text("")
         assert vscode.bundled_runtime(tmp_path / "bin" / "code") == runtime
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_windows_insiders_reads_its_own_cmd(self, tmp_path, monkeypatch):
         monkeypatch.setattr(vscode, "current_os", lambda: vscode.OS.WINDOWS)
         monkeypatch.setattr(vscode.platform, "machine", lambda: "AMD64")
@@ -723,6 +755,7 @@ class TestBundledRuntime:
 
         assert vscode.bundled_runtime(cmd) == runtime
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_windows_without_a_version_folder_uses_resources_app(self, tmp_path, monkeypatch):
         monkeypatch.setattr(vscode, "current_os", lambda: vscode.OS.WINDOWS)
         monkeypatch.setattr(vscode.platform, "machine", lambda: "AMD64")
@@ -732,12 +765,14 @@ class TestBundledRuntime:
 
         assert vscode.bundled_runtime(tmp_path / "bin" / "code.cmd") == runtime
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_windows_without_the_runtime_is_none(self, tmp_path, monkeypatch):
         monkeypatch.setattr(vscode, "current_os", lambda: vscode.OS.WINDOWS)
         monkeypatch.setattr(vscode.platform, "machine", lambda: "AMD64")
 
         assert vscode.bundled_runtime(self._code_cmd(tmp_path, "8a14f0cc1b")) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_each_start_runs_the_runtime_of_the_version_vscode_now_has(self, tmp_path, monkeypatch):
         monkeypatch.setattr(vscode, "current_os", lambda: vscode.OS.WINDOWS)
         monkeypatch.setattr(vscode.platform, "machine", lambda: "AMD64")
@@ -770,6 +805,7 @@ class TestNodeWrapper:
             ["node", str(wrapper), *args], capture_output=True, text=True, timeout=30
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_runs_the_command_with_vscodes_arguments_and_its_exit_code(self, tmp_path):
         echo = [
             sys.executable,
@@ -800,6 +836,7 @@ class TestNodeWrapper:
             ]
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_passes_stdio_through(self, tmp_path):
         cat = [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read().upper())"]
         script = vscode._node_wrapper_script(cat)
@@ -812,6 +849,7 @@ class TestNodeWrapper:
 
         assert done.stdout == "JSONRPC"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_command_that_cant_start_says_how_to_fix_it(self, tmp_path):
         missing = str(tmp_path / "no-such-ug")
 
@@ -834,6 +872,7 @@ class TestCopilotModels:
         saved = {"models": [self.SONNET, self.GPT], "limits": {self.GPT: [922_000, 128_000]}}
         return {**STATE, copilot.CATALOG_STATE_KEY: saved, **managed}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_uses_the_catalog_configure_saved_with_its_limits(self, code):
         assert vscode.configure(self._state())
 
@@ -842,6 +881,7 @@ class TestCopilotModels:
         assert code.config["models"][1]["maxOutputTokens"] == 128_000
         assert "headers" not in code.config
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_uses_only_the_managed_list_and_says_what_it_skips(self, code, capsys):
         state = self._state(copilot_static_models=[self.GPT, "system.ai.gemini-4-argon"])
 
@@ -853,6 +893,7 @@ class TestCopilotModels:
             _printed(capsys)
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_traced_workspace_gets_one_trace_receiver_across_configures(self, code):
         state = self._state(copilot_otel_tracing=True)
 
@@ -865,17 +906,20 @@ class TestCopilotModels:
         assert 0 < first["port"] < 65536
         assert re.fullmatch(r"[\w-]{20,}", first["secret"])
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_untraced_workspace_gets_no_trace_receiver(self, code):
         assert vscode.configure(self._state())
 
         assert "otel" not in code.config
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("default", [GPT, "gpt-6-luna"])
     def test_passes_the_managed_default_model_as_the_catalog_names_it(self, code, default):
         assert vscode.configure(self._state(copilot_default_model=default))
 
         assert code.config["defaultModel"] == self.GPT
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "managed", [{}, {"copilot_default_model": "system.ai.claude-opus-5-5"}]
     )
@@ -884,6 +928,7 @@ class TestCopilotModels:
 
         assert "defaultModel" not in code.config
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_writes_the_managed_headers_without_the_ones_ug_sets(self, code):
         state = self._state(
             copilot_http_headers={
@@ -901,6 +946,7 @@ class TestCopilotModels:
 
 
 class TestRevert:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_uninstalls_the_extension(self, code):
         vscode.configure(STATE)
 
@@ -909,11 +955,13 @@ class TestRevert:
         assert code.calls[-1] == ("--uninstall-extension", vscode.EXTENSION_ID)
         assert not code.folder.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_runs_no_code_command_when_the_extension_isnt_installed(self, code):
         assert vscode.revert() == "unchanged"
 
         assert code.calls == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_skips_a_folder_vscode_left_behind_after_an_uninstall(self, code):
         (code.extensions / f"{vscode.EXTENSION_ID}-0.0.1").mkdir(parents=True)
 
@@ -921,6 +969,7 @@ class TestRevert:
 
         assert code.calls == [("--list-extensions", "--show-versions")]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_uninstalls_through_the_insiders_command_for_an_insiders_install(self, code):
         code.extensions = vscode.extensions_dir(".vscode-insiders")
         vscode.configure(STATE)
@@ -961,6 +1010,7 @@ class TestRevertSettings:
         path.write_text(json.dumps(values))
         return path
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_removes_what_the_extension_wrote_then_uninstalls(self, code):
         written = self._configure(code)
         settings = self._settings({"editor.fontSize": 14, **written})
@@ -972,6 +1022,7 @@ class TestRevertSettings:
         assert json.loads(profile.read_text()) == {"editor.tabSize": 2}
         assert code.calls[-1] == ("--uninstall-extension", vscode.EXTENSION_ID)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_leaves_what_the_developer_changed_since(self, code):
         written = self._configure(code)
         mine = {
@@ -990,6 +1041,7 @@ class TestRevertSettings:
             **mine,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_leaves_settings_with_comments_and_says_what_to_remove(self, code, capsys):
         self._configure(code)
         path = vscode.user_dir(insiders=False) / "settings.json"
@@ -1005,6 +1057,7 @@ class TestRevertSettings:
         assert "chat.agentHost.otel.otlpEndpoint" in printed
         assert "chat.defaultModel" in printed
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_leaves_settings_alone_for_an_install_that_wrote_none(self, code):
         assert vscode.configure(STATE)
         text = '{"chat.defaultModel": "system.ai.gpt-6-luna", "chat.agentHost.otel.enabled": true}'
@@ -1015,6 +1068,7 @@ class TestRevertSettings:
 
         assert path.read_text() == text
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("system", "insiders", "expected"),
         [
@@ -1075,6 +1129,7 @@ class TestFindCode:
         monkeypatch.setattr(vscode, "_install_locations", lambda command: [])
         monkeypatch.delenv("UG_VSCODE_CODE", raising=False)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_prefers_code_on_path(self, monkeypatch, tmp_path):
         code = _desktop(tmp_path)
         _on_path(monkeypatch, code.parent)
@@ -1082,6 +1137,7 @@ class TestFindCode:
         assert vscode.find_code() == code
         assert vscode.first_code_on_path() == code
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_falls_back_to_insiders(self, monkeypatch, tmp_path):
         insiders = _desktop(tmp_path, name="Code - Insiders", command="code-insiders")
         _on_path(monkeypatch, insiders.parent)
@@ -1089,6 +1145,7 @@ class TestFindCode:
         assert vscode.find_code() == insiders
         assert vscode.find_install().insiders
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_looks_in_both_macos_application_folders(self, monkeypatch, tmp_path):
         monkeypatch.setattr(vscode, "current_os", lambda: OS.MACOS)
         monkeypatch.setattr(vscode.Path, "home", lambda: tmp_path)
@@ -1099,6 +1156,7 @@ class TestFindCode:
             tmp_path / "Applications" / app,
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_linux_install_locations_cover_snap_and_flatpak(self, monkeypatch, tmp_path):
         monkeypatch.setattr(vscode.Path, "home", lambda: tmp_path)
 
@@ -1116,6 +1174,7 @@ class TestFindCode:
             in locations
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_falls_back_to_the_first_install_location_that_exists(self, monkeypatch, tmp_path):
         _on_path(monkeypatch, tmp_path / "empty")
         installed = _desktop(tmp_path / "opt")
@@ -1127,6 +1186,7 @@ class TestFindCode:
 
         assert vscode.find_code() == installed
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_finds_the_windows_user_install(self, monkeypatch, tmp_path):
         monkeypatch.setattr(vscode, "current_os", lambda: OS.WINDOWS)
         monkeypatch.setattr(vscode, "_install_locations", REAL_INSTALL_LOCATIONS)
@@ -1141,12 +1201,14 @@ class TestFindCode:
 
         assert vscode.find_code() == code_cmd
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_none_when_vscode_isnt_installed(self, monkeypatch, tmp_path):
         _on_path(monkeypatch, tmp_path / "empty")
 
         assert vscode.find_code() is None
         assert vscode.first_code_on_path() is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_skips_another_products_code_on_path(self, monkeypatch, tmp_path):
         codium = _desktop(tmp_path / "codium", name="VSCodium")
         real = _desktop(tmp_path / "real")
@@ -1156,6 +1218,7 @@ class TestFindCode:
         assert vscode.first_code_on_path() == codium
         assert vscode.describe_command(codium) == "VSCodium"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_skips_the_remote_server_command(self, monkeypatch, tmp_path):
         server = tmp_path / ".vscode-server/bin/abc123/bin/remote-cli/code"
         server.parent.mkdir(parents=True)
@@ -1167,6 +1230,7 @@ class TestFindCode:
         assert vscode.find_code() == real
         assert vscode.describe_command(server) == "VS Code Server's command"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_skips_a_stale_link(self, monkeypatch, tmp_path):
         stale = tmp_path / "usr/local/bin/code"
         stale.parent.mkdir(parents=True)
@@ -1178,6 +1242,7 @@ class TestFindCode:
         assert vscode.find_code() == installed
         assert vscode.describe_command(stale) == "a link to a VS Code that isn't there anymore"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_prefers_the_install_with_a_runtime_for_the_seat_relay(self, monkeypatch, tmp_path):
         old = _desktop(tmp_path / "old", version="1.140.0")
         new = _desktop(tmp_path / "new", targets=("linux-x64",))
@@ -1187,6 +1252,7 @@ class TestFindCode:
         assert vscode.find_install(prefer_runtime=True).code == new
         assert vscode.find_install(prefer_runtime=True).runtime() is not None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_override_wins_and_a_bad_one_fails(self, monkeypatch, tmp_path):
         on_path = _desktop(tmp_path / "a")
         other = _desktop(tmp_path / "b")
@@ -1216,6 +1282,7 @@ class TestInstallToConfigure:
         monkeypatch.setattr(vscode, "_requested_code", None)
         _on_path(monkeypatch, tmp_path / "empty")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_says_what_code_on_path_is_when_no_desktop_vscode_exists(
         self, monkeypatch, tmp_path, capsys
     ):
@@ -1228,6 +1295,7 @@ class TestInstallToConfigure:
         assert "is VSCodium, and no desktop VS Code was found" in printed
         assert "--vscode-code <path>" in printed
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_notes_when_it_uses_another_install_than_code_on_path(
         self, code, monkeypatch, tmp_path, capsys
     ):
@@ -1240,6 +1308,7 @@ class TestInstallToConfigure:
         printed = _printed(capsys)
         assert "Using VS Code at" in printed and "is VSCodium" in printed
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_is_quiet_when_code_on_path_is_the_desktop_vscode(
         self, code, monkeypatch, tmp_path, capsys
     ):
@@ -1250,6 +1319,7 @@ class TestInstallToConfigure:
 
         assert "Using VS Code at" not in _printed(capsys)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_intel_vscode_on_an_apple_silicon_mac_routes(
         self, code, monkeypatch, tmp_path, capsys
     ):
@@ -1267,6 +1337,7 @@ class TestInstallToConfigure:
 
         assert "routing Copilot through main.ai.copilot_seats" in _printed(capsys)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_universal_build_prefers_the_hosts_architecture(self, monkeypatch, tmp_path):
         monkeypatch.setattr(vscode, "current_os", lambda: OS.MACOS)
         universal = _desktop(
@@ -1279,6 +1350,7 @@ class TestInstallToConfigure:
         monkeypatch.setattr(vscode.platform, "machine", lambda: "x86_64")
         assert vscode.bundled_runtime(universal).parent.name == "darwin-x64"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_desktop_vscode_without_the_runtime_names_itself(
         self, code, monkeypatch, tmp_path, capsys
     ):
@@ -1292,6 +1364,7 @@ class TestInstallToConfigure:
         assert "VS Code 1.140.0 at" in printed and "has no bundled Copilot runtime" in printed
         assert "Update VS Code" in printed
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_the_override_is_used_and_recorded(self, code, monkeypatch, tmp_path):
         on_path = _desktop(tmp_path / "a", name="VSCodium")
         other = _desktop(tmp_path / "b")
@@ -1303,6 +1376,7 @@ class TestInstallToConfigure:
 
         assert state[vscode.CODE_PATH_STATE_KEY] == str(other)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_bad_override_fails_loudly(self, code, monkeypatch, tmp_path, capsys):
         vscode.request_code(str(tmp_path / "nowhere/code"))
 
@@ -1312,6 +1386,7 @@ class TestInstallToConfigure:
 
 
 class TestNextSteps:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("system", "restart"),
         [
@@ -1330,6 +1405,7 @@ class TestNextSteps:
 
 
 class TestAuthCommand:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_pat_and_custom_oauth(self):
         assert "--use-pat" in vscode.auth_command({**STATE, "use_pat": True})
         custom = {
@@ -1351,6 +1427,7 @@ def _stub_copilot_setup(monkeypatch) -> list[dict]:
     return configured
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 @pytest.mark.parametrize(
     ("saved", "source"),
     [
@@ -1373,6 +1450,7 @@ def test_configuring_copilot_sets_up_vscode_with_the_same_models(monkeypatch, sa
     assert configured == [source]
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_a_failed_copilot_setup_leaves_vscode_alone(monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("boom")
@@ -1385,6 +1463,7 @@ def test_a_failed_copilot_setup_leaves_vscode_alone(monkeypatch):
     assert state["last_configured_tools"] == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_configuring_copilot_alone_sets_up_vscode_only_from_configure(monkeypatch):
     configured = _stub_copilot_setup(monkeypatch)
     monkeypatch.setattr(agents_mod, "check_gateway_endpoint", lambda *args: True)
@@ -1396,6 +1475,7 @@ def test_configuring_copilot_alone_sets_up_vscode_only_from_configure(monkeypatc
     assert configured == [{"provider": None, "location": None}]
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 @pytest.mark.parametrize("skip", ["no_vscode", "dry_run"])
 def test_no_vscode_and_a_dry_run_leave_vscode_alone(monkeypatch, capsys, skip):
     # `--dry-run` sets a module-wide flag; this puts it back so later tests write files again.
@@ -1411,6 +1491,7 @@ def test_no_vscode_and_a_dry_run_leave_vscode_alone(monkeypatch, capsys, skip):
 MANAGED_OFF = {**STATE, "copilot_vscode_integration": False}
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 @pytest.mark.parametrize("no_vscode", [False, True])
 def test_managed_vscode_off_removes_an_earlier_setup(code, capsys, no_vscode):
     vscode.configure(STATE)
@@ -1423,6 +1504,7 @@ def test_managed_vscode_off_removes_an_earlier_setup(code, capsys, no_vscode):
     assert "the VS Code extension was removed" in _printed(capsys)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_managed_vscode_off_skips_vscode_without_an_earlier_setup(code, capsys):
     agents_mod.configure_vscode(MANAGED_OFF, provider=None, parent_schema=None)
 
@@ -1430,6 +1512,7 @@ def test_managed_vscode_off_skips_vscode_without_an_earlier_setup(code, capsys):
     assert "turns off GitHub Copilot in VS Code, so VS Code was skipped" in _printed(capsys)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_managed_vscode_off_changes_nothing_in_a_dry_run(code, monkeypatch, capsys):
     vscode.configure(STATE)
     calls = len(code.calls)
@@ -1442,6 +1525,7 @@ def test_managed_vscode_off_changes_nothing_in_a_dry_run(code, monkeypatch, caps
     assert "VS Code isn't changed" in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_configure_passes_copilot_its_model_source_and_no_vscode(monkeypatch):
     calls: list[dict] = []
     monkeypatch.setattr("ucode.cli.install_databricks_cli", lambda: None)
@@ -1488,6 +1572,7 @@ def _stub_workspace_setup(monkeypatch, state: dict, managed: dict | None) -> lis
     return seen
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 @pytest.mark.parametrize("tools", [["copilot"], ["claude", "copilot"]], ids=["alone", "mixed"])
 def test_configure_saves_copilots_model_location_for_its_launches(monkeypatch, tools):
     state = {**STATE, "provider_services": {"copilot": "old.default.mps"}}
@@ -1509,6 +1594,7 @@ def test_configure_saves_copilots_model_location_for_its_launches(monkeypatch, t
     assert saved[-1]["model_locations"]["copilot"] == "main.models"
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_configure_saves_copilots_provider_for_its_launches(monkeypatch):
     state = {**STATE, "model_locations": {"copilot": "old.models"}}
     seen = _stub_workspace_setup(monkeypatch, state, None)
@@ -1526,6 +1612,7 @@ def test_configure_saves_copilots_provider_for_its_launches(monkeypatch):
     assert "copilot" not in saved[-1].get("model_locations", {})
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 @pytest.mark.parametrize(
     "source",
     [{"provider": "main.default.typo"}, {"model_location": "main.empty"}],
@@ -1550,6 +1637,7 @@ def test_configure_keeps_copilots_source_when_the_new_one_fails(monkeypatch, sou
     assert "model_locations" not in state
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_managed_configure_hands_copilot_the_vscode_switch(monkeypatch):
     seen = _stub_workspace_setup(
         monkeypatch,
@@ -1562,6 +1650,7 @@ def test_managed_configure_hands_copilot_the_vscode_switch(monkeypatch):
     assert seen[0]["state"]["copilot_vscode_integration"] is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 @pytest.mark.parametrize(
     "source", [{"provider": "main.default.mps"}, {"model_location": "main.models"}]
 )
@@ -1578,6 +1667,7 @@ def test_configure_refuses_a_copilot_model_source_on_a_managed_workspace(monkeyp
     assert seen == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_single_agent_copilot_checks_then_saves_its_source(monkeypatch):
     state = dict(STATE)
     monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
@@ -1603,6 +1693,7 @@ def test_single_agent_copilot_checks_then_saves_its_source(monkeypatch):
     assert saved[-1]["model_locations"]["copilot"] == "main.models"
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_single_agent_copilot_bad_source_is_not_configured(monkeypatch):
     state = dict(STATE)
     monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
@@ -1622,6 +1713,7 @@ def test_single_agent_copilot_bad_source_is_not_configured(monkeypatch):
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 @pytest.mark.parametrize(
     ("args", "error"),
     [
@@ -1648,6 +1740,7 @@ def test_configure_refuses_a_model_source_copilot_cant_take(monkeypatch, args, e
     assert error in " ".join(result.output.split())
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 @pytest.mark.parametrize(
     ("args", "kwargs"),
     [
@@ -1672,6 +1765,7 @@ def test_configure_accepts_copilot_with_a_model_source(monkeypatch, args, kwargs
     assert calls[0].get("model_location") or calls[0].get("provider")
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_vscode_is_not_an_agent_of_its_own(monkeypatch):
     monkeypatch.setattr("ucode.cli.install_databricks_cli", lambda: None)
 

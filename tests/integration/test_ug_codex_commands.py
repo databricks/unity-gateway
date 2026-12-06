@@ -2,9 +2,12 @@
 
 import pytest
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.codex]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("routing", ["0", "1"], ids=["routing-off", "routing-on"])
 def test_ug_codex_app_help(live_session, workspace, routing):
     """Scenario: configure codex, then ask ug for app subcommand help.
@@ -30,6 +33,7 @@ def test_ug_codex_app_help(live_session, workspace, routing):
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     "routing",
     ["0", pytest.param("1", marks=pytest.mark.codex_smart_routing)],
@@ -59,6 +63,7 @@ def test_ug_codex_app_server_help(live_session, workspace, routing):
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("routing", ["0", "1"], ids=["routing-off", "routing-on"])
 def test_ug_codex_exec_help(live_session, workspace, routing):
     """Scenario: configure codex, then ask ug for exec subcommand help.
@@ -84,6 +89,7 @@ def test_ug_codex_exec_help(live_session, workspace, routing):
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("routing", ["0", "1"], ids=["routing-off", "routing-on"])
 def test_ug_codex_mcp_help(live_session, workspace, routing):
     """Scenario: configure codex, then ask ug for mcp subcommand help.
@@ -109,6 +115,7 @@ def test_ug_codex_mcp_help(live_session, workspace, routing):
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("routing", ["0", "1"], ids=["routing-off", "routing-on"])
 def test_ug_codex_app_reports_unknown_argument(live_session, workspace, routing):
     """Scenario: pass an unknown option directly to ug codex app.

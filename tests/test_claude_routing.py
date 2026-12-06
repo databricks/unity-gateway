@@ -8,9 +8,11 @@ import json
 import pytest
 
 from tests.integration.utils.model_discovery import claude_desktop_model_id
+from tests.owners import TestOwner
 from ucode.smart_routing import claude_routing, routing
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("model", "expected"),
     [
@@ -29,6 +31,7 @@ def test_claude_discovery_model_id(model, expected):
     assert routing.claude_discovery_model_id(model) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("model", "expected"),
     [
@@ -76,6 +79,7 @@ def test_desktop_model_id_matches_backend_wire_format(model, expected):
     assert claude_desktop_model_id(model) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("model", "expected_model"),
     [
@@ -92,6 +96,7 @@ def test_desktop_model_id_encodes_canonical_legacy_and_numeric_ids_once(model, e
     assert claude_desktop_model_id(alias) == alias
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "model",
     [
@@ -110,12 +115,14 @@ def test_desktop_preserves_non_hosted_routing_ids(model):
     assert claude_desktop_model_id(model) == model
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("suffix", ["[1m]", "[200k]"])
 def test_desktop_numeric_context_hint_stays_outside_custom_target(suffix):
     alias = "anthropic-aigw-109097105110.109111100101108115.099117115116111109"
     assert routing.claude_desktop_model_id(alias + suffix) == alias + suffix
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_desktop_normalizes_previously_encoded_gpt_hint():
     alias = "anthropic-aigw-115121115116101109.097105.103112116045053091049109093"
     expected = "anthropic-aigw-115121115116101109.097105.103112116045053[1m]"
@@ -123,6 +130,7 @@ def test_desktop_normalizes_previously_encoded_gpt_hint():
     assert claude_desktop_model_id(alias) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("gateway_hash", ["c442a48", "bf79c578", "BF79C578"])
 def test_gateway_model_unwrap_preserves_model_and_context_hint(gateway_hash):
     model = "system.ai.gpt-6-1-sol[1m]"
@@ -130,6 +138,7 @@ def test_gateway_model_unwrap_preserves_model_and_context_hint(gateway_hash):
     assert routing.unwrap_anthropic_gateway_model(f"anthropic-aigw-{gateway_hash}-{model}") == model
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "model",
     [
@@ -144,12 +153,14 @@ def test_gateway_model_unwrap_leaves_other_ids_unchanged(model):
     assert routing.unwrap_anthropic_gateway_model(model) == model
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("suffix", ["", "[1m]"])
 def test_gateway_desktop_alias_matches_backend_wire_format(suffix):
     alias = "anthropic-aigw-115121115116101109.097105.103112116045053"
     assert routing.unwrap_anthropic_gateway_model(alias + suffix) == "system.ai.gpt-5" + suffix
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "alias",
     [
@@ -175,6 +186,7 @@ def test_gateway_desktop_alias_preserves_malformed_ids(alias):
     assert routing.unwrap_anthropic_gateway_model(alias) == alias
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "model,alias,cli_alias",
     [
@@ -206,6 +218,7 @@ def test_custom_desktop_aliases_preserve_literal_ids_without_changing_cli(model,
     assert claude_desktop_model_id(alias + "[200k]", custom_services=True) == alias
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 @pytest.mark.parametrize(
     ("tool_name", "expected"),
     [("Agent", True), ("Task", True), (" task ", True), ("Bash", False), (None, False)],
@@ -214,6 +227,7 @@ def test_spawn_tool_detector_matches_agent_and_legacy_task(tool_name, expected):
     assert claude_routing.is_spawn_agent_tool(tool_name) is expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("tool_input", "original_model", "original_subagent_type"),
     [
@@ -240,6 +254,7 @@ def test_decision_keeps_original_choice_and_tool_identity(
     assert payload["tool_input"] == tool_input
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_canary_and_audit_are_written(tmp_path, monkeypatch):
     canary = tmp_path / "canary.json"
     audit = tmp_path / "audit.jsonl"
@@ -260,6 +275,7 @@ def test_canary_and_audit_are_written(tmp_path, monkeypatch):
     assert json.loads(audit.read_text().strip())["agent_id"] == "a1"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("include_task_text", [True, False])
 def test_decision_is_reconciled_with_actual_subagent_model(
     tmp_path, monkeypatch, include_task_text
@@ -305,6 +321,7 @@ def test_decision_is_reconciled_with_actual_subagent_model(
     assert record["matches_router_decision"] is True
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_subagent_start_without_model_reports_unknown_not_mismatch(tmp_path, monkeypatch):
     # Claude Code's SubagentStart event does not include the subagent's model,
     # so reconciliation can't verify the match — record None (unknown) rather
@@ -324,6 +341,7 @@ def test_subagent_start_without_model_reports_unknown_not_mismatch(tmp_path, mon
     assert record["matches_router_decision"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_capped_route_models_prefers_aliased_claude_families_over_the_limit():
     custom_claude = routing.encode_anthropic_gateway_model("main.models.claude-sonnet-4-6")
     gpt_alias = routing.claude_desktop_model_id("system.ai.gpt-6-luna")
@@ -341,6 +359,7 @@ def test_capped_route_models_prefers_aliased_claude_families_over_the_limit():
     assert gpt_alias not in capped
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_capped_route_models_keeps_at_limit_lists_unchanged():
     models = [f"system.ai.glm-5-3-{index}" for index in range(routing.MAX_ROUTE_OPTIONS)]
     models[0] = "system.ai.claude-sonnet-4-6"

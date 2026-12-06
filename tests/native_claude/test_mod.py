@@ -22,6 +22,7 @@ from session import Session, install_header_mod
 from test_credentials import _STREAM
 
 from tests.native_claude.messages_api import messages_api
+from tests.owners import TestOwner
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
 from ucode.constants import SMART_ROUTING_ENV_KEYS
@@ -72,12 +73,14 @@ def _recorded_usage(path: Path, entry_count: int, *, output_tokens: int = 0) -> 
 _MOD_TEST_ROOT = Path(__file__).with_name("mod_tests")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize("case", AUTO_VALIDATION_CASES)
 def test_auto_validation_native_confirmations(native_binary, tmp_path, case):
     """Exercise Auto validation and feedback through native model confirmations."""
     check_auto_validation_case(native_binary, tmp_path, case)
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "test_file",
     sorted(
@@ -144,6 +147,7 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
             assert "session.start" in hooks
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_header_mod_validation_and_merge(native_binary, tmp_path):
     plugin = install_header_mod(tmp_path) / "ug-headers"
     shutil.copytree(Path(__file__).with_name("header_mod_tests"), plugin / "tests")
@@ -162,6 +166,7 @@ def test_header_mod_validation_and_merge(native_binary, tmp_path):
             assert "CLAUDE_CODE_GATEWAY_HINT_HEADERS" not in writes
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
     from ucode.agents.claude import CLAUDE_ROUTER_MOD_NAME
 
@@ -181,6 +186,7 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
             assert "ANTHROPIC_BASE_URL" not in writes
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_native_options_are_launch_local(native_binary, tmp_path):
     env = {
         "SMART_ROUTER_CONFIG_VERSION": config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
@@ -208,6 +214,7 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
         assert not (a.plugin / "hooks/launch.json").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     ("alias", "family", "model"),
     [
@@ -252,6 +259,7 @@ def test_savings_mod_resolves_the_starting_alias(native_binary, tmp_path, alias,
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("routed", [False, True])
 def test_savings_mod_tracks_native_main_and_subagent_usage(native_binary, tmp_path, routed):
     """Real Claude executes Agent and parses controlled API usage for every turn step."""
@@ -355,6 +363,7 @@ def test_savings_mod_tracks_native_main_and_subagent_usage(native_binary, tmp_pa
     assert recorded["user_switched"] is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_savings_baseline_uses_manual_model_before_first_prompt(native_binary, tmp_path):
     root = tmp_path / "session"
     options = _savings_options(root, first_prompt=True)
@@ -389,6 +398,7 @@ def test_savings_baseline_uses_manual_model_before_first_prompt(native_binary, t
     assert recorded["entries"][0]["served"] == selected
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_savings_clear_uses_a_new_native_session(native_binary, tmp_path):
     root = tmp_path / "session"
     options = _savings_options(root)
@@ -427,6 +437,7 @@ def test_savings_clear_uses_a_new_native_session(native_binary, tmp_path):
     assert after["incomplete_usage"] is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("round_trip", [False, True], ids=["direct", "round_trip"])
 @pytest.mark.parametrize("accounting_off", [False, True])
 def test_savings_baseline_survives_routed_replay_and_later_model_change(
@@ -545,6 +556,7 @@ def test_savings_baseline_survives_routed_replay_and_later_model_change(
     assert current["served"] == current["baseline"] == (routed if accounting_off else second_model)
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_savings_tracking_obeys_cli_session_controls(native_binary, tmp_path):
     root = tmp_path / "session"
     options = _savings_options(root)
@@ -599,6 +611,7 @@ def test_savings_tracking_obeys_cli_session_controls(native_binary, tmp_path):
         shutil.rmtree(controls.parent)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
     """The managed policy-tier mod carries the recipe; the session mod never touches the body.
 
@@ -633,6 +646,7 @@ def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
         shutil.rmtree(controls.parent)
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("flag", [None, "", "0"])
 def test_disabled_savings_does_not_create_usage_file(native_binary, tmp_path, flag):
     root = tmp_path / "session"
@@ -644,6 +658,7 @@ def test_disabled_savings_does_not_create_usage_file(native_binary, tmp_path, fl
     assert not Path(options["savings_usage_dir"]).exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_orchestrator_instructions_follow_native_toggles(native_binary, tmp_path):
     """Native and CLI toggles update request guidance without changing the Agent schema.
 
@@ -758,6 +773,7 @@ def test_orchestrator_instructions_follow_native_toggles(native_binary, tmp_path
         shutil.rmtree(controls.parent)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 def test_marked_omni_off_turns_routing_off_without_the_feedback_form(native_binary, tmp_path):
     """Scenario: Omnigent's Web UI already asked for the reason, then typed the marked off."""
     env = {
@@ -777,6 +793,7 @@ def test_marked_omni_off_turns_routing_off_without_the_feedback_form(native_bina
         shutil.rmtree(controls.parent)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_auto_manual_startup_with_feedback_stays_off_on_next_turn(native_binary, tmp_path):
     """Initialize a regular model with feedback required, then submit a main turn.
 
@@ -819,6 +836,7 @@ def test_auto_manual_startup_with_feedback_stays_off_on_next_turn(native_binary,
         shutil.rmtree(controls.parent)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("limits", "preferences", "window"),
     [
@@ -854,6 +872,7 @@ def test_saved_custom_auto_alias_window_on_startup(
     assert f" / {window} " in tokens, tokens
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_native_savings_reader_receipt_uses_the_native_clock(native_binary, tmp_path):
     """The real reader's receipt must fall within the native clock's subprocess interval."""
     controls = tmp_path / "env.json"
@@ -892,6 +911,7 @@ print(reader.render({'session_id': 'reader-session'}), end='')
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_native_process_inherits_settings_and_runs_python_cli(native_binary, tmp_path):
     # The child checks launch settings before replacing itself with the real disabled router.
     script = (
@@ -916,6 +936,7 @@ def test_native_process_inherits_settings_and_runs_python_cli(native_binary, tmp
         assert result["stdout"] == result["stderr"] == "", result
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("server_mode", [None, "1"], ids=["server-default", "server-explicit"])
 @pytest.mark.parametrize("background", [False, True])
 @pytest.mark.parametrize(
@@ -1333,6 +1354,7 @@ print(json.dumps({"model": sys.argv[1], "rationale": "Synthetic route",
         thread.join(timeout=5)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_native_language_reload_updates_parent_context_once(native_binary, tmp_path):
     requests = []
 
@@ -1394,6 +1416,7 @@ def test_native_language_reload_updates_parent_context_once(native_binary, tmp_p
         thread.join(timeout=5)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_managed_cache_boundary_uses_native_fetch_for_parent_and_child(native_binary, tmp_path):
     """Verify the native cache boundary on natural and controlled Messages requests.
 
@@ -1985,6 +2008,7 @@ print(json.dumps({"model": sys.argv[1], "rationale": "Cache boundary proof",
         thread.join(timeout=5)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("mode", ["direct", "omni"])
 def test_off_skips_isaac_feedback_when_enabled(native_binary, tmp_path, mode):
     """Scenario: Disable routing in real Claude with the feedback bypass set to 1.

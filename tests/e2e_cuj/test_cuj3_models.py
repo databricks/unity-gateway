@@ -21,6 +21,7 @@ from tests.integration.utils.provider_catalog import (
 )
 from tests.integration.utils.request_recorder import assert_served, served_inference_request
 from tests.integration.utils.terminal import AgentTerminal
+from tests.owners import TestOwner
 
 from .base import BaseCujTest
 from .catalog_discovery_expectations import (
@@ -103,6 +104,7 @@ def _revert_catalog_test_state(cuj):
 class TestCatalogDiscovery(BaseCujTest):
     WORKSPACE_URL = "https://dbc-bbdd5508-648e.cloud.databricks.com"
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.claude
     @pytest.mark.tui
     def test_catalog_discovery_claude_picker_preserves_default(self, cuj):
@@ -172,6 +174,7 @@ class TestCatalogDiscovery(BaseCujTest):
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, CLAUDE_DEFAULT)
         session.assert_not_routed()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.codex
     @pytest.mark.tui
     def test_catalog_discovery_codex_picker_preserves_default(self, cuj):
@@ -216,6 +219,7 @@ class TestCatalogDiscovery(BaseCujTest):
         assert_inference_evidence(recorder, checkpoint, CODEX, task, CODEX_DEFAULT)
         session.assert_not_routed()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.claude
     @pytest.mark.tui
     def test_catalog_discovery_bare_ug_uses_claude_default(self, cuj):
@@ -242,6 +246,7 @@ class TestCatalogDiscovery(BaseCujTest):
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, CLAUDE_DEFAULT)
         session.assert_not_routed()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.claude
     @pytest.mark.tui
     def test_catalog_discovery_claude_tui_uses_default(self, cuj):
@@ -268,6 +273,7 @@ class TestCatalogDiscovery(BaseCujTest):
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, CLAUDE_DEFAULT)
         session.assert_not_routed()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.codex
     @pytest.mark.tui
     def test_catalog_discovery_codex_tui_uses_default(self, cuj):
@@ -290,6 +296,7 @@ class TestCatalogDiscovery(BaseCujTest):
         assert_inference_evidence(recorder, checkpoint, CODEX, task, CODEX_DEFAULT)
         session.assert_not_routed()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.claude
     def test_catalog_discovery_claude_headless_uses_default(self, cuj):
         """Scenario: configure, then run ug claude -p with a file task and no model override.
@@ -316,6 +323,7 @@ class TestCatalogDiscovery(BaseCujTest):
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, CLAUDE_DEFAULT)
         session.assert_not_routed()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.codex
     def test_catalog_discovery_codex_headless_uses_default(self, cuj):
         """Scenario: configure, then run ug codex -- exec with a file task and no model override.
@@ -335,6 +343,7 @@ class TestCatalogDiscovery(BaseCujTest):
         assert_inference_evidence(recorder, checkpoint, CODEX, task, CODEX_DEFAULT)
         session.assert_not_routed()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.claude
     @pytest.mark.parametrize("model", sorted(CLAUDE_MODELS - {CLAUDE_DEFAULT}))
     def test_catalog_discovery_claude_explicit_model_completes_task(self, cuj, model):
@@ -365,6 +374,7 @@ class TestCatalogDiscovery(BaseCujTest):
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, model)
         session.assert_not_routed()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.codex
     @pytest.mark.parametrize("model", sorted(CODEX_MODELS - {CODEX_DEFAULT}))
     def test_catalog_discovery_codex_explicit_model_completes_task(self, cuj, model):
@@ -393,6 +403,7 @@ class TestCatalogDiscovery(BaseCujTest):
         assert_inference_evidence(recorder, checkpoint, CODEX, task, model)
         session.assert_not_routed()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.copilot
     @pytest.mark.tui
     def test_catalog_discovery_copilot_registry_and_default_task(self, cuj):

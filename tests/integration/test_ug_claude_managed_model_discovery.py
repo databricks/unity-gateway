@@ -22,6 +22,8 @@ from utils.provider_catalog import (
 )
 from utils.terminal import AgentTerminal
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.managed_fixture, pytest.mark.claude, pytest.mark.anthropic_mps]
 
 
@@ -112,6 +114,7 @@ def _assert_managed_provider_in_picker(
     ), screen
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.tui
 def test_case_01_managed_claude_uses_admin_discovery_after_configure(
     live_session, workspace, _managed_claude_provider_catalog
@@ -180,6 +183,7 @@ def test_case_01_managed_claude_uses_admin_discovery_after_configure(
     _assert_managed_provider_in_picker(session, workspace, screen, _managed_claude_provider_catalog)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.tui
 def test_case_01_fresh_managed_claude_uses_admin_discovery(
     live_session, workspace, _managed_claude_provider_catalog
@@ -226,6 +230,7 @@ def test_case_01_fresh_managed_claude_uses_admin_discovery(
     _assert_managed_provider_in_picker(session, workspace, screen, _managed_claude_provider_catalog)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_case_03_managed_claude_rejects_provider_override(live_session, workspace, claude_provider):
     """Scenario: configure managed Claude, then pass --provider.
 
@@ -255,6 +260,7 @@ def test_case_03_managed_claude_rejects_provider_override(live_session, workspac
     _assert_rejected_before_claude_started(session, result, before)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_case_03_fresh_managed_claude_rejects_provider_override(
     live_session, workspace, claude_provider
 ):
@@ -279,6 +285,7 @@ def test_case_03_fresh_managed_claude_rejects_provider_override(
     _assert_rejected_before_claude_started(session, result)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_case_05_managed_claude_rejects_model_location_override(
     live_session, workspace, parent_schema
 ):
@@ -310,6 +317,7 @@ def test_case_05_managed_claude_rejects_model_location_override(
     _assert_rejected_before_claude_started(session, result, before)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_case_05_fresh_managed_claude_rejects_model_location_override(
     live_session, workspace, parent_schema
 ):

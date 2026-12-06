@@ -14,6 +14,7 @@ import anyio
 import httpx
 import pytest
 
+from tests.owners import TestOwner
 from ucode import databricks as db_mod
 from ucode import mcp_proxy
 from ucode.os_compatibility import browser_cross_os
@@ -29,10 +30,12 @@ def _runtime_dependencies() -> list[str]:
     return project["dependencies"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_httpx_is_a_direct_runtime_dependency():
     assert any(dependency.startswith("httpx") for dependency in _runtime_dependencies())
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_mcp_dependency_is_uncapped():
     # The proxy works against both mcp 1.x (httpx) and mcp 2.x (httpx2) via a
     # single code path (see mcp_proxy._httpx / _run), so `mcp` must NOT be capped
@@ -42,6 +45,7 @@ def test_mcp_dependency_is_uncapped():
     assert not any("<2" in spec.replace(" ", "") for spec in mcp_specs), mcp_specs
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_selected_httpx_matches_the_installed_mcp_sdk():
     # `_httpx()` must return the HTTP flavor the installed SDK is built on:
     # httpx2 for mcp 2.x, httpx for mcp 1.x. Using the wrong one makes the
@@ -57,6 +61,7 @@ def test_selected_httpx_matches_the_installed_mcp_sdk():
         assert selected == "httpx"
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_proxy_imports_the_streamable_http_client_shared_by_both_majors():
     # `streamable_http_client` (2.x-native, and re-exported by mcp 1.28+) is the
     # symbol the single code path relies on; a rename in a resolved SDK fails here.
@@ -64,6 +69,7 @@ def test_proxy_imports_the_streamable_http_client_shared_by_both_majors():
     assert mcp_proxy.stdio_server is not None
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize(
     ("client_info", "expected"),
     [
@@ -85,6 +91,7 @@ def test_client_user_agent_comes_from_initialize_client_info(client_info, expect
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_client_user_agent_bounds_long_client_metadata():
     request = mcp_proxy.JSONRPCRequest(
         jsonrpc="2.0",
@@ -98,6 +105,7 @@ def test_client_user_agent_bounds_long_client_metadata():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize(
     "message",
     [
@@ -114,6 +122,7 @@ def test_client_user_agent_ignores_non_initialize_or_invalid_client_info(message
     assert mcp_proxy._client_user_agent(message) is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_bridge_sets_client_user_agent_before_forwarding_initialize():
     client_user_agents = []
     expected = mcp_proxy.ucode_user_agent(mcp_proxy.ug_version(), "cursor-vscode/1.7.0")
@@ -157,6 +166,7 @@ def test_bridge_sets_client_user_agent_before_forwarding_initialize():
 
 
 class TestDatabricksTokenAuth:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_injects_bearer_from_minted_token(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda ws, profile: "tok-123")
         auth = mcp_proxy._build_token_auth(URL, WS, "uc-dogfood")
@@ -166,6 +176,7 @@ class TestDatabricksTokenAuth:
 
         assert request.headers["Authorization"] == "Bearer tok-123"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_auth_is_an_instance_of_the_selected_httpx_auth(self, monkeypatch):
         # The auth must subclass the *same* httpx flavor's Auth as the transport,
         # or the SDK's AsyncClient won't accept it.
@@ -174,6 +185,7 @@ class TestDatabricksTokenAuth:
 
         assert isinstance(auth, mcp_proxy._httpx().Auth)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_calls_get_token_with_workspace_and_profile(self, monkeypatch):
         calls: list[tuple[str, str | None]] = []
         monkeypatch.setattr(
@@ -187,6 +199,7 @@ class TestDatabricksTokenAuth:
 
         assert calls == [(WS, "myprofile")]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_mints_a_fresh_token_per_request(self, monkeypatch):
         # Each request re-invokes get_databricks_token, so a rotated token is
         # picked up mid-session without the proxy tracking expiry itself.
@@ -202,6 +215,7 @@ class TestDatabricksTokenAuth:
         assert r1.headers["Authorization"] == "Bearer first"
         assert r2.headers["Authorization"] == "Bearer second"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_auth_flow_yields_the_same_request(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda ws, profile: "t")
         auth = mcp_proxy._build_token_auth(URL, WS, None)
@@ -211,6 +225,7 @@ class TestDatabricksTokenAuth:
 
         assert yielded == [request]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_dead_auth_becomes_a_terminal_proxy_auth_error(self, monkeypatch):
         # A raw RuntimeError escaping auth_flow tears through the transport's task
         # group and stalls the proxy until the client's startup timeout.
@@ -245,6 +260,7 @@ class TestDatabricksTokenAuth:
 
         return anyio.run(run)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "method", ["initialize", "tools/list", "resources/list", "prompts/list", "ping"]
     )
@@ -273,6 +289,7 @@ class TestDatabricksTokenAuth:
         assert token_calls == [{}]
         assert len(yielded) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("method", "body"),
         [
@@ -304,6 +321,7 @@ class TestDatabricksTokenAuth:
         assert len(yielded) == 1
         assert logins == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("status", [403, 500])
     def test_non_401_tool_failures_do_not_start_connection_login(self, monkeypatch, status):
         token_calls = []
@@ -330,6 +348,7 @@ class TestDatabricksTokenAuth:
         assert token_calls == [{}]
         assert logins == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_browser_connection_login_preserves_profile_and_retries_original_request(
         self, monkeypatch, tmp_path
     ):
@@ -401,6 +420,7 @@ class TestDatabricksTokenAuth:
         memo = db_mod._memoized_token(db_mod._token_memo_key(WS, "p"))
         assert memo is not None and memo.token == "selected-user-token"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_non_connection_401_is_not_retried(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda ws, profile, **k: "tok")
         logins: list = []
@@ -411,6 +431,7 @@ class TestDatabricksTokenAuth:
         yielded = self._drive(auth, httpx.Request("POST", URL), httpx.Response(401))
         assert logins == [] and len(yielded) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_success_response_never_logs_in(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda ws, profile: "tok")
         logins: list = []
@@ -421,6 +442,7 @@ class TestDatabricksTokenAuth:
         yielded = self._drive(auth, httpx.Request("POST", CONN_URL), httpx.Response(200))
         assert logins == [] and len(yielded) == 1  # tools/list etc. never trigger a browser
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_no_login_service_does_not_drive_login_on_401(self, monkeypatch):
         # A no-login mcp-service (web_search) that 401s must NOT open a connection-login browser --
         # it's a bad-token problem, not a missing connection credential (AIGTWY-4856).
@@ -438,6 +460,7 @@ class TestDatabricksTokenAuth:
         yielded = self._drive(auth, request, httpx.Response(401))
         assert logins == [] and len(yielded) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_login_runs_at_most_once_per_session(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda ws, profile, **k: "tok")
         monkeypatch.setattr(mcp_proxy, "mcp_service_needs_connection_login", lambda *a, **k: True)
@@ -455,6 +478,7 @@ class TestDatabricksTokenAuth:
             self._drive(auth, request, httpx.Response(401))
         assert logins == [1]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_use_pat_never_drives_connection_login(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda ws, profile: "tok")
         logins: list = []
@@ -465,6 +489,7 @@ class TestDatabricksTokenAuth:
         yielded = self._drive(auth, httpx.Request("POST", CONN_URL), httpx.Response(401))
         assert logins == [] and len(yielded) == 1  # PAT has no connection OAuth to drive
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_login_failure_becomes_a_proxy_auth_error(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda ws, profile, **k: "tok")
         monkeypatch.setattr(mcp_proxy, "mcp_service_needs_connection_login", lambda *a, **k: True)
@@ -478,6 +503,7 @@ class TestDatabricksTokenAuth:
         with pytest.raises(mcp_proxy.ProxyAuthError, match="user cancelled"):
             self._drive(auth, request, httpx.Response(401))
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_login_failure_requires_explicit_retry(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda ws, profile: "tok")
         monkeypatch.setattr(mcp_proxy, "mcp_service_needs_connection_login", lambda *a, **k: True)
@@ -491,6 +517,7 @@ class TestDatabricksTokenAuth:
         assert not login.run_if_needed()
         assert login.authenticate_or_confirm_ready()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_token_lookup_failure_can_be_retried(self, monkeypatch):
         tokens = iter([RuntimeError("token unavailable"), "tok"])
 
@@ -514,6 +541,7 @@ class TestDatabricksTokenAuth:
         assert login.run_if_needed()
         assert logins == [1]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_explicit_authentication_retries_after_success_and_cancellation(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda *a: "tok")
         monkeypatch.setattr(mcp_proxy, "mcp_service_needs_connection_login", lambda *a: True)
@@ -533,6 +561,7 @@ class TestDatabricksTokenAuth:
         assert connection_login.authenticate_or_confirm_ready()
         assert len(logins) == 3
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_async_auth_flow_drives_login_on_401(self, monkeypatch):
         logins: list = []
         monkeypatch.setattr(
@@ -570,6 +599,7 @@ class TestDatabricksTokenAuth:
         assert headers == ["Bearer tok", "Bearer signed-in"]
         assert logins == [(CONN_URL, WS, "p")]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_sync_auth_flow_is_rejected(self, monkeypatch):
         # The proxy is async-only; a sync client must fail loudly rather than silently skip the
         # bearer via httpx's no-op default flow.
@@ -618,6 +648,7 @@ class TestMcpBridgeConnectionLogin:
             )
         return mcp_proxy.SessionMessage(payload)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("service", "kind"), [("gmail", "tool-error"), ("google_calendar", "elicitation")]
     )
@@ -671,6 +702,7 @@ class TestMcpBridgeConnectionLogin:
         anyio.run(scenario)
         assert logins == [((url, WS), {"profile": "p"})]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("kind", ["tool-error", "elicitation"])
     @pytest.mark.parametrize("classification", ["pat", False])
     def test_login_url_tool_failure_without_supported_login_is_unchanged(
@@ -705,6 +737,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "login_url",
         [
@@ -723,6 +756,7 @@ class TestMcpBridgeConnectionLogin:
         url = f"{WS}/ai-gateway/mcp-services/system.ai.google_calendar"
         assert not mcp_proxy._ConnectionLogin(url, WS, "p").is_login_url(login_url)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("kind", ["tool-error", "elicitation"])
     def test_other_workspace_login_url_does_not_start_authentication(self, monkeypatch, kind):
         login_url = "https://other.example/mcp-service-login?name=system.ai.google_calendar"
@@ -751,6 +785,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "case", ["success", "missing-error-marker", "nontext", "mixed-elicitation", "other-code"]
     )
@@ -796,6 +831,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("next_operation", ["discovery", "tool-call"])
     def test_metadata_failure_during_discovery_does_not_disable_later_recovery(
         self, monkeypatch, next_operation
@@ -849,6 +885,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_slow_discovery_metadata_does_not_block_other_responses(self, monkeypatch):
         started, release = Event(), Event()
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda *a: "tok")
@@ -885,6 +922,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("normal_tools", [[], [{"name": "search_pull_requests"}], [None]])
     @pytest.mark.parametrize("previous_auth_error", [False, True])
     def test_successful_discovery_keeps_authentication_available(
@@ -940,6 +978,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("mode", ["non-u2m", "pat", "metadata-failure", "token-failure"])
     def test_discovery_without_supported_login_is_unchanged(self, monkeypatch, mode):
         lookups = []
@@ -983,6 +1022,7 @@ class TestMcpBridgeConnectionLogin:
         if mode in {"pat", "token-failure"}:
             assert lookups == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("kind", ["auth-code", "elicitation"])
     def test_upstream_authenticate_tool_is_not_shadowed(self, monkeypatch, kind):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda *a: "tok")
@@ -1022,6 +1062,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_upstream_authenticate_removed_on_refresh_restores_local_recovery(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda *a: "tok")
         monkeypatch.setattr(mcp_proxy, "mcp_service_needs_connection_login", lambda *a: True)
@@ -1071,6 +1112,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("upstream_authenticate", [False, True])
     def test_paginated_discovery_adds_local_auth_only_on_final_page(
         self, monkeypatch, upstream_authenticate
@@ -1106,6 +1148,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "failure_message",
         [
@@ -1231,6 +1274,7 @@ class TestMcpBridgeConnectionLogin:
             )
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_auth_error_runs_login_replays_request_and_suppresses_first_error(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda ws, profile: "tok")
         monkeypatch.setattr(mcp_proxy, "mcp_service_needs_connection_login", lambda *a: True)
@@ -1269,6 +1313,7 @@ class TestMcpBridgeConnectionLogin:
         anyio.run(scenario)
         assert logins == [(CONN_URL, "p")]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_non_tool_auth_error_is_forwarded_without_login(self, monkeypatch):
         monkeypatch.setattr(
             mcp_proxy,
@@ -1301,6 +1346,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("authenticated_before", [False, True])
     @pytest.mark.parametrize("kind", ["auth-code", "elicitation"])
     def test_tools_list_auth_error_returns_authentication_tool_without_login(
@@ -1341,6 +1387,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_discovery_uses_local_login_only_for_supported_elicitation(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda *a: "tok")
         monkeypatch.setattr(mcp_proxy, "mcp_service_needs_connection_login", lambda *a: False)
@@ -1356,6 +1403,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_initialize_advertises_tool_list_changes(self):
         async def scenario():
             from_upstream, upstream_read = anyio.create_memory_object_stream(1)
@@ -1389,6 +1437,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_initialize_without_connection_preserves_capabilities(self):
         async def scenario():
             to_client, client_receive = anyio.create_memory_object_stream(1)
@@ -1422,6 +1471,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_authentication_tool_runs_login_after_upstream_auth_error(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda *a: "tok")
         monkeypatch.setattr(
@@ -1470,6 +1520,7 @@ class TestMcpBridgeConnectionLogin:
         anyio.run(scenario)
         assert logins == [1]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("refresh_requires_auth", [False, True])
     def test_authentication_tool_refreshes_tools_before_returning(
         self, monkeypatch, refresh_requires_auth
@@ -1543,6 +1594,7 @@ class TestMcpBridgeConnectionLogin:
         anyio.run(scenario)
         assert logins == [1]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_authentication_tool_reports_tool_refresh_timeout(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "TOOLS_REFRESH_TIMEOUT_SECONDS", 0.01)
         monkeypatch.setattr(
@@ -1569,6 +1621,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_second_auth_error_is_forwarded_without_another_login(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda ws, profile: "tok")
         monkeypatch.setattr(mcp_proxy, "mcp_service_needs_connection_login", lambda *a: True)
@@ -1600,6 +1653,7 @@ class TestMcpBridgeConnectionLogin:
         anyio.run(scenario)
         assert logins == [1]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("kind", ["auth-code", "tool-error", "elicitation"])
     def test_automatic_login_does_not_block_other_upstream_messages(self, monkeypatch, kind):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda ws, profile: "tok")
@@ -1651,6 +1705,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_distinct_auth_errors_retry_after_one_login(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda ws, profile: "tok")
         monkeypatch.setattr(mcp_proxy, "mcp_service_needs_connection_login", lambda *a: True)
@@ -1684,6 +1739,7 @@ class TestMcpBridgeConnectionLogin:
         anyio.run(scenario)
         assert logins == [1]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("url", "use_pat"),
         [
@@ -1720,6 +1776,7 @@ class TestMcpBridgeConnectionLogin:
         anyio.run(scenario)
         assert logins == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("code", [-32601, -32002, -32042])
     def test_other_jsonrpc_error_passes_through(self, monkeypatch, code):
         monkeypatch.setattr(
@@ -1744,6 +1801,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_automatic_login_failure_forwards_error_and_keeps_bridge_alive(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda ws, profile: "tok")
         monkeypatch.setattr(mcp_proxy, "mcp_service_needs_connection_login", lambda *a: True)
@@ -1776,6 +1834,7 @@ class TestMcpBridgeConnectionLogin:
 
         anyio.run(scenario)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_notifications_are_forwarded_without_becoming_pending_requests(self):
         from mcp.types import JSONRPCNotification
 
@@ -1796,6 +1855,7 @@ class TestMcpBridgeConnectionLogin:
         anyio.run(scenario)
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_run_uses_mcp_http_defaults(monkeypatch):
     httpx_module = mcp_proxy._httpx()
     captured: dict = {}
@@ -1829,6 +1889,7 @@ def test_run_uses_mcp_http_defaults(monkeypatch):
     assert (timeout.connect, timeout.read, timeout.write, timeout.pool) == (30.0, 300.0, 30.0, 30.0)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_run_chains_existing_request_trace(monkeypatch):
     httpx_module = mcp_proxy._httpx()
     captured = {}
@@ -1879,6 +1940,7 @@ def test_run_chains_existing_request_trace(monkeypatch):
     assert [event for event, _ in diagnostics] == ["request_start", "transport"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_run_traces_one_logical_request_across_401_login_retry(monkeypatch):
     httpx_module = mcp_proxy._httpx()
     real_client = httpx_module.AsyncClient
@@ -1931,6 +1993,7 @@ def test_run_traces_one_logical_request_across_401_login_retry(monkeypatch):
 
 
 class TestServe:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_runs_the_bridge_with_parsed_args(self, monkeypatch):
         captured: dict = {}
 
@@ -1947,6 +2010,7 @@ class TestServe:
         # PAT is resolved inside the token mint, so _run takes no use_pat arg.
         assert captured["args"] == (URL, WS, "uc-dogfood", False)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_defaults_profile_none(self, monkeypatch):
         captured: dict = {}
         monkeypatch.setattr(mcp_proxy, "_preflight_token", lambda ws, profile: None)
@@ -1956,6 +2020,7 @@ class TestServe:
 
         assert captured["args"] == (URL, WS, None, False)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_use_pat_exports_the_bearer_before_serving(self, monkeypatch):
         # PAT auth: the profile's static token must be exported (ensure_pat_bearer)
         # before the token preflight, so the per-request mint's DATABRICKS_BEARER
@@ -1973,6 +2038,7 @@ class TestServe:
 
         assert order == ["pat:patprof", "preflight", "bridge"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_use_pat_without_a_resolvable_pat_exits_before_serving(self, monkeypatch, capsys):
         started: list[str] = []
         monkeypatch.setattr(mcp_proxy, "ensure_pat_bearer", lambda profile: False)
@@ -1986,6 +2052,7 @@ class TestServe:
         assert started == []  # never opened the bridge
         assert "no personal access token" in capsys.readouterr().err
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_oauth_path_never_touches_pat(self, monkeypatch):
         # Without use_pat, ensure_pat_bearer must not be consulted at all.
         called: list[str] = []
@@ -1999,6 +2066,7 @@ class TestServe:
 
         assert called == []
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_preflights_auth_before_opening_the_bridge(self, monkeypatch):
         # Order matters: a dead profile must be caught before the stdio bridge
         # starts, so the failure is a fast exit rather than a stalled session.
@@ -2012,6 +2080,7 @@ class TestServe:
 
         assert order == ["preflight", "bridge"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_dead_auth_exits_fast_without_starting_the_bridge(self, monkeypatch, capsys):
         # The regression this fix targets: previously the token failure surfaced
         # from inside the transport and the proxy hung until the MCP client's
@@ -2034,6 +2103,7 @@ class TestServe:
         assert "databricks auth login" in captured.err
         assert captured.out == ""
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_auth_expiring_mid_session_exits_with_the_actionable_message(self, monkeypatch, capsys):
         # A ProxyAuthError raised once the bridge is running arrives wrapped in an
         # anyio ExceptionGroup; it must still be reported, not surface as a crash.
@@ -2052,6 +2122,7 @@ class TestServe:
         assert excinfo.value.code == mcp_proxy.AUTH_FAILURE_EXIT_CODE
         assert "token expired" in capsys.readouterr().err
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_transport_failure_exits_with_a_one_line_message(self, monkeypatch, capsys):
         def raise_group(func, *args):
             raise BaseExceptionGroup(
@@ -2070,6 +2141,7 @@ class TestServe:
         assert captured.err == "ug mcp-proxy: upstream MCP transport closed unexpectedly\n"
         assert captured.out == ""
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_non_auth_failures_still_propagate(self, monkeypatch):
         # Only expected proxy failures are converted to a clean exit; programming
         # bugs must keep their traceback so they stay debuggable.
@@ -2084,10 +2156,12 @@ class TestServe:
 
 
 class TestPreflightToken:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_passes_through_when_a_token_is_available(self, monkeypatch):
         monkeypatch.setattr(mcp_proxy, "get_databricks_token", lambda ws, profile: "tok")
         mcp_proxy._preflight_token(WS, "p")  # no exception
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_surfaces_the_cli_error_message(self, monkeypatch):
         def boom(ws, profile):
             raise RuntimeError("profile is stale; run `databricks auth logout`")
@@ -2097,6 +2171,7 @@ class TestPreflightToken:
         with pytest.raises(RuntimeError, match="databricks auth logout"):
             mcp_proxy._preflight_token(WS, "p")
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_checks_the_same_workspace_and_profile_the_bridge_will_use(self, monkeypatch):
         # The preflight must validate the exact credentials the request-time auth
         # hook uses, or it could pass while the bridge still fails.
@@ -2112,6 +2187,7 @@ class TestPreflightToken:
         assert calls == [(WS, "myprofile")]
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_http_error_status_without_a_json_rpc_body_reports_only_the_status():
     # mcp 1.x raises HTTPStatusError for such a response inside the transport task group.
     httpx_module = mcp_proxy._httpx()
@@ -2136,6 +2212,7 @@ SIGN_IN_ERROR = {
 }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_bridge_preserves_negotiated_protocol_on_http_requests():
     from mcp.shared.message import ClientMessageMetadata
     from mcp.types import JSONRPCMessage
@@ -2240,6 +2317,7 @@ def test_bridge_preserves_negotiated_protocol_on_http_requests():
     anyio.run(scenario)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "version", [None, 123, "２０２５-０３-２６", "2025-03-26\r\nX-Injected: yes"]
 )
@@ -2305,6 +2383,7 @@ def _post_through_proxy_client(monkeypatch, sent, status, body, content_type="ap
     return anyio.run(post)
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_gateway_json_rpc_error_at_an_http_error_status_reaches_the_sdk_as_a_reply(monkeypatch):
     # mcp 1.x's streamable-HTTP transport calls raise_for_status() before reading the body.
     body = json.dumps({"jsonrpc": "2.0", "id": None, "error": SIGN_IN_ERROR}).encode()
@@ -2316,6 +2395,7 @@ def test_gateway_json_rpc_error_at_an_http_error_status_reaches_the_sdk_as_a_rep
     assert response.json() == {"jsonrpc": "2.0", "id": 7, "error": SIGN_IN_ERROR}
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_gateway_denial_of_a_notification_is_accepted_without_a_reply(monkeypatch):
     body = json.dumps({"jsonrpc": "2.0", "id": None, "error": SIGN_IN_ERROR}).encode()
     response = _post_through_proxy_client(
@@ -2325,6 +2405,7 @@ def test_gateway_denial_of_a_notification_is_accepted_without_a_reply(monkeypatc
     assert response.status_code == 202
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize(
     ("content_type", "body"),
     [("text/html", b"<html>401</html>"), ("application/json", b'{"detail": "denied"}')],
@@ -2338,6 +2419,7 @@ def test_other_http_error_bodies_keep_the_sdk_status_handling(monkeypatch, conte
     assert response.status_code == 401
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_failed_error_body_read_closes_the_upstream_response(monkeypatch):
     httpx_module = mcp_proxy._httpx()
     client_class = _proxy_http_client_class(monkeypatch)

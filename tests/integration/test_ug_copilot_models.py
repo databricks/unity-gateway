@@ -20,6 +20,8 @@ from utils.evidence import (
 )
 from utils.terminal import AgentTerminal
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.copilot]
 
 
@@ -36,6 +38,7 @@ def _configure(session, workspace):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_one_setup_runs_claude_then_gpt_by_provider_ref(live_session, workspace):
     """Scenario: configure Copilot once, run a headless Claude task, then a headless GPT task
     selected with Copilot's own `databricks-responses/<model>` form, without reconfiguring.
@@ -84,6 +87,7 @@ def test_ug_copilot_one_setup_runs_claude_then_gpt_by_provider_ref(live_session,
         assert gpt_limits[COPILOT_GPT_TEST_MODEL][0] > 128_000
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_one_setup_runs_glm_kimi_and_deepseek_on_chat_completions(
     live_session, workspace
 ):
@@ -124,6 +128,7 @@ def test_ug_copilot_one_setup_runs_glm_kimi_and_deepseek_on_chat_completions(
     assert_no_session_registry_left(session)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_unknown_model_lists_available_models(live_session, workspace):
     """Scenario: configure Copilot, then launch it interactively with a model the workspace
     doesn't have.
@@ -147,6 +152,7 @@ def test_ug_copilot_unknown_model_lists_available_models(live_session, workspace
     assert_no_session_registry_left(session)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_tui_switches_from_claude_to_gpt_with_model_command(live_session, workspace):
     """Scenario: configure Copilot, start its TUI on a Claude model, complete a task, switch to a
     GPT model with `/model databricks-responses/<model>`, and complete a second task in the same

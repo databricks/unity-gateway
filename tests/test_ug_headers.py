@@ -9,10 +9,12 @@ import pytest
 from anyio import to_thread
 from typer.testing import CliRunner
 
+from tests.owners import TestOwner
 from ucode.cli import app
 from ucode.ug_headers import scoped_ug_headers, ug_headers
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_concurrent_sessions_keep_headers_in_their_auth_workers(monkeypatch):
     monkeypatch.setenv("UG_HEADERS", "X-Agent: inherited")
 
@@ -31,11 +33,13 @@ def test_concurrent_sessions_keep_headers_in_their_auth_workers(monkeypatch):
     assert ug_headers() == {"X-Agent": "inherited"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_ug_headers_parse_one_per_line(monkeypatch):
     monkeypatch.setenv("UG_HEADERS", "x-databricks-traffic-id: testenv://liteswap/a\n\nX-B:  2 ")
     assert ug_headers() == {"x-databricks-traffic-id": "testenv://liteswap/a", "X-B": "2"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "line",
     [
@@ -51,16 +55,19 @@ def test_ug_headers_skip_invalid_line(monkeypatch, line):
     assert ug_headers() == {"X-Ok": "1"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_ug_headers_keep_tab_and_latin1_values(monkeypatch):
     monkeypatch.setenv("UG_HEADERS", "X-Tab: a\tb\nX-Latin: caf\xe9")
     assert ug_headers() == {"X-Tab": "a\tb", "X-Latin": "caf\xe9"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_later_line_replaces_same_name_in_any_case(monkeypatch):
     monkeypatch.setenv("UG_HEADERS", "X-A: 1\nx-a: 2")
     assert ug_headers() == {"x-a": "2"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_header_flag_appends_to_ug_headers(monkeypatch):
     monkeypatch.setenv("UG_HEADERS", "X-Env: 1")
     result = CliRunner().invoke(
@@ -79,6 +86,7 @@ def test_header_flag_appends_to_ug_headers(monkeypatch):
     assert os.environ["UG_HEADERS"] == "X-Env: 1\nX-Flag: 2"
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize(
     "args",
     [["copilot", "--help"], ["agy", "--help"], ["cursor", "--help"], []],
@@ -96,6 +104,7 @@ def test_agent_launch_drops_an_inherited_coding_agent(monkeypatch, args):
     assert os.environ["UG_HEADERS"] == "x-databricks-traffic-id: abc\nX-Env: 1"
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_agent_launch_keeps_its_own_coding_agent_header(monkeypatch):
     monkeypatch.setenv("UG_HEADERS", "Databricks-Custom-Coding-Agent: codex")
     result = CliRunner().invoke(
@@ -105,6 +114,7 @@ def test_agent_launch_keeps_its_own_coding_agent_header(monkeypatch):
     assert os.environ["UG_HEADERS"] == "Databricks-Custom-Coding-Agent: claude-code"
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_helper_subcommand_keeps_the_inherited_coding_agent(monkeypatch):
     # `ug mcp-proxy` runs under the agent its parent ug launched, so the value it inherits is right.
     monkeypatch.setenv("UG_HEADERS", "Databricks-Custom-Coding-Agent: claude-code")
@@ -113,6 +123,7 @@ def test_helper_subcommand_keeps_the_inherited_coding_agent(monkeypatch):
     assert os.environ["UG_HEADERS"] == "Databricks-Custom-Coding-Agent: claude-code"
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_agent_launch_clears_ug_headers_left_with_only_a_coding_agent(monkeypatch):
     monkeypatch.setenv("UG_HEADERS", "Databricks-Custom-Coding-Agent: claude-code")
     result = CliRunner().invoke(app, ["codex", "--help"])
@@ -120,6 +131,7 @@ def test_agent_launch_clears_ug_headers_left_with_only_a_coding_agent(monkeypatc
     assert "UG_HEADERS" not in os.environ
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_bad_inherited_line_never_blocks_a_command(monkeypatch):
     monkeypatch.setenv("UG_HEADERS", "Authorization Bearer secret-tok\nX-Ok: 1")
     result = CliRunner().invoke(app, ["revert", "--help"])

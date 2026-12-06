@@ -12,12 +12,14 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import run_integration as runner
+from tests.owners import TestOwner
 
 
 def windows_live_environment():
     return {"DATABRICKS_BEARER": "bearer"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_isolated_runner_forwards_only_explicit_uia_diagnostic_settings():
     environment = {
         "PATH": "/bin",
@@ -40,6 +42,7 @@ def test_isolated_runner_forwards_only_explicit_uia_diagnostic_settings():
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_old_codex_selection_is_confined_to_one_session(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).parent / "integration"))
     from tests.integration import conftest as integration_fixtures
@@ -75,6 +78,7 @@ def test_old_codex_selection_is_confined_to_one_session(tmp_path, monkeypatch):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("outcome", ["success", "failure"])
 def test_windows_desktop_session_records_sandbox_selection_on_teardown(
     tmp_path, monkeypatch, outcome
@@ -108,6 +112,7 @@ def test_windows_desktop_session_records_sandbox_selection_on_teardown(
     assert provisioning["after"]["marker"]["exists"] is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_session_ledger_uses_staging_workspace(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).parent / "integration"))
     from tests.integration import conftest as integration_fixtures
@@ -140,6 +145,7 @@ def test_staging_session_ledger_uses_staging_workspace(tmp_path, monkeypatch):
     assert result["responses"][0]["workspace"] == "staging"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_secrets_are_redacted_from_build_output():
     output = "failed for bearer-a with token-b and token-c"
 
@@ -149,6 +155,7 @@ def test_secrets_are_redacted_from_build_output():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_m2m_token_uses_workspace_client_credentials(monkeypatch):
     def token_response(request, timeout):
         assert request.full_url == "https://workspace.example/oidc/v1/token"
@@ -166,6 +173,7 @@ def test_m2m_token_uses_workspace_client_credentials(monkeypatch):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
@@ -199,6 +207,7 @@ def test_m2m_token_reports_http_error_without_credentials(monkeypatch, body, exp
     assert "Y2xpZW50OnNlY3JldA==" not in str(error.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_m2m_token_omits_long_untrusted_error_body(monkeypatch):
     secret = "sensitive-client-secret"
     body = "x" * 1990 + secret + "x" * 2000
@@ -218,6 +227,7 @@ def test_m2m_token_omits_long_untrusted_error_body(monkeypatch):
     assert "HTTP 403" in str(error.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_headless_only_selects_exact_nodes_for_requested_agents(tmp_path):
     assert runner.integration_test_targets(
         tmp_path,
@@ -232,6 +242,7 @@ def test_headless_only_selects_exact_nodes_for_requested_agents(tmp_path):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_runner_excludes_advisory_cases_unless_selected():
     base = ["--claude-version", "2.1.290"]
     plain = {
@@ -272,6 +283,7 @@ def test_runner_excludes_advisory_cases_unless_selected():
     assert args.pytest_args == ["-m", "harness_latest and (managed_fixture or advisory)"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_copilot_headless_target_and_exact_version(tmp_path):
     assert runner.integration_test_targets(
         tmp_path,
@@ -287,6 +299,7 @@ def test_copilot_headless_target_and_exact_version(tmp_path):
     assert args.copilot_version == "1.0.91"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_antigravity_build_selects_its_headless_node_and_version(tmp_path):
     assert runner.integration_test_targets(
         tmp_path,
@@ -306,12 +319,14 @@ def test_antigravity_build_selects_its_headless_node_and_version(tmp_path):
     assert args.antigravity_version == "1.4.9"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("build", ["1.4.9", "latest", "1.4.9-abc", "v1.4.9-1"])
 def test_antigravity_build_must_be_exact(build):
     with pytest.raises(SystemExit):
         runner.arguments(["--antigravity-build", build, "--installation-only"], environment={})
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     ("system", "machine", "path"),
     [
@@ -349,6 +364,7 @@ def _serve(monkeypatch, payload):
     monkeypatch.setattr(runner.platform, "machine", lambda: "x86_64")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_antigravity_install_checks_the_pinned_sha512_before_extracting(tmp_path, monkeypatch):
     import hashlib
 
@@ -364,6 +380,7 @@ def test_antigravity_install_checks_the_pinned_sha512_before_extracting(tmp_path
     assert (tmp_path / "bin/agy").read_bytes().startswith(b"#!/bin/sh")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_antigravity_install_rejects_a_swapped_archive(tmp_path, monkeypatch):
     # The real pinned digest cannot match this stand-in archive.
     _serve(monkeypatch, _archive(tmp_path))
@@ -374,6 +391,7 @@ def test_antigravity_install_rejects_a_swapped_archive(tmp_path, monkeypatch):
     assert not (tmp_path / "bin/agy").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_antigravity_install_reports_a_missing_binary(tmp_path, monkeypatch):
     import hashlib
 
@@ -389,6 +407,7 @@ def test_antigravity_install_reports_a_missing_binary(tmp_path, monkeypatch):
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_antigravity_unpinned_build_needs_an_explicit_sha512():
     with pytest.raises(RuntimeError, match="--antigravity-sha512"):
         runner.antigravity_expected_sha512("1.5.0-1", "linux", "x86_64")
@@ -397,11 +416,13 @@ def test_antigravity_unpinned_build_needs_an_explicit_sha512():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_antigravity_has_no_windows_build():
     with pytest.raises(RuntimeError, match="No Antigravity CLI build"):
         runner.antigravity_archive_url("1.4.9-4962164969177088", "win32", "AMD64")
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_vscode_version_is_exact_and_needs_a_pinned_copilot(capsys):
     args = runner.arguments(
         ["--copilot-version", "1.0.91", "--vscode-version", "1.144.0", "--installation-only"],
@@ -420,6 +441,7 @@ def test_vscode_version_is_exact_and_needs_a_pinned_copilot(capsys):
     assert "--vscode-version requires --copilot-version" in capsys.readouterr().err
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_vscode_has_no_headless_journey():
     with pytest.raises(SystemExit):
         runner.arguments(
@@ -428,6 +450,7 @@ def test_vscode_has_no_headless_journey():
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_vscode_archive_url_matches_the_update_service_layout():
     assert runner.vscode_archive_url("1.144.0", "linux", "x86_64") == (
         "https://update.code.visualstudio.com/1.144.0/linux-x64/stable"
@@ -462,6 +485,7 @@ def _vscode_archive(*, copilot=True):
     return buffer.getvalue()
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_vscode_install_checks_the_pinned_sha256_and_reports_copilot_chat(tmp_path, monkeypatch):
     import hashlib
 
@@ -477,6 +501,7 @@ def test_vscode_install_checks_the_pinned_sha256_and_reports_copilot_chat(tmp_pa
     assert not (tmp_path / "vscode/vscode.tar.gz").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_vscode_windows_install_finds_code_cmd_and_the_versioned_copilot_chat(
     tmp_path, monkeypatch
 ):
@@ -510,6 +535,7 @@ def test_vscode_windows_install_finds_code_cmd_and_the_versioned_copilot_chat(
     assert (tmp_path / "vscode/VSCode-win32-x64/Code.exe").is_file()
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_vscode_install_rejects_a_swapped_archive(tmp_path, monkeypatch):
     # The real pinned digest cannot match this stand-in archive.
     _serve(monkeypatch, _vscode_archive())
@@ -520,6 +546,7 @@ def test_vscode_install_rejects_a_swapped_archive(tmp_path, monkeypatch):
     assert not (tmp_path / "vscode/VSCode-linux-x64").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_vscode_install_requires_the_bundled_copilot_chat(tmp_path, monkeypatch):
     import hashlib
 
@@ -532,16 +559,19 @@ def test_vscode_install_requires_the_bundled_copilot_chat(tmp_path, monkeypatch)
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_vscode_unpinned_version_needs_an_explicit_sha256():
     with pytest.raises(RuntimeError, match="--vscode-sha256"):
         runner.vscode_expected_sha256("1.145.0", "linux", "x86_64")
     assert runner.vscode_expected_sha256("1.145.0", "linux", "x86_64", "AB" * 32) == "ab" * 32
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_vscode_version_output_is_its_first_line():
     assert runner.agent_version_output("vscode", "1.144.0\n2c33b50b\nx64\n") == "1.144.0"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_bedrock_defaults_use_service_credential_fixtures_and_frontier_models():
     args = runner.arguments(["--claude-version", "2.1.290", "--installation-only"], environment={})
 
@@ -561,12 +591,14 @@ def test_bedrock_defaults_use_service_credential_fixtures_and_frontier_models():
     assert args.codex_bedrock_mantle_model == "openai.gpt-5.6-terra"
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_copilot_version_output_matches_the_pinned_version():
     output = "GitHub Copilot CLI 1.0.91.\nRun 'copilot update' to check for updates.\n"
     assert runner.agent_version_output("copilot", output) == "GitHub Copilot CLI 1.0.91"
     assert runner.agent_version_output("codex", "codex-cli 0.154.0") == "codex-cli 0.154.0"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_desktop_app_flag_keeps_its_old_macos_name():
     # /integration-test runs the default branch's workflow, which may still pass the old name.
     for flag in ("--desktop-app", "--macos-desktop"):
@@ -574,6 +606,7 @@ def test_desktop_app_flag_keeps_its_old_macos_name():
         assert runner.arguments(argv, environment=windows_live_environment()).desktop_app
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_live_runs_select_every_module_except_unsupported_and_desktop_ones(tmp_path):
     (tmp_path / "test_headless.py").write_text("import json\n")
     (tmp_path / "test_tui.py").write_text("from utils.terminal import AgentTerminal\n")
@@ -630,6 +663,7 @@ def test_live_runs_select_every_module_except_unsupported_and_desktop_ones(tmp_p
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_headless_only_is_mutually_exclusive_with_installation_only():
     with pytest.raises(SystemExit):
         runner.arguments(
@@ -644,6 +678,7 @@ def test_headless_only_is_mutually_exclusive_with_installation_only():
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     ("arguments", "environment"),
     [
@@ -660,6 +695,7 @@ def test_headless_only_requires_live_workspace_and_auth(arguments, environment):
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_headless_only_is_allowed_on_windows_with_live_workspace_and_auth():
     args = runner.arguments(
         [
@@ -678,6 +714,7 @@ def test_headless_only_is_allowed_on_windows_with_live_workspace_and_auth():
     assert args.pytest_args == ["-m", "live and not advisory"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_windows_policy_paths_match_pinned_agent_locations():
     paths = runner.managed_policy_paths(
         ["claude", "codex"],
@@ -694,6 +731,7 @@ def test_windows_policy_paths_match_pinned_agent_locations():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 @pytest.mark.parametrize(
     ("system_platform", "claude_path"),
     [
@@ -714,11 +752,13 @@ def test_posix_policy_paths_include_the_installed_workspace_policy(system_platfo
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_windows_policy_preflight_fails_closed_without_required_roots():
     with pytest.raises(RuntimeError, match="PROGRAMDATA"):
         runner.managed_policy_paths(["codex"], {}, platform_name="nt", system_platform="win32")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("status", [401, 403])
 def test_m2m_auth_rejection_is_not_retried(monkeypatch, status):
     calls = []
@@ -734,6 +774,7 @@ def test_m2m_auth_rejection_is_not_retried(monkeypatch, status):
     assert "1 attempt(s)" in str(error.value) and "secret-token" not in str(error.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_m2m_transport_exhaustion_is_redacted(monkeypatch):
     calls = []
 
@@ -749,6 +790,7 @@ def test_m2m_transport_exhaustion_is_redacted(monkeypatch):
     assert "URLError" in str(error.value) and "secret-token" not in str(error.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("status", [502, 503, 504])
 def test_m2m_retries_transient_gateway_statuses(monkeypatch, status):
     calls = []
@@ -765,6 +807,7 @@ def test_m2m_retries_transient_gateway_statuses(monkeypatch, status):
     assert len(calls) == 2
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("wrapped", [True, False])
 def test_m2m_certificate_verification_failure_is_not_retried(monkeypatch, wrapped):
     calls = []
@@ -781,6 +824,7 @@ def test_m2m_certificate_verification_failure_is_not_retried(monkeypatch, wrappe
     assert "secret" not in str(error.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_m2m_retries_a_truncated_response_without_logging_its_contents(monkeypatch):
     calls = []
 
@@ -796,6 +840,7 @@ def test_m2m_retries_a_truncated_response_without_logging_its_contents(monkeypat
     assert len(calls) == 2
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_m2m_non_transport_url_error_is_not_retried(monkeypatch):
     calls = []
 
@@ -810,6 +855,7 @@ def test_m2m_non_transport_url_error_is_not_retried(monkeypatch):
     assert "secret" not in str(error.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("dns_error", [socket.EAI_NONAME, socket.EAI_AGAIN])
 def test_m2m_retries_only_temporary_dns_failures(monkeypatch, dns_error):
     calls = []
@@ -826,6 +872,7 @@ def test_m2m_retries_only_temporary_dns_failures(monkeypatch, dns_error):
     assert len(calls) == 2
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_m2m_permanent_dns_failure_is_not_retried(monkeypatch):
     calls = []
 
@@ -839,6 +886,7 @@ def test_m2m_permanent_dns_failure_is_not_retried(monkeypatch):
     assert len(calls) == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_m2m_retries_unreachable_network(monkeypatch):
     calls = []
 
@@ -854,6 +902,7 @@ def test_m2m_retries_unreachable_network(monkeypatch):
     assert len(calls) == 2
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_m2m_oauth_diagnostic_omits_untrusted_body_and_url_credentials(monkeypatch):
     def denied(request, timeout):
         body = json.dumps(
@@ -878,6 +927,7 @@ def test_m2m_oauth_diagnostic_omits_untrusted_body_and_url_credentials(monkeypat
     assert "query-secret" not in message and "arbitrary-access-token" not in message
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_m2m_oauth_diagnostic_omits_unknown_error_name(monkeypatch):
     def denied(request, timeout):
         body = b'{"error":"arbitrary-access-token"}'
@@ -889,6 +939,7 @@ def test_m2m_oauth_diagnostic_omits_unknown_error_name(monkeypatch):
     assert "HTTP 401" in str(error.value) and "arbitrary-access-token" not in str(error.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("status", [429, 500])
 def test_m2m_non_retryable_http_status_fails_immediately(monkeypatch, status):
     calls = []
@@ -904,6 +955,7 @@ def test_m2m_non_retryable_http_status_fails_immediately(monkeypatch, status):
     assert "1 attempt(s)" in str(error.value) and "secret" not in str(error.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_m2m_oauth_error_body_read_failure_is_sanitized(monkeypatch):
     class DroppedBody(io.BytesIO):
         def read(self, size=-1):

@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
+
 if sys.platform != "win32":
     from ucode.smart_routing import claude_pty
 
@@ -82,6 +84,7 @@ def read_until(suffix):
 
 
 class TestPasteAndEnterSeparate:
+    @pytest.mark.owner(test_owner=TestOwner.MICHAELP_DB)
     def test_paste_and_enter_have_a_measurable_gap(self, tmp_path, monkeypatch):
         monkeypatch.setattr(claude_pty, "READY_QUIET_S", 0.05)
         monkeypatch.setattr(claude_pty, "PASTE_SUBMIT_DELAY_S", 0.12)
@@ -137,6 +140,7 @@ capture_path.write_text(json.dumps({
 
 
 class TestEnterRetry:
+    @pytest.mark.owner(test_owner=TestOwner.MICHAELP_DB)
     def test_enter_is_retried_when_no_submission_signal(self, tmp_path, monkeypatch):
         """Without a post-claim hook call the loop resends CR up to MAX_SUBMIT_ATTEMPTS."""
         monkeypatch.setattr(claude_pty, "READY_QUIET_S", 0.05)
@@ -188,6 +192,7 @@ capture_path.write_text(json.dumps({"cr_count": cr_count}))
         data = json.loads(capture.read_text())
         assert data["cr_count"] == 3, "expected the initial Enter plus two retries"
 
+    @pytest.mark.owner(test_owner=TestOwner.MICHAELP_DB)
     def test_enter_stops_retrying_on_submission_signal(self, tmp_path, monkeypatch):
         """A post-claim hook call fires submitted_event and stops further CR retries."""
         monkeypatch.setattr(claude_pty, "READY_QUIET_S", 0.05)
@@ -255,6 +260,7 @@ capture_path.write_text(json.dumps({
 
 
 class TestSwitchTimeoutFailOpen:
+    @pytest.mark.owner(test_owner=TestOwner.MICHAELP_DB)
     def test_switch_timeout_sends_esc_then_pastes_and_submits(self, tmp_path, monkeypatch):
         monkeypatch.setattr(claude_pty, "READY_QUIET_S", 0.05)
         monkeypatch.setattr(claude_pty, "SWITCH_TIMEOUT_S", 0.25)
@@ -311,6 +317,7 @@ capture_path.write_text(json.dumps({
 
 
 class TestPersistTimeoutFailOpen:
+    @pytest.mark.owner(test_owner=TestOwner.MICHAELP_DB)
     def test_persist_timeout_does_not_sigterm_and_submits(self, tmp_path, monkeypatch):
         monkeypatch.setattr(claude_pty, "READY_QUIET_S", 0.05)
         monkeypatch.setattr(claude_pty, "MODEL_PERSIST_TIMEOUT_S", 0.25)
@@ -368,6 +375,7 @@ capture_path.write_text(json.dumps({
 
 
 class TestWaitingToSwitchTimeout:
+    @pytest.mark.owner(test_owner=TestOwner.MICHAELP_DB)
     def test_ready_timeout_submits_without_model_switch(self, tmp_path, monkeypatch):
         # READY_QUIET_S >> READY_TIMEOUT_S so the quiet check never fires first.
         monkeypatch.setattr(claude_pty, "READY_QUIET_S", 100.0)
@@ -497,10 +505,12 @@ def _run_input_box_tui(tmp_path: Path, *, confirm_switch: bool, expected_submits
 
 
 class TestClearInputKeys:
+    @pytest.mark.owner(test_owner=TestOwner.MICHAELP_DB)
     def test_covers_each_line_and_line_break(self):
         # Claude Code 2.1.296 needs 2 * lines - 1 presses for a multi-line prompt.
         assert len(claude_pty.clear_input_keys("one\ntwo\nthree", 140)) >= 5
 
+    @pytest.mark.owner(test_owner=TestOwner.MICHAELP_DB)
     def test_covers_soft_wrapped_lines(self):
         # A 343-character prompt in 140 columns needed 4 presses on Claude Code 2.1.296.
         prompt = "ROUTEME " + " ".join(f"word{i:03d}" for i in range(42))
@@ -509,6 +519,7 @@ class TestClearInputKeys:
 
 
 class TestBlockedPromptLeftInInputBox:
+    @pytest.mark.owner(test_owner=TestOwner.MICHAELP_DB)
     def test_model_switch_runs_as_a_command_and_replay_is_exact(self, tmp_path, monkeypatch):
         monkeypatch.setattr(claude_pty, "READY_QUIET_S", 0.05)
         monkeypatch.setattr(claude_pty, "PASTE_SUBMIT_DELAY_S", 0.05)
@@ -517,6 +528,7 @@ class TestBlockedPromptLeftInInputBox:
 
         assert submitted == ["/model sonnet", "fix the parser\nthen run the tests"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MICHAELP_DB)
     def test_switch_timeout_replay_is_not_mangled(self, tmp_path, monkeypatch):
         monkeypatch.setattr(claude_pty, "READY_QUIET_S", 0.05)
         monkeypatch.setattr(claude_pty, "SWITCH_TIMEOUT_S", 0.25)
@@ -527,6 +539,7 @@ class TestBlockedPromptLeftInInputBox:
 
         assert submitted[-1] == "fix the parser\nthen run the tests"
 
+    @pytest.mark.owner(test_owner=TestOwner.MICHAELP_DB)
     def test_ready_timeout_replay_is_not_duplicated(self, tmp_path, monkeypatch):
         monkeypatch.setattr(claude_pty, "READY_QUIET_S", 100.0)
         monkeypatch.setattr(claude_pty, "READY_TIMEOUT_S", 0.3)
@@ -611,11 +624,13 @@ def _submitted_to_burst_tui(
 
 
 class TestLongBlockedPrompt:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_clear_and_model_switch_are_typed_as_keys(self, tmp_path, monkeypatch):
         submitted = _submitted_to_burst_tui(tmp_path, monkeypatch, stall_s=0.0)
 
         assert submitted == ["/model sonnet", _LONG_PROMPT]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_model_switch_waits_for_a_stalled_claude_to_read_the_clear(self, tmp_path, monkeypatch):
         # The stall outlasts typing the clear, so only the settle keeps /model out of the
         # clear's unread tail.
@@ -632,6 +647,7 @@ class TestLongBlockedPrompt:
 
 
 class TestOnSubmittedPromptCallback:
+    @pytest.mark.owner(test_owner=TestOwner.MICHAELP_DB)
     def test_callback_fires_on_post_claim_route_request(self, tmp_path):
         socket_path = tmp_path / "first.sock"
         submitted: list[str] = []
@@ -671,6 +687,7 @@ class TestOnSubmittedPromptCallback:
         assert r2 is not None and r2["action"] == "allow"
         assert submitted == ["fix the parser"], "on_submitted_prompt must fire once after claim"
 
+    @pytest.mark.owner(test_owner=TestOwner.MICHAELP_DB)
     def test_callback_not_fired_for_initial_block(self, tmp_path):
         socket_path = tmp_path / "first.sock"
         submitted: list[str] = []
@@ -713,6 +730,7 @@ def _as_claude_paste(body: str, paste_id: str = "a6aa") -> str:
 
 
 class TestPasteMarkersOnReplay:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize(
         ("prompt", "replayed"),
         [
@@ -724,6 +742,7 @@ class TestPasteMarkersOnReplay:
     def test_one_paste_is_unwrapped(self, prompt, replayed):
         assert claude_pty.unwrap_pasted_prompt(prompt) == replayed
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize(
         "prompt",
         [
@@ -738,6 +757,7 @@ class TestPasteMarkersOnReplay:
     def test_anything_else_is_replayed_unchanged(self, prompt):
         assert claude_pty.unwrap_pasted_prompt(prompt) == prompt
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_held_paste_is_replayed_without_its_markers(self, tmp_path, monkeypatch):
         monkeypatch.setattr(claude_pty, "READY_QUIET_S", 0.05)
         monkeypatch.setattr(claude_pty, "PASTE_SUBMIT_DELAY_S", 0.05)

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import entrypoint
 
 _LAZY_MODULES = (
@@ -49,6 +50,7 @@ def _write_metadata(root: Path, reported_version: str, distribution: str = "unit
     return metadata
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("command", ["ug", "ucode"])
 @pytest.mark.parametrize("flag", ["--version", "-V"])
 def test_version_entrypoint_skips_cli_imports(command: str, flag: str) -> None:
@@ -61,6 +63,7 @@ def test_version_entrypoint_skips_cli_imports(command: str, flag: str) -> None:
     assert loaded == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("command", ["ug", "ucode"])
 @pytest.mark.parametrize("flag", ["--version", "-V"])
 def test_version_output_does_not_establish_cli_health(
@@ -99,16 +102,19 @@ def test_version_output_does_not_establish_cli_health(
     assert "ModuleNotFoundError: No module named 'typer'" in health.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_installed_version_matches_importlib_metadata() -> None:
     assert entrypoint._read_installed_version() == version("unity-gateway")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_cli_import_defers_subcommand_specific_modules() -> None:
     _, loaded = _modules_loaded_after("import ucode.cli\nimport ucode.agents.claude", _LAZY_MODULES)
 
     assert loaded == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("reported_version", ["1.2.3", "1.2.3.post4", "1.2.3+abc123"])
 def test_metadata_reader_preserves_version_suffixes(
     tmp_path, monkeypatch, reported_version
@@ -119,6 +125,7 @@ def test_metadata_reader_preserves_version_suffixes(
     assert entrypoint._read_installed_version() == version("unity-gateway") == reported_version
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("distribution", ["unity_gateway", "UNITY_GATEWAY", "unity.gateway"])
 def test_metadata_reader_normalizes_distribution_name(tmp_path, monkeypatch, distribution) -> None:
     _write_metadata(tmp_path, "1.2.3", distribution)
@@ -128,6 +135,7 @@ def test_metadata_reader_normalizes_distribution_name(tmp_path, monkeypatch, dis
     assert entrypoint._read_installed_version() == version("unity-gateway") == "1.2.3"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_metadata_reader_uses_first_sys_path_match(tmp_path, monkeypatch) -> None:
     first, second = tmp_path / "first", tmp_path / "second"
     _write_metadata(first, "1.2.3")
@@ -137,6 +145,7 @@ def test_metadata_reader_uses_first_sys_path_match(tmp_path, monkeypatch) -> Non
     assert entrypoint._read_installed_version() == version("unity-gateway") == "1.2.3"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_metadata_reader_handles_empty_sys_path_entry(tmp_path, monkeypatch) -> None:
     _write_metadata(tmp_path, "1.2.3")
     monkeypatch.chdir(tmp_path)
@@ -145,6 +154,7 @@ def test_metadata_reader_handles_empty_sys_path_entry(tmp_path, monkeypatch) -> 
     assert entrypoint._read_installed_version() == version("unity-gateway") == "1.2.3"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_metadata_reader_skips_missing_sys_path_directory(tmp_path, monkeypatch) -> None:
     _write_metadata(tmp_path, "1.2.3")
     monkeypatch.setattr(sys, "path", [str(tmp_path / "missing"), str(tmp_path)])
@@ -152,6 +162,7 @@ def test_metadata_reader_skips_missing_sys_path_directory(tmp_path, monkeypatch)
     assert entrypoint._read_installed_version() == "1.2.3"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "contents",
     [None, "Name: unity-gateway\nVersion: \n", "Name: unity-gateway\n\nVersion: 1.2.3\n"],
@@ -169,6 +180,7 @@ def test_metadata_reader_falls_back_for_incomplete_metadata(
     assert entrypoint._read_installed_version() is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_metadata_reader_falls_back_for_zip_path_before_directory(tmp_path, monkeypatch) -> None:
     archive = tmp_path / "installed.zip"
     with zipfile.ZipFile(archive, "w") as package:
@@ -183,6 +195,7 @@ def test_metadata_reader_falls_back_for_zip_path_before_directory(tmp_path, monk
     assert version("unity-gateway") == "1.2.3"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_metadata_reader_skips_windows_console_script_launcher(tmp_path, monkeypatch) -> None:
     # Windows console scripts put their launcher (e.g. Scripts\ug.exe) first on sys.path.
     launcher = tmp_path / "ug.exe"
@@ -194,6 +207,7 @@ def test_metadata_reader_skips_windows_console_script_launcher(tmp_path, monkeyp
     assert entrypoint._read_installed_version() == version("unity-gateway") == "1.2.3"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_metadata_reader_falls_back_for_egg_info(tmp_path, monkeypatch) -> None:
     egg = tmp_path / "unity_gateway.egg-info"
     egg.mkdir()
@@ -204,6 +218,7 @@ def test_metadata_reader_falls_back_for_egg_info(tmp_path, monkeypatch) -> None:
     assert version("unity-gateway") == "1.2.3"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("flag", ["--version", "-V"])
 def test_version_entrypoint_falls_back_to_telemetry(monkeypatch, capsys, flag) -> None:
     from ucode import telemetry
@@ -217,6 +232,7 @@ def test_version_entrypoint_falls_back_to_telemetry(monkeypatch, capsys, flag) -
     assert capsys.readouterr().out == "1.2.3.post4+abc123\n"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "argv",
     [

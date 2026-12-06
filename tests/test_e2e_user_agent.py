@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from tests.integration.utils.harness import process_group_options, redact_text, stop_process
+from tests.owners import TestOwner
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
@@ -152,6 +153,7 @@ def _opencode_dependency_version(binary: str) -> str:
     return agent_version.__wrapped__(binary)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("layout", ["package-bin", "global-shim"])
 @pytest.mark.parametrize("version", ["1.19.6", "1.19.6-beta.1+build.2"])
 def test_opencode_dependency_version_uses_npm_metadata(tmp_path, layout, version):
@@ -163,6 +165,7 @@ def test_opencode_dependency_version_uses_npm_metadata(tmp_path, layout, version
     assert _opencode_dependency_version(str(binary)) == version
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_opencode_dependency_version_uses_native_probe_without_npm_metadata(tmp_path, monkeypatch):
     binary = tmp_path / "opencode"
     binary.touch()
@@ -202,6 +205,7 @@ def opencode_dependency_setup(tmp_path, monkeypatch):
     return npm, base, Factory()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("prefix", "expected_code"),
     [
@@ -243,6 +247,7 @@ def test_opencode_dependency_setup_reports_safe_npm_failure(
     assert "private-npm-value" not in str(repeated.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("code", "exhaust"), [("ENOTFOUND", False), ("EAI_AGAIN", False), ("ENOTFOUND", True)]
 )
@@ -290,6 +295,7 @@ def test_opencode_dependency_setup_retries_dns_failure(
         assert (directory / "setup-result").read_text() == "ok"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_opencode_dependency_retries_share_the_original_deadline(
     opencode_dependency_setup, monkeypatch
 ):
@@ -507,6 +513,7 @@ def _run_until_first_request(
         return subprocess.CompletedProcess(cmd, process.returncode, out, err)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_capture_timeout_preserves_redacted_child_output(capture_server, child_readiness):
     ready_url, ready = child_readiness
     script = (
@@ -530,6 +537,7 @@ def test_capture_timeout_preserves_redacted_child_output(capture_server, child_r
     assert "synthetic-secret" not in message
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_capture_early_exit_redacts_child_output(capture_server):
     script = "import sys; print('failure synthetic-secret', file=sys.stderr); sys.exit(1)"
     env = {**os.environ, "DATABRICKS_BEARER": "synthetic-secret"}
@@ -542,6 +550,7 @@ def test_capture_early_exit_redacts_child_output(capture_server):
     assert "synthetic-secret" not in message
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_capture_stops_agent_after_the_matching_request(capture_server, child_readiness):
     ready_url, ready = child_readiness
     script = (
@@ -565,6 +574,7 @@ def test_capture_stops_agent_after_the_matching_request(capture_server, child_re
     assert [request.path for request in capture_server.requests] == ["/other", "/wanted"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_capture_request_deadline_starts_after_child_readiness(capture_server, child_readiness):
     ready_url, ready = child_readiness
     script = (
@@ -587,6 +597,7 @@ def test_capture_request_deadline_starts_after_child_readiness(capture_server, c
     assert [request.path for request in capture_server.requests] == ["/wanted"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_capture_does_not_wait_for_a_detached_child_holding_output(
     tmp_path, capture_server, child_readiness
 ):
@@ -689,6 +700,7 @@ def _no_request_msg(server: _CaptureServer, result: subprocess.CompletedProcess 
 
 
 class TestClaudeUserAgent:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_user_agent_arrives_at_gateway(self, tmp_path, monkeypatch, capture_server):
         import ucode.config_io as config_io_mod
         from ucode.agents import claude
@@ -720,6 +732,7 @@ class TestClaudeUserAgent:
         assert req is not None, _no_request_msg(capture_server, result)
         _assert_ua(req, _expected_ua("claude", "claude"))
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_managed_http_header_arrives_at_gateway(self, tmp_path, monkeypatch, capture_server):
         import ucode.config_io as config_io_mod
         from ucode.agents import claude
@@ -754,6 +767,7 @@ class TestClaudeUserAgent:
 
 
 class TestCodexUserAgent:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_user_agent_arrives_at_gateway(self, tmp_path, monkeypatch, capture_server):
         import ucode.config_io as config_io_mod
         from ucode.agents import codex
@@ -786,6 +800,7 @@ class TestCodexUserAgent:
         assert req is not None, _no_request_msg(capture_server, result)
         _assert_ua(req, _expected_ua("codex", "codex"))
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_managed_http_header_arrives_at_gateway(self, tmp_path, monkeypatch, capture_server):
         import ucode.config_io as config_io_mod
         from ucode.agents import codex
@@ -824,6 +839,7 @@ class TestCodexUserAgent:
 
 
 class TestOpencodeUserAgent:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_user_agent_arrives_at_gateway(
         self, tmp_path, monkeypatch, capture_server, opencode_dependencies
     ):
@@ -892,6 +908,7 @@ class TestOpencodeUserAgent:
 
 
 class TestGeminiUserAgent:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_user_agent_arrives_at_gateway(self, tmp_path, monkeypatch, capture_server):
         import ucode.config_io as config_io_mod
         from ucode.agents import gemini
@@ -919,6 +936,7 @@ class TestGeminiUserAgent:
 
 
 class TestPiUserAgent:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_user_agent_arrives_at_gateway(self, tmp_path, monkeypatch, capture_server):
         import ucode.config_io as config_io_mod
         from ucode.agents import pi

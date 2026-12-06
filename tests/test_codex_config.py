@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 import tomlkit
 
+from tests.owners import TestOwner
 from ucode.agents import codex
 from ucode.codex_config import (
     CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR,
@@ -30,6 +31,7 @@ trusted_hash = "sha256:a4ce19f6a4c610a35e632d2bb901bef8b62e0528832f2ab4ee4026b84
 
 
 class TestCodexConfigArgs:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_mcp_servers_override_each_entry_not_the_whole_table(self):
         args = codex_config_args({"mcp_servers": {"a": {"command": "ug"}, "b": {"command": "x"}}})
 
@@ -40,6 +42,7 @@ class TestCodexConfigArgs:
             {"mcp_servers": {"b": {"command": "x"}}},
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_layers_provider_overrides_without_replacing_user_config(self, monkeypatch):
         monkeypatch.setattr(codex, "ug_version", lambda: "0.1.0")
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.148.0")
@@ -63,6 +66,7 @@ class TestCodexConfigArgs:
         assert 'command = "' in provider_override
         assert '"myprof"' in provider_override
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_renders_nested_tables_from_parsed_profile(self):
         profile = tomlkit.parse(
             """
@@ -92,6 +96,7 @@ args = ["codex-token"]
         assert 'auth = {command = "ucode", args = ["codex-token"]}' in provider_override
         assert 'tui={model_availability_nux = {"gpt-5.6-sol" = 1}}' in args
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_never_forwards_hook_trust_state(self):
         profile = tomlkit.parse(f'model_provider = "Databricks"\n{HOOKS_WITH_STALE_TRUST_STATE}')
 
@@ -106,6 +111,7 @@ args = ["codex-token"]
 
 
 class TestIsCodexInteractiveLaunch:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "tool_args,expected",
         [
@@ -144,6 +150,7 @@ class TestIsCodexInteractiveLaunch:
 
 
 class TestIsCodexAppServerLaunch:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize(
         ("tool_args", "expected"),
         [
@@ -161,6 +168,7 @@ class TestIsCodexAppServerLaunch:
     def test_matches_only_the_app_server_itself(self, tool_args, expected):
         assert is_codex_app_server_launch(tool_args) is expected
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize(
         ("tool_args", "expected"),
         [
@@ -176,6 +184,7 @@ class TestIsCodexAppServerLaunch:
 
 
 class TestStripHookTrustState:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_removes_state_and_keeps_other_hooks(self):
         doc = tomlkit.parse(f"{HOOKS_WITH_STALE_TRUST_STATE}").unwrap()
 
@@ -184,6 +193,7 @@ class TestStripHookTrustState:
         assert "state" not in doc["hooks"]
         assert doc["hooks"]["PreToolUse"][0]["matcher"] == "Agent|.*spawn_agent$"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_removes_emptied_hooks_table(self):
         doc = {"hooks": {"state": {"/u/hooks.json:pre_tool_use:0:0": {"trusted_hash": "sha256:x"}}}}
 
@@ -191,11 +201,13 @@ class TestStripHookTrustState:
 
         assert "hooks" not in doc
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_returns_false_without_state(self):
         doc = {"hooks": {"PreToolUse": []}}
 
         assert strip_hook_trust_state(doc) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_returns_false_without_hooks(self):
         doc = {"model_provider": "Databricks"}
 

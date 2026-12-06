@@ -25,6 +25,7 @@ from tests.endpoint_rates_transport import (
     WORKSPACE,
     EndpointRatesTransport,
 )
+from tests.owners import TestOwner
 from ucode import gateway_proxy, mcp, mcp_connection_login, skills_usage
 from ucode.agents import claude, codex, copilot, gemini, kilo, opencode, pi, vscode
 from ucode.smart_routing.codex_hooks import _routing_hook_argv
@@ -54,14 +55,17 @@ def selected():
 
 
 class TestWorkspaceHeaders:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_nothing_without_a_selection(self):
         assert workspace_headers(f"{SHARED}/api") == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_classic_state_selects_nothing(self):
         activate_state({"workspace": CLASSIC})
         assert workspace_headers(f"{CLASSIC}/api") == {}
         assert workspace_id_args(CLASSIC) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_only_for_the_selected_host(self, selected):
         assert workspace_headers(f"{SHARED}/ai-gateway/anthropic/v1/messages") == SELECTOR
         assert workspace_headers(SHARED) == SELECTOR
@@ -69,10 +73,12 @@ class TestWorkspaceHeaders:
         assert workspace_headers("https://app-1.aws.databricksapps.com/mcp") == {}
         assert workspace_headers() == SELECTOR
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_helper_args(self, selected):
         assert workspace_id_args(SHARED) == ["--workspace-id", WSID]
         assert workspace_id_args(CLASSIC) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_stable_connection_id_sends_workspace_id_only(self):
         connection_id = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
         activate(SHARED, connection_id)
@@ -83,6 +89,7 @@ class TestWorkspaceHeaders:
         finally:
             activate(None, None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_pinned_selection_survives_loading_state(self):
         pin(SHARED, WSID)
         activate_state({"workspace": SHARED, "workspace_id": "222"})
@@ -90,6 +97,7 @@ class TestWorkspaceHeaders:
 
 
 class TestActivation:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_configure_selects_the_new_workspace_after_loading_the_previous_one(self, monkeypatch):
         import ucode.cli as cli_mod
 
@@ -107,6 +115,7 @@ class TestActivation:
         cli_mod.configure_shared_state(f"{SHARED}?w={WSID}", skip_preflight=True)
         assert workspace_headers(SHARED) == SELECTOR
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_saving_state_without_its_workspace_keeps_the_selection(self, tmp_path):
         from ucode.state import save_state
 
@@ -116,26 +125,31 @@ class TestActivation:
 
 
 class TestFailureReasons:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_no_selection_on_a_multi_workspace_host(self):
         with patch.object(workspace_mod, "host_type", return_value="unified"):
             reason = signin_redirect_reason(f"{SHARED}/api/2.0/x")
         assert "serves several workspaces" in reason
         assert f"{SHARED}?w=<workspace id>" in reason
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_unknown_selected_workspace(self, selected):
         assert "workspace 111" in signin_redirect_reason(f"{SHARED}/api/2.0/x")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_single_workspace_host(self):
         with patch.object(workspace_mod, "host_type", return_value="workspace"):
             reason = signin_redirect_reason(f"{CLASSIC}/api/2.0/x")
         assert "token was rejected" in reason
         assert f"databricks auth login --host {CLASSIC}" in reason
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_rejected_token_for_the_selected_workspace_keeps_the_sign_in_steps(self, selected):
         reason = workspace_failure_reason(f"{SHARED}/api", 400, "Invalid Token")
         assert reason is not None and "another account" in reason
         assert f"databricks auth login --host '{SHARED}?w={WSID}'" in reason
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_account_admin_403_on_a_multi_workspace_host(self):
         with patch.object(workspace_mod, "host_type", return_value="unified"):
             reason = workspace_failure_reason(
@@ -143,9 +157,11 @@ class TestFailureReasons:
             )
         assert reason is not None and "serves several workspaces" in reason
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_other_failures_are_left_alone(self):
         assert workspace_failure_reason(f"{CLASSIC}/api", 403, "PERMISSION_DENIED") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_answer_from_another_workspace(self, selected):
         assert response_workspace_mismatch(f"{SHARED}/api", WSID) is None
         assert response_workspace_mismatch(f"{SHARED}/api", None) is None
@@ -183,6 +199,7 @@ class TestHttpChokepoints:
             result = db_mod._http_get_json(url, "tok")
         return result, sent[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_selected_host_gets_the_headers(self, selected):
         url = f"{SHARED}/api/2.0/x"
         (payload, reason), request = self._get(url, _Response(b"{}", url, WSID))
@@ -190,6 +207,7 @@ class TestHttpChokepoints:
         assert request.get_header("X-databricks-org-id") == WSID
         assert request.get_header("X-databricks-workspace-id") == WSID
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_usage_dashboard_uses_selected_workspace(self, selected):
         url = f"{SHARED}/api/ai-gateway/v2/usage-analytics-dashboard"
         dashboard_url = f"{SHARED}/dashboardsv3/dashboard/published?o={WSID}"
@@ -202,11 +220,13 @@ class TestHttpChokepoints:
         assert request.get_header("X-databricks-org-id") == WSID
         assert request.get_header("X-databricks-workspace-id") == WSID
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_classic_requests_are_unchanged(self):
         url = f"{CLASSIC}/api/2.0/x"
         _, request = self._get(url, _Response(b"{}", url))
         assert request.get_header("X-databricks-org-id") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_sign_in_page_is_reported(self):
         url = f"{SHARED}/api/2.0/x"
         with patch.object(workspace_mod, "host_type", return_value="unified"):
@@ -214,11 +234,13 @@ class TestHttpChokepoints:
         assert payload is None
         assert "serves several workspaces" in (reason or "")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_answer_for_another_workspace_fails(self, selected):
         url = f"{SHARED}/api/2.0/x"
         (payload, reason), _ = self._get(url, _Response(b"{}", url, "222"))
         assert payload is None and "222" in (reason or "")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_probe_reports_the_selection_problem(self):
         reason = workspace_mod.WorkspaceSelectionReason("acme serves several workspaces")
         with (
@@ -231,6 +253,7 @@ class TestHttpChokepoints:
 
 
 class TestHelperArgv:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_cowork_router_hook(self, selected):
         from ucode.agents.desktop.cowork_routing import hook_argv
 
@@ -238,6 +261,7 @@ class TestHelperArgv:
         assert argv[argv.index("--host") + 1] == SHARED
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_model_service_metadata_lookup(self, selected):
         url = f"{SHARED}/api/2.1/unity-catalog/model-services/main.team.opaque"
         with patch.object(
@@ -250,20 +274,24 @@ class TestHelperArgv:
         assert request.get_header("X-databricks-org-id") == WSID
         assert request.get_header("X-databricks-workspace-id") == WSID
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_mcp_proxy(self, selected):
         argv = db_mod.build_mcp_proxy_argv(f"{SHARED}/api/2.0/mcp/x", SHARED, "p")
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_otel_headers(self, selected):
         argv = db_mod.build_otel_headers_argv(SHARED, "p")
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilot_seat_runtime(self, selected):
         from ucode.agents import vscode
 
         argv = vscode.seat_relay_command({"workspace": SHARED, "profile": "p"}, "svc")
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_claude_router_hook_preserves_selection_and_launch_provider(self, selected):
         from ucode.smart_routing.claude_hooks import (
             ROUTE_SUBAGENT_MOD_EVENT,
@@ -286,6 +314,7 @@ class TestHelperArgv:
         del state["_claude_launch_provider"]
         assert "--provider" not in routing_hook_argv(state, ROUTE_SUBAGENT_MOD_EVENT)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_codex_router_hook_preserves_selection_and_launch_provider(self, selected):
         state = {"workspace": SHARED, "_codex_launch_provider": "new.schema.provider"}
         argv = _routing_hook_argv(state, "route-subagent")
@@ -295,6 +324,7 @@ class TestHelperArgv:
         del state["_codex_launch_provider"]
         assert "--provider" not in _routing_hook_argv(state, "route-subagent")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_cowork_hook(self, selected):
         from ucode.agents.desktop import cowork
 
@@ -308,6 +338,7 @@ class TestHelperArgv:
         command = hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
         assert f"--workspace-id {WSID}" in command
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_cowork_probe_sends_the_selection(self, selected, monkeypatch):
         import anyio
 
@@ -325,6 +356,7 @@ class TestHelperArgv:
             anyio.run(cowork_hooks._probe, f"{SHARED}/mcp/gh", "tok", 1.0)
         assert seen["X-Databricks-Workspace-Id"] == WSID
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_classic_argv_is_unchanged(self):
         assert "--workspace-id" not in db_mod.build_mcp_proxy_argv(f"{CLASSIC}/x", CLASSIC)
         assert "--workspace-id" not in db_mod.build_otel_headers_argv(CLASSIC)
@@ -360,6 +392,7 @@ class TestEndpointRatesTransport:
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize(
         "workspace,selected,selectors",
         [
@@ -397,6 +430,7 @@ class TestEndpointRatesTransport:
             name: selectors.get(name) for name in SELECTOR
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_endpoint_rates_preserve_http_origin(self, monkeypatch):
         seen = []
 
@@ -412,6 +446,7 @@ class TestEndpointRatesTransport:
             "http://rates.test:8080/api/ai-gateway/v2/endpoint-rates:batchGet?"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_ineligible_models_make_no_request(self, tmp_path):
         with EndpointRatesTransport(tmp_path / "tls", {}) as transport:
             assert self.fetch(
@@ -419,6 +454,7 @@ class TestEndpointRatesTransport:
             ) == [[], "no system.ai model services to price"]
         assert transport.targets == transport.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize(
         "payload,expected",
         [
@@ -471,6 +507,7 @@ class TestEndpointRatesTransport:
             == expected
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize("disconnect", [False, True])
     def test_http_and_connection_failures_are_optional(self, tmp_path, disconnect):
         with EndpointRatesTransport(
@@ -483,6 +520,7 @@ class TestEndpointRatesTransport:
 
 
 class TestLoopbackProxy:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_proxy_applies_the_selection(self, selected):
         server, cache, client = gateway_proxy.start_otel_proxy(SHARED, lambda force: "tok", port=0)
         try:
@@ -492,6 +530,7 @@ class TestLoopbackProxy:
             cache.stop()
             client.close()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_classic_proxy_adds_nothing(self):
         server, cache, client = gateway_proxy.start_otel_proxy(CLASSIC, lambda force: "tok", port=0)
         try:
@@ -503,6 +542,7 @@ class TestLoopbackProxy:
 
 
 class TestMcp:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_native_oauth_entries_are_not_used(self, selected):
         with (
             patch.object(mcp, "workspace_supports_cimd", return_value=True),
@@ -514,6 +554,7 @@ class TestMcp:
                 == mcp.PINNED_CIMD_CLIENT_IDS["claude"]
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_claude_managed_mcp_stays_in_user_scope(self, selected):
         with (
             patch.object(claude, "managed_files_supported", return_value=True),
@@ -524,6 +565,7 @@ class TestMcp:
             assert not claude.managed_mcp_uses_managed_file(SHARED, use_pat=False)
             assert claude.managed_mcp_uses_managed_file(CLASSIC, use_pat=False)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_connection_sign_in_is_refused(self, selected):
         ok, message = mcp_connection_login.run_connection_login(
             f"{SHARED}/ai-gateway/mcp-services/c.s.svc",
@@ -538,6 +580,7 @@ class TestAgentConfigs:
         overlay, _ = claude.render_overlay(workspace, "m", **kwargs)
         return overlay["env"]["ANTHROPIC_CUSTOM_HEADERS"].splitlines()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_claude_selection_comes_after_admin_headers(self, selected):
         lines = self._claude_headers(
             SHARED, managed_http_headers={"x-databricks-org-id": "999", "X-Team": "a"}
@@ -546,11 +589,13 @@ class TestAgentConfigs:
         assert lines[-2:] == [f"X-Databricks-Org-Id: {WSID}", f"X-Databricks-Workspace-Id: {WSID}"]
         assert not any(line.startswith("x-databricks-org-id") for line in lines)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_claude_classic_headers_are_unchanged(self):
         assert not any(
             "x-databricks-org-id" in line.lower() for line in self._claude_headers(CLASSIC)
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_claude_merge_replaces_the_previous_selection(self, selected):
         existing = "X-Databricks-Org-Id: 222\nX-Mine: keep"
         merged = claude._merge_anthropic_custom_headers(
@@ -558,6 +603,7 @@ class TestAgentConfigs:
         ).splitlines()
         assert merged == [f"X-Databricks-Org-Id: {WSID}", "X-Mine: keep"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_claude_merge_drops_a_selection_ug_no_longer_writes(self):
         """Moving to a single-workspace host removes the selection ug wrote for the previous one."""
         merged = claude._merge_anthropic_custom_headers(
@@ -566,12 +612,14 @@ class TestAgentConfigs:
         )
         assert merged.splitlines() == ["X-Mine: keep", "User-Agent: u"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_claude_web_search_helper_gets_the_workspace(self, selected):
         entry = claude._web_search_mcp_entry(SHARED, "search-model", "p")
         assert entry["env"]["UG_WORKSPACE_ID"] == WSID
         assert claude._generated_search_entry(entry)
         assert "UG_WORKSPACE_ID" not in claude._web_search_mcp_entry(CLASSIC, "m")["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_codex(self, selected):
         block = codex._provider_block(
             SHARED, "p", managed_http_headers={"X-Databricks-Workspace-Id": "999"}
@@ -580,6 +628,7 @@ class TestAgentConfigs:
         assert block["http_headers"]["X-Databricks-Org-Id"] == WSID
         assert "X-Databricks-Org-Id" not in codex._provider_block(CLASSIC, "p")["http_headers"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_vscode_selection_comes_after_admin_headers(self, selected, monkeypatch):
         written = {}
         install = vscode.VSCodeInstall(Path("code"), Path("app"), {"nameShort": "Code"})
@@ -601,10 +650,12 @@ class TestAgentConfigs:
         assert vscode.configure({**state, "workspace": CLASSIC})
         assert written["headers"] == {"X-Team": "a"}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilot_proxy_headers_leave_the_selection_to_the_proxy(self):
         managed = {"X-Databricks-Org-Id": "999", "X-Team": "a"}
         assert copilot.managed_http_headers({"copilot_http_headers": managed}) == {"X-Team": "a"}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_gemini(self, selected):
         env = gemini.render_env_overlay(SHARED, "g", "tok")
         assert f"X-Databricks-Org-Id:{WSID}" in env["GEMINI_CLI_CUSTOM_HEADERS"]
@@ -613,6 +664,7 @@ class TestAgentConfigs:
             not in gemini.render_env_overlay(CLASSIC, "g", "tok")["GEMINI_CLI_CUSTOM_HEADERS"]
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_pi(self, selected):
         overlay, _ = pi.render_overlay(
             "claude-x",
@@ -625,6 +677,7 @@ class TestAgentConfigs:
         headers = next(iter(overlay["providers"].values()))["headers"]
         assert headers["X-Databricks-Org-Id"] == WSID
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("module", [opencode, kilo])
     def test_opencode_and_kilo(self, selected, module):
         base_urls = {"anthropic": f"{SHARED}/ai-gateway/anthropic/v1"}
@@ -635,6 +688,7 @@ class TestAgentConfigs:
         assert provider["options"]["headers"]["X-Databricks-Org-Id"] == WSID
         assert provider["models"]["claude-x"]["headers"]["X-Databricks-Org-Id"] == WSID
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_build_agent_state(self):
         agents = build_agent_state(
             {
@@ -649,6 +703,7 @@ class TestAgentConfigs:
         ]
         assert agents["codex"]["headers"] == SELECTOR
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_build_agent_state_classic(self):
         agents = build_agent_state({"workspace": CLASSIC, "base_urls": {}})
         assert "ANTHROPIC_CUSTOM_HEADERS" not in agents["claude"]["env"]
@@ -656,6 +711,7 @@ class TestAgentConfigs:
 
 
 class TestDatabricksApps:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_lists_apps_over_http_with_the_selection(self, selected):
         pages = iter(
             [
@@ -677,6 +733,7 @@ class TestDatabricksApps:
         assert [app["name"] for app in apps] == ["a", "b"]
         assert "page_token=t" in urls[1]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_forbidden_listing(self, selected):
         with (
             patch.object(db_mod, "get_databricks_token", return_value="tok"),
@@ -687,6 +744,7 @@ class TestDatabricksApps:
 
 
 class TestSkillsUsageReporter:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_reporter_request_carries_the_selection(self, selected, monkeypatch):
         captured = {}
 

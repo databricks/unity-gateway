@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
+
 SCRIPT = Path(__file__).parent.parent / "scripts/mdm/linux-provision.sh"
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="GNU tools")
 RCS = ("bash.bashrc", "zsh/zshrc")
@@ -89,6 +91,7 @@ def provision(tmp_path):
     return run, tmp_path
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_provision_installs_node_and_marks_mdm(provision):
     run, root = provision
     result = run()
@@ -117,6 +120,7 @@ def test_provision_installs_node_and_marks_mdm(provision):
         assert content.count("alias claude='UG_SKIP_OS_SETTINGS=1 ug claude'") == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_provision_reuses_node_and_rewrites_aliases(provision):
     run, root = provision
     for _ in range(2):
@@ -127,6 +131,7 @@ def test_provision_reuses_node_and_rewrites_aliases(provision):
         assert (root / "etc" / name).read_text().count("# BEGIN unity-gateway") == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_provision_reinstalls_old_node(provision):
     run, root = provision
     _executable(root / "mocks/node", "echo 18\n")
@@ -136,6 +141,7 @@ def test_provision_reinstalls_old_node(provision):
     assert (root / "node-install").read_text() == "installed\n"
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 @pytest.mark.parametrize(
     ("workspace", "uid"), [("http://workspace.invalid", "0"), ("https://workspace.invalid", "1000")]
 )
@@ -147,6 +153,7 @@ def test_provision_rejects_http_and_non_root_before_installing(provision, worksp
     assert not (root / "configure-args").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_provision_prints_usage_without_the_jamf_style_arguments(provision):
     run, root = provision
     result = run(args=["https://workspace.invalid", "id", "secret"])
@@ -156,6 +163,7 @@ def test_provision_prints_usage_without_the_jamf_style_arguments(provision):
     assert not (root / "configure-args").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_provision_rejects_unsupported_architectures(provision):
     run, root = provision
     result = run(TEST_ARCH="ppc64le")
@@ -165,6 +173,7 @@ def test_provision_rejects_unsupported_architectures(provision):
     assert not (root / "configure-args").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_provision_rejects_bad_node_checksum(provision):
     run, root = provision
     _executable(root / "mocks/curl", 'printf "corrupt tarball" > "$3"\n')
@@ -175,6 +184,7 @@ def test_provision_rejects_bad_node_checksum(provision):
     assert list((root / "downloads").iterdir()) == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_provision_refuses_an_unterminated_alias_block(provision):
     run, root = provision
     rc = root / "etc/bash.bashrc"
@@ -185,6 +195,7 @@ def test_provision_refuses_an_unterminated_alias_block(provision):
     assert rc.read_text() == "# BEGIN unity-gateway (managed by MDM)\n# existing settings\n"
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_token_parsing_ignores_modules_in_the_working_directory(provision, tmp_path):
     run, root = provision
     planted = tmp_path / "planted"

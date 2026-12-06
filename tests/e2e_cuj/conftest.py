@@ -24,9 +24,10 @@ def pytest_configure(config):
     boundary = config.getoption("confcutdir")
     if boundary is None or Path(boundary).resolve() != Path(__file__).parent:
         raise pytest.UsageError("Run with --confcutdir=tests/e2e_cuj to exclude unit-test mocks.")
-    # The confcutdir excludes the root conftest, so load the CI quarantine plugin here.
+    # The confcutdir excludes the root conftest, so load the shared CI and ownership plugins here.
     config.pluginmanager.import_plugin("tests.quarantine")
     config.pluginmanager.import_plugin("tests.retry_budget")
+    config.pluginmanager.import_plugin("tests.owners")
 
 
 def _scrubbed(error: DatabricksError) -> RuntimeError:

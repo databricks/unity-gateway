@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 
+from tests.owners import TestOwner
 from ucode import cli, config_io, skills_download, state
 from ucode.agents.desktop import cowork
 from ucode.skills_api import SkillRef
@@ -82,6 +83,7 @@ def _record_skill(base: Path, name: str, *, scope: str, workspace: str = WORKSPA
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_configure_copies_only_current_workspace_home_skills(cowork_home):
     _record_skill(cowork_home, "managed", scope="managed")
     _record_skill(cowork_home, "personal", scope="user", workspace=f"{WORKSPACE}/")
@@ -100,6 +102,7 @@ def test_configure_copies_only_current_workspace_home_skills(cowork_home):
     assert (skills / "personal" / "SKILL.md").read_text() == "personal"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("add_args", "remove_args"),
     [
@@ -139,6 +142,7 @@ def test_skills_add_update_remove_refreshes_cowork(cowork_home, monkeypatch, add
     assert (cowork_home / ".claude" / "skills" / "managed" / "SKILL.md").read_text() == "managed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_project_skill_changes_keep_cowork_home_skills(cowork_home):
     _record_skill(cowork_home, "managed", scope="managed")
     cowork.configure_cowork(state.load_state(), [])
@@ -156,6 +160,7 @@ def test_project_skill_changes_keep_cowork_home_skills(cowork_home):
         assert (_plugin_root() / "skills" / "managed" / "SKILL.md").read_text() == "managed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("limit_to_home", [False, True], ids=["all-bases", "home-path"])
 def test_removing_last_user_skill_clears_plugin(cowork_home, limit_to_home):
     runner = CliRunner()
@@ -175,6 +180,7 @@ def test_removing_last_user_skill_clears_plugin(cowork_home, limit_to_home):
     assert not (cowork_home / ".claude" / "skills" / "review").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_failed_download_preserves_cowork_plugin(cowork_home, monkeypatch):
     _record_skill(cowork_home, "existing", scope="user")
     cowork.configure_cowork(state.load_state(), [])
@@ -193,6 +199,7 @@ def test_failed_download_preserves_cowork_plugin(cowork_home, monkeypatch):
     assert (_plugin_root() / "skills" / "existing" / "SKILL.md").read_text() == "existing"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_missing_claude_cli_warns_without_failing_download(cowork_home, monkeypatch):
     monkeypatch.setattr(cowork.shutil, "which", lambda name: None)
 

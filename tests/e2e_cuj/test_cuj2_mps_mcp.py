@@ -8,6 +8,7 @@ import tomllib
 from dataclasses import asdict
 from types import SimpleNamespace
 
+import pytest
 from databricks.sdk.service.catalog import ListModelProviderServicesRequestView
 
 from tests.integration.utils.constants import COPILOT_HEADLESS_FLAGS
@@ -17,6 +18,7 @@ from tests.integration.utils.evidence import (
     assert_no_session_registry_left,
     fresh_id,
 )
+from tests.owners import TestOwner
 from ucode.config_io import parse_dotenv
 
 from .base import BaseCujTest
@@ -247,6 +249,7 @@ class _Cuj2Base(BaseCujTest):
 
 
 class TestCuj2Configuration(_Cuj2Base):
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_cuj_configuration(self, cuj):
         """Scenario: configure ug from the preconfigured three-agent MPS/MCP workspace.
 
@@ -302,6 +305,7 @@ class TestCuj2Configuration(_Cuj2Base):
 
 
 class TestCuj2CodexInference(_Cuj2Base):
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_cuj_codex_inference(self, cuj):
         """Scenario: configure through the recorder and complete a real Codex inference.
 
@@ -356,6 +360,7 @@ class TestCuj2CodexInference(_Cuj2Base):
 
 
 class TestCuj2CopilotInference(_Cuj2Base):
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_cuj_copilot_inference(self, cuj):
         """Scenario: configure through the recorder and run a real Copilot CLI headless file task
         with no `--model`.
@@ -399,6 +404,7 @@ class TestCuj2CopilotInference(_Cuj2Base):
 
 
 class TestCuj2ClaudeSmartRouting(_Cuj2Base):
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_cuj_claude_mps_smart_routing_header(self, cuj):
         """A managed MPS reaches the real router during a Claude TUI first prompt."""
         session, workspace, recorder = cuj
@@ -478,6 +484,7 @@ class TestCuj2ClaudeSmartRouting(_Cuj2Base):
 
 
 class TestCuj2ClaudeInference(_Cuj2Base):
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_cuj_claude_inference(self, cuj):
         """Scenario: configure through the recorder and complete a real Claude inference.
 

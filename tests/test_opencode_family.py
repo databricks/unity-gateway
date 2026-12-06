@@ -7,6 +7,7 @@ import re
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.agents import kilo, opencode, opencode_family
 
 WS = "https://example.databricks.com"
@@ -32,6 +33,7 @@ def _plugin_provider_ids(plugin: str) -> list[str]:
 
 
 class TestSharedAuthPlugin:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("state", "options"),
         [
@@ -61,6 +63,7 @@ class TestSharedAuthPlugin:
             "--force-refresh",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("state", STATES)
     def test_kilo_plugin_equals_opencode_v1_plugin(self, state):
         kilo_plugin = kilo.render_auth_plugin(state)
@@ -68,6 +71,7 @@ class TestSharedAuthPlugin:
         assert kilo_plugin == opencode.render_auth_plugin(state, v2=False)
         assert kilo_plugin == opencode.render_auth_plugin(state)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_opencode_v2_plugin_shares_the_prelude_with_v1(self):
         v1 = opencode.render_auth_plugin({"workspace": WS}, v2=False)
         v2 = opencode.render_auth_plugin({"workspace": WS}, v2=True)
@@ -77,6 +81,7 @@ class TestSharedAuthPlugin:
         assert "export default {" in v2
         assert "export default" not in v1
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("render", "keys"),
         [
@@ -97,6 +102,7 @@ class TestSharedAuthPlugin:
         assert "__AUTH_COMMAND__" not in plugin
         assert "__PROVIDER_IDS__" not in plugin
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("installed", ["7.3.1", "2.0.14", "9.9.9", "unknown"])
     def test_kilo_writes_the_v1_plugin_for_any_installed_version(
         self, installed, tmp_path, monkeypatch
@@ -123,14 +129,17 @@ UA = "ucode/1 tool/2 test"
 
 
 class TestSharedModelOverlay:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_without_a_lookup_there_is_no_limit(self):
         assert opencode_family.model_overlay("m", {"h": "1"}, None) == {"headers": {"h": "1"}}
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_a_lookup_that_returns_none_adds_no_limit(self):
         assert opencode_family.model_overlay("m", {"h": "1"}, lambda model: None) == {
             "headers": {"h": "1"}
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_the_limit_the_lookup_returns_is_added_as_is(self):
         seen = []
 
@@ -151,6 +160,7 @@ class TestSharedRenderOverlay:
             "claude-a", "tok", URLS, models, user_agent=UA, limits=limits
         )[0]["provider"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_each_bucket_reads_only_its_own_lookup(self):
         limits = {
             "anthropic": {"context": 1, "output": 2},
@@ -171,6 +181,7 @@ class TestSharedRenderOverlay:
         for entry in providers["databricks-anthropic"]["models"].values():
             assert entry["options"] == {"toolStreaming": False}
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_no_lookups_means_no_limits(self):
         providers = self._render({})
 

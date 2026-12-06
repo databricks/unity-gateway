@@ -10,12 +10,15 @@ import pytest
 from utils.harness import split_command
 from utils.terminal import AgentTerminal
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.tui, pytest.mark.claude]
 
 CLIENT_ID = "databricks-cli"
 MANAGED_SETTINGS_PATH = "/etc/claude-code/managed-settings.json"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.smoke
 def test_ug_claude_custom_oauth_cli_boots(live_session, workspace):
     """Scenario: launch Claude with the CLI OAuth flag and databricks-cli client ID.

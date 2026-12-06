@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 
+from tests.owners import TestOwner
 from ucode import copilot_relay
 
 SECRET = "s3cret-path"
@@ -129,6 +130,7 @@ def _auth(**extra: str) -> dict[str, str]:
 
 
 class TestGatewayRoutes:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("method", "path", "gateway_path"),
         [
@@ -164,6 +166,7 @@ class TestGatewayRoutes:
         assert sent["headers"]["copilot-session-token"] == SESSION_TOKEN
         assert sent["body"] == (body or b"")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_keeps_the_query_and_replaces_client_databricks_headers(self, gateway, github):
         spoofed = {
             "X-Databricks-AI-Gateway-Token": "Bearer spoofed",
@@ -182,6 +185,7 @@ class TestGatewayRoutes:
         assert "x-databricks-org-id" not in sent["headers"]
         assert sent["names"].count("x-databricks-ai-gateway-token") == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_request_header_adder_labels_gateway_calls(self, gateway, github):
         with _relay(
             gateway,
@@ -193,6 +197,7 @@ class TestGatewayRoutes:
         (sent,) = gateway.requests
         assert sent["headers"]["thread-id"] == "sub-1"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_adds_the_launch_headers_without_replacing_its_own(self, gateway, github):
         added = {
             "User-Agent": "ucode/1 copilot/2",
@@ -209,6 +214,7 @@ class TestGatewayRoutes:
         assert sent["headers"]["x-databricks-ai-gateway-token"] == f"Bearer {DATABRICKS_TOKEN}"
         assert github.requests[0]["headers"].get("user-agent") != "ucode/1 copilot/2"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_vscode_runtime_calls_get_ugs_labels_on_the_gateway_only(
         self, gateway, github, monkeypatch
     ):
@@ -243,6 +249,7 @@ class TestGatewayRoutes:
         assert "session-id" not in direct["headers"]
         assert "x-team" not in direct["headers"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_vscode_runtime_admin_session_and_user_agent_win_over_the_call_labels(
         self, gateway, github, monkeypatch
     ):
@@ -271,6 +278,7 @@ class TestGatewayRoutes:
         assert sent["names"].count("session-id") == 1
         assert sent["names"].count("user-agent") == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_dead_databricks_login_answers_with_the_sign_in_hint(self, gateway, github):
         gateway._status = 401
 
@@ -290,6 +298,7 @@ class TestGatewayRoutes:
 
 
 class TestOtelExport:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_traces_go_to_the_gateway_otel_route_with_a_databricks_token(self, gateway, github):
         headers = {
             "Content-Type": "application/x-protobuf",
@@ -318,6 +327,7 @@ class TestOtelExport:
         ):
             assert name not in sent["headers"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_trace_export_gets_the_launch_headers_but_not_the_seat_routing(self, gateway, github):
         added = {
             "User-Agent": "ucode/1 copilot/2",
@@ -333,6 +343,7 @@ class TestOtelExport:
         assert "databricks-model-provider-service" not in sent["headers"]
         assert "x-databricks-github-copilot-api-host" not in sent["headers"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_metrics_get_an_empty_success_and_go_nowhere(self, gateway, github):
         with _relay(gateway, github) as (http, _port, direct):
             resp = http.post(f"/{SECRET}{copilot_relay.OTEL_PATH}/v1/metrics", content=b"points")
@@ -340,6 +351,7 @@ class TestOtelExport:
         assert (resp.status_code, resp.content) == (200, b"")
         assert gateway.requests == [] and github.requests == [] and direct == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("kind", ["traces", "metrics"])
     def test_needs_the_session_secret(self, gateway, github, kind):
         with _relay(gateway, github) as (http, _port, _direct):
@@ -352,6 +364,7 @@ class TestOtelExport:
         assert resp.status_code == 404
         assert gateway.requests == [] and github.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_other_otel_calls_go_through_the_github_gate(self, gateway, github):
         with _relay(gateway, github) as (http, _port, _direct):
             resp = http.get(f"/{SECRET}{copilot_relay.OTEL_PATH}/v1/traces")
@@ -359,6 +372,7 @@ class TestOtelExport:
         assert resp.status_code == 401
         assert gateway.requests == [] and github.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_dead_databricks_login_answers_with_the_sign_in_hint(self, gateway, github):
         gateway._status = 401
 
@@ -375,6 +389,7 @@ class TestOtelExport:
         assert resp.status_code == 400
         assert "databricks auth login" in resp.json()["error"]["message"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_dead_databricks_login_goes_to_the_refresh_failure_callback(self, gateway, github):
         gateway._status = 401
         reported: list = []
@@ -399,6 +414,7 @@ DENIAL = "Model 'some-model' is not in the allowed models list for 'main.default
 
 
 class TestGatewayDenials:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_gateway_403_becomes_a_400_with_the_gateway_message(self, gateway, github):
         gateway._status = 403
         gateway._body = json.dumps({"error_code": "PERMISSION_DENIED", "message": DENIAL}).encode()
@@ -414,6 +430,7 @@ class TestGatewayDenials:
         assert len(gateway.requests) == 1
         assert github.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_403_that_may_be_a_stale_token_is_retried_once(self, gateway, github):
         gateway._status = 403
         gateway._body = json.dumps({"error_code": "UNAUTHENTICATED", "message": "expired"}).encode()
@@ -428,6 +445,7 @@ class TestGatewayDenials:
         }
         assert len(gateway.requests) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "body",
         [
@@ -462,6 +480,7 @@ class TestGatewayDenials:
         assert len(gateway.requests) == 1
         assert github.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "body",
         [
@@ -489,6 +508,7 @@ class TestGatewayDenials:
         # An unreadable denial may still be a stale token, so the retry stays.
         assert len(gateway.requests) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("status", [404, 429])
     def test_other_gateway_errors_are_relayed_unchanged(self, gateway, github, status):
         gateway._status = status
@@ -499,6 +519,7 @@ class TestGatewayDenials:
         assert resp.status_code == status
         assert resp.content == gateway._body
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_direct_403_is_relayed_unchanged(self, gateway, github):
         github._status = 403
         github._body = b'{"message":"Resource not accessible"}'
@@ -510,6 +531,7 @@ class TestGatewayDenials:
         assert gateway.requests == []
         assert direct == [("GET", "/agents/swe/custom-agents/o/r")]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_gateway_2xx_stream_is_relayed_unchanged(self, gateway, github):
         gateway._headers = {"Content-Type": "text/event-stream"}
         gateway._body = b'data: {"error":{"message":"not a failure"}}\n\n'
@@ -521,6 +543,7 @@ class TestGatewayDenials:
 
 
 class TestDirectCalls:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("method", "path"),
         [
@@ -554,6 +577,7 @@ class TestDirectCalls:
         assert DATABRICKS_TOKEN not in json.dumps(sent["headers"])
         assert direct == [(method, path.split("?", 1)[0])]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_github_mcp_goes_direct_without_the_secret(self, gateway, github):
         with _relay(gateway, github) as (http, _port, direct):
             resp = http.post("/mcp/readonly", headers=_auth(), content=b"{}")
@@ -563,6 +587,7 @@ class TestDirectCalls:
         assert gateway.requests == []
         assert direct == [("POST", "/mcp/readonly")]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_redirects_are_relayed_not_followed(self, gateway, github):
         github._status = 302
         github._headers = {"Location": "https://elsewhere.example/steal"}
@@ -573,6 +598,7 @@ class TestDirectCalls:
         assert resp.headers["location"] == "https://elsewhere.example/steal"
         assert len(github.requests) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_unknown_copilot_host_is_refused(self, gateway, github):
         with _relay(gateway, github, copilot_host=lambda authorization: None) as (
             http,
@@ -587,6 +613,7 @@ class TestDirectCalls:
 
 
 class TestGate:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "path",
         [
@@ -615,6 +642,7 @@ class TestGate:
         assert status == 404
         assert gateway.requests == [] and github.requests == [] and direct == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_refuses_an_absolute_form_target(self, gateway, github):
         with _relay(gateway, github) as (_http, port, _direct):
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
@@ -630,6 +658,7 @@ class TestGate:
         assert status == 404
         assert gateway.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_refuses_a_fragment_in_the_target(self, gateway, github):
         with _relay(gateway, github) as (_http, port, direct):
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
@@ -640,6 +669,7 @@ class TestGate:
         assert status == 404
         assert gateway.requests == [] and github.requests == [] and direct == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_refuses_a_chunked_body_and_closes_the_connection(self, gateway, github):
         with _relay(gateway, github) as (_http, port, direct):
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
@@ -660,6 +690,7 @@ class TestGate:
         assert body["error"]["message"]
         assert gateway.requests == [] and github.requests == [] and direct == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     def test_chunked_rejection_drains_body_sent_after_response(self, gateway, github):
         received = bytearray()
         drained = threading.Event()
@@ -695,6 +726,7 @@ class TestGate:
                 assert drained.wait(10), "Relay closed before draining the late request body"
         assert gateway.requests == [] and github.requests == [] and direct == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     @pytest.mark.parametrize(
         "body",
         [
@@ -736,6 +768,7 @@ class TestGate:
             if len(body) <= 64 * 1024:
                 assert received[-1] == b""
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     def test_chunked_rejection_stops_lingering_for_idle_peer(self):
         server, client = socket.socketpair()
         with server, client:
@@ -748,6 +781,7 @@ class TestGate:
             thread.join(10)
             assert not thread.is_alive()
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     def test_chunked_rejection_limits_total_trickle_time(self, monkeypatch):
         clock = types.SimpleNamespace(now=0.0)
         monkeypatch.setattr(
@@ -770,6 +804,7 @@ class TestGate:
         handler._linger_close()
         assert clock.now == pytest.approx(1.2)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "headers",
         [
@@ -786,6 +821,7 @@ class TestGate:
         assert resp.status_code == 403
         assert gateway.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "authorization",
         [None, "Bearer dapi123", "Basic gho_x", "gho_x", "Bearer sk-ant-oat01-x"],
@@ -798,6 +834,7 @@ class TestGate:
         assert resp.status_code == 401
         assert gateway.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_refuses_two_authorization_headers(self, gateway, github):
         with _relay(gateway, github) as (_http, port, _direct):
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
@@ -811,6 +848,7 @@ class TestGate:
         assert status == 401
         assert gateway.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("token", ["gho_a", "ghu_a", "github_pat_a", "tid=a;exp=1;sku=x"])
     def test_accepts_each_github_credential_shape(self, gateway, github, token):
         with _relay(gateway, github) as (http, _port, _direct):
@@ -818,6 +856,7 @@ class TestGate:
 
         assert resp.status_code == 200
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("method", "headers"),
         [("GET", {}), ("GET", {"Upgrade": "websocket", "Connection": "Upgrade"})],
@@ -829,6 +868,7 @@ class TestGate:
         assert resp.status_code == 426
         assert gateway.requests == [] and github.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_never_logs_credentials(self, gateway, github, tmp_path, monkeypatch):
         log = tmp_path / "relay.log"
         monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
@@ -861,6 +901,7 @@ class TestGate:
 
 
 class TestCopilotApiHost:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("url", "host"),
         [
@@ -874,6 +915,7 @@ class TestCopilotApiHost:
     def test_accepts_github_copilot_api_hosts(self, url, host):
         assert copilot_relay.copilot_api_host(url) == host
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "url",
         [
@@ -907,6 +949,7 @@ class TestCopilotHostResolver:
 
         return httpx.Client(transport=httpx.MockTransport(handle))
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_asks_github_once_per_credential(self, tmp_path):
         calls: list = []
         resolver = copilot_relay.CopilotHostResolver(
@@ -917,6 +960,7 @@ class TestCopilotHostResolver:
         assert resolver(f"Bearer {GITHUB_TOKEN}") == COPILOT_HOST
         assert calls == [("https://api.github.com/copilot_internal/user", f"Bearer {GITHUB_TOKEN}")]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_falls_back_to_the_newest_cache_entry(self, tmp_path):
         cache = tmp_path / "copilot-user-cache.json"
         cache.write_text(
@@ -946,6 +990,7 @@ class TestCopilotHostResolver:
         assert resolver(f"Bearer {GITHUB_TOKEN}") == "copilot-api.acme.ghe.com"
         assert len(calls) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_cache_file_fallback_is_not_remembered_for_the_credential(
         self, tmp_path, monkeypatch
     ):
@@ -986,6 +1031,7 @@ class TestCopilotHostResolver:
         assert resolver(f"Bearer {GITHUB_TOKEN}") == COPILOT_HOST
         assert len(calls) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_vscode_short_lived_tokens_skip_github(self, tmp_path):
         calls: list = []
         resolver = copilot_relay.CopilotHostResolver(
@@ -995,6 +1041,7 @@ class TestCopilotHostResolver:
         assert resolver("Bearer tid=abc;exp=1") is None
         assert calls == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_ignores_a_host_github_shouldnt_return(self, tmp_path):
         calls: list = []
         resolver = copilot_relay.CopilotHostResolver(
@@ -1004,6 +1051,7 @@ class TestCopilotHostResolver:
 
         assert resolver(f"Bearer {GITHUB_TOKEN}") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_unreadable_cache_is_no_host(self, tmp_path):
         cache = tmp_path / "copilot-user-cache.json"
         cache.write_text("{not json")

@@ -6,6 +6,8 @@ from urllib.parse import urlparse
 import pytest
 from utils.evidence import FileTask
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.workspace_switch, pytest.mark.claude]
 
 SKILLS_SERVER = "databricks-skill-registry"
@@ -23,6 +25,7 @@ def _assert_claude_reports_missing(result) -> None:
     assert any(message in output for message in expected), output
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_configure_claude_cleans_stale_skills_mcp_on_workspace_switch(
     live_session, workspace, second_workspace
 ):

@@ -16,6 +16,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
+from tests.owners import TestOwner
 from ucode import databricks, gateway_proxy
 
 
@@ -34,11 +35,13 @@ class _FakeHandler:
 
 
 class TestForwardedRequestHeaders:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_injects_swap_header_with_bearer(self):
         handler = _FakeHandler({"Authorization": "Bearer anthropic-oauth"})
         out = gateway_proxy.forwarded_request_headers(handler, "dbx-token")
         assert out["X-Databricks-AI-Gateway-Token"] == "Bearer dbx-token"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_passes_authorization_through_untouched(self):
         # The caller's Anthropic OAuth must survive verbatim — the proxy never
         # reads or rewrites it.
@@ -46,6 +49,7 @@ class TestForwardedRequestHeaders:
         out = gateway_proxy.forwarded_request_headers(handler, "dbx-token")
         assert out["Authorization"] == "Bearer anthropic-oauth"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_requests_identity_encoding_unless_client_asks(self):
         # Codex sends no Accept-Encoding and can't decode gzip; httpx would otherwise ask for it.
         out = gateway_proxy.forwarded_request_headers(_FakeHandler({}), "t")
@@ -55,12 +59,14 @@ class TestForwardedRequestHeaders:
         assert out["accept-encoding"] == "gzip, br"
         assert "Accept-Encoding" not in out
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_overwrites_client_supplied_swap_header(self):
         # A stale settings.json value must not survive; the proxy replaces it.
         handler = _FakeHandler({"X-Databricks-AI-Gateway-Token": "Bearer stale"})
         out = gateway_proxy.forwarded_request_headers(handler, "fresh")
         assert out["X-Databricks-AI-Gateway-Token"] == "Bearer fresh"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_overwrites_authorization_header(self):
         handler = _FakeHandler({"Authorization": "Bearer stale"})
         out = gateway_proxy.forwarded_request_headers(
@@ -68,6 +74,7 @@ class TestForwardedRequestHeaders:
         )
         assert out["Authorization"] == "Bearer fresh"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_strips_hop_by_hop_headers(self):
         handler = _FakeHandler(
             {"Host": "localhost:9", "Content-Length": "5", "Connection": "keep-alive"}
@@ -77,6 +84,7 @@ class TestForwardedRequestHeaders:
         assert "Content-Length" not in out
         assert "Connection" not in out
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_extra_strip_removes_named_headers(self):
         handler = _FakeHandler({"Databricks-Model-Provider-Service": "cat.s.mps", "Keep": "me"})
         out = gateway_proxy.forwarded_request_headers(
@@ -85,6 +93,7 @@ class TestForwardedRequestHeaders:
         assert "Databricks-Model-Provider-Service" not in out
         assert out["Keep"] == "me"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_databricks_route_swaps_authorization_and_drops_relay_headers(self):
         # OSS path: the Databricks token replaces the caller's OAuth in Authorization, and
         # the swap + MPS headers are dropped so the gateway serves the model directly.
@@ -107,6 +116,7 @@ class TestForwardedRequestHeaders:
 
 
 class TestIsDatabricksRoutedModel:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_namespace_qualified_ids_route_to_databricks(self):
         for model in (
             "system.ai.claude-opus-4-8",
@@ -116,20 +126,24 @@ class TestIsDatabricksRoutedModel:
         ):
             assert gateway_proxy.is_databricks_routed_model(model), model
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_bare_anthropic_ids_relay(self):
         for model in ("claude-opus-4-1", "claude-sonnet-4-5", "claude-3-7-sonnet-20250219"):
             assert not gateway_proxy.is_databricks_routed_model(model), model
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_missing_model_relays(self):
         assert not gateway_proxy.is_databricks_routed_model(None)
         assert not gateway_proxy.is_databricks_routed_model("")
 
 
 class TestIsUcModelService:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_three_part_names_are_model_services(self):
         for model in ("my_catalog.my_schema.my_model", "main.default.claude_seat_fallback"):
             assert gateway_proxy.is_uc_model_service(model), model
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_databricks_hosted_ids_are_not_model_services(self):
         for model in (
             "system.ai.claude-opus-4-8",
@@ -138,21 +152,26 @@ class TestIsUcModelService:
         ):
             assert not gateway_proxy.is_uc_model_service(model), model
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_bare_and_missing_ids_are_not_model_services(self):
         for model in ("claude-opus-4-1", "claude-3-7-sonnet-20250219", "a.b", "", None):
             assert not gateway_proxy.is_uc_model_service(model), model
 
 
 class TestRequestModel:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_extracts_model_from_json_body(self):
         assert gateway_proxy._request_model(b'{"model": "system.ai.x", "n": 1}') == "system.ai.x"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_none_for_missing_body(self):
         assert gateway_proxy._request_model(None) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_none_for_invalid_json(self):
         assert gateway_proxy._request_model(b"not json") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_none_for_non_object_or_non_string_model(self):
         assert gateway_proxy._request_model(b"[1, 2]") is None
         assert gateway_proxy._request_model(b'{"model": 5}') is None
@@ -198,6 +217,7 @@ def _relay_handler(wfile, handler_class=gateway_proxy._ProxyHandler) -> gateway_
 
 
 class TestRelayResponseClientDisconnect:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_relay_swallows_broken_pipe_on_headers(self):
         # Client gone before headers flush: end_headers write raises BrokenPipe.
         handler = _relay_handler(_BrokenPipeWriter())
@@ -205,6 +225,7 @@ class TestRelayResponseClientDisconnect:
         # Must not raise — a dead client is a routine teardown, not an error.
         handler._relay_response(resp)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_relay_swallows_connection_reset_mid_stream(self):
         # Headers flush ok, then the client resets while streaming body chunks.
         writes: list[bytes] = []
@@ -223,6 +244,7 @@ class TestRelayResponseClientDisconnect:
         resp = _FakeResponse(200, {}, [b"chunk-of-sse-data"])
         handler._relay_response(resp)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_relay_swallows_upstream_error_mid_stream(self):
         # Upstream drops mid-body after headers are already sent — we can't signal
         # a fresh error, so stop quietly rather than corrupt the response framing.
@@ -241,6 +263,7 @@ class TestRelayResponseClientDisconnect:
         resp = _FakeResponse(200, {}, _chunks())
         handler._relay_response(resp)  # must not raise
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_relay_forwards_status_and_skips_hop_by_hop_headers(self):
         # A non-200 status (e.g. 429 rate limit) and content headers are relayed;
         # hop-by-hop framing headers are dropped.
@@ -267,6 +290,7 @@ class TestRelayResponseClientDisconnect:
         assert b"Transfer-Encoding" not in blob  # hop-by-hop, stripped
         assert resp.chunk_sizes == [None]  # relay each upstream SSE/network chunk immediately
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_diagnostics_identify_upstream_mid_stream_drop(self, monkeypatch, capsys):
         monkeypatch.setenv(gateway_proxy._DIAGNOSTICS_ENV, "1")
 
@@ -297,6 +321,7 @@ class TestRelayResponseClientDisconnect:
         assert event["bytes"] == len(b"partial")
         assert "upstream dropped" not in line
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_diagnostics_are_silent_by_default(self, monkeypatch, capsys):
         monkeypatch.delenv(gateway_proxy._DIAGNOSTICS_ENV, raising=False)
         handler = _relay_handler(_Collect())
@@ -305,6 +330,7 @@ class TestRelayResponseClientDisconnect:
 
 
 class TestProxyDiagnosticFile:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_appends_concurrent_events_without_terminal_output(self, tmp_path, monkeypatch, capsys):
         path = tmp_path / "proxy.log"
         monkeypatch.setenv(gateway_proxy._DIAGNOSTICS_ENV, "1")
@@ -328,6 +354,7 @@ class TestProxyDiagnosticFile:
         assert {event["request_id"] for event in events[1:]} == set(range(20))
         assert capsys.readouterr().err == ""
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_file_destination_does_not_enable_diagnostics(self, tmp_path, monkeypatch, capsys):
         path = tmp_path / "proxy.log"
         monkeypatch.setenv(gateway_proxy._DIAGNOSTICS_ENV, "0")
@@ -336,6 +363,7 @@ class TestProxyDiagnosticFile:
         assert not path.exists()
         assert capsys.readouterr().err == ""
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_unwritable_file_preserves_response_and_stderr_evidence(
         self, tmp_path, monkeypatch, capsys
     ):
@@ -352,12 +380,15 @@ class TestProxyDiagnosticFile:
 
 
 class TestJwtExp:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_extracts_exp(self):
         assert gateway_proxy._jwt_exp(_make_jwt(1234567890.0)) == 1234567890.0
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_none_on_missing_exp(self):
         assert gateway_proxy._jwt_exp(_make_jwt(None)) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_none_on_garbage(self):
         assert gateway_proxy._jwt_exp("not-a-jwt") is None
 
@@ -382,11 +413,13 @@ def _fake_token_provider(exp_offsets, delay=0.0):
 
 
 class TestTokenCache:
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_initial_mint_preserves_default_nonforce_refresh(self):
         state, provider = _fake_token_provider([5000])
         gateway_proxy.TokenCache(provider)
         assert state["forces"] == [False]
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_fresh_token_is_not_refreshed(self):
         state, provider = _fake_token_provider([5000])
         cache = gateway_proxy.TokenCache(provider)
@@ -394,6 +427,7 @@ class TestTokenCache:
         _ = cache.token
         assert state["forces"] == [False]  # no extra mint while fresh
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_near_expiry_preserves_default_nonforce_refresh(self):
         state, provider = _fake_token_provider([100, 5000])
         cache = gateway_proxy.TokenCache(provider)
@@ -402,12 +436,14 @@ class TestTokenCache:
         _ = cache.token  # now fresh again
         assert state["forces"] == [False, False]
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_near_expiry_can_force_refresh(self):
         state, provider = _fake_token_provider([100, 5000])
         cache = gateway_proxy.TokenCache(provider, force_refresh_near_expiry=True)
         _ = cache.token
         assert state["forces"] == [True, True]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_refresh_is_single_flighted(self):
         # A burst of concurrent requests at the expiry boundary must trigger ONE
         # refresh, not a thundering herd on the shared token cache.
@@ -421,6 +457,7 @@ class TestTokenCache:
         # 1 forced init + exactly 1 forced refresh shared by all 10 readers.
         assert state["forces"] == [True, True]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_ensure_fresh_keeps_token_when_refresh_fails(self):
         state, provider = _fake_token_provider([5000])
         cache = gateway_proxy.TokenCache(provider)
@@ -431,6 +468,7 @@ class TestTokenCache:
         cache._expiry = time.time()
         assert cache.token == good  # last good token retained, no exception
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_refresher_loop_survives_unexpected_error(self, monkeypatch):
         _state, provider = _fake_token_provider([5000])
         cache = gateway_proxy.TokenCache(provider)
@@ -446,6 +484,7 @@ class TestTokenCache:
         cache.run_refresher()  # must RETURN, not propagate — else the thread dies
         assert ticks == [1]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_failed_rejection_refresh_remains_retryable(self):
         state, provider = _fake_token_provider([5000])
         cache = gateway_proxy.TokenCache(provider)
@@ -557,6 +596,7 @@ class _Collect(io.RawIOBase):
 
 
 class TestRetryOn401:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_transport_failure_omits_exception_message_and_returns_502_without_retry(
         self, monkeypatch, capsys
     ):
@@ -598,6 +638,7 @@ class TestRetryOn401:
         assert client.calls == 1
         assert cache.refreshed == 0
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_diagnostics_separate_token_preparation_from_upstream_attempts(
         self, monkeypatch, capsys
     ):
@@ -657,6 +698,7 @@ class TestRetryOn401:
         assert "private-" not in logged
         assert bytes(output.data).endswith(b"private-response")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("status", [401, 403])
     @pytest.mark.parametrize("same_token", [False, True])
     def test_concurrent_rejections_share_one_refresh(self, status, same_token):
@@ -693,6 +735,7 @@ class TestRetryOn401:
             ]
             assert bytes(output.data).endswith(b"ok")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_delayed_rejection_uses_already_refreshed_token(self):
         forces = []
 
@@ -716,6 +759,7 @@ class TestRetryOn401:
         assert client.sent_tokens == ["Bearer tok1", "Bearer tok2"]
         assert bytes(output.data).endswith(b"ok")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("background_rotates", [False, True])
     def test_nonforced_lookup_only_supersedes_a_rejection_if_token_changes(
         self, background_rotates
@@ -743,6 +787,7 @@ class TestRetryOn401:
         assert client.sent_tokens == ["Bearer tok1", "Bearer tok2"]
         assert bytes(output.data).endswith(b"ok")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_401_forces_refresh_and_retries(self):
         # A stale swap token yields 401; the proxy force-refreshes and retries,
         # this time succeeding, so Claude Code never sees the 401.
@@ -755,6 +800,7 @@ class TestRetryOn401:
         assert b"200" in bytes(out.data)
         assert b"ok" in bytes(out.data)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_persistent_401_is_relayed(self):
         # If the retry also 401s, it's genuinely the Anthropic layer — relay it so
         # Claude Code re-auths Anthropic (correct), rather than looping forever.
@@ -765,6 +811,7 @@ class TestRetryOn401:
         assert cache.refreshed == 1
         assert b"401" in bytes(out.data)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_success_first_try_does_not_refresh(self):
         client = _FakeClient([_FakeResp(200, b"hi")])
         cache = _FakeCache()
@@ -774,6 +821,7 @@ class TestRetryOn401:
         assert client.sent_tokens == ["Bearer tok1"]
         assert b"hi" in bytes(out.data)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_failed_refresh_surfaces_reauth_hint(self, capsys):
         # When the forced refresh itself fails (the Databricks OAuth session is
         # dead, not just the access token), the user must be told to run
@@ -789,11 +837,13 @@ class TestRetryOn401:
 
 
 class TestStartProxyPortFallback:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_loopback_server_keeps_reuse_only_on_posix(self):
         assert gateway_proxy._LoopbackHTTPServer.allow_reuse_address is (
             gateway_proxy.ThreadingHTTPServer.allow_reuse_address and os.name != "nt"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_falls_back_to_free_port_when_cached_port_busy(self, monkeypatch):
         # A stale proxy from a killed session can still hold the cached port; the
         # bind must fall back to an OS-assigned free port rather than crash.
@@ -866,6 +916,7 @@ class TestRelayedOssRouting:
         "Databricks-Model-Provider-Service": "cat.s.relayed_mps",
     }
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_databricks_model_routes_to_gateway_auth(self):
         # A Databricks-hosted model with relayed OSS-routing on: the gateway token
         # replaces the OAuth in Authorization, and the swap + MPS headers are dropped.
@@ -882,6 +933,7 @@ class TestRelayedOssRouting:
         assert gateway_proxy.AI_GATEWAY_TOKEN_HEADER not in sent
         assert "Databricks-Model-Provider-Service" not in sent
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_relayed_model_keeps_oauth_passthrough(self):
         # A subscription model still relays: the OAuth is untouched, the swap header
         # carries the Databricks token, and the MPS header is preserved.
@@ -900,6 +952,7 @@ class TestRelayedOssRouting:
 
 
 class TestRelayedModelServiceRouting:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "model",
         [
@@ -927,6 +980,7 @@ class TestRelayedModelServiceRouting:
         assert sent[gateway_proxy.AI_GATEWAY_TOKEN_HEADER] == "Bearer tok1"
         assert "Databricks-Model-Provider-Service" not in sent
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("routes_to_subscription_relay", [None, lambda _m, _t: False])
     def test_model_service_not_backed_by_a_relay_routes_to_gateway_auth(
         self, routes_to_subscription_relay
@@ -947,6 +1001,7 @@ class TestRelayedModelServiceRouting:
         assert gateway_proxy.AI_GATEWAY_TOKEN_HEADER not in sent
         assert "Databricks-Model-Provider-Service" not in sent
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_hosted_and_bare_models_skip_the_relay_lookup(self):
         def no_lookup(_model, _token):
             pytest.fail("only UC model services are looked up")
@@ -964,6 +1019,7 @@ class TestRelayedModelServiceRouting:
 
 
 class TestClaudeRelayProxyWiring:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_relay_lookup_reaches_the_handler(self, monkeypatch):
         cache = Mock(token="tok1")
         cache.token_snapshot.return_value = ("tok1", 1)
@@ -981,6 +1037,7 @@ class TestClaudeRelayProxyWiring:
 
 
 class TestCodexRelayProxy:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("source", ["model-service", "saved-provider", "pinned-provider"])
     def test_codex_proxy_credentials(self, monkeypatch, source):
         pinned = source == "pinned-provider"
@@ -1064,6 +1121,7 @@ class TestCodexRelayProxy:
 
 
 class TestProxyMetrics:
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_auth_retry_records_both_headers_and_only_forwarded_body(self, metrics_recorder):
         from ucode import metrics
 
@@ -1082,6 +1140,7 @@ class TestProxyMetrics:
         assert sum(n == "proxy_first_byte_duration_ms" for _, n, _, _ in rows) == 1
         assert not any(n == "ug_cli_error" for _, n, _, _ in rows)
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_terminal_rejection_emits_one_error_after_retry(self, metrics_recorder):
         client = _FakeClient([_FakeResp(401), _FakeResp(403, b"denied")])
         handler = _handle_handler(client, _FakeCache(), _Collect())
@@ -1092,6 +1151,7 @@ class TestProxyMetrics:
         assert errors[0]["http_status_code"] == 403
         assert errors[0]["error_code"] == "http_403"
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_disconnect_marks_request_and_counts_only_written_body(self, metrics_recorder):
         class Cancelled(_Collect):
             def write(self, data):
@@ -1109,6 +1169,7 @@ class TestProxyMetrics:
         assert [v for _, n, v, _ in rows if n == "proxy_response_bytes"] == [0]
         assert not any(n == "ug_cli_error" for _, n, _, _ in rows)
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("retry", [False, True])
     def test_transport_failure_records_the_502_sent_to_client(self, metrics_recorder, retry):
         from ucode import metrics
@@ -1141,6 +1202,7 @@ class TestProxyMetrics:
             assert len(labels) == 1
             assert labels[0]["http_status_code"] == 502
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_stream_failure_preserves_already_sent_200(self, metrics_recorder):
         from ucode import metrics
 
@@ -1161,6 +1223,7 @@ class TestProxyMetrics:
         assert len(errors) == 1
         assert errors[0]["http_status_code"] == 200
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("disconnect", [False, True])
     def test_rewritten_response_counts_only_delivered_body(self, metrics_recorder, disconnect):
         from ucode import metrics
@@ -1266,6 +1329,7 @@ class TestEarlyStreamHeaders:
             client.close()
             upstream.close()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_slow_upstream_gets_early_200_and_keepalives_then_the_stream(self):
         upstream = _SlowUpstream(delay_s=1.2)
         headers_after, raw = self._run(upstream, early_headers_after_s=0.3, early_keepalive_s=0.2)
@@ -1277,6 +1341,7 @@ class TestEarlyStreamHeaders:
         assert raw.endswith(b'data: {"ok": 1}\n\n')
         assert upstream.requests == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_connect_retry_preserves_early_keepalives_and_sends_one_post(self, monkeypatch):
         upstream = _SlowUpstream(delay_s=0)
         server, cache, client = _proxy_to(
@@ -1308,6 +1373,7 @@ class TestEarlyStreamHeaders:
         assert upstream.requests == 1
         assert len(connections) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_early_path_is_visible_in_proxy_diagnostics(self, monkeypatch, capsys):
         monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
         monkeypatch.delenv("UCODE_RELAYED_PROXY_DIAGNOSTICS_FILE", raising=False)
@@ -1323,12 +1389,14 @@ class TestEarlyStreamHeaders:
         keepalives = [e["count"] for e in events if e["event"] == "early_stream_keepalive_sent"]
         assert keepalives and keepalives == list(range(1, len(keepalives) + 1))
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_fast_upstream_logs_no_early_event(self, monkeypatch, capsys):
         monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
         upstream = _SlowUpstream(delay_s=0)
         self._run(upstream, early_headers_after_s=5.0)
         assert "early_stream" not in capsys.readouterr().err
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_upstream_error_after_early_headers_is_an_in_stream_error(self):
         body = json.dumps(
             {"error": {"code": 429, "message": "slow down", "status": "RESOURCE_EXHAUSTED"}}
@@ -1338,6 +1406,7 @@ class TestEarlyStreamHeaders:
         assert b" 200 " in raw.split(b"\r\n", 1)[0]
         assert b'data: {"error": {"code": 429, "message": "slow down"' in raw
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_fast_upstream_keeps_its_real_status(self):
         body = b'{"error": {"code": 429, "message": "slow down"}}'
         upstream = _SlowUpstream(delay_s=0, status=429, body=body)
@@ -1345,12 +1414,14 @@ class TestEarlyStreamHeaders:
         assert b" 429 " in raw.split(b"\r\n", 1)[0]
         assert b": keepalive" not in raw
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_disabled_by_default_waits_for_upstream_headers(self):
         upstream = _SlowUpstream(delay_s=0.8)
         headers_after, raw = self._run(upstream)
         assert headers_after >= 0.7
         assert b": keepalive" not in raw
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_only_sse_stream_requests_are_eligible(self):
         upstream = _SlowUpstream(delay_s=0.8)
         server, cache, client = _proxy_to(
@@ -1404,6 +1475,7 @@ class TestUpstreamConnectRetry:
         _handle_handler(client, _FakeCache(), output)._handle()
         return output, sleeps
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         "error", [httpx.ConnectError("TLS failed"), httpx.ConnectTimeout("connect timeout")]
     )
@@ -1416,6 +1488,7 @@ class TestUpstreamConnectRetry:
         assert output.data.endswith(b"answer")
         assert client.sent_headers[0] == client.sent_headers[1]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_connect_failures_are_capped_at_three_attempts(self, monkeypatch):
         error = httpx.ConnectError("SSL UNEXPECTED_EOF_WHILE_READING")
         client = self._FlakyClient([error, error, error], _FakeResp(200, b"answer"))
@@ -1425,6 +1498,7 @@ class TestUpstreamConnectRetry:
         assert bytes(output.data).startswith(b"HTTP/1.0 502 ")
         assert b"gateway proxy upstream error" in output.data
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_post_send_failure_is_not_retried(self, monkeypatch):
         class InterruptedResponse(_FakeResp):
             def iter_raw(self, _n=None):
@@ -1437,6 +1511,7 @@ class TestUpstreamConnectRetry:
         assert sleeps == []
         assert output.data.endswith(b"partial")
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         "error", [httpx.WriteError("write interrupted"), httpx.ReadTimeout("headers timed out")]
     )
@@ -1447,6 +1522,7 @@ class TestUpstreamConnectRetry:
         assert sleeps == []
         assert bytes(output.data).startswith(b"HTTP/1.0 502 ")
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_connect_error_from_response_body_is_not_retried(self, monkeypatch):
         class InterruptedResponse(_FakeResp):
             def iter_raw(self, _n=None):
@@ -1459,6 +1535,7 @@ class TestUpstreamConnectRetry:
         assert sleeps == []
         assert output.data.endswith(b"partial")
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_connect_retry_after_auth_refresh_keeps_the_refreshed_token(self, monkeypatch):
         sleeps = []
         monkeypatch.setattr(gateway_proxy.time, "sleep", sleeps.append)
@@ -1477,6 +1554,7 @@ class TestUpstreamConnectRetry:
         assert sleeps == [0.5]
         assert output.data.endswith(b"answer")
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_connect_retry_diagnostics_do_not_include_error_details(self, monkeypatch, capsys):
         monkeypatch.setenv(gateway_proxy._DIAGNOSTICS_ENV, "1")
         monkeypatch.delenv(gateway_proxy._DIAGNOSTICS_FILE_ENV, raising=False)

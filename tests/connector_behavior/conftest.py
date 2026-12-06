@@ -1,9 +1,20 @@
 """Explicit workspace/model inputs for live connector-skill behavior tests."""
 
+import sys
+from pathlib import Path
+
 import httpx
 import pytest
 
 from ucode.databricks import get_databricks_token
+
+
+def pytest_configure(config):
+    # Standalone collection excludes the repository conftest.
+    root = str(Path(__file__).resolve().parents[2])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    config.pluginmanager.import_plugin("tests.owners")
 
 
 def pytest_addoption(parser):

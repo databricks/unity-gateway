@@ -26,6 +26,7 @@ from tests.conftest import (
     _stub_tls_apply,
     metric_observations,
 )
+from tests.owners import TestOwner
 from ucode import metrics
 from ucode.databricks import (
     _format_subprocess_result,
@@ -100,6 +101,7 @@ def _write_fake_executable(directory: Path, name: str, python_body: str) -> str:
 
 
 class TestFetchCodexMpsModelCatalog:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_sends_provider_header(self, monkeypatch):
         seen = {}
 
@@ -120,6 +122,7 @@ class TestFetchCodexMpsModelCatalog:
         assert seen["url"] == f"{WS}/ai-gateway/codex/v1/models"
         assert seen["headers"] == {"Databricks-Model-Provider-Service": "main.default.openai"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_rejects_empty_catalog(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_http_get_json", lambda *args, **kwargs: ({"models": []}, None)
@@ -135,6 +138,7 @@ class TestFetchCodexMpsModelCatalog:
 
 
 class TestFetchCodexParentModelCatalog:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_sends_parent_header(self, monkeypatch):
         seen = {}
 
@@ -155,6 +159,7 @@ class TestFetchCodexParentModelCatalog:
         assert seen["url"] == f"{WS}/ai-gateway/codex/v1/models"
         assert seen["headers"] == {"Databricks-Model-Service-Parent-Schema": "main.default"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_rejects_empty_catalog(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_http_get_json", lambda *args, **kwargs: ({"models": []}, None)
@@ -170,6 +175,7 @@ class TestFetchCodexParentModelCatalog:
                 identifier="main.default",
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_reports_disabled_route_as_unavailable(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -188,6 +194,7 @@ class TestFetchCodexParentModelCatalog:
                 identifier="main.default.openai",
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_keeps_other_discovery_errors_fatal(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -207,19 +214,23 @@ class TestFetchCodexParentModelCatalog:
 
 
 class TestWorkspaceHostname:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_extracts_hostname(self):
         assert workspace_hostname(WS) == "example.databricks.com"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_handles_path(self):
         assert (
             workspace_hostname("https://foo.azuredatabricks.net/some/path")
             == "foo.azuredatabricks.net"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_invalid_url_raises(self):
         with pytest.raises((RuntimeError, ValueError)):
             workspace_hostname("")
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_origin_preserves_explicit_scheme_and_port(self):
         assert workspace_origin("http://127.0.0.1:54321/path") == "http://127.0.0.1:54321"
 
@@ -238,6 +249,7 @@ class TestWorkspaceOrgId:
             lambda request, timeout=None: _FakeResponseWithHeaders({"ok": True}, headers),
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_captures_org_id_header_from_get(self, monkeypatch):
         self._stub_response(monkeypatch, {"X-Databricks-Org-Id": "1234567890"})
 
@@ -245,9 +257,11 @@ class TestWorkspaceOrgId:
 
         assert db_mod.workspace_org_id(WS) == "1234567890"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_absent_until_a_response_reveals_it(self):
         assert db_mod.workspace_org_id(WS) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_missing_header_leaves_it_absent(self, monkeypatch):
         self._stub_response(monkeypatch, {})
 
@@ -257,10 +271,12 @@ class TestWorkspaceOrgId:
 
 
 class TestBuildDatabricksCliEnv:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_sets_databricks_host(self):
         env = build_databricks_cli_env(WS)
         assert env["DATABRICKS_HOST"] == WS
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_strips_ambient_profile_without_explicit_profile(self, monkeypatch):
         monkeypatch.setenv("DATABRICKS_CONFIG_PROFILE", "other-workspace")
 
@@ -269,6 +285,7 @@ class TestBuildDatabricksCliEnv:
         assert env["DATABRICKS_HOST"] == WS
         assert "DATABRICKS_CONFIG_PROFILE" not in env
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_preserves_ambient_profile_with_explicit_profile(self, monkeypatch):
         monkeypatch.setenv("DATABRICKS_CONFIG_PROFILE", "other-workspace")
 
@@ -279,36 +296,44 @@ class TestBuildDatabricksCliEnv:
 
 
 class TestBuildToolBaseUrl:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_codex(self):
         url = build_tool_base_url("codex", WS)
         assert url == f"{WS}/ai-gateway/codex/v1"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_claude(self):
         url = build_tool_base_url("claude", WS)
         assert url == f"{WS}/ai-gateway/anthropic"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_gemini(self):
         url = build_tool_base_url("gemini", WS)
         assert url == f"{WS}/ai-gateway/gemini"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_opencode_raises(self):
         with pytest.raises(RuntimeError, match="multiple base URLs"):
             build_tool_base_url("opencode", WS)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_unsupported_tool_raises(self):
         with pytest.raises(RuntimeError, match="Unsupported"):
             build_tool_base_url("unknown", WS)
 
 
 class TestBuildOtelTracesEndpoint:
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_appends_full_traces_path(self):
         assert build_otel_traces_endpoint(WS) == f"{WS}/ai-gateway/otel/v1/traces"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_strips_trailing_slash(self):
         assert build_otel_traces_endpoint(WS + "/") == f"{WS}/ai-gateway/otel/v1/traces"
 
 
 class TestBuildOpencodeBaseUrls:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_returns_anthropic_gemini_and_oss(self):
         urls = build_opencode_base_urls(WS)
         assert urls["anthropic"] == f"{WS}/ai-gateway/anthropic/v1"
@@ -317,6 +342,7 @@ class TestBuildOpencodeBaseUrls:
 
 
 class TestBuildSharedBaseUrls:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_contains_all_tools(self):
         urls = build_shared_base_urls(WS)
         assert "codex" in urls
@@ -324,24 +350,29 @@ class TestBuildSharedBaseUrls:
         assert "gemini" in urls
         assert "opencode" in urls
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_opencode_is_dict(self):
         urls = build_shared_base_urls(WS)
         assert isinstance(urls["opencode"], dict)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_codex_url_format(self):
         urls = build_shared_base_urls(WS)
         assert urls["codex"] == f"{WS}/ai-gateway/codex/v1"
 
 
 class TestBuildSkillsMcpUrl:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_empty_locations_returns_bare_route(self):
         assert build_skills_mcp_url(WS, []) == f"{WS}/ai-gateway/skills/"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_single_location_appends_schema_query(self):
         assert build_skills_mcp_url(WS, ["main.default"]) == (
             f"{WS}/ai-gateway/skills/?schema=main.default"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_multiple_locations_preserve_order(self):
         assert build_skills_mcp_url(WS, ["a.b", "c.d"]) == (
             f"{WS}/ai-gateway/skills/?schema=a.b&schema=c.d"
@@ -349,6 +380,7 @@ class TestBuildSkillsMcpUrl:
 
 
 class TestFetchAnthropicGatewayModels:
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     def test_stops_before_accepting_an_unbounded_catalog(self, monkeypatch):
         pages = iter(range(101))
 
@@ -361,6 +393,7 @@ class TestFetchAnthropicGatewayModels:
         assert models is None
         assert "100 pages" in reason
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     def test_preserves_metadata_and_scope_across_pages(self, monkeypatch):
         first = {"id": "claude/first", "display_name": "First", "description": "Model"}
         second = {"id": "claude-second"}
@@ -394,12 +427,14 @@ class TestFetchAnthropicGatewayModels:
             for request in requests
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     def test_skips_malformed_entries_without_rejecting_the_catalog(self, monkeypatch):
         valid = {"id": "claude-valid", "display_name": "Valid"}
         payload = {"data": [valid, {"id": ""}, {"id": None}, {"name": "no id"}, "claude-bare"]}
         monkeypatch.setattr(db_mod, "_http_get_json", lambda *args, **kwargs: (payload, None))
         assert db_mod.fetch_anthropic_gateway_models(WS, "token", headers={}) == ([valid], None)
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     @pytest.mark.parametrize(
         "responses",
         [
@@ -421,6 +456,7 @@ class TestFetchAnthropicGatewayModels:
 
 
 class TestDiscoverClaudeModels:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_preserves_explicit_origin(self, monkeypatch):
         captured = {}
 
@@ -436,6 +472,7 @@ class TestDiscoverClaudeModels:
             "http://127.0.0.1:43123/ai-gateway/anthropic/v1/models?limit=1000"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_lists_all_anthropic_model_ids_without_legacy_validation(self, monkeypatch):
         captured = {}
         payload = {
@@ -468,6 +505,7 @@ class TestDiscoverClaudeModels:
             {"max_retries": 2},
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("scope_kwargs", "expected_headers"),
         [
@@ -520,6 +558,7 @@ class TestDiscoverClaudeModels:
             )
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_keeps_the_listed_token_limits(self, monkeypatch):
         payload = {
             "data": [
@@ -551,6 +590,7 @@ class TestDiscoverClaudeModels:
             "anthropic-aigw-481f0baa-system.ai.gpt-6-luna": (922000, 128000),
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_selects_opus_4_8_when_advertised(self, monkeypatch):
         payload = {
             "data": [
@@ -566,6 +606,7 @@ class TestDiscoverClaudeModels:
         assert reason is None
         assert models["opus"] == "databricks-claude-opus-4-8"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_preserves_opus_5_when_opus_4_8_is_also_available(self, monkeypatch):
         payload = {
             "data": [
@@ -580,6 +621,7 @@ class TestDiscoverClaudeModels:
         assert reason is None
         assert models["opus"] == "system.ai.claude-opus-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_buckets_system_ai_claude_models(self, monkeypatch):
         payload = {
             "data": [
@@ -598,6 +640,7 @@ class TestDiscoverClaudeModels:
             "sonnet": "system.ai.claude-sonnet-4-6",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_buckets_fable_family(self, monkeypatch):
         payload = {
             "data": [
@@ -619,23 +662,27 @@ def _model_service(model_id: str) -> dict:
 
 
 class TestModelTokenLimits:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_glm_is_capped(self):
         assert db_mod.model_token_limits("system.ai.glm-5-2") == {
             "context": 200_000,
             "output": 25_000,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_glm_matches_any_version(self):
         assert db_mod.model_token_limits("system.ai.glm-4-6-flash") == {
             "context": 200_000,
             "output": 25_000,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_uncapped_model_returns_none(self):
         assert db_mod.model_token_limits("system.ai.kimi-k2-7-code") is None
 
 
 class TestDiscoverModelServices:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_buckets_families_by_name(self, monkeypatch):
         payload = {
             "model_services": [
@@ -675,6 +722,7 @@ class TestDiscoverModelServices:
             "system.ai.kimi-k2-7-code",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_oss_allowlist_drops_unsupported_families(self, monkeypatch):
         # Only explicitly supported chat families are retained.
         payload = {
@@ -701,6 +749,7 @@ class TestDiscoverModelServices:
             "system.ai.kimi-k2-7-code",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_paginates_via_next_page_token(self, monkeypatch):
         pages = {
             None: {
@@ -726,6 +775,7 @@ class TestDiscoverModelServices:
         assert codex == ["system.ai.gpt-5"]
         assert claude == {"opus": "system.ai.claude-opus-4-8"}
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_http_failure_returns_reason(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_http_get_json", lambda url, token, timeout=10: (None, "HTTP 500 Server Error")
@@ -736,6 +786,7 @@ class TestDiscoverModelServices:
         assert (claude, codex, gemini, oss) == ({}, [], [], [])
         assert reason == "HTTP 500 Server Error"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_no_matching_families_reports_sample(self, monkeypatch):
         payload = {"model_services": [_model_service("system.ai.llama-4-maverick")]}
         monkeypatch.setattr(
@@ -747,6 +798,7 @@ class TestDiscoverModelServices:
         assert (claude, codex, gemini, oss) == ({}, [], [], [])
         assert reason is not None and "llama-4-maverick" in reason
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_ignores_non_system_ai_schemas(self, monkeypatch):
         # The metastore listing returns services from every schema; only
         # system.ai.* foundation models should be picked up.
@@ -771,6 +823,7 @@ class TestDiscoverModelServices:
         assert gemini == []
         assert oss == []
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_requests_bounded_page_size(self, monkeypatch):
         # The endpoint 499s without a bounded page_size, so every request must
         # carry one.
@@ -791,6 +844,7 @@ class TestDiscoverModelServices:
         # foundation models rather than walking the whole metastore.
         assert all("parent=schemas%2Fsystem.ai" in u for u in urls)
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_preserves_http_origin_and_port_for_local_gateway_recorder(self, monkeypatch):
         urls = []
 
@@ -804,6 +858,7 @@ class TestDiscoverModelServices:
 
         assert urls[0].startswith("http://127.0.0.1:54321/api/")
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_retries_page_before_giving_up(self, monkeypatch):
         payload = {"model_services": [_model_service("system.ai.gpt-5")]}
         calls = {"n": 0}
@@ -822,6 +877,7 @@ class TestDiscoverModelServices:
         assert ids == ["system.ai.gpt-5"]
         assert calls["n"] == 3  # two failures, third succeeds
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_entries_keep_the_advertised_api_types(self, monkeypatch):
         service = {
             **_model_service("system.ai.gte-large-en"),
@@ -842,6 +898,7 @@ class TestDiscoverModelServices:
         ]
         assert db_mod.cached_model_service_entries(WS) == entries
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_failed_listing_is_not_cached(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_get_model_services_page", lambda url, token: (None, "HTTP 503")
@@ -850,6 +907,7 @@ class TestDiscoverModelServices:
         assert db_mod.list_model_service_entries(WS, "token") == ([], "HTTP 503")
         assert db_mod.cached_model_service_entries(WS) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_lists_only_services_the_caller_can_invoke(self, monkeypatch):
         urls: list[str] = []
 
@@ -866,6 +924,7 @@ class TestDiscoverModelServices:
         for url in urls:
             assert parse_qs(url.split("?", 1)[1])["filter"] == ['can_perform("InvokeModelService")']
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_default_skips_a_model_the_caller_cannot_invoke(self, monkeypatch):
         # The server drops services the caller lacks EXECUTE on only when asked to.
         readable = ["system.ai.claude-opus-5-5", "system.ai.claude-opus-4-8"]
@@ -882,6 +941,7 @@ class TestDiscoverModelServices:
         assert reason is None
         assert claude == {"opus": "system.ai.claude-opus-4-8"}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_every_page_carries_the_invoke_filter(self, monkeypatch):
         urls: list[str] = []
 
@@ -904,6 +964,7 @@ class TestDiscoverModelServices:
         assert len(urls) == 2
         assert all("filter" in parse_qs(u.split("?", 1)[1]) for u in urls)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_falls_back_to_unfiltered_listing_when_filter_is_rejected(
         self, monkeypatch, metrics_recorder
     ):
@@ -935,6 +996,7 @@ class TestDiscoverModelServices:
         assert count == 1
         assert error_labels["continued_with_fallback"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_does_not_drop_the_filter_on_a_transient_failure(self, monkeypatch):
         urls: list[str] = []
 
@@ -947,6 +1009,7 @@ class TestDiscoverModelServices:
         assert db_mod.list_model_services(WS, "token") == ([], "HTTP 503 Service Unavailable")
         assert all("filter" in parse_qs(u.split("?", 1)[1]) for u in urls)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_other_invalid_parameters_keep_the_filter(self, monkeypatch):
         urls: list[str] = []
         bad_parent = (
@@ -968,6 +1031,7 @@ class TestDiscoverModelServices:
 
 
 class TestModelServiceExists:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_true_when_listed_in_its_schema(self, monkeypatch):
         urls: list[str] = []
 
@@ -981,6 +1045,7 @@ class TestModelServiceExists:
         # Scoped to the typed name's own schema, not system.ai.
         assert all("parent=schemas%2Fmain.aarushi" in u for u in urls)
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_false_when_schema_has_no_such_service(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -993,6 +1058,7 @@ class TestModelServiceExists:
         exists, reason = db_mod.model_service_exists(WS, "token", "main.aarushi.claude-opus-4-5")
         assert (exists, reason) == (False, None)
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_bad_name_is_inconclusive(self, monkeypatch):
         def fail(*a, **k):
             raise AssertionError("should not hit the API for a malformed name")
@@ -1002,6 +1068,7 @@ class TestModelServiceExists:
             exists, reason = db_mod.model_service_exists(WS, "token", bad)
             assert exists is None and reason
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_http_error_is_inconclusive_not_absent(self, monkeypatch):
         # A transient failure must read as "couldn't verify", never "doesn't exist" — the caller
         # would otherwise reject a valid model on a blip.
@@ -1014,6 +1081,7 @@ class TestModelServiceExists:
         assert exists is None
         assert "500" in reason
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_not_found_means_absent(self, monkeypatch):
         # A 404 is the catalog/schema not existing, so the model can't either — a definitive "no"
         # the caller re-prompts on, not an inconclusive "couldn't verify".
@@ -1028,6 +1096,7 @@ class TestModelServiceExists:
         exists, _ = db_mod.model_service_exists(WS, "token", "maikjn.default.aar")
         assert exists is False
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_paginates_until_found(self, monkeypatch):
         pages = {
             None: {
@@ -1095,6 +1164,7 @@ class TestListModelProviderServices:
         ]
     }
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_strips_prefix_and_tags_provider_type(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
@@ -1115,6 +1185,7 @@ class TestListModelProviderServices:
             "amazon_bedrock",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_flags_relayed_anthropic(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
@@ -1124,6 +1195,7 @@ class TestListModelProviderServices:
         assert by_name["main.schema1.claude-max-svc"]["relayed"] is True
         assert by_name["main.schema1.anthropic-svc"]["relayed"] is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_flags_relayed_openai(self):
         entry = db_mod._provider_service_entry(
             {
@@ -1137,6 +1209,7 @@ class TestListModelProviderServices:
         assert entry["relayed"] is True
         assert entry["provider_type"] == "openai"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_flags_relayed_github_copilot(self):
         entry = db_mod._provider_service_entry(
             {
@@ -1152,6 +1225,7 @@ class TestListModelProviderServices:
         assert entry["provider_type"] == "github_copilot"
         assert entry["targets"] == ["claude-sonnet-5.5"]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_extracts_targets(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
@@ -1163,6 +1237,7 @@ class TestListModelProviderServices:
             "global.anthropic.claude-opus-4-8",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_keeps_each_targets_declared_api_types(self, monkeypatch):
         payload = {
             "model_provider_services": [
@@ -1188,6 +1263,7 @@ class TestListModelProviderServices:
             "embed-v-4-0": ("openai/v1/embeddings",),
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_returns_reason_on_failure(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_http_get_json", lambda url, token, **kwargs: (None, "HTTP 500 Server Error")
@@ -1196,6 +1272,7 @@ class TestListModelProviderServices:
         assert services == []
         assert reason == "HTTP 500 Server Error"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_claude_includes_anthropic_and_usable_bedrock(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
@@ -1211,6 +1288,7 @@ class TestListModelProviderServices:
             "main.schema2.bedrock-svc",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_codex_excludes_services_without_responses_targets(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
@@ -1220,6 +1298,7 @@ class TestListModelProviderServices:
 
 
 class TestMapClaudeFamilyModels:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_maps_families(self):
         models = db_mod.map_claude_family_models(
             [
@@ -1235,12 +1314,14 @@ class TestMapClaudeFamilyModels:
             "haiku": "anthropic.claude-haiku-4-5",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_prefers_highest_version(self):
         models = db_mod.map_claude_family_models(
             ["us.anthropic.claude-sonnet-4-5", "us.anthropic.claude-sonnet-4-6"]
         )
         assert models["sonnet"] == "us.anthropic.claude-sonnet-4-6"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_region_tie_break_prefers_global(self):
         models = db_mod.map_claude_family_models(
             [
@@ -1251,6 +1332,7 @@ class TestMapClaudeFamilyModels:
         )
         assert models["opus"] == "global.anthropic.claude-opus-4-8"
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_maps_canonical_anthropic_ids(self):
         # An Anthropic service publishes canonical ids (no region prefix); the same mapper groups
         # them by family and picks the highest version, so per-family pinning works there too.
@@ -1263,11 +1345,13 @@ class TestMapClaudeFamilyModels:
             "opus": "claude-opus-4-8",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_empty_when_no_claude(self):
         assert db_mod.map_claude_family_models(["amazon.titan-text-express-v1"]) == {}
 
 
 class TestMaybeAddGpt1mSuffix:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("model", "expected"),
         [
@@ -1291,6 +1375,7 @@ class TestMaybeAddGpt1mSuffix:
 
 
 class TestResolveProviderLaunchModel:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_defaults_to_sonnet_when_offered(self):
         # No --model: pin sonnet (Claude Code's own default tier) when the service allows it.
         models = {
@@ -1300,25 +1385,30 @@ class TestResolveProviderLaunchModel:
         }
         assert db_mod.resolve_provider_launch_model(None, models) == "claude-sonnet-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_falls_back_to_opus_when_no_sonnet(self):
         # Sonnet not offered: pin the next preferred allowed tier (opus) rather than the default.
         models = {"opus": "claude-opus-4-8", "haiku": "claude-haiku-4-5"}
         assert db_mod.resolve_provider_launch_model(None, models) == "claude-opus-4-8"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_falls_back_to_haiku_when_only_haiku(self):
         assert db_mod.resolve_provider_launch_model(None, {"haiku": "claude-haiku-4-5"}) == (
             "claude-haiku-4-5"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_family_alias_resolves_to_declared_target(self):
         models = {"sonnet": "claude-sonnet-5", "haiku": "claude-haiku-4-5"}
         assert db_mod.resolve_provider_launch_model("haiku", models) == "claude-haiku-4-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_family_alias_not_offered_raises_with_available_list(self):
         models = {"sonnet": "claude-sonnet-5", "haiku": "claude-haiku-4-5"}
         with pytest.raises(RuntimeError, match="does not offer a 'opus' model.*haiku, sonnet"):
             db_mod.resolve_provider_launch_model("opus", models)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_raw_target_id_is_trusted(self):
         # A non-family value is a raw target the user knows the service allows; pass it through.
         models = {"sonnet": "claude-sonnet-5"}
@@ -1326,12 +1416,14 @@ class TestResolveProviderLaunchModel:
             "claude-3-7-sonnet"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_custom_default_does_not_invent_a_family(self):
         with pytest.raises(
             RuntimeError, match="does not offer a 'sonnet' model.*available families: none"
         ):
             db_mod.resolve_provider_launch_model("sonnet", {"default": "team-coding"})
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_no_models_and_no_override_is_none(self):
         assert db_mod.resolve_provider_launch_model(None, {}) is None
 
@@ -1354,6 +1446,7 @@ class TestProviderServicePagination:
             payload["next_page_token"] = next_token
         return payload
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_follows_next_page_token(self, monkeypatch):
         pages = [
             self._page(["main.s.one"], next_token="tok2"),
@@ -1372,6 +1465,7 @@ class TestProviderServicePagination:
         assert [s["name"] for s in services] == ["main.s.one", "main.s.two"]
         assert "page_token=tok2" in seen[1]
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_stops_on_a_repeated_token(self, monkeypatch):
         # A server that echoes the same token would otherwise spin forever.
         monkeypatch.setattr(
@@ -1383,6 +1477,7 @@ class TestProviderServicePagination:
         assert reason is None
         assert len(services) >= 1
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_keeps_earlier_pages_when_a_later_one_fails(self, monkeypatch):
         calls = {"n": 0}
 
@@ -1399,6 +1494,7 @@ class TestProviderServicePagination:
         assert reason is None
         assert [s["name"] for s in services] == ["main.s.one"]
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_reports_the_failure_when_nothing_was_collected(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_http_get_json", lambda url, token, **kw: (None, "HTTP 403 Forbidden")
@@ -1407,6 +1503,7 @@ class TestProviderServicePagination:
         assert services == []
         assert reason == "HTTP 403 Forbidden"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_listing_recovers_from_a_transient_tls_failure(self, monkeypatch):
         requests = []
         sleeps = []
@@ -1427,6 +1524,7 @@ class TestProviderServicePagination:
         assert all(request.get_header("Authorization") == "Bearer tok" for request in requests)
         assert len(sleeps) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_parent_scopes_the_listing(self, monkeypatch):
         seen: dict = {}
 
@@ -1439,6 +1537,7 @@ class TestProviderServicePagination:
 
         assert "parent=schemas%2Fmain.tien_le" in seen["url"]
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_page_size_is_always_sent(self, monkeypatch):
         seen: dict = {}
 
@@ -1451,6 +1550,7 @@ class TestProviderServicePagination:
 
         assert "page_size=" in seen["url"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_preserves_loopback_workspace_origin(self, monkeypatch):
         seen: dict = {}
 
@@ -1467,6 +1567,7 @@ class TestProviderServicePagination:
 
 
 class TestGetModelProviderService:
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_addresses_the_service_directly(self, monkeypatch):
         seen: dict = {}
 
@@ -1491,6 +1592,7 @@ class TestGetModelProviderService:
         assert service["allow_all_targets"] is True
         assert seen["url"].endswith("/model-provider-services/main.tien_le.openai_all")
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_preserves_loopback_workspace_origin(self, monkeypatch):
         seen: dict = {}
 
@@ -1511,6 +1613,7 @@ class TestGetModelProviderService:
             "model-provider-services/main.tien_le.openai_all"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_missing_service_returns_the_reason(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_http_get_json", lambda url, token, **kw: (None, "HTTP 404 Not Found")
@@ -1528,6 +1631,7 @@ class TestResolveProviderService:
             db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_anthropic_ok(self, monkeypatch):
         self._patch(monkeypatch)
         service, error = db_mod.resolve_provider_service(
@@ -1536,6 +1640,7 @@ class TestResolveProviderService:
         assert error is None
         assert service["provider_type"] == "anthropic"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_bedrock_with_claude_ok(self, monkeypatch):
         self._patch(monkeypatch)
         service, error = db_mod.resolve_provider_service(
@@ -1544,6 +1649,7 @@ class TestResolveProviderService:
         assert error is None
         assert service["provider_type"] == "amazon_bedrock"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_wrong_type_rejected(self, monkeypatch):
         self._patch(monkeypatch)
         service, error = db_mod.resolve_provider_service(
@@ -1552,6 +1658,7 @@ class TestResolveProviderService:
         assert service is None
         assert "can't route to" in error
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilots_supported_list_leaves_out_github_copilot(self):
         error = db_mod._provider_service_unusable_reason(
             "copilot", {"provider_type": "gemini_enterprise"}, "main.a.gemini"
@@ -1559,6 +1666,7 @@ class TestResolveProviderService:
         assert error is not None and "(supported: anthropic," in error
         assert "github_copilot" not in error
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilot_accepts_openai(self, monkeypatch):
         self._patch(monkeypatch)
         service, error = db_mod.resolve_provider_service(
@@ -1567,6 +1675,7 @@ class TestResolveProviderService:
         assert error is None
         assert service["provider_type"] == "openai"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilot_rejects_bedrock_without_claude(self, monkeypatch):
         self._patch(monkeypatch)
         service, error = db_mod.resolve_provider_service(
@@ -1575,6 +1684,7 @@ class TestResolveProviderService:
         assert service is None
         assert "no compatible models for copilot" in error
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilot_rejects_a_subscription_relay(self, monkeypatch):
         payload = {
             "model_provider_services": [
@@ -1594,6 +1704,7 @@ class TestResolveProviderService:
         assert service is None
         assert "only Claude Code can use" in error
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_bedrock_without_claude_rejected(self, monkeypatch):
         self._patch(monkeypatch)
         service, error = db_mod.resolve_provider_service(
@@ -1602,6 +1713,7 @@ class TestResolveProviderService:
         assert service is None
         assert "no compatible models for claude" in error
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_bedrock_allow_all_targets_ok(self, monkeypatch):
         # allow_all_targets routes any model, so no explicit Claude target is needed — the model id
         # comes from the managed config's authored default instead.
@@ -1624,6 +1736,7 @@ class TestResolveProviderService:
         assert service["allow_all_targets"] is True
         assert service["targets"] == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_bedrock_mantle_with_claude_ok(self, monkeypatch):
         payload = {
             "model_provider_services": [
@@ -1648,6 +1761,7 @@ class TestResolveProviderService:
         assert error is None
         assert service["provider_type"] == "bedrock_mantle"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "provider_type",
         [
@@ -1683,6 +1797,7 @@ class TestResolveProviderService:
         )
         assert "no compatible models for claude" in claude_error
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "provider_type",
         [
@@ -1735,6 +1850,7 @@ class TestResolveProviderService:
                 "add compatible targets, enable allow_all_targets, or pick a different service."
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_not_found_lists_usable(self, monkeypatch):
         self._patch(monkeypatch)
         service, error = db_mod.resolve_provider_service("claude", "main.x.missing", WS, "token")
@@ -1742,6 +1858,7 @@ class TestResolveProviderService:
         assert "was not found" in error
         assert "main.schema1.anthropic-svc" in error
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_feature_unavailable(self, monkeypatch):
         reason = "HTTP 400 Bad Request: ModelProviderService feature is not available"
         monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (None, reason))
@@ -1749,6 +1866,7 @@ class TestResolveProviderService:
         assert service is None
         assert "not available" in error
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_gemini_enterprise_ok_for_gemini(self, monkeypatch):
         payload = {
             "model_provider_services": [
@@ -1771,6 +1889,7 @@ class TestResolveProviderService:
 
 
 class TestListProviderServiceModels:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("provider_type", "response", "expected"),
         [
@@ -1795,6 +1914,7 @@ class TestListProviderServiceModels:
             db_mod.list_provider_service_models(WS, "token", "main.a.b", provider_type) == expected
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_reports_a_codex_listing_failure(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -1808,6 +1928,7 @@ class TestListProviderServiceModels:
         assert "HTTP 503" in reason
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 @pytest.mark.parametrize(
     ("model", "name"),
     [
@@ -1835,6 +1956,7 @@ def test_bare_model_name(model, name):
     assert db_mod.bare_model_name(model) == name
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("tool", "provider_type"),
     [
@@ -1856,6 +1978,7 @@ def test_provider_targets_preserve_other_tool_combinations(tool, provider_type):
     assert db_mod.provider_targets_for_tool(tool, service) == targets
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "provider_type",
     ["anthropic", "amazon_bedrock", "bedrock_mantle", "microsoft_foundry", "custom"],
@@ -1875,6 +1998,7 @@ def test_claude_provider_targets_use_messages_metadata_not_names(provider_type):
     assert db_mod.service_usable_for_tool("claude", service)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "provider_type",
     ["openai", "azure_openai", "microsoft_foundry", "amazon_bedrock", "bedrock_mantle", "custom"],
@@ -1896,6 +2020,7 @@ def test_codex_provider_targets_use_responses_metadata_not_names(provider_type):
 
 
 class TestServiceUsableForTool:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("tool", "provider_type"),
         [
@@ -1915,6 +2040,7 @@ class TestServiceUsableForTool:
         service["allow_all_targets"] = True
         assert db_mod.service_usable_for_tool(tool, service)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("tool", "provider_type"),
         [
@@ -1945,6 +2071,7 @@ class TestServiceUsableForTool:
         service["allow_all_targets"] = True
         assert db_mod._provider_service_unusable_reason(tool, service, "main.test.models") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("targets", "target_api_types", "allow_all", "claude_usable", "codex_usable"),
         [
@@ -1975,6 +2102,7 @@ class TestServiceUsableForTool:
         assert db_mod.service_usable_for_tool("codex", service) is codex_usable
         assert db_mod.service_usable_for_tool("copilot", service) is bool(targets or allow_all)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_custom_responses_service_is_codex_only(self):
         service = {
             "provider_type": "custom",
@@ -1985,14 +2113,17 @@ class TestServiceUsableForTool:
         assert not db_mod.service_usable_for_tool("claude", service)
         assert not db_mod.service_usable_for_tool("copilot", service)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_claude_still_rejects_azure_openai(self):
         service = {"provider_type": "azure_openai", "allow_all_targets": True}
         assert not db_mod.service_usable_for_tool("claude", service)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_bedrock_allow_all_targets_usable_without_targets(self):
         service = {"provider_type": "amazon_bedrock", "targets": [], "allow_all_targets": True}
         assert db_mod.service_usable_for_tool("claude", service)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_bedrock_without_claude_targets_unusable(self):
         service = {
             "provider_type": "amazon_bedrock",
@@ -2001,6 +2132,7 @@ class TestServiceUsableForTool:
         }
         assert not db_mod.service_usable_for_tool("claude", service)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("provider_type", ["amazon_bedrock", "bedrock_mantle"])
     def test_bedrock_claude_targets_required_only_for_claude(self, provider_type):
         service = {
@@ -2013,6 +2145,7 @@ class TestServiceUsableForTool:
         assert db_mod.service_usable_for_tool("codex", service)
         assert not db_mod.service_usable_for_tool("copilot", service)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "provider_type",
         [
@@ -2028,11 +2161,13 @@ class TestServiceUsableForTool:
         service = {"provider_type": provider_type, "targets": [], "allow_all_targets": True}
         assert db_mod.service_usable_for_tool("copilot", service)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("provider_type", ["gemini_enterprise", "custom"])
     def test_copilot_skips_other_provider_types(self, provider_type):
         service = {"provider_type": provider_type, "targets": [], "allow_all_targets": True}
         assert not db_mod.service_usable_for_tool("copilot", service)
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_openai_relay_is_codex_only(self):
         service = {
             "provider_type": "openai",
@@ -2046,6 +2181,7 @@ class TestServiceUsableForTool:
         anthropic = {"provider_type": "anthropic", "targets": [], "relayed": True}
         assert not db_mod.service_usable_for_tool("codex", anthropic)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_copilot_skips_a_subscription_relay(self):
         service = {
             "provider_type": "anthropic",
@@ -2063,11 +2199,13 @@ class TestServiceUsableForTool:
         "relayed": True,
     }
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("tool", ["copilot", "vscode"])
     def test_github_copilot_relay_is_for_copilot_and_vscode(self, tool):
         assert db_mod.service_usable_for_tool(tool, self._COPILOT_RELAY)
         assert not db_mod.service_usable_for_tool("claude", self._COPILOT_RELAY)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_choices_label_a_github_copilot_relay(self, monkeypatch):
         api_key = {"name": "main.s.anthropic", "provider_type": "anthropic", "targets": ["c"]}
         monkeypatch.setattr(
@@ -2084,18 +2222,21 @@ class TestServiceUsableForTool:
             ("main.s.copilot-seats", "main.s.copilot-seats (GitHub Copilot subscription)"),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("tool", ["claude", "codex", "gemini"])
     def test_other_agents_refuse_a_github_copilot_relay(self, tool):
         reason = db_mod._provider_service_unusable_reason(tool, self._COPILOT_RELAY, "svc")
         assert reason is not None
         assert "'github_copilot' provider" in reason
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_github_copilot_without_a_relay_is_refused(self):
         service = {**self._COPILOT_RELAY, "relayed": False}
         reason = db_mod._provider_service_unusable_reason("copilot", service, "svc")
         assert reason is not None
         assert "doesn't relay a subscription" in reason
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_provider_flag_resolves_a_github_copilot_relay(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "list_model_provider_services", lambda *a, **k: ([self._COPILOT_RELAY], None)
@@ -2106,6 +2247,7 @@ class TestServiceUsableForTool:
         assert error is None
         assert service is not None and db_mod.is_copilot_seat_relay(service)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_picker_lists_a_github_copilot_relay(self, monkeypatch):
         api_key = {"name": "main.s.anthropic", "provider_type": "anthropic", "targets": ["c"]}
         monkeypatch.setattr(
@@ -2121,6 +2263,7 @@ class TestServiceUsableForTool:
 
 
 class TestModelProviderFeatureUnavailable:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_detects_feature_not_available(self):
         reason = (
             'HTTP 400 Bad Request: {"error_code":"BAD_REQUEST",'
@@ -2128,12 +2271,14 @@ class TestModelProviderFeatureUnavailable:
         )
         assert db_mod.is_model_provider_feature_unavailable(reason) is True
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_false_for_other_errors(self):
         assert db_mod.is_model_provider_feature_unavailable("HTTP 500 Server Error") is False
         assert db_mod.is_model_provider_feature_unavailable(None) is False
 
 
 class TestListMcpServices:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_accepts_entries_without_connection_status(self, monkeypatch):
         payload = {
             "mcp_services": [
@@ -2157,6 +2302,7 @@ class TestListMcpServices:
         assert reason is None
         assert names == ["system.ai.atlassian", "system.ai.github", "system.ai.slack"]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_accepts_legacy_active_status(self, monkeypatch):
         payload = {
             "mcp_services": [
@@ -2173,6 +2319,7 @@ class TestListMcpServices:
         assert reason is None
         assert names == ["system.ai.github"]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_rejects_explicit_non_active_status(self, monkeypatch):
         # If the field is present and non-ACTIVE, drop the entry — the
         # backing connection is broken and the proxy will fail.
@@ -2194,6 +2341,7 @@ class TestListMcpServices:
 
         assert names == ["system.ai.github"]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_ignores_non_system_ai_entries(self, monkeypatch):
         payload = {
             "mcp_services": [
@@ -2208,6 +2356,7 @@ class TestListMcpServices:
 
         assert names == ["system.ai.github"]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_http_failure_propagates_reason(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -2220,6 +2369,7 @@ class TestListMcpServices:
         assert names == []
         assert reason == "HTTP 500 Server Error"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_empty_payload_is_successful_with_no_reason(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_http_get_json", lambda url, token, timeout=30: ({"mcp_services": []}, None)
@@ -2230,6 +2380,7 @@ class TestListMcpServices:
         assert names == []
         assert reason is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_custom_parent_passes_through_to_url(self, monkeypatch):
         captured: dict[str, str] = {}
 
@@ -2243,6 +2394,7 @@ class TestListMcpServices:
 
         assert "parent=schemas%2Fmain.schema3" in captured["url"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_custom_parent_filters_to_namespace(self, monkeypatch):
         payload = {
             "mcp_services": [
@@ -2269,6 +2421,7 @@ class TestListMcpServices:
 
         monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize(
         "second_page",
         [
@@ -2290,6 +2443,7 @@ class TestListMcpServices:
         assert strict[0] == ["main.s.a"]
         assert strict[1] and strict[1].startswith("incomplete listing: ")
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_strict_reports_the_page_limit(self, monkeypatch):
         tokens = iter(range(10))
 
@@ -2302,6 +2456,7 @@ class TestListMcpServices:
         )
         assert reason == "incomplete listing: MCP listing exceeded 3 pages"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_strict_rejects_a_malformed_first_page(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -2313,6 +2468,7 @@ class TestListMcpServices:
             "unexpected MCP listing response",
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_http_404_reason_surfaces_for_invalid_parent(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -2325,6 +2481,7 @@ class TestListMcpServices:
         assert names == []
         assert reason and reason.startswith("HTTP 404")
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_requests_basic_view(self, monkeypatch):
         # Only names are needed; BASIC omits the source-connection resolution that makes FULL
         # costlier (and adds Atlas load) at scale.
@@ -2340,6 +2497,7 @@ class TestListMcpServices:
 
         assert "view=BASIC" in captured["url"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_follows_next_page_token(self, monkeypatch):
         # A whole-schema pointer can span more than one page; ignoring next_page_token would
         # silently drop services on later pages.
@@ -2367,6 +2525,7 @@ class TestListMcpServices:
         assert names == ["system.ai.github", "system.ai.slack"]
         assert "page_token=tok2" in seen[1]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_stops_on_repeated_page_token(self, monkeypatch):
         # A server that echoes the same token must not spin forever.
         monkeypatch.setattr(
@@ -2386,6 +2545,7 @@ class TestListMcpServices:
         assert reason is None
         assert names == ["system.ai.github"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_keeps_earlier_pages_when_a_later_one_fails(self, monkeypatch):
         calls = {"n": 0}
 
@@ -2421,6 +2581,7 @@ class TestWalkCatalogSchemas:
 
         return fake_get
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_probes_each_user_schema_and_reports_progress(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -2452,6 +2613,7 @@ class TestWalkCatalogSchemas:
         assert [total for _, _, total in collected] == [2, 2]
         assert sorted(done for _, done, _ in collected) == [1, 2]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_returns_reason_when_all_catalogs_skipped(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -2471,6 +2633,7 @@ class TestWalkCatalogSchemas:
         assert reason == "no user UC catalogs found"
         assert probed == []
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_streams_probe_before_other_catalog_finishes_listing(self, monkeypatch):
         slow_catalog_started = threading.Event()
         release_slow_catalog = threading.Event()
@@ -2517,6 +2680,7 @@ class TestWalkCatalogSchemas:
         assert not failures
         assert set(collected) == {"fast.first", "slow.later"}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_busy_probe_queue_does_not_starve_catalog_listing(self, monkeypatch):
         third_catalog_started = threading.Event()
         release_probes = threading.Event()
@@ -2562,6 +2726,7 @@ class TestWalkCatalogSchemas:
 class TestListAllMcpServices:
     """Metastore listing, with the catalog/schema walk as a compatibility fallback."""
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_metastore_pages_stream_with_metadata_before_callbacks(self, monkeypatch):
         urls = []
         metadata = {}
@@ -2606,6 +2771,7 @@ class TestListAllMcpServices:
         assert "page_size=200" in urls[0]
         assert "page_token=second" in urls[1]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_metastore_mid_page_failure_keeps_partial_result_and_reason(self, monkeypatch):
         calls = []
 
@@ -2624,6 +2790,7 @@ class TestListAllMcpServices:
         assert reason == "HTTP 503 Service Unavailable"
         assert len(calls) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_invalid_token_does_not_fall_back_to_schema_walk(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -2662,6 +2829,7 @@ class TestListAllMcpServices:
 
         return fake_get
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_aggregates_services_across_catalogs_and_schemas(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -2686,6 +2854,7 @@ class TestListAllMcpServices:
             "other.ops.pager",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_reports_progress_per_schema(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -2712,6 +2881,7 @@ class TestListAllMcpServices:
         assert progress[-1][0] == 2
         assert progress[-1][2] == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_timeout_keeps_streamed_services_and_reports_partial_listing(self, monkeypatch):
         def walk(workspace, token, *, probe, collect, **kwargs):
             collect(probe("main", "tools"), 1, 2)
@@ -2732,6 +2902,7 @@ class TestListAllMcpServices:
         assert streamed == [["main.tools.linear"]]
         assert reason == "deadline exceeded while listing MCP services"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_skips_internal_catalogs(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -2748,6 +2919,7 @@ class TestListAllMcpServices:
         assert names == []
         assert reason == "no user UC catalogs found"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_returns_reason_when_no_catalogs(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -2787,6 +2959,7 @@ def _foundation_models_payload(names):
 
 
 class TestModelVersionSortKey:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_orders_newest_version_first(self):
         names = [
             "databricks-gemini-2-5-flash",
@@ -2800,6 +2973,7 @@ class TestModelVersionSortKey:
         ordered = sorted(names, key=db_mod.model_version_sort_key)
         assert ordered[0] == "databricks-gemini-3-5-flash"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_treats_bare_major_as_dot_zero(self):
         # 3-flash is 3.0, so 3-5-flash (3.5) must sort ahead of it.
         names = ["databricks-gemini-3-flash", "databricks-gemini-3-5-flash"]
@@ -2809,6 +2983,7 @@ class TestModelVersionSortKey:
             "databricks-gemini-3-flash",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_unversioned_names_sort_last_alphabetically(self):
         names = ["databricks-gemini-2-5-flash", "custom-endpoint", "another-endpoint"]
         ordered = sorted(names, key=db_mod.model_version_sort_key)
@@ -2817,6 +2992,7 @@ class TestModelVersionSortKey:
 
 
 class TestDiscoverGeminiModels:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_returns_newest_flash_first(self, monkeypatch):
         payload = _foundation_models_payload(
             [
@@ -2832,6 +3008,7 @@ class TestDiscoverGeminiModels:
         assert reason is None
         assert models[0] == "databricks-gemini-3-5-flash"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_codex_discovery_orders_newest_version_first(self, monkeypatch):
         # Codex orders newest model version first (like gemini), so the picker's top choice and
         # default is the newest gpt, not the alphabetically-first one.
@@ -2862,6 +3039,7 @@ class TestDiscoverGeminiModels:
 
 
 class TestResolvePatToken:
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_reads_pat_profile_token_from_cfg(self, monkeypatch, tmp_path):
         cfg = tmp_path / "databrickscfg"
         cfg.write_text(f"[lakebox]\nhost = {WS}\ntoken = dapi-from-cfg\n")
@@ -2873,6 +3051,7 @@ class TestResolvePatToken:
         )
         assert db_mod.resolve_pat_token("lakebox") == "dapi-from-cfg"
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_default_section_token_does_not_leak_into_named_profiles(self, monkeypatch, tmp_path):
         cfg = tmp_path / "databrickscfg"
         cfg.write_text(
@@ -2891,6 +3070,7 @@ class TestResolvePatToken:
         assert db_mod.resolve_pat_token("DEFAULT") == "dapi-default"
         assert db_mod.resolve_pat_token("other") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_returns_none_for_oauth_profile(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -2899,12 +3079,14 @@ class TestResolvePatToken:
         )
         assert db_mod.resolve_pat_token("oauth") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_returns_none_without_profile(self):
         assert db_mod.resolve_pat_token(None) is None
 
 
 @pytest.mark.usefixtures("isolated_databricks_bearer")
 class TestApplyPatEnvironment:
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_exports_bearer_for_use_pat_state(self, monkeypatch):
         monkeypatch.setattr(db_mod, "resolve_pat_token", lambda p: "dapi-pat")
 
@@ -2912,6 +3094,7 @@ class TestApplyPatEnvironment:
 
         assert os.environ["DATABRICKS_BEARER"] == "dapi-pat"
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_noop_without_use_pat(self, monkeypatch):
         monkeypatch.setattr(db_mod, "resolve_pat_token", lambda p: "dapi-pat")
 
@@ -2919,6 +3102,7 @@ class TestApplyPatEnvironment:
 
         assert "DATABRICKS_BEARER" not in os.environ
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_existing_bearer_wins(self, monkeypatch):
         monkeypatch.setenv("DATABRICKS_BEARER", "explicit-bearer")
         monkeypatch.setattr(db_mod, "resolve_pat_token", lambda p: "dapi-pat")
@@ -2929,6 +3113,7 @@ class TestApplyPatEnvironment:
 
 
 class TestUgBinary:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("resolved", ["/tools with spaces/ug", r"C:\Tools with spaces\ug.exe"])
     def test_resolves_canonical_command_even_when_invoked_as_ucode(self, monkeypatch, resolved):
         requested = []
@@ -2943,10 +3128,12 @@ class TestUgBinary:
         assert db_mod.ug_binary() == resolved
         assert requested == ["ug"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_falls_back_to_ug_without_path_entry(self, monkeypatch):
         monkeypatch.setattr(db_mod.shutil, "which", lambda command: None)
         assert db_mod.ug_binary() == "ug"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("name", ["ug", "ucode"])
     def test_without_ug_on_path_uses_the_running_launcher(self, monkeypatch, tmp_path, name):
         launcher = tmp_path / "venv" / "bin" / name
@@ -2957,6 +3144,7 @@ class TestUgBinary:
 
         assert db_mod.ug_binary() == str(launcher.absolute())
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_finds_a_windows_launcher_named_without_exe(self, monkeypatch, tmp_path):
         launcher = tmp_path / "Scripts" / "ug.exe"
         launcher.parent.mkdir()
@@ -2966,6 +3154,7 @@ class TestUgBinary:
 
         assert db_mod.ug_binary() == str(launcher.absolute())
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_another_program_falls_back_to_the_bare_name(self, monkeypatch, tmp_path):
         monkeypatch.setattr(db_mod.shutil, "which", lambda command: None)
         monkeypatch.setattr("sys.argv", [str(tmp_path / "pytest")])
@@ -2974,6 +3163,7 @@ class TestUgBinary:
 
 
 class TestBuildAuthTokenArgv:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_basic_argv(self, monkeypatch):
         monkeypatch.setattr(db_mod.shutil, "which", lambda command: f"/tools/{command}")
         argv = build_auth_token_argv(WS)
@@ -2982,34 +3172,41 @@ class TestBuildAuthTokenArgv:
         assert argv[0] == "/tools/ug"
         assert argv[1:] == ["auth-token", "--host", WS]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_strips_trailing_slash_from_host(self):
         argv = build_auth_token_argv(WS + "/")
         assert "--host" in argv
         assert argv[argv.index("--host") + 1] == WS
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_embeds_profile_when_provided(self):
         argv = build_auth_token_argv(WS, profile="stablebox")
         assert argv[argv.index("--profile") + 1] == "stablebox"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_profile_passed_as_separate_argv_element(self):
         # Metacharacters need no shell quoting — argv is never parsed by a shell.
         argv = build_auth_token_argv(WS, profile="weird name; rm -rf /")
         assert "weird name; rm -rf /" in argv
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_use_pat_flag(self):
         argv = build_auth_token_argv(WS, profile="DEFAULT", use_pat=True)
         assert "--use-pat" in argv
         assert argv[argv.index("--profile") + 1] == "DEFAULT"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_no_use_pat_flag_by_default(self):
         assert "--use-pat" not in build_auth_token_argv(WS)
 
 
 class TestBuildAuthShellCommand:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_contains_workspace(self):
         cmd = build_auth_shell_command(WS)
         assert WS in cmd
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_is_ug_auth_token_invocation(self):
         # The persisted helper points at the `ug auth-token` executable
         # on every platform — not a POSIX `databricks ... | jq` pipeline.
@@ -3020,6 +3217,7 @@ class TestBuildAuthShellCommand:
         assert "jq" not in cmd
         assert "if [ -n" not in cmd
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_windows_quotes_ug_path_with_spaces(self, monkeypatch):
         executable = r"C:\Program Files\Unity Gateway\ug.exe"
         monkeypatch.setattr(db_mod.shutil, "which", lambda command: executable)
@@ -3029,10 +3227,12 @@ class TestBuildAuthShellCommand:
             f'"{executable}" auth-token --host {WS} --profile "my profile"'
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_embeds_profile_when_provided(self):
         cmd = build_auth_shell_command(WS, profile="stablebox")
         assert "--profile stablebox" in cmd
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_quotes_profile_shell_metacharacters(self):
         cmd = build_auth_shell_command(WS, profile="weird name; rm -rf /")
         # On POSIX shlex.join quotes the value so the string form cannot be
@@ -3040,6 +3240,7 @@ class TestBuildAuthShellCommand:
         if os.name != "nt":
             assert "'weird name; rm -rf /'" in cmd
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_use_pat_emits_flag(self):
         cmd = build_auth_shell_command(WS, profile="DEFAULT", use_pat=True)
         assert "--use-pat" in cmd
@@ -3047,6 +3248,7 @@ class TestBuildAuthShellCommand:
 
 
 class TestBuildOtelHeadersArgv:
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_basic_argv(self, monkeypatch):
         monkeypatch.setattr(db_mod.shutil, "which", lambda command: f"/tools/{command}")
         assert build_otel_headers_argv(WS) == [
@@ -3056,6 +3258,7 @@ class TestBuildOtelHeadersArgv:
             WS,
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_embeds_profile_and_use_pat(self):
         argv = build_otel_headers_argv(WS + "/", profile="stablebox", use_pat=True)
         assert argv[argv.index("--host") + 1] == WS
@@ -3064,6 +3267,7 @@ class TestBuildOtelHeadersArgv:
 
 
 class TestBuildOtelHeadersShellCommand:
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_is_ug_otel_headers_invocation(self):
         cmd = build_otel_headers_shell_command(WS)
         assert "otel-headers" in cmd
@@ -3071,6 +3275,7 @@ class TestBuildOtelHeadersShellCommand:
         assert WS in cmd
         assert "jq" not in cmd
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_quotes_profile_shell_metacharacters(self):
         cmd = build_otel_headers_shell_command(WS, profile="weird name; rm -rf /")
         if os.name != "nt":
@@ -3082,11 +3287,13 @@ class TestEnsurePatBearer:
     """ensure_pat_bearer is the empty-aware DATABRICKS_BEARER export used by the
     --use-pat path on configure, launch, and the auth-token helper."""
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_exports_pat_when_env_absent(self, monkeypatch):
         monkeypatch.setattr(db_mod, "resolve_pat_token", lambda p: "dapi-pat")
         assert ensure_pat_bearer("p") is True
         assert os.environ["DATABRICKS_BEARER"] == "dapi-pat"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_overwrites_empty_env(self, monkeypatch):
         # The regression: an empty DATABRICKS_BEARER must be treated as absent
         # so the PAT is still exported (old `if [ -n ... ]` parity).
@@ -3095,6 +3302,7 @@ class TestEnsurePatBearer:
         assert ensure_pat_bearer("p") is True
         assert os.environ["DATABRICKS_BEARER"] == "dapi-pat"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_non_empty_env_wins_without_resolving(self, monkeypatch):
         monkeypatch.setenv("DATABRICKS_BEARER", "ci-bearer")
         called = []
@@ -3104,17 +3312,20 @@ class TestEnsurePatBearer:
         assert os.environ["DATABRICKS_BEARER"] == "ci-bearer"
         assert called == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_returns_false_when_no_pat(self, monkeypatch):
         monkeypatch.setattr(db_mod, "resolve_pat_token", lambda p: None)
         assert ensure_pat_bearer("p") is False
         assert "DATABRICKS_BEARER" not in os.environ
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_whitespace_only_env_treated_as_empty(self, monkeypatch):
         monkeypatch.setenv("DATABRICKS_BEARER", "   ")
         monkeypatch.setattr(db_mod, "resolve_pat_token", lambda p: "dapi-pat")
         assert ensure_pat_bearer("p") is True
         assert os.environ["DATABRICKS_BEARER"] == "dapi-pat"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_explicit_pat_arg_skips_cfg_read(self, monkeypatch):
         # Callers that already resolved the PAT (configure_shared_state) pass it
         # in; ensure_pat_bearer must use it without re-reading ~/.databrickscfg.
@@ -3126,6 +3337,7 @@ class TestEnsurePatBearer:
 
 
 class TestFormatSubprocessResult:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_suppresses_stdout_on_success(self):
         result = subprocess.CompletedProcess(
             args=["databricks", "auth", "token"],
@@ -3137,6 +3349,7 @@ class TestFormatSubprocessResult:
         assert "dapi-secret-do-not-leak" not in formatted
         assert "rc=0" in formatted
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_includes_stdout_on_failure(self):
         result = subprocess.CompletedProcess(
             args=["databricks", "auth", "token"],
@@ -3151,6 +3364,7 @@ class TestFormatSubprocessResult:
 
 
 class TestScrubDatabrickscfg:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_redacts_token_value(self):
         text = "[DEFAULT]\nhost = https://example.databricks.com\ntoken = dapi-secret\n"
         scrubbed = _scrub_databrickscfg(text)
@@ -3158,6 +3372,7 @@ class TestScrubDatabrickscfg:
         assert "token = <redacted>" in scrubbed
         assert "host = https://example.databricks.com" in scrubbed
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_redacts_various_secret_keys(self):
         text = (
             "[p]\n"
@@ -3172,6 +3387,7 @@ class TestScrubDatabrickscfg:
             assert secret not in scrubbed
         assert "auth_type = oauth-u2m" in scrubbed
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_preserves_comments_and_sections(self):
         text = "# comment\n[DEFAULT]\nhost = https://x\n; another comment with token = leak\n"
         scrubbed = _scrub_databrickscfg(text)
@@ -3179,6 +3395,7 @@ class TestScrubDatabrickscfg:
         assert "[DEFAULT]" in scrubbed
         assert "; another comment with token = leak" in scrubbed
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_key_matching_is_case_insensitive(self):
         text = "[p]\nTOKEN = upper\nAccess_Token = mixed\n"
         scrubbed = _scrub_databrickscfg(text)
@@ -3187,6 +3404,7 @@ class TestScrubDatabrickscfg:
 
 
 class TestScrubJson:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_redacts_secret_keys(self):
         payload = {
             "access_token": "dapi-secret",
@@ -3197,6 +3415,7 @@ class TestScrubJson:
         assert scrubbed["access_token"] == "<redacted>"
         assert scrubbed["host"] == "https://example.databricks.com"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_recurses_into_nested_structures(self):
         payload = {
             "profiles": [
@@ -3212,6 +3431,7 @@ class TestScrubJson:
             ]
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_passes_through_scalars_and_non_secret_keys(self):
         assert _scrub_json("plain") == "plain"
         assert _scrub_json(42) == 42
@@ -3277,6 +3497,7 @@ class TestGetDatabricksToken:
         "    sys.exit(1)\n"
     )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_returns_token_on_success(self, tmp_path, monkeypatch):
         env = self._fake_databricks(
             tmp_path,
@@ -3286,6 +3507,7 @@ class TestGetDatabricksToken:
         token = get_databricks_token(WS)
         assert token == "good-token"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_strips_ambient_profile_when_profile_not_provided(self, tmp_path, monkeypatch):
         profile_log = tmp_path / "profile"
         env = self._fake_databricks(
@@ -3303,6 +3525,7 @@ class TestGetDatabricksToken:
         assert token == "good-token"
         assert profile_log.read_text() == ""
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_has_valid_auth_strips_ambient_profile_without_explicit_profile(
         self, tmp_path, monkeypatch
     ):
@@ -3320,6 +3543,7 @@ class TestGetDatabricksToken:
         assert db_mod.has_valid_databricks_auth(WS)
         assert profile_log.read_text() == ""
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_check_auth_returns_none_when_cli_cannot_run(self, tmp_path, monkeypatch):
         env = self._fake_databricks(tmp_path, "sys.exit(0)")
         monkeypatch.setattr("os.environ", env)
@@ -3332,6 +3556,7 @@ class TestGetDatabricksToken:
         assert db_mod.check_databricks_auth(WS) is None
         assert db_mod.has_valid_databricks_auth(WS) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_check_auth_returns_false_when_cli_rejects_credentials(self, tmp_path, monkeypatch):
         env = self._fake_databricks(
             tmp_path, 'print("token expired", file=sys.stderr); sys.exit(1)'
@@ -3340,6 +3565,7 @@ class TestGetDatabricksToken:
 
         assert db_mod.check_databricks_auth(WS) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_timeout_does_not_suggest_logging_out(self, tmp_path, monkeypatch):
         env = self._fake_databricks(tmp_path, "sys.exit(0)")
         monkeypatch.setattr("os.environ", env)
@@ -3355,6 +3581,7 @@ class TestGetDatabricksToken:
             get_databricks_token(WS, "my-profile")
         assert "logout" not in str(exc_info.value)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_reauths_and_retries_when_token_empty(self, tmp_path, monkeypatch):
         call_count = tmp_path / "calls"
         call_count.write_text("0")
@@ -3376,6 +3603,7 @@ class TestGetDatabricksToken:
         token = get_databricks_token(WS)
         assert token == "refreshed-token"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         "auth_error",
         [
@@ -3413,6 +3641,7 @@ class TestGetDatabricksToken:
         assert "opening browser" not in out
         assert "opening browser" in err
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_browser_login_skips_browser_when_workspace_unreachable(self, tmp_path, monkeypatch):
         # The CLI appends its generic `auth login` trailer to network failures
         # too; those must fail fast instead of opening a browser.
@@ -3433,6 +3662,7 @@ class TestGetDatabricksToken:
             get_databricks_token(WS, browser_login=True)
         assert not login_called.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_browser_login_reuses_token_from_concurrent_sign_in(self, tmp_path, monkeypatch):
         # A helper that waited on the lock fetches first: the holder may have signed in.
         monkeypatch.setattr(db_mod, "_BROWSER_LOGIN_LOCK_PATH", tmp_path / "auth-login.lock")
@@ -3444,6 +3674,7 @@ class TestGetDatabricksToken:
             None,
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_browser_login_skips_login_once_lock_wait_spends_the_budget(
         self, tmp_path, monkeypatch
     ):
@@ -3456,6 +3687,7 @@ class TestGetDatabricksToken:
         )
         assert db_mod._browser_login(WS, None, {}, lambda: ("", None)) == ("", None)
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_browser_login_failure_records_exit_without_skipping_refetch(
         self, tmp_path, monkeypatch, metrics_recorder, capfd
     ):
@@ -3478,6 +3710,7 @@ class TestGetDatabricksToken:
         assert error_labels["process_exit_code"] == 7
         assert capfd.readouterr() == ("", "")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_retries_on_cache_lock_contention(self, tmp_path, monkeypatch):
         # Concurrent `databricks auth token` calls racing on the shared token
         # cache fail with "cache update: exit status 45". That's transient (the
@@ -3499,6 +3732,7 @@ class TestGetDatabricksToken:
         token = get_databricks_token(WS)
         assert token == "won-the-lock"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_raises_when_reauth_also_fails(self, tmp_path, monkeypatch):
         env = self._fake_databricks(
             tmp_path,
@@ -3508,6 +3742,7 @@ class TestGetDatabricksToken:
         with pytest.raises(RuntimeError, match="no access token"):
             get_databricks_token(WS)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_passes_profile_flag_when_provided(self, tmp_path, monkeypatch):
         # Fake CLI that records its argv to a file so we can assert the
         # --profile flag is forwarded to `databricks auth token`.
@@ -3526,6 +3761,7 @@ class TestGetDatabricksToken:
         assert "--profile" in argv
         assert argv[argv.index("--profile") + 1] == "stablebox"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_error_suggests_logout_when_matching_profile_exists(self, tmp_path, monkeypatch):
         profiles_json = json.dumps(
             {"profiles": [{"host": WS, "name": "example-profile", "auth_type": "databricks-cli"}]}
@@ -3552,6 +3788,7 @@ class TestGetDatabricksToken:
         assert "databricks auth logout --profile example-profile" in message
         assert f"databricks auth login --host {WS} --profile example-profile" in message
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_stale_profile_is_tried_once_and_hint_survives_memoized_failure(
         self, tmp_path, monkeypatch
     ):
@@ -3576,6 +3813,7 @@ class TestGetDatabricksToken:
             assert "databricks auth logout --profile stale-profile" in message
             assert f"databricks auth login --host {WS} --profile stale-profile" in message
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("stream", ["stdout", "stderr"])
     @pytest.mark.parametrize(
         "diagnostic",
@@ -3609,6 +3847,7 @@ class TestGetDatabricksToken:
         assert sum(command[1:3] == ["auth", "token"] for command in calls) == 1
         assert sum(command[-1] == "--help" for command in calls) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("returncode", "stdout", "stderr"),
         [
@@ -3665,6 +3904,7 @@ class TestGetDatabricksToken:
         assert get_databricks_token(WS, "p") == "recovered"
         assert len(token_calls) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_failed_help_does_not_advertise_no_browser(self, tmp_path, monkeypatch):
         env, log = self._logging_fake(
             tmp_path,
@@ -3686,6 +3926,7 @@ class TestGetDatabricksToken:
         assert calls.count("auth login --help") == 1
         assert not any("--no-browser" in call for call in calls)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_failed_supported_reauth_does_not_refetch(self, tmp_path, monkeypatch):
         env, log = self._logging_fake(
             tmp_path,
@@ -3706,6 +3947,7 @@ class TestGetDatabricksToken:
         assert calls.count("auth login --help") == 1
         assert sum("--no-browser" in call for call in calls) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_skips_no_browser_reauth_when_cli_lacks_the_flag(self, tmp_path, monkeypatch):
         env, log = self._logging_fake(
             tmp_path,
@@ -3728,6 +3970,7 @@ class TestGetDatabricksToken:
         assert calls.count("auth login --help") == 1
         assert not any("--no-browser" in call for call in calls)
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_successful_token_is_memoized_and_force_refresh_bypasses_it(
         self, tmp_path, monkeypatch, metrics_recorder
     ):
@@ -3769,6 +4012,7 @@ class TestGetDatabricksToken:
         ]
         assert {attrs["token_source"] for attrs in labels} == {"cli"}
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_untimed_fetch_duration_is_reported_once_by_timed_reuse(
         self, monkeypatch, metrics_recorder
     ):
@@ -3806,6 +4050,7 @@ class TestGetDatabricksToken:
         assert "awaited_duration_ms" not in miss_labels
         assert "awaited_duration_ms" not in hit_labels
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_credential_failure_raises_login_required_and_transient_does_not(self, monkeypatch):
         """A CLI-identified credential failure raises the login-required error best-effort
         callers treat as an expected miss; unrecognized failures stay plain RuntimeErrors."""
@@ -3823,6 +4068,7 @@ class TestGetDatabricksToken:
             fetch_databricks_token_untimed(WS, "spec")
         assert not isinstance(excinfo.value, db_mod.DatabricksLoginRequiredError)
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_memoized_failure_raises_login_required_for_the_speculation(self, monkeypatch):
         """An untimed fetch reuse of an earlier fetch's memoized credential failure raises
         the login-required error, so the speculation's join treats it as an expected miss
@@ -3839,6 +4085,7 @@ class TestGetDatabricksToken:
         with pytest.raises(db_mod.DatabricksLoginRequiredError, match="auth login"):
             fetch_databricks_token_untimed(WS, "spec")
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_concurrent_same_key_misses_are_single_flight(self, monkeypatch):
         fetch_started = threading.Event()
         release_fetch = threading.Event()
@@ -3920,6 +4167,7 @@ class TestGetDatabricksToken:
         with calls_lock:
             assert len(calls) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_waiting_failed_caller_cannot_shadow_successful_memo(self, monkeypatch):
         fetch_started = threading.Event()
         release_first_fetch = threading.Event()
@@ -4014,6 +4262,7 @@ class TestGetDatabricksToken:
         with calls_lock:
             assert len(calls) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_inflight_fetch_cannot_restore_cache_after_login_clear(self, monkeypatch):
         fetch_started = threading.Event()
         release_fetch = threading.Event()
@@ -4058,6 +4307,7 @@ class TestGetDatabricksToken:
         assert get_databricks_token(WS, "login-profile") == "fresh-after-login"
         assert len(calls) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_supported_reauth_timeout_is_transient_across_retries(self, monkeypatch):
         calls = []
 
@@ -4082,6 +4332,7 @@ class TestGetDatabricksToken:
         assert sum("auth token" in " ".join(command) for command, _ in calls) == 2
         assert sum("--no-browser" in command for command, _ in calls) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_failed_force_refresh_retains_a_still_valid_success(self, tmp_path, monkeypatch):
         counter = tmp_path / "count"
         counter.write_text("0")
@@ -4108,6 +4359,7 @@ class TestGetDatabricksToken:
         assert sum("auth token" in call for call in calls) == 2
         assert calls.count("auth login --help") == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_skipped_reauth_failure_is_not_memoized(self, tmp_path, monkeypatch):
         """The speculative non-reauth fetch must not poison configure's own fetch: a
         non-transient failure it memoizes would skip configure's auth login --no-browser."""
@@ -4144,6 +4396,7 @@ class TestGetDatabricksToken:
             >= 1
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_force_refresh_retries_a_memoized_failure(self, tmp_path, monkeypatch):
         flag = tmp_path / "logged-in"
         env, log = self._logging_fake(
@@ -4165,6 +4418,7 @@ class TestGetDatabricksToken:
         assert get_databricks_token(WS, "p", force_refresh=True) == "fresh"
         assert sum("auth token" in call for call in log.read_text().splitlines()) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_forced_near_expiry_token_evicts_an_older_memo(self, tmp_path, monkeypatch):
         counter = tmp_path / "count"
         counter.write_text("0")
@@ -4186,6 +4440,7 @@ class TestGetDatabricksToken:
         assert get_databricks_token(WS, "p") == "next"
         assert sum("auth token" in call for call in log.read_text().splitlines()) == 3
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "payload",
         [
@@ -4202,6 +4457,7 @@ class TestGetDatabricksToken:
         assert get_databricks_token(WS, "p") == "t"
         assert len(log.read_text().splitlines()) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("expired_clock", ["monotonic", "wall"])
     def test_token_without_expiry_memo_expires_after_default_ttl(
         self, tmp_path, monkeypatch, expired_clock
@@ -4226,6 +4482,7 @@ class TestGetDatabricksToken:
         assert get_databricks_token(WS, "p") == "token-2"
         assert sum("auth token" in call for call in log.read_text().splitlines()) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("expired_clock", ["monotonic", "wall"])
     @pytest.mark.parametrize(
         "expiry_fields",
@@ -4258,6 +4515,7 @@ class TestGetDatabricksToken:
         assert get_databricks_token(WS, "p") == "t"
         assert len(log.read_text().splitlines()) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_parses_cli_expiry_timestamp(self, monkeypatch):
         monkeypatch.setattr(db_mod.time, "time", lambda: 1_000_000_000.0)
         # 2001-09-09T01:46:40Z is epoch 1_000_000_000; the CLI emits nanoseconds.
@@ -4271,6 +4529,7 @@ class TestGetDatabricksToken:
         assert db_mod._token_lifetime_s({"expiry": "bogus"}) is None
         assert db_mod._token_lifetime_s({}) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_lock_contention_failure_is_not_memoized(self, tmp_path, monkeypatch):
         env, log = self._logging_fake(
             tmp_path,
@@ -4287,6 +4546,7 @@ class TestGetDatabricksToken:
         calls = log.read_text().splitlines()
         assert sum("auth token" in call for call in calls) == 2 * db_mod._TOKEN_FETCH_MAX_ATTEMPTS
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("expired_clock", ["monotonic", "wall"])
     def test_memoized_failure_expires(self, tmp_path, monkeypatch, expired_clock):
         now = {"monotonic": 1000.0, "wall": 1_000_000_000.0}
@@ -4307,6 +4567,7 @@ class TestGetDatabricksToken:
             get_databricks_token(WS, "p")
         assert sum("auth token" in call for call in log.read_text().splitlines()) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_has_valid_auth_shares_the_memo_but_not_its_failures(self, tmp_path, monkeypatch):
         flag = tmp_path / "logged-in"
         env, log = self._logging_fake(
@@ -4330,6 +4591,7 @@ class TestGetDatabricksToken:
         assert db_mod.has_valid_databricks_auth(WS, "p")
         assert sum("auth token" in call for call in log.read_text().splitlines()) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_interactive_login_clears_memoized_failure(self, tmp_path, monkeypatch):
         flag = tmp_path / "logged-in"
         env, log = self._logging_fake(
@@ -4351,6 +4613,7 @@ class TestGetDatabricksToken:
         db_mod.run_databricks_login(WS, "p")
         assert get_databricks_token(WS, "p") == "after-login"
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_custom_oauth_cli_login_clears_shared_token_memo(self, monkeypatch, metrics_recorder):
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
         monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
@@ -4397,6 +4660,7 @@ class TestGetDatabricksToken:
         assert token_labels["token_source"] == "cli"
         assert token_labels["in_process_cache_hit"] is False
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(("workspace_id", "login_host"), [("111", f"{WS}?w=111"), (None, WS)])
     def test_custom_oauth_cli_login_selects_the_workspace(
         self, monkeypatch, workspace_id, login_host
@@ -4421,6 +4685,7 @@ class TestGetDatabricksToken:
         command = login_calls[0]
         assert command[command.index("--host") + 1] == login_host
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_saved_custom_oauth_profile_records_the_workspace(self, tmp_path, monkeypatch):
         cfg = tmp_path / "databrickscfg"
         monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(cfg))
@@ -4439,6 +4704,7 @@ class TestGetDatabricksProfiles:
 
         monkeypatch.setattr(db_mod, "run", fake_run)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_keeps_duplicate_hosts_as_separate_entries(self, monkeypatch):
         self._patched_run(
             monkeypatch,
@@ -4461,6 +4727,7 @@ class TestGetDatabricksProfiles:
             ("https://other.databricks.com", "third"),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_skips_pat_profiles(self, monkeypatch):
         self._patched_run(
             monkeypatch,
@@ -4473,6 +4740,7 @@ class TestGetDatabricksProfiles:
         )
         assert get_databricks_profiles() == [(WS, "oauth")]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_strips_trailing_slash_on_host(self, monkeypatch):
         self._patched_run(
             monkeypatch,
@@ -4484,10 +4752,12 @@ class TestGetDatabricksProfiles:
         )
         assert get_databricks_profiles() == [(WS, "p")]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_returns_empty_on_non_zero_exit(self, monkeypatch):
         self._patched_run(monkeypatch, {"profiles": []}, returncode=1)
         assert get_databricks_profiles() == []
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize("failure", ["exit", "timeout", "json", "shape"])
     def test_strict_lookup_does_not_treat_failure_as_a_new_profile(self, monkeypatch, failure):
         def fail(args, **kwargs):
@@ -4504,11 +4774,13 @@ class TestGetDatabricksProfiles:
         with pytest.raises(RuntimeError, match="Could not read Databricks profiles"):
             db_mod.list_profile_entries(strict=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize("profiles", [[], None])
     def test_strict_lookup_accepts_an_empty_profile_list(self, monkeypatch, profiles):
         self._patched_run(monkeypatch, {"profiles": profiles})
         assert db_mod.list_profile_entries(strict=True) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_lists_metadata_without_validating_other_workspaces(self, monkeypatch):
         entries = [
             {"name": "mine", "host": WS, "auth_type": "databricks-cli", "valid": False},
@@ -4539,6 +4811,7 @@ class TestGetDatabricksProfiles:
         assert db_mod.profile_auth_type("pat") == "pat"
         assert all(args[:3] == ["databricks", "auth", "profiles"] for args in calls)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("missing_auth_type", [None, ""])
     def test_infers_implicit_pat_locally_without_default_inheritance(
         self, monkeypatch, tmp_path, missing_auth_type
@@ -4563,6 +4836,7 @@ class TestGetDatabricksProfiles:
         assert db_mod.resolve_pat_token("DEFAULT") == "default-pat"
         assert db_mod.resolve_pat_token("explicit-oauth") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("contents", [b"[malformed", b"# invalid comment: \xff\n"])
     def test_optional_local_inference_failure_keeps_cli_metadata(
         self, monkeypatch, tmp_path, contents
@@ -4574,6 +4848,7 @@ class TestGetDatabricksProfiles:
 
         assert get_databricks_profiles() == [(WS, "mine")]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("authenticated", [True, False])
     def test_unvalidated_metadata_still_checks_selected_profile(self, monkeypatch, authenticated):
         calls = []
@@ -4611,6 +4886,7 @@ class TestListDatabricksApps:
         # name so they don't depend on (or trigger) real PATH discovery.
         monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_lists_apps_with_workspace_env(self, monkeypatch):
         calls: list[dict] = []
 
@@ -4643,6 +4919,7 @@ class TestListDatabricksApps:
         ]
         assert calls[0]["kwargs"]["env"]["DATABRICKS_HOST"] == WS
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_passes_profile_when_provided(self, monkeypatch):
         calls: list[list[str]] = []
 
@@ -4657,6 +4934,7 @@ class TestListDatabricksApps:
         assert "--profile" in calls[0]
         assert calls[0][calls[0].index("--profile") + 1] == "my-profile"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_accepts_object_wrapped_apps(self, monkeypatch):
         def fake_run(args, **kwargs):
             return subprocess.CompletedProcess(
@@ -4669,6 +4947,7 @@ class TestListDatabricksApps:
 
         assert list_databricks_apps(WS) == [{"name": "my-app", "url": "https://example.com"}]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_raises_on_invalid_json(self, monkeypatch):
         def fake_run(args, **kwargs):
             return subprocess.CompletedProcess(args, 0, stdout="not-json")
@@ -4678,6 +4957,7 @@ class TestListDatabricksApps:
         with pytest.raises(RuntimeError, match="invalid JSON"):
             list_databricks_apps(WS)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_permission_failure_raises_permission_denied_error(self, monkeypatch):
         def fake_run(args, **kwargs):
             raise subprocess.CalledProcessError(
@@ -4689,6 +4969,7 @@ class TestListDatabricksApps:
         with pytest.raises(db_mod.PermissionDeniedError):
             list_databricks_apps(WS)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_non_permission_cli_failure_stays_generic_runtime_error(self, monkeypatch):
         def fake_run(args, **kwargs):
             raise subprocess.CalledProcessError(1, "databricks", stderr="Error: connection reset")
@@ -4701,6 +4982,7 @@ class TestListDatabricksApps:
 
 
 class TestProbeUnityGatewayCapabilities:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_probe_preserves_workspace_scheme_and_port(self, monkeypatch):
         calls = []
 
@@ -4714,6 +4996,7 @@ class TestProbeUnityGatewayCapabilities:
 
         assert calls == ["http://127.0.0.1:54321/api/2.1/unity-catalog/model-services?page_size=50"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_model_service_resource_returns_success(self, monkeypatch):
         calls: list[str] = []
 
@@ -4732,6 +5015,7 @@ class TestProbeUnityGatewayCapabilities:
             f"https://{WS_HOST}/api/2.1/unity-catalog/model-services?page_size=50",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_empty_first_page_follows_cursor_to_accessible_model_service(self, monkeypatch):
         calls: list[str] = []
         responses = iter(
@@ -4758,6 +5042,7 @@ class TestProbeUnityGatewayCapabilities:
             "&page_token=cursor-1",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_empty_pages_exhaust_cursor_before_reporting_no_model_service(self, monkeypatch):
         calls: list[str] = []
         responses = iter(
@@ -4786,6 +5071,7 @@ class TestProbeUnityGatewayCapabilities:
             "&page_token=cursor-1",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_empty_model_service_response_includes_permission_hint(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -4801,6 +5087,7 @@ class TestProbeUnityGatewayCapabilities:
             "USE SCHEMA and EXECUTE on system.ai",
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_model_service_unavailable_raises(self, monkeypatch):
         calls: list[str] = []
 
@@ -4821,6 +5108,7 @@ class TestProbeUnityGatewayCapabilities:
         assert "legacy" not in message.lower()
         assert calls == [f"https://{WS_HOST}/api/2.1/unity-catalog/model-services?page_size=50"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_non_404_non_transient_failure_does_not_claim_not_enabled(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -4836,6 +5124,7 @@ class TestProbeUnityGatewayCapabilities:
         assert "not enabled" not in message
         assert "transient" not in message
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_successful_probe_is_memoized_per_workspace_and_failures_are_not(self, monkeypatch):
         calls: list[str] = []
         outcomes = iter(
@@ -4860,6 +5149,7 @@ class TestProbeUnityGatewayCapabilities:
         assert second == first
         assert len(calls) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_probe_cache_is_keyed_by_token_and_skips_empty_listings(self, monkeypatch):
         calls: list[str] = []
         outcomes = iter(
@@ -4885,6 +5175,7 @@ class TestProbeUnityGatewayCapabilities:
 
         assert calls == ["token-a", "token-a", "token-a", "token-b"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_model_service_auth_failure_raises(self, monkeypatch):
         calls: list[str] = []
 
@@ -4899,6 +5190,7 @@ class TestProbeUnityGatewayCapabilities:
 
         assert calls == [f"https://{WS_HOST}/api/2.1/unity-catalog/model-services?page_size=50"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_missing_scope_403_routes_to_reauth_not_grants(self, monkeypatch):
         calls: list[str] = []
 
@@ -4920,6 +5212,7 @@ class TestProbeUnityGatewayCapabilities:
         assert "USE SCHEMA" not in message
         assert calls == [f"https://{WS_HOST}/api/2.1/unity-catalog/model-services?page_size=50"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_probe_model_services_later_page_error_is_reachable_not_empty(self, monkeypatch):
         responses = iter(
             [
@@ -4933,6 +5226,7 @@ class TestProbeUnityGatewayCapabilities:
             True, "reachable", conclusive=False
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_probe_model_services_page_cap_with_pending_cursor_is_reachable_not_empty(
         self, monkeypatch
     ):
@@ -4949,6 +5243,7 @@ class TestProbeUnityGatewayCapabilities:
         )
         assert len(calls) == db_mod._MODEL_SERVICE_PROBE_MAX_PAGES
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_inconclusive_model_service_probe_returns_reachable(self, monkeypatch):
         responses = iter(
             [
@@ -4963,6 +5258,7 @@ class TestProbeUnityGatewayCapabilities:
             True, "reachable", conclusive=False
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_scope_failure_matches_oauth_token_but_not_pat(self):
         assert db_mod._looks_like_scope_failure(
             "HTTP 403 Forbidden: Provided OAuth token does not have required scopes: unity-catalog"
@@ -4972,6 +5268,7 @@ class TestProbeUnityGatewayCapabilities:
         )
         assert not db_mod._looks_like_scope_failure("HTTP 403: Missing Unity Catalog grants")
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_definitive_auth_failure_matches_invalid_token_403(self):
         # A stale PAT 403s with an "Invalid access token" body — that's the token being
         # rejected, not a missing grant, so it must classify as a definitive auth failure.
@@ -4985,6 +5282,7 @@ class TestProbeUnityGatewayCapabilities:
             "HTTP 403: Missing Unity Catalog grants"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_raise_for_invalid_access_token(self):
         with pytest.raises(db_mod.AuthTokenError) as e:
             db_mod.raise_for_invalid_access_token(WS, "HTTP 403 Forbidden: Invalid access token.")
@@ -4993,6 +5291,7 @@ class TestProbeUnityGatewayCapabilities:
         db_mod.raise_for_invalid_access_token(WS, "HTTP 403: Missing Unity Catalog grants")
         db_mod.raise_for_invalid_access_token(WS, None)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_invalid_token_403_routes_to_reauth_in_probe(self, monkeypatch):
         # The gateway probe should also route a token-invalid 403 to re-auth guidance,
         # not the "missing grants" permission message.
@@ -5004,6 +5303,7 @@ class TestProbeUnityGatewayCapabilities:
         with pytest.raises(RuntimeError, match="rejected the access token"):
             db_mod.probe_unity_gateway_capabilities(WS, "fake-token")
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_model_service_forbidden_reports_permission_error(self, monkeypatch):
         calls: list[str] = []
 
@@ -5026,6 +5326,7 @@ class TestProbeUnityGatewayCapabilities:
         assert "not enabled" not in message
         assert calls == [f"https://{WS_HOST}/api/2.1/unity-catalog/model-services?page_size=50"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_probe_retries_transient_499_then_succeeds(self, monkeypatch):
         sleeps: list[float] = []
         outcomes = iter(
@@ -5049,6 +5350,7 @@ class TestProbeUnityGatewayCapabilities:
         )
         assert len(sleeps) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_probe_requests_bounded_retries(self, monkeypatch):
         seen: list[int] = []
 
@@ -5060,6 +5362,7 @@ class TestProbeUnityGatewayCapabilities:
         db_mod.probe_unity_gateway_capabilities(WS, "fake-token")
         assert seen == [db_mod._MODEL_SERVICE_PROBE_MAX_RETRIES]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize(
         "reason",
         [
@@ -5083,6 +5386,7 @@ class TestProbeUnityGatewayCapabilities:
         assert "retry" in message
         assert "--skip-preflight" in message
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_persistent_499_after_retries_is_transient_error(self, monkeypatch):
         calls: list[object] = []
 
@@ -5099,6 +5403,7 @@ class TestProbeUnityGatewayCapabilities:
         assert "HTTP 499 Unknown" in str(excinfo.value)
         assert len(calls) == db_mod._MODEL_SERVICE_PROBE_MAX_RETRIES + 1
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_transient_classification_matches_retryable_statuses(self):
         for code in db_mod._HTTP_GET_RETRYABLE_STATUS_CODES:
             assert db_mod._looks_like_transient_failure(f"HTTP {code} Whatever")
@@ -5106,6 +5411,7 @@ class TestProbeUnityGatewayCapabilities:
         for code in (400, 404, 500, 501):
             assert not db_mod._looks_like_transient_failure(f"HTTP {code} Whatever")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_404_still_reports_not_enabled(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -5131,6 +5437,7 @@ class TestHttpGetJsonReason:
         fp = io.BytesIO(body.encode("utf-8")) if body else None
         return HTTPError(url="", code=code, msg=msg, hdrs=MagicMock(), fp=fp)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_reason_includes_body_on_http_error(self):
         from unittest.mock import patch
 
@@ -5143,6 +5450,7 @@ class TestHttpGetJsonReason:
         assert "HTTP 400" in reason
         assert "Invalid Token" in reason
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_reason_without_body_is_status_only(self):
         from unittest.mock import patch
 
@@ -5162,6 +5470,7 @@ class TestHttpGetJsonRetries:
 
         return HTTPError(url="", code=code, msg=message, hdrs=headers or {}, fp=None)
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     @pytest.mark.parametrize(
         ("max_retries", "recovers", "attempts", "delays"),
         [(0, False, 1, []), (2, False, 3, [1.25, 2.5]), (2, True, 2, [1.25])],
@@ -5195,6 +5504,7 @@ class TestHttpGetJsonRetries:
             assert payload is None
             assert reason == "network error: IncompleteRead(17 bytes read, 100 more expected)"
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     @pytest.mark.parametrize("error_type", ["BadStatusLine", "LineTooLong"])
     def test_retries_protocol_errors_before_response_body(self, monkeypatch, error_type):
         import http.client
@@ -5215,6 +5525,7 @@ class TestHttpGetJsonRetries:
         assert reason is None
         assert urlopen.call_count == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_retries_429_after_retry_after_delay(self, monkeypatch):
         outcomes = iter(
             [
@@ -5243,6 +5554,7 @@ class TestHttpGetJsonRetries:
         assert len(calls) == 2
         assert sleeps == [1.25]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_retries_network_error_with_exponential_backoff(self, monkeypatch):
         from urllib.error import URLError
 
@@ -5265,6 +5577,7 @@ class TestHttpGetJsonRetries:
         assert reason is None
         assert sleeps == [1.25]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("code", [499, 502, 503, 504])
     def test_retries_transient_gateway_status_then_succeeds(
         self, monkeypatch, code, metrics_recorder
@@ -5299,6 +5612,7 @@ class TestHttpGetJsonRetries:
             == 1
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("code", [400, 404, 500, 501])
     def test_does_not_retry_other_statuses(self, monkeypatch, code):
         calls = []
@@ -5318,6 +5632,7 @@ class TestHttpGetJsonRetries:
         assert len(calls) == 1
         assert sleeps == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_stops_after_configured_retries(self, monkeypatch):
         calls = []
         sleeps = []
@@ -5337,6 +5652,7 @@ class TestHttpGetJsonRetries:
         assert len(calls) == 3
         assert sleeps == [1.25, 2.5]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_does_not_retry_other_http_error(self, monkeypatch):
         calls = []
 
@@ -5357,6 +5673,7 @@ class TestHttpGetJsonRetries:
         assert reason == "HTTP 500 Internal Server Error"
         assert len(calls) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_bytes_retries_429_and_returns_undecoded_body(self, monkeypatch):
         outcomes = iter([self._http_error(429, "Too Many Requests"), _FakeResponse(b"\x89PNG\x00")])
 
@@ -5376,6 +5693,7 @@ class TestHttpGetJsonRetries:
 
 
 class TestHttpUgHeaders:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_get_and_send_carry_ug_headers(self, monkeypatch):
         monkeypatch.setenv("UG_HEADERS", "x-databricks-traffic-id: testenv://liteswap/abc")
         requests = []
@@ -5394,6 +5712,7 @@ class TestHttpUgHeaders:
             "testenv://liteswap/abc",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_ug_headers_never_replace_auth_or_content_type(self, monkeypatch):
         monkeypatch.setenv("UG_HEADERS", "authorization: other\ncontent-type: text/plain")
         requests = []
@@ -5415,12 +5734,15 @@ class TestHttpUgHeaders:
 
 
 class TestParseDatabricksCliVersion:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_parses_standard_format(self):
         assert _parse_databricks_cli_version("Databricks CLI v0.299.2") == (0, 299, 2)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_parses_without_v_prefix(self):
         assert _parse_databricks_cli_version("Databricks CLI 0.298.0") == (0, 298, 0)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_returns_none_on_garbage(self):
         assert _parse_databricks_cli_version("not a version") is None
 
@@ -5440,6 +5762,7 @@ class TestDatabricksCliResolution:
 
     # -- _iter_databricks_executables ---------------------------------------
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_iter_finds_executable_on_path(self, tmp_path, monkeypatch):
         if os.name == "nt":
             # PATHEXT alone decides on Windows; there is no exec bit to set.
@@ -5453,6 +5776,7 @@ class TestDatabricksCliResolution:
         monkeypatch.setenv("PATH", str(tmp_path))
         assert db_mod._iter_databricks_executables() == [str(fake)]
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     @pytest.mark.skipif(
         sys.platform == "win32",
         reason="asserts the POSIX X_OK exec bit; Windows discovery matches PATHEXT "
@@ -5466,6 +5790,7 @@ class TestDatabricksCliResolution:
         monkeypatch.setenv("PATH", os.pathsep.join([str(missing_dir), str(tmp_path)]))
         assert db_mod._iter_databricks_executables() == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_iter_returns_every_path_entry_in_order_without_deduping(self, tmp_path, monkeypatch):
         first_dir, second_dir = tmp_path / "first", tmp_path / "second"
         first_dir.mkdir()
@@ -5486,6 +5811,7 @@ class TestDatabricksCliResolution:
             str(second_dir / name),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_iter_finds_windows_executables_by_pathext(self, tmp_path, monkeypatch):
         monkeypatch.setattr(db_mod.os, "name", "nt")
         monkeypatch.setenv("PATHEXT", os.pathsep.join([".exe", ".bat"]))
@@ -5497,6 +5823,7 @@ class TestDatabricksCliResolution:
         exe.write_text("matches PATHEXT's .exe")
         assert db_mod._iter_databricks_executables() == [str(exe)]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("directory", ["/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin"])
     def test_macos_discovers_cli_outside_gui_path(self, monkeypatch, tmp_path, directory):
         monkeypatch.setattr(db_mod.sys, "platform", "darwin")
@@ -5514,6 +5841,7 @@ class TestDatabricksCliResolution:
         assert databricks_cli_path() == os.path.abspath(candidate)
         assert os.environ.get("PATH") == gui_path
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_macos_preserves_cli_found_on_path(self, monkeypatch, tmp_path):
         monkeypatch.setattr(db_mod.sys, "platform", "darwin")
         monkeypatch.setenv("PATH", str(tmp_path))
@@ -5529,6 +5857,7 @@ class TestDatabricksCliResolution:
         assert databricks_cli_path() == configured
         probes.assert_called_once_with(configured)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("platform", ["linux", "win32"])
     def test_standard_macos_locations_are_not_searched_on_other_platforms(
         self, monkeypatch, platform
@@ -5543,6 +5872,7 @@ class TestDatabricksCliResolution:
 
     # -- _discover_databricks_clis -------------------------------------------
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_discover_dedupes_by_realpath_keeping_path_order(self, tmp_path, monkeypatch):
         name = "databricks.exe" if os.name == "nt" else "databricks"
         real_dir = tmp_path / "real"
@@ -5577,6 +5907,7 @@ class TestDatabricksCliResolution:
         assert discovered[0][1] == (1, 2, 3)
         assert [_norm(path) for path in probed] == [_norm(str(real_bin))]
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_discover_orders_best_first(self, monkeypatch):
         # Newest version first; equal versions keep PATH order; unparseable last.
         monkeypatch.setattr(
@@ -5604,6 +5935,7 @@ class TestDatabricksCliResolution:
             ("/path/b/databricks", None),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_discover_caches_until_forced(self, monkeypatch):
         iter_calls = []
         monkeypatch.setattr(
@@ -5624,6 +5956,7 @@ class TestDatabricksCliResolution:
 
     # -- _select_databricks_cli -----------------------------------------------
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_select_picks_newest_meeting_minimum(self, monkeypatch):
         # Discovery hands `_select` a best-first-ordered map, so the first entry
         # meeting the floor is the newest one.
@@ -5638,6 +5971,7 @@ class TestDatabricksCliResolution:
         )
         assert db_mod._select_databricks_cli((1, 0, 0)) == ("/path/b/databricks", (1, 20, 0))
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_select_skips_too_old_and_unparseable(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -5650,6 +5984,7 @@ class TestDatabricksCliResolution:
         )
         assert db_mod._select_databricks_cli((1, 0, 0)) == ("/path/c/databricks", (1, 3, 0))
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_select_returns_none_when_none_meet_floor(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -5663,6 +5998,7 @@ class TestDatabricksCliResolution:
 
     # -- databricks_cli_path ---------------------------------------------------
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_path_returns_front_of_best_first_discovery(self, monkeypatch):
         # `databricks_cli_path` just reads the front entry of the best-first list.
         monkeypatch.setattr(
@@ -5675,12 +6011,14 @@ class TestDatabricksCliResolution:
         )
         assert databricks_cli_path() == "/path/new/databricks"
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_path_falls_back_to_bare_name_when_nothing_discovered(self, monkeypatch):
         # Discovery scans all of PATH (a superset of shutil.which), so an empty
         # result means nothing to run — return the bare sentinel.
         monkeypatch.setattr(db_mod, "_discover_databricks_clis", lambda **kw: [])
         assert databricks_cli_path() == "databricks"
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_path_is_cached_via_discovery(self, monkeypatch):
         iter_calls = []
         monkeypatch.setattr(
@@ -5701,6 +6039,7 @@ class TestDatabricksCliResolution:
 
     # -- _read_databricks_cli_version -----------------------------------------
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_read_version_swallows_oserror(self, monkeypatch):
         def boom(*a, **kw):
             raise OSError("nope")
@@ -5708,6 +6047,7 @@ class TestDatabricksCliResolution:
         monkeypatch.setattr(db_mod, "run", boom)
         assert db_mod._read_databricks_cli_version("/usr/bin/databricks") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_read_version_swallows_timeout(self, monkeypatch):
         def boom(*a, **kw):
             raise subprocess.TimeoutExpired("databricks", 10)
@@ -5715,6 +6055,7 @@ class TestDatabricksCliResolution:
         monkeypatch.setattr(db_mod, "run", boom)
         assert db_mod._read_databricks_cli_version("/usr/bin/databricks") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_read_version_parses_output(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -5725,12 +6066,14 @@ class TestDatabricksCliResolution:
 
     # -- databricks_cli_installed ----------------------------------------------
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_installed_true_when_discovery_finds_a_cli(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_discover_databricks_clis", lambda **kw: [("/usr/bin/databricks", (1, 20, 0))]
         )
         assert databricks_cli_installed() is True
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_installed_false_when_nothing_discovered(self, monkeypatch):
         monkeypatch.setattr(db_mod, "_discover_databricks_clis", lambda **kw: [])
         assert databricks_cli_installed() is False
@@ -5754,11 +6097,13 @@ class TestEnsureDatabricksCliVersion:
         env.setdefault("PATHEXT", ".COM;.EXE;.BAT;.CMD")
         return env
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_passes_when_version_meets_minimum(self, tmp_path, monkeypatch):
         env = self._fake_databricks(tmp_path, "Databricks CLI v1.0.0")
         monkeypatch.setattr("os.environ", env)
         ensure_databricks_cli_version()  # should not raise
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_launch_checks_probe_a_sufficient_cli_once(self, tmp_path, monkeypatch):
         env = self._fake_databricks(tmp_path, "Databricks CLI v1.20.0")
         monkeypatch.setattr("os.environ", env)
@@ -5778,6 +6123,7 @@ class TestEnsureDatabricksCliVersion:
         assert Path(db_mod.databricks_cli_path()).parent == tmp_path
         assert len(probes) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_insufficient_cached_version_rechecks_before_upgrading(self, tmp_path, monkeypatch):
         env = self._fake_databricks(tmp_path, "Databricks CLI v1.0.0")
         monkeypatch.setattr("os.environ", env)
@@ -5793,6 +6139,7 @@ class TestEnsureDatabricksCliVersion:
         ensure_databricks_cli_version(db_mod.SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION)
         assert db_mod.databricks_cli_version() == (1, 20, 0)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_installer_invalidates_cached_version(self, tmp_path, monkeypatch):
         env = self._fake_databricks(tmp_path, "Databricks CLI v1.0.0")
         monkeypatch.setattr("os.environ", env)
@@ -5816,6 +6163,7 @@ class TestEnsureDatabricksCliVersion:
         assert db_mod.databricks_cli_version() == (1, 20, 0)
         assert installer_calls == [["brew", "upgrade", "databricks/tap/databricks"]]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_auto_upgrades_when_version_too_old(self, tmp_path, monkeypatch):
         import ucode.databricks as db_mod
 
@@ -5840,6 +6188,7 @@ class TestEnsureDatabricksCliVersion:
         once()
         assert upgraded == ["upgrade"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_raises_when_version_unparseable(self, tmp_path, monkeypatch):
         env = self._fake_databricks(tmp_path, "completely broken output")
         monkeypatch.setattr("os.environ", env)
@@ -5857,6 +6206,7 @@ class TestEnsureDatabricksCliVersion:
         # One discovery probe plus the existing raw-output read for the error message.
         assert len(probes) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_custom_minimum_upgrades_version_below_it(self, tmp_path, monkeypatch):
         import ucode.databricks as db_mod
 
@@ -5888,6 +6238,7 @@ class TestInstallDatabricksCli:
         # Windows bootstrap refreshes PATH directly, outside monkeypatch's tracking.
         monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("path_source", "cached_missing"),
         [("persisted_user_path", False), ("winget_alias", True), ("persisted_user_path", True)],
@@ -5930,6 +6281,7 @@ class TestInstallDatabricksCli:
         assert databricks_cli_path() == str(executable)
         assert databricks_cli_version() == (1, 20, 0)
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_checks_version_when_present(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_discover_databricks_clis", lambda **kw: [("/usr/bin/databricks", (1, 20, 0))]
@@ -5941,6 +6293,7 @@ class TestInstallDatabricksCli:
         install_databricks_cli()
         assert checked == [True]
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_skip_version_check_bypasses_version_gate(self, monkeypatch):
         """`--skip-preflight` sets skip_version_check: an already-installed CLI is
         trusted without the minimum-version gate, so a public-preview build is no
@@ -5955,6 +6308,7 @@ class TestInstallDatabricksCli:
         install_databricks_cli(skip_version_check=True)
         assert checked == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_skip_version_check_still_installs_when_missing(self, monkeypatch):
         """A missing CLI is installed even under skip_version_check — only the
         version *check* is bypassed, not the install."""
@@ -5988,16 +6342,19 @@ class TestDatabricksCliVersion:
         yield
         clear_databricks_cli_cache()
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_none_when_absent(self, monkeypatch):
         monkeypatch.setattr(db_mod, "_discover_databricks_clis", lambda **kw: [])
         assert databricks_cli_version() is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_parses_installed_version(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_discover_databricks_clis", lambda **kw: [("/usr/bin/databricks", (0, 299, 2))]
         )
         assert databricks_cli_version() == (0, 299, 2)
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_none_on_unparseable_output(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_discover_databricks_clis", lambda **kw: [("/usr/bin/databricks", None)]
@@ -6006,10 +6363,12 @@ class TestDatabricksCliVersion:
 
 
 class TestUpgradeDatabricksCli:
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_true_on_success(self, monkeypatch):
         monkeypatch.setattr(db_mod, "_run_databricks_cli_installer", lambda **kw: None)
         assert upgrade_databricks_cli() is True
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_false_when_installer_fails(self, monkeypatch):
         def boom(**kw):
             raise RuntimeError("install failed")
@@ -6019,6 +6378,7 @@ class TestUpgradeDatabricksCli:
 
 
 class TestRunDatabricksCliInstaller:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("subcommand", ["install", "upgrade"])
     def test_windows_uses_winget(self, monkeypatch, tmp_path, subcommand):
         calls = []
@@ -6052,6 +6412,7 @@ class TestRunDatabricksCliInstaller:
             Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "WinGet" / "Links"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_windows_does_not_duplicate_persisted_paths(self, monkeypatch, tmp_path):
         links_dir = str(tmp_path / "Microsoft" / "WinGet" / "Links")
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
@@ -6062,6 +6423,7 @@ class TestRunDatabricksCliInstaller:
 
         assert os.environ["PATH"].split(os.pathsep).count(links_dir) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_windows_leaves_path_untouched_when_nothing_is_new(self, monkeypatch, tmp_path):
         links_dir = str(tmp_path / "Microsoft" / "WinGet" / "Links")
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
@@ -6079,6 +6441,7 @@ class TestRunDatabricksCliInstaller:
 
         assert writes == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_windows_without_winget_is_actionable(self, monkeypatch):
         monkeypatch.setattr(db_mod.platform, "system", lambda: "Windows")
         monkeypatch.setattr(db_mod.shutil, "which", lambda cmd: None)
@@ -6087,6 +6450,7 @@ class TestRunDatabricksCliInstaller:
         with pytest.raises(RuntimeError, match="WinGet is required"):
             _run_databricks_cli_installer()
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     @pytest.mark.parametrize("brew_subcommand", ["install", "upgrade"])
     def test_macos_uses_fully_qualified_tap_formula(self, monkeypatch, brew_subcommand):
         calls = []
@@ -6110,6 +6474,7 @@ class TestRunDatabricksCliInstaller:
 
         monkeypatch.setattr(db_mod, "run", boom)
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_failure_message_never_advises_removing_a_shadowing_binary(self, monkeypatch, tmp_path):
         # `databricks_cli_path` picks the databricks binary by absolute path, so a
         # second `~/.local/bin/databricks` earlier on PATH can't change which one
@@ -6144,6 +6509,7 @@ class TestHttpGetJsonTimeout:
         monkeypatch.setattr(db_mod.urllib_request, "urlopen", raise_timeout)
         monkeypatch.setattr(db_mod, "_use_pooled_client", lambda: False)
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_urllib_get_read_timeout_returns_reason_instead_of_raising(self, monkeypatch):
         self._urlopen_timeout(monkeypatch)
 
@@ -6151,6 +6517,7 @@ class TestHttpGetJsonTimeout:
 
         assert (payload, reason) == (None, "network error: The read operation timed out")
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_urllib_post_read_timeout_returns_reason_instead_of_raising(self, monkeypatch):
         self._urlopen_timeout(monkeypatch)
 
@@ -6158,6 +6525,7 @@ class TestHttpGetJsonTimeout:
 
         assert (payload, reason) == (None, "network error: The read operation timed out")
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_urllib_bytes_read_timeout_returns_reason_instead_of_raising(self, monkeypatch):
         self._urlopen_timeout(monkeypatch)
 
@@ -6165,6 +6533,7 @@ class TestHttpGetJsonTimeout:
 
         assert (body, reason) == (None, "network error: The read operation timed out")
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_read_timeout_returns_reason_instead_of_raising(self, monkeypatch):
         import httpx
 
@@ -6207,11 +6576,13 @@ class TestInstallAiTools:
         monkeypatch.setattr(db_mod, "run", fake_run)
         return calls
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_no_tokens_skips_entirely(self, monkeypatch):
         calls = self._capture_run(monkeypatch)
         install_ai_tools([])
         assert calls == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_invokes_aitools_install(self, monkeypatch):
         calls = self._capture_run(monkeypatch)
         install_ai_tools(["claude-code", "codex"])
@@ -6222,21 +6593,25 @@ class TestInstallAiTools:
         assert "--scope" in cmd and cmd[cmd.index("--scope") + 1] == "global"
         assert "--profile" not in cmd
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_passes_profile_when_set(self, monkeypatch):
         calls = self._capture_run(monkeypatch)
         install_ai_tools(["claude-code"], profile="myprofile")
         cmd = calls[0]
         assert "--profile" in cmd and cmd[cmd.index("--profile") + 1] == "myprofile"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_install_failure_is_non_fatal(self, monkeypatch):
         self._capture_run(monkeypatch, raises=subprocess.CalledProcessError(1, "databricks"))
         # Must not raise — AI Tools are best-effort.
         install_ai_tools(["claude-code"])
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_timeout_is_non_fatal(self, monkeypatch):
         self._capture_run(monkeypatch, raises=subprocess.TimeoutExpired("databricks", 300))
         install_ai_tools(["claude-code"])
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_timeout_stderr_bytes_decoded_in_warning(self, monkeypatch):
         # TimeoutExpired.stderr is bytes even with text=True; the warning must
         # decode it, not render a `b'...'` repr.
@@ -6250,6 +6625,7 @@ class TestInstallAiTools:
         assert "install timed out" in warnings[0]
         assert "b'" not in warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_failure_surfaces_cli_stderr(self, monkeypatch):
         # A modern CLI can still fail (e.g. an agent binary missing from PATH);
         # the warning must show the CLI's real error, not blame the version.
@@ -6267,6 +6643,7 @@ class TestClassifyModelFamily:
     """Recovers the bucket a model would land in from discovery, so a managed config's flat list
     can be translated into the per-family state each agent reads."""
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("model_id", "expected"),
         [
@@ -6304,6 +6681,7 @@ class TestModelServicesCache:
 
         return page
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_repeat_listings_hit_the_api_once(self, monkeypatch):
         calls: dict = {}
         db_mod.clear_model_services_cache()
@@ -6313,6 +6691,7 @@ class TestModelServicesCache:
         assert first == second
         assert calls["n"] == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_the_two_discovery_helpers_share_one_walk(self, monkeypatch):
         # The duplicate spinner in `ucode setup`: `discover_model_services` and
         # `discover_claude_models_unbucketed` both page the same endpoint.
@@ -6326,6 +6705,7 @@ class TestModelServicesCache:
         assert claude["opus"] == "system.ai.claude-opus-5"
         assert unbucketed == ["system.ai.claude-opus-4-8", "system.ai.claude-opus-5"]
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_use_cache_false_forces_a_fresh_walk(self, monkeypatch):
         calls: dict = {}
         db_mod.clear_model_services_cache()
@@ -6334,6 +6714,7 @@ class TestModelServicesCache:
         db_mod.list_model_services(WS, "tok", use_cache=False)
         assert calls["n"] == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_each_workspace_is_cached_separately(self, monkeypatch):
         calls: dict = {}
         db_mod.clear_model_services_cache()
@@ -6342,6 +6723,7 @@ class TestModelServicesCache:
         db_mod.list_model_services("https://other.databricks.com", "tok")
         assert calls["n"] == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_failures_are_not_cached(self, monkeypatch):
         # A transient error must not poison the rest of the process into believing there are no
         # models on the workspace.
@@ -6398,6 +6780,7 @@ class TestModelProviderServicesCache:
 
         return get_json
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_one_call_serves_every_agent(self, monkeypatch):
         calls: dict = {}
         db_mod.clear_model_services_cache()
@@ -6409,6 +6792,7 @@ class TestModelProviderServicesCache:
         assert claude == ["main.j.ant"]
         assert codex == ["main.j.oai"]
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_use_cache_false_forces_a_fresh_call(self, monkeypatch):
         calls: dict = {}
         db_mod.clear_model_services_cache()
@@ -6417,6 +6801,7 @@ class TestModelProviderServicesCache:
         db_mod.list_model_provider_services(WS, "tok", use_cache=False)
         assert calls["n"] == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_each_workspace_is_cached_separately(self, monkeypatch):
         calls: dict = {}
         db_mod.clear_model_services_cache()
@@ -6425,6 +6810,7 @@ class TestModelProviderServicesCache:
         db_mod.list_model_provider_services("https://other.databricks.com", "tok")
         assert calls["n"] == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_failures_are_not_cached(self, monkeypatch):
         calls: dict = {}
         db_mod.clear_model_services_cache()
@@ -6435,6 +6821,7 @@ class TestModelProviderServicesCache:
         services, reason = db_mod.list_model_provider_services(WS, "tok")
         assert reason is None and services
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_the_first_caller_cannot_corrupt_the_cache(self, monkeypatch):
         # The caller that populates the cache gets the same list that was stored, so mutating it
         # would poison every later reader.
@@ -6447,6 +6834,7 @@ class TestModelProviderServicesCache:
         second, _ = db_mod.list_model_provider_services(WS, "tok")
         assert [s["name"] for s in second] == ["main.j.ant", "main.j.oai"]
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_a_later_caller_cannot_corrupt_the_cache(self, monkeypatch):
         # And so does every cache *hit* — the wizard filters this list per agent, so the second
         # agent's read must not see what the first one did to it.
@@ -6468,20 +6856,24 @@ class TestIsWorkspaceAdmin:
     def _stub(monkeypatch, payload):
         monkeypatch.setattr(db_mod, "_scim_me", lambda ws, tok: payload)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_true_when_in_the_admins_group(self, monkeypatch):
         self._stub(monkeypatch, {"groups": [{"display": "users"}, {"display": "admins"}]})
         assert db_mod.is_workspace_admin("https://w", "tok") is True
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_false_without_the_admins_group(self, monkeypatch):
         self._stub(monkeypatch, {"groups": [{"display": "users"}]})
         assert db_mod.is_workspace_admin("https://w", "tok") is False
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_none_when_the_check_could_not_be_made(self, monkeypatch):
         # An unreachable SCIM is "unknown", not "not an admin" — the caller must not send a real
         # admin down the non-admin dead end.
         self._stub(monkeypatch, None)
         assert db_mod.is_workspace_admin("https://w", "tok") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("payload", [{}, {"groups": "not-a-list"}])
     def test_false_when_the_payload_names_no_groups(self, monkeypatch, payload):
         # A well-formed `Me` for a user in no groups omits `groups` entirely.
@@ -6490,15 +6882,18 @@ class TestIsWorkspaceAdmin:
 
 
 class TestCodingAgentConfigUrls:
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_collection_url(self):
         assert db_mod._coding_agent_config_url(WS) == f"{WS}/api/ai-gateway/v2/coding-agent-configs"
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_resource_url_appends_the_server_assigned_name(self):
         # The API templates Get/Update/Delete on `{name=coding-agent-configs/*}`, so the resource
         # name already carries the collection segment and must not be duplicated.
         url = db_mod._coding_agent_config_url(WS, "coding-agent-configs/abc123")
         assert url == f"{WS}/api/ai-gateway/v2/coding-agent-configs/abc123"
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_stray_slashes_are_tolerated(self):
         url = db_mod._coding_agent_config_url(WS, "/coding-agent-configs/abc123/")
         assert url == f"{WS}/api/ai-gateway/v2/coding-agent-configs/abc123"
@@ -6518,6 +6913,7 @@ class TestHttpDelete:
         response.status = 200
         return response
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_empty_body_is_success_not_a_decode_error(self, monkeypatch, metrics_recorder):
         # Without `allow_empty_body` this would fail with "response was not valid JSON".
         monkeypatch.setattr(
@@ -6533,6 +6929,7 @@ class TestHttpDelete:
         assert labels["attempt"] == 1
         assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_empty_json_object_is_also_success(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -6543,6 +6940,7 @@ class TestHttpDelete:
         assert reason is None
         assert payload == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_uses_the_delete_verb_and_sends_no_body(self, monkeypatch):
         seen = {}
 
@@ -6556,6 +6954,7 @@ class TestHttpDelete:
         assert seen["method"] == "DELETE"
         assert seen["data"] is None
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_http_error_surfaces_the_body(self, monkeypatch, metrics_recorder):
         import io
         from unittest.mock import MagicMock
@@ -6584,6 +6983,7 @@ class TestHttpDelete:
 
 
 class TestHttpPatchJson:
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_uses_the_patch_verb_and_sends_the_body(self, monkeypatch, metrics_recorder):
         from unittest.mock import MagicMock
 
@@ -6614,6 +7014,7 @@ class TestHttpPatchJson:
 
 
 class TestHttpPostJson:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_extra_headers_are_sent_alongside_auth_and_json_headers(self, monkeypatch):
         from unittest.mock import MagicMock
 
@@ -6644,6 +7045,7 @@ class TestHttpPostJson:
 class TestCodingAgentConfigCrudClients:
     CONFIG = {"default_agent": "CODING_AGENT_CLAUDE_CODE"}
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_create_posts_the_config_to_the_collection(self, monkeypatch):
         seen = {}
 
@@ -6658,6 +7060,7 @@ class TestCodingAgentConfigCrudClients:
         assert seen["url"] == f"{WS}/api/ai-gateway/v2/coding-agent-configs"
         assert seen["payload"] == self.CONFIG
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_create_surfaces_the_failure_reason(self, monkeypatch):
         monkeypatch.setattr(
             db_mod,
@@ -6668,6 +7071,7 @@ class TestCodingAgentConfigCrudClients:
         assert config is None
         assert "ALREADY_EXISTS" in reason
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_update_patches_the_resource_with_a_mask(self, monkeypatch):
         seen = {}
 
@@ -6694,6 +7098,7 @@ class TestCodingAgentConfigCrudClients:
         assert seen["payload"]["name"] == "coding-agent-configs/abc"
         assert seen["payload"]["default_agent"] == "CODING_AGENT_CLAUDE_CODE"
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_update_mask_never_names_a_field_the_server_rejects(self):
         # The server's mutable set is the upper bound; `budget_id` is in it but deprecated and
         # rejected on write, so ucode must not name it. `default_options`/`tiers` are the legacy
@@ -6705,6 +7110,7 @@ class TestCodingAgentConfigCrudClients:
         assert "spend_tiers" not in db_mod.MANAGED_CONFIG_UPDATE_MASK_PATHS
         assert "smart_defaults" in db_mod.MANAGED_CONFIG_UPDATE_MASK_PATHS
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_update_mask_covers_every_field_the_manifest_can_set(self):
         # A path ucode omits is a field a re-run silently cannot clear, since the server merges per
         # path. Derive the expectation from the serializer rather than restating it, so adding a
@@ -6729,6 +7135,7 @@ class TestCodingAgentConfigCrudClients:
         )
         assert set(db_mod.MANAGED_CONFIG_UPDATE_MASK_PATHS) == emitted
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_delete_returns_only_a_reason(self, monkeypatch):
         seen = {}
 
@@ -6740,6 +7147,7 @@ class TestCodingAgentConfigCrudClients:
         assert db_mod.delete_coding_agent_config(WS, "tok", "coding-agent-configs/abc") is None
         assert seen["url"] == f"{WS}/api/ai-gateway/v2/coding-agent-configs/abc"
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_delete_surfaces_the_failure_reason(self, monkeypatch):
         monkeypatch.setattr(db_mod, "_http_delete", lambda *a, **k: (None, "HTTP 404 Not Found"))
         reason = db_mod.delete_coding_agent_config(WS, "tok", "coding-agent-configs/abc")
@@ -6747,6 +7155,7 @@ class TestCodingAgentConfigCrudClients:
 
 
 class TestGetUsageDashboardUrl:
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_fetches_published_url_with_workspace_token(self, monkeypatch):
         dashboard_url = f"{WS}/dashboardsv3/dashboard/published?o=123"
         requests = []
@@ -6765,6 +7174,7 @@ class TestGetUsageDashboardUrl:
         assert request.get_header("Authorization") == "Bearer workspace-token"
         assert timeout == 10
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize(
         "payload",
         [
@@ -6782,6 +7192,7 @@ class TestGetUsageDashboardUrl:
         monkeypatch.setattr(db_mod, "_http_get_json", lambda *args: (payload, None))
         assert db_mod.get_usage_dashboard_url(WS, "token") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_lookup_failure_omits_optional_link(self, monkeypatch):
         monkeypatch.setattr(db_mod, "_http_get_json", lambda *args: (None, "HTTP 403 Forbidden"))
         assert db_mod.get_usage_dashboard_url(WS, "token") is None
@@ -6797,6 +7208,7 @@ class TestListWorkspaceBudgets:
     BLOCK = "BLOCK_USAGE"
     EMAIL = "EMAIL_NOTIFICATION"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_flags_per_user_block_presence(self, monkeypatch):
         self._stub(
             monkeypatch,
@@ -6846,6 +7258,7 @@ class TestListWorkspaceBudgets:
         assert by_id["email_only"]["has_per_user_block"] is False
         assert by_id["shared_block"]["has_per_user_block"] is False
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_missing_alert_configs_is_not_per_user_block(self, monkeypatch):
         self._stub(
             monkeypatch,
@@ -6858,6 +7271,7 @@ class TestListWorkspaceBudgets:
         budgets, _ = list_workspace_budgets("https://ws", "token")
         assert budgets[0]["has_per_user_block"] is False
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_extracts_per_user_block_threshold(self, monkeypatch):
         # The per-user hard block's `quantity_threshold` is the monthly dollar cap; it's read off the
         # same alert `has_per_user_block` gates on so the tier prompt can show it. A per-user alert
@@ -6896,6 +7310,7 @@ class TestListWorkspaceBudgets:
         assert by_id["capped"]["per_user_threshold"] == Decimal("500.00")
         assert by_id["email_only"]["per_user_threshold"] is None
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_missing_threshold_is_none_but_block_still_flagged(self, monkeypatch):
         # A hard block with no (or unparseable) `quantity_threshold` still enforces routing, so the
         # budget stays offerable — the tier prompt just omits the dollar hint.
@@ -6927,6 +7342,7 @@ class TestAllUsersCanUseSchema:
             db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, reason)
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_true_when_account_users_have_use_schema(self, monkeypatch):
         self._stub(
             monkeypatch,
@@ -6938,6 +7354,7 @@ class TestAllUsersCanUseSchema:
         )
         assert all_users_can_use_schema("https://ws", "tok", "main.default") is True
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_true_when_account_users_have_all_privileges(self, monkeypatch):
         self._stub(
             monkeypatch,
@@ -6949,11 +7366,13 @@ class TestAllUsersCanUseSchema:
         )
         assert all_users_can_use_schema("https://ws", "tok", "main.default") is True
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_false_when_no_use_schema(self, monkeypatch):
         # An empty assignment list is what the API returns when the group has no grant on the schema.
         self._stub(monkeypatch, {})
         assert all_users_can_use_schema("https://ws", "tok", "main.tien_le") is False
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_false_when_only_unrelated_privileges(self, monkeypatch):
         self._stub(
             monkeypatch,
@@ -6965,14 +7384,17 @@ class TestAllUsersCanUseSchema:
         )
         assert all_users_can_use_schema("https://ws", "tok", "main.default") is False
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_none_when_the_call_fails(self, monkeypatch):
         self._stub(monkeypatch, None, reason="HTTP 403 Forbidden")
         assert all_users_can_use_schema("https://ws", "tok", "main.default") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_none_on_unexpected_shape(self, monkeypatch):
         self._stub(monkeypatch, [])
         assert all_users_can_use_schema("https://ws", "tok", "main.default") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_requests_the_account_users_principal(self, monkeypatch):
         seen = {}
         monkeypatch.setattr(
@@ -7020,6 +7442,7 @@ class TestBearerCommand:
         path = _write_fake_executable(tmp_path, "broker", body)
         return f'"{path}"' if " " in path else path
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_serves_the_command_output_without_touching_the_cli(
         self, tmp_path, monkeypatch, metrics_recorder
     ):
@@ -7035,6 +7458,7 @@ class TestBearerCommand:
         assert labels["token_source"] == "command"
         assert labels["in_process_cache_hit"] is False
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_reruns_the_command_on_every_fetch(self, tmp_path, monkeypatch):
         # The whole point: a static env var cannot be rewritten in a running
         # process, so an expiring bearer has to be re-minted per fetch.
@@ -7052,6 +7476,7 @@ class TestBearerCommand:
         assert get_databricks_token(WS) == "token-1"
         assert get_databricks_token(WS) == "token-2"
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_passes_arguments_without_a_shell(self, tmp_path, monkeypatch):
         # Argv is split without a shell on every platform.
         seen = tmp_path / "args"
@@ -7064,6 +7489,7 @@ class TestBearerCommand:
         assert get_databricks_token(WS) == "tok"
         assert seen.read_text() == "--coords:a path"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_windows_hands_the_command_line_over_verbatim(self, tmp_path, monkeypatch):
         # CreateProcess splits the string itself. shlex's POSIX rules would turn
         # `C:\bin\broker.exe` into `C:binbroker.exe`, and posix=False would keep
@@ -7081,6 +7507,7 @@ class TestBearerCommand:
         assert get_databricks_token(WS) == "win-token"
         assert seen["args"] == r"C:\bin\broker.exe --arg"
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_fails_closed_when_the_command_prints_no_token(self, tmp_path, monkeypatch):
         # Exit 0 with an empty stdout. Falling through to OAuth would report a
         # misleading stale-login error: a broker-backed profile carries no OAuth
@@ -7093,6 +7520,7 @@ class TestBearerCommand:
         assert "nothing to vend" in str(excinfo.value)
         assert not marker.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_fails_closed_when_the_command_exits_non_zero(self, tmp_path, monkeypatch):
         # Stdout on a failing command is a diagnostic, not a bearer. Forwarding it
         # would only resurface as a 401 far from the real cause.
@@ -7103,12 +7531,14 @@ class TestBearerCommand:
             get_databricks_token(WS)
         assert not marker.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_reports_an_unrunnable_command(self, tmp_path, monkeypatch):
         self._env(tmp_path, monkeypatch, str(tmp_path / "does-not-exist"))
 
         with pytest.raises(RuntimeError, match="could not be run"):
             get_databricks_token(WS)
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_static_bearer_still_wins(self, tmp_path, monkeypatch):
         broker = self._broker(tmp_path, 'print("brokered-token")')
         self._env(tmp_path, monkeypatch, broker)
@@ -7116,6 +7546,7 @@ class TestBearerCommand:
 
         assert get_databricks_token(WS) == "ci-bearer"
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_has_valid_auth_short_circuits(self, tmp_path, monkeypatch):
         # Otherwise `ensure_databricks_auth` probes the CLI and can open a browser.
         marker = self._env(tmp_path, monkeypatch, self._broker(tmp_path, 'print("tok")'))
@@ -7135,6 +7566,7 @@ class TestWalkCatalogSchemasCancellation:
 
         return impl
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_cancel_event_stops_walk_during_probing(self, monkeypatch):
         N = 50
         monkeypatch.setattr(db_mod, "_paginated_json_items", self._fake_paginated(N))
@@ -7162,6 +7594,7 @@ class TestWalkCatalogSchemasCancellation:
         assert len(probe_calls) < N
         assert time.monotonic() - start < 5.0
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_deadline_stops_walk_promptly(self, monkeypatch):
         N = 50
         monkeypatch.setattr(db_mod, "_paginated_json_items", self._fake_paginated(N))
@@ -7184,6 +7617,7 @@ class TestWalkCatalogSchemasCancellation:
         assert len(collected) < N
         assert reason == "deadline exceeded while listing UC schemas"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_all_probes_collected_on_full_success(self, monkeypatch):
         N = 20
         monkeypatch.setattr(db_mod, "_paginated_json_items", self._fake_paginated(N))
@@ -7199,6 +7633,7 @@ class TestWalkCatalogSchemasCancellation:
         assert reason is None
         assert len(collected) == N
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_raising_probes_are_skipped_not_stalled(self, monkeypatch):
         N = 10
         monkeypatch.setattr(db_mod, "_paginated_json_items", self._fake_paginated(N))
@@ -7228,6 +7663,7 @@ class TestMcpServiceNeedsConnectionLogin:
     def _mock_http(self, monkeypatch, details=None, err=None):
         monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **k: (details, err))
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_true_for_oauth_u2m_connection(self, monkeypatch):
         self._mock_http(
             monkeypatch,
@@ -7239,11 +7675,13 @@ class TestMcpServiceNeedsConnectionLogin:
         )
         assert db_mod.mcp_service_needs_connection_login(WS, "t", "system.ai.github") is True
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_false_when_no_source_connection(self, monkeypatch):
         # e.g. system.ai.web_search: no backing connection, so no per-user login (AIGTWY-4856).
         self._mock_http(monkeypatch, details={"config": {"internal": {}}})
         assert db_mod.mcp_service_needs_connection_login(WS, "t", "system.ai.web_search") is False
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_false_for_non_u2m_kind(self, monkeypatch):
         self._mock_http(
             monkeypatch,
@@ -7251,6 +7689,7 @@ class TestMcpServiceNeedsConnectionLogin:
         )
         assert db_mod.mcp_service_needs_connection_login(WS, "t", "system.ai.pg") is False
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_false_on_lookup_error(self, monkeypatch):
         # Safe default: an unreachable API must not push a service into an OAuth flow.
         self._mock_http(monkeypatch, details=None, err="HTTP 500")
@@ -7269,6 +7708,7 @@ class TestRunDecodesUtf8:
 
         monkeypatch.setattr(db_mod.subprocess, "run", run_with_cp1252_default)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_text_mode_decodes_utf8_even_when_locale_defaults_to_cp1252(self, monkeypatch):
         # Force the dependency's omitted encoding to behave like Windows on every host.
         self._force_cp1252_default(monkeypatch)
@@ -7276,6 +7716,7 @@ class TestRunDecodesUtf8:
         result = db_mod.run([sys.executable, "-c", script], capture_output=True, text=True)
         assert result.stdout == "“ok”"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_binary_mode_is_unchanged(self, monkeypatch):
         self._force_cp1252_default(monkeypatch)
         script = r"import sys; sys.stdout.buffer.write(b'\xff')"
@@ -7294,18 +7735,21 @@ class TestRunStdin:
         monkeypatch.setattr(db_mod.subprocess_cross_os, "run", fake_run)
         return seen
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_captured_commands_do_not_inherit_stdin(self, monkeypatch):
         # A child sharing a stdin pipe that another thread is reading hangs on Windows.
         seen = self._capture_kwargs(monkeypatch)
         db_mod.run(["databricks", "auth", "token"], capture_output=True, text=True)
         assert seen["stdin"] is subprocess.DEVNULL
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_interactive_commands_keep_stdin(self, monkeypatch):
         seen = self._capture_kwargs(monkeypatch)
         db_mod.run(["databricks", "auth", "login"])
         assert "stdin" not in seen
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_importing_the_cli_does_not_load_the_databricks_sdk():
     # The SDK costs ~1 s to import, and every `ug` command (including each auth-token refresh)
     # imports the CLI.
@@ -7326,14 +7770,17 @@ class TestSharedHostProfiles:
         {"name": "pat", "host": "https://acme.cloud.databricks.com", "auth_type": "pat"},
     ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_prefers_the_workspace_profile(self, monkeypatch):
         monkeypatch.setattr(db_mod, "list_profile_entries", lambda: self.ENTRIES)
         assert db_mod.find_profile_name_for_workspace(self.SHARED, "111") == "mine"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_falls_back_to_another_profile_on_the_host(self, monkeypatch):
         monkeypatch.setattr(db_mod, "list_profile_entries", lambda: self.ENTRIES)
         assert db_mod.find_profile_name_for_workspace(self.SHARED, "333") == "other"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_without_an_id_matches_by_host(self, monkeypatch):
         monkeypatch.setattr(db_mod, "find_profile_name_for_host", lambda ws: "first")
         assert db_mod.find_profile_name_for_workspace(self.SHARED, None) == "first"
@@ -7345,6 +7792,7 @@ class TestSharedHostProfiles:
         monkeypatch.setattr(db_mod, "run", lambda cmd, **kwargs: calls.append(cmd))
         return calls
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_first_login_names_a_profile_and_selects_the_workspace(self, monkeypatch):
         calls = self._capture_login(monkeypatch, [{"name": "ug-acme", "host": "https://x.com"}])
         db_mod.run_databricks_login(self.SHARED, workspace_id="111")
@@ -7360,6 +7808,7 @@ class TestSharedHostProfiles:
             ]
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize(
         ("profile", "workspace_id", "login_id", "login_profile"),
         [
@@ -7386,6 +7835,7 @@ class TestSharedHostProfiles:
             ]
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_classic_login_argv_is_unchanged(self, monkeypatch):
         calls = self._capture_login(monkeypatch, [])
         monkeypatch.setattr(db_mod, "find_profile_name_for_host", lambda ws: None)
@@ -7394,6 +7844,7 @@ class TestSharedHostProfiles:
             ["databricks", "auth", "login", "--host", "https://dbc-1.cloud.databricks.com"]
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize("saved_id", [None, "222"])
     def test_login_rejects_profile_on_another_host(self, monkeypatch, saved_id):
         calls = self._capture_login(
@@ -7404,6 +7855,7 @@ class TestSharedHostProfiles:
             db_mod.run_databricks_login(self.SHARED, "mine", workspace_id="111")
         assert calls == []
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_failed_profile_listing_never_starts_login(self, monkeypatch):
         calls = []
 
@@ -7419,6 +7871,7 @@ class TestSharedHostProfiles:
 
 
 class TestModelServiceDestinationModels:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_malformed_primary_keeps_known_relay_providers_but_not_catalog_identity(self):
         service = {
             "config": {
@@ -7440,6 +7893,7 @@ class TestModelServiceDestinationModels:
         assert db_mod.model_service_primary_providers(service) == ["main.team.provider"]
         assert db_mod.model_service_destination_models(service) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_single_primary_without_traffic_is_live_for_both_consumers(self):
         service = {
             "config": {
@@ -7459,6 +7913,7 @@ class TestModelServiceDestinationModels:
         assert db_mod.model_service_primary_providers(service) == ["main.team.provider"]
         assert db_mod.model_service_destination_models(service) == ["gpt-6-luna"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "destination,expected",
         [
@@ -7473,6 +7928,7 @@ class TestModelServiceDestinationModels:
         service = {"config": {"routing": {"destinations": [destination]}}}
         assert db_mod.model_service_destination_models(service) == [expected]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_includes_error_and_budget_fallbacks_but_ignores_idle_and_deleted(self):
         def external(model, **kwargs):
             return {"external_model_config": {"target": {"model": model}}, **kwargs}
@@ -7502,6 +7958,7 @@ class TestModelServiceDestinationModels:
             "gpt-6-sol",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "service",
         [
@@ -7595,6 +8052,7 @@ class TestModelServicesNeedSubscriptionRelay:
         )
         return calls
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_service_on_a_relayed_provider_needs_the_relay(self, monkeypatch):
         calls = self._patch(
             monkeypatch,
@@ -7614,6 +8072,7 @@ class TestModelServicesNeedSubscriptionRelay:
         # Lookups use the short relay timeout, not the 30s default.
         assert {timeout for _name, timeout in calls} == {db_mod._RELAY_LOOKUP_TIMEOUT_S}
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_hosted_api_key_and_missing_services_are_not_relayed(self, monkeypatch):
         calls = self._patch(
             monkeypatch,
@@ -7639,6 +8098,7 @@ class TestModelServicesNeedSubscriptionRelay:
         lookup("https://ws", "tok", "main.default.keyed")
         assert [name for name, _timeout in calls] == ["main.default.keyed", "main.default.gone"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_relayed_openai_provider_does_not_need_the_claude_relay(self, monkeypatch):
         self._patch(
             monkeypatch,
@@ -7654,6 +8114,7 @@ class TestModelServicesNeedSubscriptionRelay:
             "https://ws", "tok", ["main.default.gpt"]
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_failed_lookup_waits_before_retrying_then_recovers(self, monkeypatch):
         service = self._service("main.default.sonnet", self._external("main.default.anthropic"))
         outcomes = iter([(None, "503"), (service, None)])
@@ -7681,6 +8142,7 @@ class TestModelServicesNeedSubscriptionRelay:
         assert lookup("https://ws", "tok", "main.default.sonnet") is db_mod.RelayLookup.RELAYED
         assert calls == ["main.default.sonnet", "main.default.sonnet"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_failed_provider_lookup_is_unknown(self, monkeypatch):
         service = self._service("main.default.sonnet", self._external("main.default.anthropic"))
         monkeypatch.setattr(db_mod, "get_model_service", lambda *_a, timeout: (service, None))
@@ -7692,6 +8154,7 @@ class TestModelServicesNeedSubscriptionRelay:
             is db_mod.RelayLookup.UNKNOWN
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_relay_candidates_are_custom_three_part_names(self):
         models = [
             "system.ai.kimi",
@@ -7710,6 +8173,7 @@ class TestModelServicesNeedSubscriptionRelay:
             "main.default.oss",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "relayed,provider_type,expected",
         [
@@ -7735,6 +8199,7 @@ class TestModelServicesNeedSubscriptionRelay:
         )
         assert not calls, "Provider-qualified models must not be fetched as model services"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_provider_qualified_target_preserves_failed_lookup(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "get_model_provider_service", lambda *_a, timeout: (None, "timeout")
@@ -7746,6 +8211,7 @@ class TestModelServicesNeedSubscriptionRelay:
             is db_mod.RelayLookup.UNKNOWN
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "relayed,provider_type,expected",
         [
@@ -7774,6 +8240,7 @@ class TestModelServicesNeedSubscriptionRelay:
             (provider, "https://other-ws"),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_provider_targets_share_failure_backoff_and_recovery(self, monkeypatch):
         provider = "main.default.mps"
         now = [1000.0]
@@ -7804,6 +8271,7 @@ class TestModelServicesNeedSubscriptionRelay:
         )
         assert get_provider.call_count == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_provider_and_model_service_cache_entries_stay_distinct(self, monkeypatch):
         name = "main.default.shared"
         self._patch(
@@ -7814,6 +8282,7 @@ class TestModelServicesNeedSubscriptionRelay:
         assert lookup("https://ws", "tok", f"{name}.claude-haiku-5-5") is db_mod.RelayLookup.RELAYED
         assert lookup("https://ws", "tok", name) is db_mod.RelayLookup.NOT_RELAYED
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_codex_and_claude_relay_caches_are_independent(self, monkeypatch):
         self._patch(
             monkeypatch,
@@ -7839,6 +8308,7 @@ class TestModelServicesNeedSubscriptionRelay:
             is db_mod.RelayLookup.RELAYED
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("budget", [False, True])
     def test_codex_seat_only_in_fallback(self, monkeypatch, budget):
         service = self._service("main.default.gpt", self._hosted("system.ai.gpt"))
@@ -7864,6 +8334,7 @@ class TestModelServicesNeedSubscriptionRelay:
             is db_mod.RelayLookup.RELAYED
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_codex_refreshes_relay_detection_on_expiry_or_configure(self, monkeypatch):
         from ucode.agents import codex
 
@@ -7894,6 +8365,7 @@ class TestModelServicesNeedSubscriptionRelay:
         assert len(calls) == 3
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_model_service_backing_model_reads_the_first_live_foundation_model():
     from ucode.databricks import model_service_backing_model
 
@@ -7929,6 +8401,7 @@ def test_model_service_backing_model_reads_the_first_live_foundation_model():
     assert model_service_backing_model({"config": {}}) is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_http_get_reuses_keep_alive_connection(fresh_pooled_client):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -7975,6 +8448,7 @@ def test_http_get_reuses_keep_alive_connection(fresh_pooled_client):
         thread.join()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_http_transport_preserves_status_errors(fresh_pooled_client):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -8017,6 +8491,7 @@ def test_http_transport_preserves_status_errors(fresh_pooled_client):
         thread.join()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_http_transport_maps_refused_connections_to_network_errors(fresh_pooled_client):
     import socket
 
@@ -8030,6 +8505,7 @@ def test_http_transport_maps_refused_connections_to_network_errors(fresh_pooled_
     assert "refused" in reason.lower()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_http_transport_passes_headers_and_timeout(monkeypatch):
     import httpx
 
@@ -8061,6 +8537,7 @@ def test_http_transport_passes_headers_and_timeout(monkeypatch):
     assert "accept" not in headers
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_pooled_client_built_on_tls_trust_store(monkeypatch):
     """tls.apply() runs before the client and its transport are built, so httpx's default SSL
     context verifies against the trust store selected for the whole process; no per-client
@@ -8104,6 +8581,7 @@ def test_pooled_client_built_on_tls_trust_store(monkeypatch):
         client.close()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_after_fork_hook_replaces_parent_http_client(monkeypatch):
     monkeypatch.setattr(db_mod, "_HTTP_CLIENT", None)
     monkeypatch.setattr(db_mod, "_HTTP_CLIENT_PID", None)
@@ -8157,6 +8635,7 @@ class TestPooledClientDispatch:
         )
         return opened
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_no_pooled_http_env_switch_uses_urlopen(self, monkeypatch):
         """UG_NO_POOLED_HTTP is the revert switch: every call goes back to main's urlopen."""
         _clear_proxy_env(monkeypatch)
@@ -8174,6 +8653,7 @@ class TestPooledClientDispatch:
         assert db_mod._use_pooled_client() is True
         assert opened == [(request, 5), (request, 5)]
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_python_trust_store_uses_urlopen(self, monkeypatch):
         monkeypatch.setattr(db_mod.tls, "effective_trust_store", lambda: "python")
         opened = self._urlopen_sentinel(monkeypatch)
@@ -8183,6 +8663,7 @@ class TestPooledClientDispatch:
 
         assert opened == [(request, 5)]
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_https_proxy_env_uses_urlopen(self, monkeypatch):
         _clear_proxy_env(monkeypatch)
         monkeypatch.setattr(db_mod.tls, "effective_trust_store", lambda: "os")
@@ -8194,6 +8675,7 @@ class TestPooledClientDispatch:
 
         assert opened == [(request, 5)]
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_system_proxy_uses_urlopen(self, monkeypatch):
         _clear_proxy_env(monkeypatch)
         monkeypatch.setattr(db_mod.tls, "effective_trust_store", lambda: "os")
@@ -8207,6 +8689,7 @@ class TestPooledClientDispatch:
 
         assert opened == [(request, 5)]
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_all_proxy_alone_still_pools_direct(self, monkeypatch):
         # urllib ignores all_proxy (and no_proxy), so they don't disqualify the pooled client;
         # the client must still be direct with trust_env off, so ALL_PROXY is never mounted.
@@ -8239,6 +8722,7 @@ class TestPooledClientDispatch:
         finally:
             client.close()
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_default_setup_pools(self, monkeypatch):
         _clear_proxy_env(monkeypatch)
         # Stub getproxies too: a macOS runner's system proxy would leak in otherwise.
@@ -8264,6 +8748,7 @@ class TestPooledRedirectErrors:
     """httpx errors urllib's opener would have surfaced as HTTP errors keep their shape, so
     callers see a status-shaped reason instead of a network failure."""
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_too_many_redirects_maps_to_http_error_with_the_last_real_status(self, monkeypatch):
         """Exceeding the redirect budget raises the LAST 3xx, like urllib's redirect handler
         does — not a made-up status. The response hook on the pooled client tracks it."""
@@ -8295,6 +8780,7 @@ class TestPooledRedirectErrors:
         assert len(sent) == 11
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_latin1_header_values_are_sent_like_urllib(monkeypatch):
     """http.client sends header values as latin-1; the pooled path does the same instead of
     failing on a non-ascii value (e.g. one from UG_HEADERS)."""
@@ -8331,6 +8817,7 @@ class TestPooledRedirectPolicies:
         monkeypatch.setattr(db_mod, "_get_http_client", lambda: client)
         return client
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_post_redirect_is_raised_not_followed(self, monkeypatch):
         import httpx
 
@@ -8354,6 +8841,7 @@ class TestPooledRedirectPolicies:
         assert raised.value.headers.get("Location") == "https://example.test/moved"
         assert len(sent) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_post_302_is_followed_as_a_bodiless_get(self, monkeypatch):
         import httpx
 
@@ -8375,6 +8863,7 @@ class TestPooledRedirectPolicies:
 
         assert sent == [("POST", b"{}"), ("GET", b"")]
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_patch_redirect_is_raised_not_followed(self, monkeypatch):
         import httpx
 
@@ -8397,6 +8886,7 @@ class TestPooledRedirectPolicies:
         assert raised.value.code == 302
         assert len(sent) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_get_redirect_is_followed(self, monkeypatch):
         import httpx
 
@@ -8419,6 +8909,7 @@ class TestPooledRedirectPolicies:
 
 
 class TestWindowsUgExe:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_prefers_an_exe_then_the_exe_launcher_and_refuses_shims(self):
         assert db_mod.windows_ug_exe(r"C:\uv\bin\ug.exe", None) == r"C:\uv\bin\ug.exe"
         assert db_mod.windows_ug_exe(r"C:\tools\ug.cmd", r"C:\uv\bin\UG.EXE") == r"C:\uv\bin\UG.EXE"
@@ -8426,6 +8917,7 @@ class TestWindowsUgExe:
         assert db_mod.windows_ug_exe("ug", None) is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_gateway_catalog_refresh_is_bounded_when_request_stalls(monkeypatch):
     release = threading.Event()
     monkeypatch.setattr(db_mod, "_http_get_json", lambda *args, **kwargs: (release.wait(10), None))
@@ -8439,6 +8931,7 @@ def test_gateway_catalog_refresh_is_bounded_when_request_stalls(monkeypatch):
         release.set()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_gateway_catalog_refresh_has_its_own_duration_metric(monkeypatch, metrics_recorder):
     monkeypatch.setattr(
         db_mod, "_http_get_json", lambda *args, **kwargs: ({"data": [{"id": "a"}]}, None)
@@ -8448,6 +8941,7 @@ def test_gateway_catalog_refresh_has_its_own_duration_metric(monkeypatch, metric
     assert not metric_observations(metrics_recorder, metrics.MODEL_SERVICE_DISCOVERY_DURATION_MS)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_gateway_catalog_invalid_utf8_returns_failure(monkeypatch):
     monkeypatch.setattr(db_mod, "_http_get_bytes", lambda *args, **kwargs: (b"\xff", None))
     models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})

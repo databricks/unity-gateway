@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import managed_files, mcp
 from ucode.agents import claude
 
@@ -20,27 +21,33 @@ ALL_MCP_CLIENTS = ["claude", "codex", "gemini", "opencode", "copilot"]
 
 
 class TestMcpChangeSummary:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_added_and_removed_with_clients(self):
         summary = mcp._mcp_change_summary(["a", "b"], ["c"], ["claude", "codex"])
         assert summary == "Added 2, removed 1 MCP servers across Claude Code, Codex"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_single_add_uses_singular_noun(self):
         summary = mcp._mcp_change_summary(["a"], [], ["claude"])
         assert summary == "Added 1 MCP server across Claude Code"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_only_removed(self):
         summary = mcp._mcp_change_summary([], ["a"], ["claude"])
         assert summary == "Removed 1 MCP server across Claude Code"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_no_changes_falls_back_to_saved(self):
         assert mcp._mcp_change_summary([], [], ["claude"]) == "Saved"
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_mcp_only_client_is_available_without_model_configuration():
     state = {"workspace": WS, "mcp_clients": ["claude"]}
     assert mcp.configured_mcp_clients(state, ["claude", "codex"]) == ["claude"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_restore_workspace_mcp_servers_uses_saved_name_and_destination_url(monkeypatch):
     workspace = "https://second.cloud.databricks.com"
     selected = {
@@ -97,6 +104,7 @@ def _proxy_argv() -> list[str]:
 
 
 class TestBuildMcpProxyArgv:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_argv_is_ug_mcp_proxy_command(self, monkeypatch):
         monkeypatch.setattr("ucode.databricks.shutil.which", lambda command: f"/tools/{command}")
         argv = _proxy_argv()
@@ -104,6 +112,7 @@ class TestBuildMcpProxyArgv:
         assert argv[1:] == PROXY_TAIL
         assert argv[0] == "/tools/ug"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_use_pat_appends_flag_and_profile_optional(self):
         from ucode.databricks import build_mcp_proxy_argv
 
@@ -114,6 +123,7 @@ class TestBuildMcpProxyArgv:
 
 
 class TestConfigOnlyMcpClients:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("client", ["claude", "codex"])
     def test_detects_existing_config_without_cli(self, tmp_path, monkeypatch, client):
         monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
@@ -132,6 +142,7 @@ class TestConfigOnlyMcpClients:
         path.unlink()
         assert client not in mcp.available_mcp_clients()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("client", ["claude", "codex"])
     def test_config_only_registration_creates_file_and_reports_no_live_health(
         self, tmp_path, monkeypatch, client
@@ -160,6 +171,7 @@ class TestConfigOnlyMcpClients:
         assert mcp.remove_client_mcp_server(client, "github") == [mcp.MCP_USER_SCOPE]
         assert "github" not in mcp.query_live_mcp_status(client)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize(
         ("client", "invalid"),
         [("claude", "[]"), ("codex", 'command = "x')],
@@ -188,6 +200,7 @@ class TestConfigOnlyMcpClients:
 
         assert path.read_text() == invalid
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_saved_client_without_cli_or_config_needs_explicit_selection(self, monkeypatch):
         monkeypatch.setattr(mcp, "available_mcp_clients", lambda: [])
         state = {"workspace": WS, "mcp_clients": ["codex"]}
@@ -203,6 +216,7 @@ class TestConfigOnlyMcpClients:
 
 
 class TestAddCodexMcpServer:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_registers_stdio_proxy_command(self, monkeypatch):
         calls: list[dict] = []
 
@@ -228,6 +242,7 @@ _ADD_MCP_SERVER_HELPERS = {
 }
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize("add", _ADD_MCP_SERVER_HELPERS.values(), ids=_ADD_MCP_SERVER_HELPERS)
 @pytest.mark.parametrize("stream", ["stderr", "stdout"])
 def test_add_mcp_server_failure_includes_the_agent_cli_error(monkeypatch, add, stream):
@@ -249,6 +264,7 @@ def test_add_mcp_server_failure_includes_the_agent_cli_error(monkeypatch, add, s
     assert "\x1b" not in str(raised.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize("add", _ADD_MCP_SERVER_HELPERS.values(), ids=_ADD_MCP_SERVER_HELPERS)
 def test_silent_add_mcp_server_failure_reports_the_exit_code(monkeypatch, add):
     def fail(args, **kwargs):
@@ -262,6 +278,7 @@ def test_silent_add_mcp_server_failure_reports_the_exit_code(monkeypatch, add):
     assert "code 3" in str(raised.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_long_add_mcp_server_failure_output_is_bounded(monkeypatch):
     def fail(args, **kwargs):
         raise subprocess.CalledProcessError(1, args, output="", stderr="x" * 5000)
@@ -275,6 +292,7 @@ def test_long_add_mcp_server_failure_output_is_bounded(monkeypatch):
     assert len(str(raised.value)) < 700
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_add_mcp_server_failure_prefers_the_agent_cli_stderr(monkeypatch):
     def fail(args, **kwargs):
         raise subprocess.CalledProcessError(
@@ -290,6 +308,7 @@ def test_add_mcp_server_failure_prefers_the_agent_cli_stderr(monkeypatch):
 
 
 class TestAddGeminiMcpServer:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_registers_stdio_proxy_command(self, monkeypatch):
         calls: list[dict] = []
 
@@ -313,11 +332,13 @@ class TestAddGeminiMcpServer:
 
 
 class TestCursorMcpClient:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_cursor_registered_as_mcp_only_client(self):
         assert "cursor" in mcp.MCP_CLIENTS
         assert mcp.MCP_CLIENTS["cursor"]["binary"] == "cursor-agent"
         assert "cursor" in mcp.MCP_ONLY_CLIENTS
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_configure_dispatches_proxy_argv_to_cursor_writer(self, monkeypatch):
         calls: list[tuple[str, list[str]]] = []
         monkeypatch.setattr(
@@ -331,12 +352,14 @@ class TestCursorMcpClient:
         assert removed_scopes == []
         assert calls == [("github", _proxy_argv())]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_configure_reports_user_scope_on_replace(self, monkeypatch):
         monkeypatch.setattr(mcp.cursor, "write_mcp_server_config", lambda name, argv: True)
         assert mcp.configure_client_mcp_server("cursor", "github", GH_URL, WS, "p") == [
             mcp.MCP_USER_SCOPE
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_remove_dispatches_to_cursor_remover(self, monkeypatch):
         calls: list[str] = []
         monkeypatch.setattr(
@@ -345,32 +368,38 @@ class TestCursorMcpClient:
         assert mcp.remove_client_mcp_server("cursor", "github-mcp") == [mcp.MCP_USER_SCOPE]
         assert calls == ["github-mcp"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_eligible_when_installed_even_without_configured_tools(self):
         # Cursor is MCP-only: it never appears in available_tools, so eligibility
         # rests on the binary being installed (MCP_ONLY_CLIENTS).
         clients = mcp.configured_mcp_clients({"available_tools": ["claude"]}, ["claude", "cursor"])
         assert "cursor" in clients
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_skipped_when_binary_not_installed(self):
         clients = mcp.configured_mcp_clients({"available_tools": ["claude"]}, ["claude"])
         assert "cursor" not in clients
 
 
 class TestKiloMcpClient:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_kilo_registered_in_mcp_clients(self):
         assert "kilo" in mcp.MCP_CLIENTS
         assert mcp.MCP_CLIENTS["kilo"]["binary"] == "kilo"
         assert mcp.MCP_CLIENTS["kilo"]["list_command"] == "kilo mcp list"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_kilo_in_client_modules(self):
         assert mcp._MCP_CLIENT_MODULES["kilo"] is mcp.kilo
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_kilo_cli_env_pins_xdg_config_home(self):
         # `kilo mcp list` must read ug's isolated config dir, so the env ug runs it
         # with pins XDG_CONFIG_HOME to the same dir kilo.build_runtime_env uses.
         env = mcp._kilo_cli_env()
         assert env["XDG_CONFIG_HOME"] == str(mcp.kilo.KILO_XDG_CONFIG_HOME)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_parses_kilo_tree_mcp_list_output(self):
         # Kilo prints `●  <glyph> <name> <status>` rows with indented `│` detail lines
         # (the proxy command, which must NOT be parsed as a server).
@@ -390,9 +419,11 @@ class TestKiloMcpClient:
             "system-ai-dbsql": mcp.LIVE_CONNECTED,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_kilo_empty_listing_parses_to_no_servers(self):
         assert mcp.parse_mcp_list_output("kilo", "▲  No MCP servers configured") == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_parses_antigravity_mcp_list_table(self):
         # Captured from agy 1.4.9: an upper-case header and an enabled/disabled state column.
         output = (
@@ -405,9 +436,11 @@ class TestKiloMcpClient:
             "s2": mcp.LIVE_ENABLED,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_antigravity_empty_listing_parses_to_no_servers(self):
         assert mcp.parse_mcp_list_output("antigravity", "No MCP servers configured.") == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_antigravity_registers_stdio_proxy_in_its_mcp_config(self, monkeypatch):
         monkeypatch.setattr(
             mcp,
@@ -427,6 +460,7 @@ class TestKiloMcpClient:
         }
         assert mcp.remove_client_mcp_server("antigravity", "system-ai-dbsql") == ["user"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_run_mcp_list_passes_xdg_env_for_kilo(self, monkeypatch):
         # Regression: without the pinned XDG_CONFIG_HOME, `kilo mcp list` reads the
         # user's default ~/.config/kilo and reports ug's servers as missing.
@@ -448,6 +482,7 @@ class TestKiloMcpClient:
         assert captured["env"] is not None
         assert captured["env"]["XDG_CONFIG_HOME"] == str(mcp.kilo.KILO_XDG_CONFIG_HOME)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_configure_dispatches_proxy_argv_to_kilo_writer(self, monkeypatch):
         calls: list[tuple[str, list[str]]] = []
         monkeypatch.setattr(
@@ -461,12 +496,14 @@ class TestKiloMcpClient:
         assert removed_scopes == []
         assert calls == [("github", _proxy_argv())]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_configure_reports_user_scope_on_replace(self, monkeypatch):
         monkeypatch.setattr(mcp.kilo, "write_mcp_server_config", lambda name, argv: True)
         assert mcp.configure_client_mcp_server("kilo", "github", GH_URL, WS, "p") == [
             mcp.MCP_USER_SCOPE
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_remove_dispatches_to_kilo_remover(self, monkeypatch):
         calls: list[str] = []
         monkeypatch.setattr(
@@ -475,6 +512,7 @@ class TestKiloMcpClient:
         assert mcp.remove_client_mcp_server("kilo", "github-mcp") == [mcp.MCP_USER_SCOPE]
         assert calls == ["github-mcp"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_managed_entry_builds_via_kilo_module(self):
         argv = mcp.build_mcp_proxy_argv(GH_URL, WS, None, use_pat=False)
         assert mcp._managed_mcp_entry(
@@ -483,6 +521,7 @@ class TestKiloMcpClient:
 
 
 class TestConfigureClientMcpServer:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_claude_uses_pinned_client_when_cimd_is_advertised(self, monkeypatch):
         monkeypatch.setattr(mcp, "workspace_supports_cimd", lambda ws: True)
         monkeypatch.setattr(mcp, "oauth_client_available", lambda ws, client_id: True)
@@ -490,6 +529,7 @@ class TestConfigureClientMcpServer:
         monkeypatch.setattr(mcp, "workspace_supports_cimd", lambda ws: False)
         assert mcp._oauth_http_client("claude", WS, use_pat=False) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_configures_copilot_with_proxy_argv(self, monkeypatch):
         calls: list[tuple[str, list[str]]] = []
 
@@ -529,12 +569,14 @@ class TestConfigureClientMcpServer:
         )
         return http_calls, proxy_calls
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_claude_aigw_service_registers_http_when_client_available(self, monkeypatch):
         http_calls, proxy_calls = self._capture_claude(monkeypatch, claude_code_available=True)
         mcp.configure_client_mcp_server("claude", "github", AIGW_MCP_URL, WS, "p")
         assert http_calls == [("github", AIGW_MCP_URL)]
         assert proxy_calls == []
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_claude_no_login_service_uses_proxy(self, monkeypatch):
         # A no-login mcp-service (e.g. web_search: no backing connection) must NOT get the native
         # HTTP+OAuth entry even when claude-code is available -- it uses the stdio proxy, so it is
@@ -546,6 +588,7 @@ class TestConfigureClientMcpServer:
         assert http_calls == []
         assert len(proxy_calls) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_claude_aigw_service_falls_back_to_proxy_without_client(self, monkeypatch):
         http_calls, proxy_calls = self._capture_claude(monkeypatch, claude_code_available=False)
         mcp.configure_client_mcp_server("claude", "github", AIGW_MCP_URL, WS, "p")
@@ -554,6 +597,7 @@ class TestConfigureClientMcpServer:
             ("github", mcp.build_mcp_proxy_argv(AIGW_MCP_URL, WS, "p"))
         ]  # the stdio proxy uses the selected Databricks CLI profile
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_claude_non_aigw_url_keeps_proxy(self, monkeypatch):
         # External/genie/vector-search/functions MCPs have no per-user connection login.
         http_calls, proxy_calls = self._capture_claude(monkeypatch, claude_code_available=True)
@@ -561,6 +605,7 @@ class TestConfigureClientMcpServer:
         assert http_calls == []
         assert len(proxy_calls) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_claude_aigw_service_with_pat_keeps_proxy(self, monkeypatch):
         # PAT auth has no interactive OAuth, so it can't use the HTTP login path.
         http_calls, proxy_calls = self._capture_claude(monkeypatch, claude_code_available=True)
@@ -568,6 +613,7 @@ class TestConfigureClientMcpServer:
         assert http_calls == []
         assert len(proxy_calls) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize(
         ("client", "expected_id"),
         [
@@ -607,17 +653,20 @@ class TestConfigureClientMcpServer:
         else:
             assert written == [("github", AIGW_MCP_URL, expected_id)]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("client", ["codex", "cursor"])
     def test_native_cimd_requires_workspace_support(self, monkeypatch, client):
         monkeypatch.setattr(mcp, "workspace_supports_cimd", lambda ws: False)
         monkeypatch.setattr(mcp.cursor, "supports_cimd", lambda: True)
         assert mcp._oauth_http_client(client, WS, use_pat=False) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_old_cursor_uses_proxy(self, monkeypatch):
         monkeypatch.setattr(mcp, "workspace_supports_cimd", lambda ws: True)
         monkeypatch.setattr(mcp.cursor, "supports_cimd", lambda: False)
         assert mcp._oauth_http_client("cursor", WS, use_pat=False) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("client", ["codex", "cursor"])
     def test_missing_published_client_uses_proxy(self, monkeypatch, client):
         monkeypatch.setattr(mcp, "workspace_supports_cimd", lambda ws: True)
@@ -625,6 +674,7 @@ class TestConfigureClientMcpServer:
         monkeypatch.setattr(mcp, "oauth_client_available", lambda ws, client_id: False)
         assert mcp._oauth_http_client(client, WS, use_pat=False) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_gemini_keeps_proxy(self, monkeypatch):
         proxy_calls: list[tuple[str, list[str]]] = []
         monkeypatch.setattr(
@@ -636,6 +686,7 @@ class TestConfigureClientMcpServer:
 
 
 class TestMcpPicker:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_prompt_uses_scrolling_checkbox_selector(self, monkeypatch):
         checkbox_calls: list[dict] = []
 
@@ -666,6 +717,7 @@ class TestMcpPicker:
             "(space toggle, ^A all, enter save, type filter, pgup/pgdn details)"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_prompt_returns_none_when_cancelled(self, monkeypatch):
         class FakePrompt:
             def ask(self):
@@ -675,6 +727,7 @@ class TestMcpPicker:
 
         assert mcp.prompt_for_mcp_server_choices(["github-mcp"], [], [], []) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_picker_marks_configured_servers(self):
         choices = mcp.build_mcp_picker_choices(
             ["github-mcp"],
@@ -687,6 +740,7 @@ class TestMcpPicker:
         # Databricks SQL is not promoted as an up-front picker entry.
         assert "Databricks SQL" not in choices_by_title
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_additive_picker_hides_configured_servers(self):
         """In `ucode mcp add` an already-configured server has nothing to add, so it's hidden
         entirely — the picker lists only servers you can add."""
@@ -702,6 +756,7 @@ class TestMcpPicker:
         assert "Connection: github-mcp" not in choices_by_title
         assert choices_by_title["Connection: slack-mcp"].disabled is None
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_removal_picker_lists_configured_servers_with_their_clients(self, monkeypatch):
         checkbox_calls: list[dict] = []
 
@@ -729,11 +784,13 @@ class TestMcpPicker:
         assert [c.value for c in choices] == ["system-ai-github"]
         assert all(c.checked is False for c in choices)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_picker_is_empty_when_nothing_discovered_or_configured(self):
         # Databricks SQL is no longer a hardcoded fallback entry, so with nothing to
         # show the picker is empty (the caller prints the "nothing selected" hint).
         assert mcp.build_mcp_picker_choices([], [], [], []) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_picker_lists_discovered_genie_spaces(self):
         choices = mcp.build_mcp_picker_choices(
             ["github-mcp"],
@@ -753,6 +810,7 @@ class TestMcpPicker:
             f"{mcp.MCP_ADD_PREFIX}genie-space:space-1"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_discovers_apps_as_mcp_servers(self):
         assert mcp.app_mcp_servers(
             [
@@ -774,6 +832,7 @@ class TestMcpPicker:
             }
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_picker_lists_discovered_app_mcps(self):
         choices = mcp.build_mcp_picker_choices(
             ["github-mcp"],
@@ -791,6 +850,7 @@ class TestMcpPicker:
         choices_by_title = {choice.title: choice for choice in choices}
         assert choices_by_title["App: mcp-my-app"].value == f"{mcp.MCP_ADD_PREFIX}app:mcp-my-app"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_picker_keeps_saved_legacy_servers_for_removal(self):
         choices = mcp.build_mcp_picker_choices(
             [],
@@ -834,6 +894,7 @@ class TestApplyMcpServerChanges:
     def _server(self, name, clients):
         return {"name": name, "url": f"{WS}/api/2.0/mcp/external/{name}", "clients": clients}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_adds_across_clients_serial_within_client(self, monkeypatch):
         # Record (client, name) for every add. Each client's ops must stay in
         # order even though clients run concurrently.
@@ -862,6 +923,7 @@ class TestApplyMcpServerChanges:
         assert [n for c, n in recorded if c == "claude"] == ["a", "b", "c"]
         assert [n for c, n in recorded if c == "codex"] == ["a", "b", "c"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_removes_servers_dropped_from_working_set(self, monkeypatch):
         removed: list[tuple[str, str]] = []
         monkeypatch.setattr(
@@ -878,6 +940,7 @@ class TestApplyMcpServerChanges:
         assert changed is True
         assert removed == [("claude", "gone")]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_same_name_client_change_only_updates_selected_clients(self, monkeypatch):
         writes = {"claude": [], "codex": []}
         monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
@@ -900,6 +963,7 @@ class TestApplyMcpServerChanges:
         assert set(writes["claude"][0][0]) == {"shared"}
         assert writes["codex"] == [({}, {"shared"})]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_no_ops_returns_false_without_spinner(self, monkeypatch):
         # Identical original/working, so nothing to do.
         monkeypatch.setattr(
@@ -911,6 +975,7 @@ class TestApplyMcpServerChanges:
 
         assert mcp.apply_mcp_server_changes(servers, servers, ["claude"], WS) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("client", ["codex", "cursor"])
     def test_repeated_add_migrates_existing_proxy_to_native_cimd(
         self, tmp_path, monkeypatch, client
@@ -938,6 +1003,7 @@ class TestApplyMcpServerChanges:
         assert mcp._needs_native_cimd_rewrite(client, name, url, expected_id) is False
         assert mcp.apply_mcp_server_changes([server], [server], [client], WS, "p") is False
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_repeated_add_pins_existing_claude_http_client_id(self, tmp_path, monkeypatch):
         name = "system-ai-github"
         config_path = tmp_path / ".claude.json"
@@ -967,6 +1033,7 @@ class TestApplyMcpServerChanges:
             is False
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_batch_agents_collapse_to_one_write_each(self, monkeypatch):
         # With batch_agents, each listed agent (any client, not just claude/codex) gets ONE file
         # write for the whole diff instead of a subprocess/write per server; unlisted clients keep
@@ -1003,6 +1070,7 @@ class TestApplyMcpServerChanges:
         # cursor is not in batch_agents, so it keeps the per-server path.
         assert sorted(per_server) == [("cursor", "a"), ("cursor", "b")]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_without_batch_agents_everything_stays_per_server(self, monkeypatch):
         monkeypatch.setattr(
             mcp.claude, "write_user_mcp_servers", lambda a, r: pytest.fail("must not batch")
@@ -1018,6 +1086,7 @@ class TestApplyMcpServerChanges:
 
         assert per_server == [("claude", "a")]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_batch_uses_http_entry_when_oauth_available(self, monkeypatch):
         # Batch case with CIMD metadata: the connection-backed mcp-services URL
         # must resolve to Claude's native HTTP+OAuth entry, not the stdio proxy. This is the branch
@@ -1053,6 +1122,7 @@ class TestManagedMcpEntry:
     def _argv(self):
         return mcp.build_mcp_proxy_argv(self.MCP_URL, WS, None, use_pat=False)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_claude_stdio_when_no_http_client(self):
         e = mcp._managed_mcp_entry(
             "claude", self.MCP_URL, WS, None, use_pat=False, always_load=False, http_client=None
@@ -1060,6 +1130,7 @@ class TestManagedMcpEntry:
         assert e["type"] == "stdio"
         assert e == mcp.claude.user_stdio_mcp_entry(self._argv())
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_claude_http_when_http_client_and_mcp_services_url(self, monkeypatch):
         monkeypatch.setattr(mcp, "get_databricks_token", lambda *a, **k: "token")
         monkeypatch.setattr(mcp, "mcp_service_needs_connection_login", lambda *a, **k: True)
@@ -1075,6 +1146,7 @@ class TestManagedMcpEntry:
         assert e == mcp.claude.managed_mcp_entry(self.MCP_URL)
         assert e["type"] == "http" and e["url"] == self.MCP_URL
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_claude_stdio_when_http_client_but_non_mcp_services_url(self):
         # http_client set, but a non-connection URL still uses the stdio proxy.
         url = f"{WS}/api/2.0/mcp/vector-search/main.docs"
@@ -1089,6 +1161,7 @@ class TestManagedMcpEntry:
         )
         assert e["type"] == "stdio"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_claude_stdio_when_no_login_mcp_service(self, monkeypatch):
         # A no-login mcp-service (web_search) uses the proxy even with an http_client, so it works
         # without a connection-login OAuth prompt (AIGTWY-4856).
@@ -1106,6 +1179,7 @@ class TestManagedMcpEntry:
         )
         assert e["type"] == "stdio"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_prefetched_login_result_preserves_native_and_proxy_entries(self, monkeypatch):
         monkeypatch.setattr(
             mcp,
@@ -1125,6 +1199,7 @@ class TestManagedMcpEntry:
             )
             assert entry["type"] == expected_type
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_claude_always_load_stdio_entry(self):
         e = mcp._managed_mcp_entry(
             "claude", self.MCP_URL, WS, None, use_pat=False, always_load=True, http_client=None
@@ -1132,6 +1207,7 @@ class TestManagedMcpEntry:
         assert e.get("alwaysLoad") is True and e["type"] == "stdio"
         assert e == mcp.claude.user_stdio_mcp_entry(self._argv(), always_load=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_other_agents_use_stdio_proxy_entry(self):
         argv = self._argv()
         assert mcp._managed_mcp_entry(
@@ -1144,6 +1220,7 @@ class TestManagedMcpEntry:
             "opencode", self.MCP_URL, WS, None, use_pat=False, always_load=False, http_client=None
         ) == mcp.opencode.build_mcp_server_entry(argv)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize(
         ("client", "client_id"),
         [("codex", mcp.CODEX_CIMD_CLIENT_ID), ("cursor", mcp.CURSOR_CIMD_CLIENT_ID)],
@@ -1161,6 +1238,7 @@ class TestManagedMcpEntry:
         )
         assert entry == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_codex_os_managed_entry_uses_native_cimd(self, monkeypatch):
         monkeypatch.setattr(mcp, "workspace_supports_cimd", lambda ws: True)
         monkeypatch.setattr(mcp, "oauth_client_available", lambda ws, client_id: True)
@@ -1174,6 +1252,7 @@ class TestManagedMcpEntry:
         }
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_managed_connection_login_lookup_is_bounded_and_deduplicated(monkeypatch):
     names = [f"system.ai.service{i}" for i in range(17)]
     urls = [mcp.build_mcp_service_url(WS, name) for name in names]
@@ -1207,6 +1286,7 @@ def test_managed_connection_login_lookup_is_bounded_and_deduplicated(monkeypatch
     assert results == {url: name != names[0] for url, name in zip(urls, names, strict=True)}
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_managed_connection_login_lookup_skips_when_native_oauth_is_unavailable(monkeypatch):
     monkeypatch.setattr(
         mcp, "get_databricks_token", lambda *a: pytest.fail("no token fetch without CIMD")
@@ -1226,6 +1306,7 @@ class TestApplySkillsMcpChanges:
     def _entry(self, by_client):
         return mcp._build_skills_entry(WS, by_client, list(by_client))
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_divergent_scopes_configure_each_client_in_one_batch(self, monkeypatch):
         configured: list[tuple[str, str, object]] = []
         monkeypatch.setattr(
@@ -1251,6 +1332,7 @@ class TestApplySkillsMcpChanges:
         assert urls["codex"] == mcp.build_skills_mcp_url(WS, ["c.d"])
         assert all(always_load is True for *_, always_load in configured)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_skips_clients_whose_scope_is_unchanged(self, monkeypatch):
         configured: list[str] = []
         monkeypatch.setattr(
@@ -1268,6 +1350,7 @@ class TestApplySkillsMcpChanges:
 
 
 class TestConfigureMcpCommand:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_skips_existing_server_state_by_name(self, monkeypatch):
         saved_states: list[dict] = []
         monkeypatch.setattr(
@@ -1299,6 +1382,7 @@ class TestConfigureMcpCommand:
 
         assert saved_states == []
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_registers_discovered_external_server(self, monkeypatch):
         saved_states: list[dict] = []
         configured: list[tuple[str, str, str, dict]] = []
@@ -1345,6 +1429,7 @@ class TestConfigureMcpCommand:
             }
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_registers_discovered_genie_space_server(self, monkeypatch):
         saved_states: list[dict] = []
         configured: list[tuple[str, str, str, dict]] = []
@@ -1382,6 +1467,7 @@ class TestConfigureMcpCommand:
             }
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_registers_discovered_vector_search_server(self, monkeypatch):
         saved_states: list[dict] = []
         configured: list[tuple[str, str, str, dict]] = []
@@ -1421,6 +1507,7 @@ class TestConfigureMcpCommand:
             }
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_registers_discovered_uc_functions_server(self, monkeypatch):
         saved_states: list[dict] = []
         configured: list[tuple[str, str, str, dict]] = []
@@ -1460,6 +1547,7 @@ class TestConfigureMcpCommand:
             }
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_workspace_wide_walk_streams_services_into_picker(self, monkeypatch):
         """The workspace-wide walk no longer blocks the picker: it runs via the picker's
         background loader and streams each schema's services in as add-choices."""
@@ -1489,6 +1577,7 @@ class TestConfigureMcpCommand:
             f"{mcp.MCP_ADD_PREFIX}{mcp.MCP_SERVICE_SELECTION_PREFIX}mycat.myschema.weather"
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_workspace_wide_walk_shows_timeout_after_partial_results(self, monkeypatch):
         def fake_walk(workspace, profile=None, *, on_services, **kwargs):
             on_services(["main.tools.linear"])
@@ -1507,6 +1596,7 @@ class TestConfigureMcpCommand:
         assert "Timed out after 30s" in message
         assert "ug mcp add --names" in message
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_workspace_wide_walk_reports_incomplete_listing(self, monkeypatch):
         monkeypatch.setattr(
             mcp,
@@ -1521,6 +1611,7 @@ class TestConfigureMcpCommand:
         assert "Discovery stopped before the full list loaded" in message
         assert "ug mcp add --names" in message
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_mcp_service_choice_known_vs_unknown(self):
         # Unregistered -> an add-choice; already-registered -> a removable toggle in replace
         # mode, and read-only under `mcp add` since there is nothing to add.
@@ -1537,6 +1628,7 @@ class TestConfigureMcpCommand:
         assert readonly.checked is False
         assert readonly.status == "✓ Configured"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_skips_slow_walks_unless_source_selected(self, monkeypatch):
         """Vector Search and UC functions walk the workspace and are OFF by
         default on the search-sources screen, so their discovery must not run
@@ -1564,6 +1656,7 @@ class TestConfigureMcpCommand:
         assert mcp.configure_mcp_command() == 0
         assert called == []
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_hints_when_no_selections_and_no_existing_servers(self, monkeypatch, capsys):
         saved_states: list[dict] = []
 
@@ -1582,6 +1675,7 @@ class TestConfigureMcpCommand:
         assert "space to toggle" in output
         assert saved_states == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_preserves_skills_connection_and_hides_it_from_picker(self, monkeypatch):
         """The picker manages mcp-services only; a skills connection is kept out
         of the choices and never removed. Selecting an mcp-service saves both."""
@@ -1628,6 +1722,7 @@ class TestConfigureMcpCommand:
         assert removed == []
         assert skills_entry in saved_states[-1]["mcp_servers"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_drops_stale_foreign_workspace_mcp_entries(self, monkeypatch, capsys):
         saved_states: list[dict] = []
         writes: list[tuple[dict, set]] = []
@@ -1674,6 +1769,7 @@ class TestConfigureMcpCommand:
         assert saved_states, "expected sanitized state to be persisted"
         assert saved_states[0]["mcp_servers"] == [kept_entry]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_removes_orphan_mcp_entries_from_other_workspace_buckets(self, monkeypatch, capsys):
         saved_states: list[dict] = []
         writes: list[tuple[dict, set]] = []
@@ -1732,6 +1828,7 @@ class TestConfigureMcpCommand:
         # One batched user-scope removal for claude (codex was on the entry but isn't installed).
         assert writes == [({}, {"orphan-mcp"})]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_skips_orphan_warning_when_no_leftover_entries(self, monkeypatch, capsys):
         """No leftover entries tracked in other workspaces -> no removal and no warning. A prior
         switch clears the other buckets, so later same-workspace runs land here instead of
@@ -1768,6 +1865,7 @@ class TestConfigureMcpCommand:
         assert "left over from previously-configured workspaces" not in output
         assert writes == []
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_warns_when_app_selection_is_no_longer_discoverable(self, monkeypatch, capsys):
         saved_states: list[dict] = []
         configured: list[tuple[str, str, str, dict]] = []
@@ -1792,6 +1890,7 @@ class TestConfigureMcpCommand:
         assert "mcp-vanished" in output
         assert configured == []
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_warns_for_unrecognized_selection_prefix(self, monkeypatch, capsys):
         saved_states: list[dict] = []
         configured: list[tuple[str, str, str, dict]] = []
@@ -1816,6 +1915,7 @@ class TestConfigureMcpCommand:
         assert "unrecognized" in output
         assert configured == []
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_continues_when_mcp_service_discovery_fails(self, monkeypatch, capsys):
         # A failure discovering the fast `system.ai` list is best-effort: it's skipped with a
         # warning and configure still proceeds (the picker opens; the walk streams in behind it).
@@ -1849,6 +1949,7 @@ class TestConfigureMcpCommand:
         assert configured[0][1] == "databricks-sql"
         assert saved_states[-1]["mcp_servers"][0]["name"] == "databricks-sql"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_forwards_profile_to_discovery(self, monkeypatch):
         saved_states: list[dict] = []
         seen_profiles: dict[str, str | None] = {}
@@ -1874,6 +1975,7 @@ class TestConfigureMcpCommand:
         assert mcp.configure_mcp_command() == 0
         assert seen_profiles == {"mcp-services": "my-profile"}
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_configures_only_ucode_configured_clients(self, monkeypatch, capsys):
         saved_states: list[dict] = []
         configured: list[tuple[str, str, str, dict]] = []
@@ -1908,6 +2010,7 @@ class TestConfigureMcpCommand:
             }
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_registers_databricks_sql_server(self, monkeypatch):
         saved_states: list[dict] = []
         configured: list[tuple[str, str, str, dict]] = []
@@ -1942,6 +2045,7 @@ class TestConfigureMcpCommand:
             }
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_removes_saved_server(self, monkeypatch):
         state = {
             "workspace": WS,
@@ -1989,6 +2093,7 @@ def _stub_location_base(monkeypatch, state):
 
 
 class TestConfigureMcpFromLocation:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_rejects_malformed_location(self, monkeypatch):
         _stub_location_base(monkeypatch, {**CLAUDE_STATE})
         monkeypatch.setattr(mcp, "list_mcp_services", lambda *a, **kw: ([], None))
@@ -2001,6 +2106,7 @@ class TestConfigureMcpFromLocation:
             else:
                 raise AssertionError(f"expected RuntimeError for `{bad}`")
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_invalid_location_raises_with_clear_message(self, monkeypatch):
         _stub_location_base(monkeypatch, {**CLAUDE_STATE})
         monkeypatch.setattr(
@@ -2016,6 +2122,7 @@ class TestConfigureMcpFromLocation:
         else:
             raise AssertionError("expected RuntimeError")
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_other_listing_failure_surfaces_reason(self, monkeypatch):
         _stub_location_base(monkeypatch, {**CLAUDE_STATE})
         monkeypatch.setattr(
@@ -2030,6 +2137,7 @@ class TestConfigureMcpFromLocation:
         else:
             raise AssertionError("expected RuntimeError")
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_rate_limited_raises_typed_error(self, monkeypatch):
         # A 429 raises the distinct McpServiceListingRateLimited (not a generic RuntimeError) so the
         # managed path can skip gracefully without breaking `ug configure`.
@@ -2046,6 +2154,7 @@ class TestConfigureMcpFromLocation:
         else:
             raise AssertionError("expected McpServiceListingRateLimited")
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_registers_every_discovered_service(self, monkeypatch):
         saved_states: list[dict] = []
         configured: list[tuple[str, str, str, dict]] = []
@@ -2091,6 +2200,7 @@ class TestConfigureMcpFromLocation:
             },
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_replaces_servers_outside_location(self, monkeypatch):
         saved_states: list[dict] = []
         configured: list[tuple[str, str, str, dict]] = []
@@ -2135,6 +2245,7 @@ class TestConfigureMcpFromLocation:
             },
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_preserves_skills_connection(self, monkeypatch):
         """A skills connection is owned by the `ug skills` commands, so a replace-mode
         `--location` run must leave it registered rather than treating it as a removal."""
@@ -2170,6 +2281,7 @@ class TestConfigureMcpFromLocation:
         assert removed == []
         assert _find_skills(saved_states[-1]["mcp_servers"]) == [skills_entry]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_existing_entry_gets_reconfigured_for_newly_added_clients(self, monkeypatch):
         """An entry registered before a second agent was configured should
         get registered for that agent on the next --location run."""
@@ -2218,6 +2330,7 @@ class TestConfigureMcpFromLocation:
 class TestAddMcpCommand:
     """`ucode mcp add` (append) registers new servers without removing existing ones."""
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_add_uses_original_server_name(self, monkeypatch):
         saved: list[dict] = []
         registered: list[str] = []
@@ -2235,6 +2348,7 @@ class TestAddMcpCommand:
         assert registered == [expected]
         assert saved[-1]["mcp_servers"][0]["name"] == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_keeps_servers_outside_location(self, monkeypatch):
         """Unlike a replace-mode `--location` run, `mcp add --location` preserves any
         server outside the location instead of removing it."""
@@ -2283,6 +2397,7 @@ class TestAddMcpCommand:
             outside_entry,
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_services_subset_keeps_others_in_location(self, monkeypatch):
         """`mcp add --names` registers the named subset while leaving other
         already-registered services in the same schema untouched."""
@@ -2317,6 +2432,7 @@ class TestAddMcpCommand:
         names = [s["name"] for s in saved_states[-1]["mcp_servers"]]
         assert names == ["system-ai-github", "system-ai-slack"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_empty_services_is_a_noop(self, monkeypatch):
         """`mcp add --names ""` has nothing to add, so it's a no-op that never
         reaches configuration (and doesn't need --location the way a subset does)."""
@@ -2326,6 +2442,7 @@ class TestAddMcpCommand:
         assert mcp.add_mcp_command(services=set()) == 0
         assert called == []
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_agents_scopes_registration_to_named_agent(self, monkeypatch):
         """With two agents configured, `agents={"claude"}` registers the server for
         claude only and records only claude on the saved entry."""
@@ -2351,6 +2468,7 @@ class TestAddMcpCommand:
         assert configured == [("claude", "system-ai-github")]
         assert saved_states[-1]["mcp_servers"][0]["clients"] == ["claude"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_agents_not_configured_raises(self, monkeypatch):
         """`--agents` naming an agent that isn't configured for MCP is a clear error
         (the CLI sets agents up first, so this guards the library entry point)."""
@@ -2383,6 +2501,7 @@ class TestRemoveMcpCommand:
         "clients": ["claude"],
     }
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_removes_only_selected_servers(self, monkeypatch):
         saved_states: list[dict] = []
         removed: list[tuple[str, str]] = []
@@ -2403,6 +2522,7 @@ class TestRemoveMcpCommand:
         assert removed == [("claude", "system-ai-github")]
         assert [s["name"] for s in saved_states[-1]["mcp_servers"]] == ["databricks-sql"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_cancel_makes_no_changes(self, monkeypatch):
         saved_states: list[dict] = []
         _stub_location_base(monkeypatch, {**CLAUDE_STATE, "mcp_servers": [self.SQL]})
@@ -2412,6 +2532,7 @@ class TestRemoveMcpCommand:
         assert mcp.remove_mcp_command() == 0
         assert saved_states == []
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_skills_connection_is_not_offered(self, monkeypatch):
         offered: dict[str, list[str]] = {}
         skills = {
@@ -2437,6 +2558,7 @@ class TestRemoveMcpCommand:
         # removal candidate; only the real MCP server is offered.
         assert offered["names"] == ["system-ai-github"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_no_configured_servers_skips_the_picker(self, monkeypatch):
         prompted: list[bool] = []
         _stub_location_base(monkeypatch, {**CLAUDE_STATE, "mcp_servers": []})
@@ -2447,6 +2569,7 @@ class TestRemoveMcpCommand:
         assert mcp.remove_mcp_command() == 0
         assert prompted == []
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_agents_scopes_removal_to_named_agent(self, monkeypatch):
         """`--agents claude` unregisters the server from claude only; a server that
         was also on codex is kept there with claude stripped from its clients."""
@@ -2477,6 +2600,7 @@ class TestRemoveMcpCommand:
         assert removed == [("claude", "system-ai-github")]
         assert saved_states[-1]["mcp_servers"] == [{**both, "clients": ["codex"]}]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_agents_only_offers_servers_on_that_agent(self, monkeypatch):
         prompted: list[bool] = []
         codex_only = {
@@ -2502,6 +2626,7 @@ class TestRemoveMcpCommand:
 class TestConfigureMcpServicesSubset:
     """`--location <schema> --names a,b,...` configures exactly the named subset."""
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_configures_only_the_requested_subset(self, monkeypatch):
         configured: list[tuple[str, str, str, dict]] = []
         saved_states: list[dict] = []
@@ -2535,6 +2660,7 @@ class TestConfigureMcpServicesSubset:
             "system-ai-gmail",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_matches_bare_short_names(self, monkeypatch):
         configured: list[tuple[str, str, str, dict]] = []
         _stub_location_base(monkeypatch, {**CLAUDE_STATE})
@@ -2554,6 +2680,7 @@ class TestConfigureMcpServicesSubset:
 
         assert [c[1] for c in configured] == ["system-ai-github"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_unknown_requested_service_warns_and_skips(self, monkeypatch):
         configured: list[tuple[str, str, str, dict]] = []
         warnings: list[str] = []
@@ -2582,6 +2709,7 @@ class TestConfigureMcpServicesSubset:
         assert [c[1] for c in configured] == ["system-ai-github"]
         assert any("system.ai.ghost" in w for w in warnings)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_empty_services_removes_everything(self, monkeypatch):
         existing = {
             "name": "system-ai-github",
@@ -2616,6 +2744,7 @@ class TestConfigureMcpServicesSubset:
         assert removed == [("claude", "system-ai-github")]
         assert saved_states[-1]["mcp_servers"] == []
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_adds_and_removes_to_match_new_selection(self, monkeypatch):
         # The live case teammates want mid-session: started with github+slack,
         # then the user deselects slack and selects gmail.
@@ -2670,6 +2799,7 @@ class TestConfigureMcpServicesSubset:
             "system-ai-gmail",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_full_names_without_location_derive_the_schema(self, monkeypatch):
         configured: list[tuple[str, str, str, dict]] = []
         seen: dict[str, str] = {}
@@ -2693,6 +2823,7 @@ class TestConfigureMcpServicesSubset:
         assert seen == {"parent": "system.ai"}
         assert sorted(c[1] for c in configured) == ["system-ai-github", "system-ai-slack"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_short_name_without_location_raises(self):
         try:
             mcp.configure_mcp_command(services={"github"})
@@ -2701,6 +2832,7 @@ class TestConfigureMcpServicesSubset:
         else:
             raise AssertionError("expected RuntimeError for a bare short name without --location")
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_full_names_spanning_multiple_schemas_without_location_raises(self):
         try:
             mcp.configure_mcp_command(services={"system.ai.github", "other.cat.thing"})
@@ -2721,6 +2853,7 @@ def _by_client(clients, locations):
 
 
 class TestResolveSkillsMcpServers:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_builds_single_canonical_entry(self):
         servers = mcp._resolve_skills_mcp_servers(
             WS, ["claude"], _by_client(["claude"], ["main.default"]), []
@@ -2734,6 +2867,7 @@ class TestResolveSkillsMcpServers:
         assert entry["auth"] == "proxy"
         assert entry["clients"] == ["claude"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_keeps_other_entries_and_rebuilds_to_one_skills_entry(self):
         service_entry = {
             "name": "system-ai-github",
@@ -2758,6 +2892,7 @@ class TestResolveSkillsMcpServers:
         # Prior skills clients merge with the newly-configured ones (order-stable).
         assert skills[0]["clients"] == ["codex", "claude"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_drops_entry_matching_skills_server_name_even_without_kind(self):
         old_named = {
             "name": mcp.SKILLS_MCP_SERVER_NAME,
@@ -2770,6 +2905,7 @@ class TestResolveSkillsMcpServers:
         assert len(servers) == 1
         assert servers[0]["kind"] == mcp.SKILLS_MCP_KIND
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_url_derives_from_locations_not_stale_url(self):
         stale = {
             "name": mcp.SKILLS_MCP_SERVER_NAME,
@@ -2783,6 +2919,7 @@ class TestResolveSkillsMcpServers:
         )
         assert servers[0]["url"] == f"{WS}/ai-gateway/skills/?schema=new.two"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_empty_locations_yields_bare_route(self):
         servers = mcp._resolve_skills_mcp_servers(WS, ["claude"], [], [])
         assert servers[0]["skill_locations"] == []
@@ -2797,6 +2934,7 @@ def _skills_state(mcp_servers=None):
 
 
 class TestSkillMcpLocations:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_reads_locations_off_skills_entry(self):
         state = _skills_state(
             mcp._resolve_skills_mcp_servers(
@@ -2805,10 +2943,12 @@ class TestSkillMcpLocations:
         )
         assert mcp._skill_mcp_locations(state) == ["A.a", "B.b"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_empty_when_no_skills_entry(self):
         assert mcp._skill_mcp_locations(_skills_state([])) == []
         assert mcp._skill_mcp_locations(_skills_state()) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_ignores_malformed_default_locations(self):
         entry = {"kind": mcp.SKILLS_MCP_KIND, "skill_locations": "not-a-list"}
         state = _skills_state([entry])
@@ -2816,6 +2956,7 @@ class TestSkillMcpLocations:
         assert mcp._skill_mcp_locations(state) == []
         assert mcp.skill_locations_for_client(entry, "claude") == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_per_client_scopes_are_independent(self):
         entry = mcp._build_skills_entry(
             WS,
@@ -2829,6 +2970,7 @@ class TestSkillMcpLocations:
         ]
         assert mcp.skill_locations_for_client(entry, "codex") == ["common.schema"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_legacy_flat_scope_mirrors_to_every_client(self):
         entry = {
             "kind": mcp.SKILLS_MCP_KIND,
@@ -2841,15 +2983,19 @@ class TestSkillMcpLocations:
 
 
 class TestUnionLocations:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_appends_new_after_existing(self):
         assert mcp._union_locations(["a.b"], ["c.d"]) == ["a.b", "c.d"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_drops_locations_already_present(self):
         assert mcp._union_locations(["a.b", "c.d"], ["c.d", "e.f"]) == ["a.b", "c.d", "e.f"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_empty_base_returns_new(self):
         assert mcp._union_locations([], ["a.b", "c.d"]) == ["a.b", "c.d"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_drops_duplicate_new_locations(self):
         assert mcp._union_locations(["a.b"], ["c.d", "c.d"]) == ["a.b", "c.d"]
 
@@ -2858,6 +3004,7 @@ class TestAddSkillsCommand:
     """`ucode skills add --via mcp` unions schemas into the connection scope (additive),
     keeping any already configured."""
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_unions_into_existing_scope(self, monkeypatch):
         state = _skills_state(
             mcp._resolve_skills_mcp_servers(WS, ["claude"], _by_client(["claude"], ["A.a"]), [])
@@ -2870,6 +3017,7 @@ class TestAddSkillsCommand:
 
         assert _find_skills(state["mcp_servers"])[0]["skill_locations"] == ["A.a", "B.b"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_existing_schema_leaves_scope_unchanged(self, monkeypatch):
         state = _skills_state(
             mcp._resolve_skills_mcp_servers(
@@ -2884,6 +3032,7 @@ class TestAddSkillsCommand:
 
         assert _find_skills(state["mcp_servers"])[0]["skill_locations"] == ["A.a", "B.b"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_registers_scope_from_empty_state(self, monkeypatch):
         state = _skills_state()
         _stub_location_base(monkeypatch, state)
@@ -2894,6 +3043,7 @@ class TestAddSkillsCommand:
 
         assert _find_skills(state["mcp_servers"])[0]["skill_locations"] == ["A.a"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_agents_updates_only_selected_client_scope(self, monkeypatch):
         configured: list[tuple[str, str]] = []
         prior = mcp._resolve_skills_mcp_servers(
@@ -2916,6 +3066,7 @@ class TestAddSkillsCommand:
         assert mcp.skill_locations_for_client(entry, "codex") == ["A.a"]
         assert configured == [("claude", f"{WS}/ai-gateway/skills/?schema=A.a&schema=B.b")]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_global_addition_reaches_every_client_and_keeps_divergence(self, monkeypatch):
         prior = mcp._resolve_skills_mcp_servers(
             WS, ["claude", "codex"], {"claude": ["A.a", "B.b"], "codex": ["A.a"]}, []
@@ -2932,6 +3083,7 @@ class TestAddSkillsCommand:
         assert mcp.skill_locations_for_client(entry, "claude") == ["A.a", "B.b", "C.c"]
         assert mcp.skill_locations_for_client(entry, "codex") == ["A.a", "C.c"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_agents_add_matching_existing_scope_is_a_noop(self, monkeypatch):
         configured: list[tuple[str, str]] = []
         prior = mcp._resolve_skills_mcp_servers(
@@ -2955,6 +3107,7 @@ class TestAddSkillsCommand:
 
 
 class TestConfiguredSkillLocations:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_unions_locations_across_targeted_clients(self):
         state = _skills_state(
             mcp._resolve_skills_mcp_servers(
@@ -2964,6 +3117,7 @@ class TestConfiguredSkillLocations:
         assert mcp.configured_skill_locations(state, ["claude", "codex"]) == {"A.a", "B.b", "C.c"}
         assert mcp.configured_skill_locations(state, ["claude"]) == {"A.a", "B.b"}
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_empty_when_nothing_configured(self):
         assert mcp.configured_skill_locations(_skills_state(), ["claude"]) == set()
 
@@ -2983,17 +3137,20 @@ def _skill_ref(securable, *, catalog="main", schema="default"):
 
 
 class TestSkillSchemaPicker:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_choice_value_is_location_and_shows_count(self):
         choice = mcp._skill_schema_choice("main.default", 3, in_scope=False)
         assert choice.value == "main.default"
         assert "3 skills" in choice.title
         assert "already in skill MCP" not in choice.title
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_choice_singular_count_and_in_scope_flag(self):
         choice = mcp._skill_schema_choice("ml.prod", 1, in_scope=True)
         assert "1 skill" in choice.title and "1 skills" not in choice.title
         assert "already in skill MCP" in choice.title
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_background_loader_streams_one_row_per_schema(self, monkeypatch):
         def fake_list_all(ws, tok, *, on_skills=None, **kwargs):
             on_skills([_skill_ref("triage"), _skill_ref("pii")])
@@ -3012,6 +3169,7 @@ class TestSkillSchemaPicker:
         assert "2 skills" in appended[0].title and "already in skill MCP" not in appended[0].title
         assert "already in skill MCP" in appended[1].title
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_background_loader_reports_timeout_message(self, monkeypatch):
         def fake_list_all(ws, tok, *, on_skills=None, **kwargs):
             on_skills([_skill_ref("triage")])
@@ -3029,6 +3187,7 @@ class TestSkillSchemaPicker:
 
         assert message == "⚠️ Timed out after 30s, found 2 skill schemas"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_prompt_returns_selected_locations(self, monkeypatch):
         loader = lambda append: None  # noqa: E731
         captured = {}
@@ -3043,6 +3202,7 @@ class TestSkillSchemaPicker:
         assert captured["loading_noun"] == "skill schemas"
         assert captured["background_loader"] is loader
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_prompt_returns_none_on_cancel(self, monkeypatch):
         monkeypatch.setattr(mcp, "scrolling_checkbox", lambda *a, **k: _FakePrompt(None))
         assert mcp.prompt_for_skill_schema_choices(lambda append: None) is None
@@ -3070,16 +3230,19 @@ class TestConfigureSkillsMcpPickerCommand:
         monkeypatch.setattr(mcp, "add_skill_locations_to_mcp", fake_add)
         return calls
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_adds_selected_locations(self, monkeypatch):
         calls = self._stub(monkeypatch, ["main.default", "ml.prod"])
         assert mcp.configure_skills_mcp_picker_command() == 0
         assert calls["added"] == (WS, "profile", ["claude"], ["main.default", "ml.prod"])
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_cancel_adds_nothing(self, monkeypatch):
         calls = self._stub(monkeypatch, None)
         assert mcp.configure_skills_mcp_picker_command() == 0
         assert "added" not in calls
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_empty_selection_adds_nothing(self, monkeypatch):
         calls = self._stub(monkeypatch, [])
         assert mcp.configure_skills_mcp_picker_command() == 0
@@ -3108,6 +3271,7 @@ class TestRemoveSkillsCommand:
         monkeypatch.setattr(mcp, "save_state", lambda s: None)
         return configured
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_removes_selected_schema_from_every_client(self, monkeypatch):
         state = self._state()
         configured = self._stub(monkeypatch, state, ["A.a"])
@@ -3122,6 +3286,7 @@ class TestRemoveSkillsCommand:
             ("codex", f"{WS}/ai-gateway/skills/?schema=B.b"),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_removing_all_schemas_keeps_schemaless_connection(self, monkeypatch):
         state = self._state()
         configured = self._stub(monkeypatch, state, ["A.a", "B.b"])
@@ -3135,6 +3300,7 @@ class TestRemoveSkillsCommand:
             ("codex", f"{WS}/ai-gateway/skills/"),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_nothing_configured_is_a_noop(self, monkeypatch):
         state = {
             "workspace": WS,
@@ -3151,6 +3317,7 @@ class TestRemoveSkillsCommand:
         assert mcp.remove_skills_command() == 0
         assert "called" not in captured
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_offers_each_client_scope_to_the_picker(self, monkeypatch):
         state = self._state({"claude": ["A.a", "B.b"], "codex": ["A.a"]})
         captured: dict[str, dict[str, list[str]]] = {}
@@ -3165,6 +3332,7 @@ class TestRemoveSkillsCommand:
         assert mcp.remove_skills_command() == 0
         assert captured["scopes"] == {"claude": ["A.a", "B.b"], "codex": ["A.a"]}
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_agent_scope_removes_from_only_named_client(self, monkeypatch):
         # The headline fix: add-all then remove --agents claude drops the schema for claude only.
         state = self._state()
@@ -3177,6 +3345,7 @@ class TestRemoveSkillsCommand:
         assert mcp.skill_locations_for_client(entry, "codex") == ["A.a", "B.b"]
         assert configured == [("claude", f"{WS}/ai-gateway/skills/?schema=B.b")]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_agent_scope_offers_only_named_clients_scope(self, monkeypatch):
         state = self._state({"claude": ["A.a", "B.b"], "codex": ["A.a"]})
         captured: dict[str, dict[str, list[str]]] = {}
@@ -3191,6 +3360,7 @@ class TestRemoveSkillsCommand:
         assert mcp.remove_skills_command(agents={"claude"}) == 0
         assert captured["scopes"] == {"claude": ["A.a", "B.b"]}
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_agent_scope_with_empty_scope_is_a_noop(self, monkeypatch):
         state = self._state({"claude": ["A.a"], "codex": []})
         captured: dict[str, bool] = {}
@@ -3227,6 +3397,7 @@ class TestRemoveSkillsLocationsCommand:
         monkeypatch.setattr(mcp, "save_state", lambda s: None)
         return configured
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_removes_named_schema_from_every_client(self, monkeypatch):
         state = self._state()
         configured = self._stub(monkeypatch, state)
@@ -3241,6 +3412,7 @@ class TestRemoveSkillsLocationsCommand:
             ("codex", f"{WS}/ai-gateway/skills/?schema=B.b"),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_schema_not_in_scope_is_a_noop(self, monkeypatch):
         state = self._state()
         configured = self._stub(monkeypatch, state)
@@ -3251,6 +3423,7 @@ class TestRemoveSkillsLocationsCommand:
         assert mcp.skill_locations_for_client(entry, "claude") == ["A.a", "B.b"]
         assert configured == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_agents_removes_from_only_named_client(self, monkeypatch):
         state = self._state()
         configured = self._stub(monkeypatch, state)
@@ -3262,6 +3435,7 @@ class TestRemoveSkillsLocationsCommand:
         assert mcp.skill_locations_for_client(entry, "codex") == ["A.a", "B.b"]
         assert configured == [("claude", f"{WS}/ai-gateway/skills/?schema=B.b")]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_removing_all_schemas_keeps_schemaless_connection(self, monkeypatch):
         state = self._state()
         configured = self._stub(monkeypatch, state)
@@ -3284,6 +3458,7 @@ class TestRegisterSchemalessSkillsConnection:
         monkeypatch.setattr(mcp, "save_state", lambda state: saved_states.append(state.copy()))
         return saved_states
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_registers_bare_route_when_none_exists(self, monkeypatch):
         saved_states = self._stub(monkeypatch)
         state = _skills_state([])
@@ -3295,6 +3470,7 @@ class TestRegisterSchemalessSkillsConnection:
         assert skills[0]["skill_locations"] == []
         assert skills[0]["url"] == f"{WS}/ai-gateway/skills/"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_preserves_prior_mcp_location_set(self, monkeypatch):
         self._stub(monkeypatch)
         prior = mcp._resolve_skills_mcp_servers(
@@ -3306,6 +3482,7 @@ class TestRegisterSchemalessSkillsConnection:
 
         assert _find_skills(state["mcp_servers"])[0]["skill_locations"] == ["X.x", "Y.y"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_download_path_suppresses_summary(self, monkeypatch, capsys):
         self._stub(monkeypatch)
         state = _skills_state([])
@@ -3326,6 +3503,7 @@ class TestConfigureBareSkillsMcpCommand:
         monkeypatch.setattr(mcp, "save_state", lambda state: saved_states.append(state.copy()))
         return saved_states, configured
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_first_run_registers_bare_route_and_reports_first_time(self, monkeypatch, capsys):
         saved_states, configured = self._stub(monkeypatch, _skills_state())
 
@@ -3340,6 +3518,7 @@ class TestConfigureBareSkillsMcpCommand:
         assert "Configuring for: Claude Code" in out
         assert "Skills MCP registered" in out
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_existing_connection_reregisters_and_reports_not_first_time(self, monkeypatch, capsys):
         prior = mcp._resolve_skills_mcp_servers(WS, ["claude"], _by_client(["claude"], []), [])
         _, configured = self._stub(monkeypatch, _skills_state(prior))
@@ -3353,14 +3532,17 @@ class TestConfigureBareSkillsMcpCommand:
 
 
 class TestSkillsToolsDescription:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_bare_route_names_utility_tools_only(self):
         assert mcp._skills_tools_description([]) == "UC skill utility tools"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_scoped_names_utility_plus_skills_tools(self):
         assert mcp._skills_tools_description(["main.default"]) == (
             "UC skill utility tools + skills tools in schema main.default"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_multiple_schemas_joined_with_and(self):
         assert mcp._skills_tools_description(["a.b", "c.d", "e.f"]) == (
             "UC skill utility tools + skills tools in schema a.b, c.d and e.f"
@@ -3368,12 +3550,15 @@ class TestSkillsToolsDescription:
 
 
 class TestAgentsShareOneScope:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_true_when_scopes_match(self):
         assert mcp.agents_share_one_scope({"claude": ["a.b"], "codex": ["a.b"]}) is True
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_false_when_scopes_diverge(self):
         assert mcp.agents_share_one_scope({"claude": ["a.b"], "codex": ["c.d"]}) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_true_with_no_configured_clients(self):
         assert mcp.agents_share_one_scope({}) is True
 
@@ -3383,6 +3568,7 @@ class TestPrintSkillsSummary:
         clients = ["claude", "codex"]
         return mcp._resolve_skills_mcp_servers(WS, clients, _by_client(clients, locations), [])[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_reports_scoped_connection(self, capsys):
         mcp._print_skills_summary(self._entry(["main.default"]))
         assert _unwrap(capsys.readouterr().out) == (
@@ -3395,6 +3581,7 @@ class TestPrintSkillsSummary:
             "restart the agent for the skills to take effect."
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_reports_schemaless_connection(self, capsys):
         mcp._print_skills_summary(self._entry([]))
         assert _unwrap(capsys.readouterr().out) == (
@@ -3409,6 +3596,7 @@ class TestPrintSkillsSummary:
 
 
 class TestRevertMcpConfigs:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_revert_removes_delivery_from_prior_workspace(self, tmp_path, monkeypatch):
         from ucode import state as state_mod
 
@@ -3424,6 +3612,7 @@ class TestRevertMcpConfigs:
         assert result.removed.get("claude")
         assert json.loads(path.read_text())["mcpServers"] == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_revert_keeps_prior_workspace_delivery_if_cleanup_fails(self, monkeypatch):
         from ucode import state as state_mod
 
@@ -3440,6 +3629,7 @@ class TestRevertMcpConfigs:
         assert result.cleanup_failed
         assert state_mod.load_user_mcp_delivery() == (WS, [server])
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_revert_removes_entries_from_pending_partial_delivery(self, tmp_path, monkeypatch):
         from ucode import state as state_mod
 
@@ -3455,6 +3645,7 @@ class TestRevertMcpConfigs:
         assert result.removed.get("claude")
         assert json.loads(path.read_text())["mcpServers"] == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_revert_retains_pending_record_when_cleanup_fails(self, monkeypatch):
         from ucode import state as state_mod
 
@@ -3471,6 +3662,7 @@ class TestRevertMcpConfigs:
         assert result.cleanup_failed
         assert state_mod.load_user_mcp_delivery() == (WS, [server])
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_revert_reports_failed_cleanup_once(self, monkeypatch, capsys):
         from ucode import state as state_mod
 
@@ -3487,6 +3679,7 @@ class TestRevertMcpConfigs:
         assert result.cleanup_failed
         assert _unwrap(capsys.readouterr().out).count("Claude config is locked") == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_removes_cli_registered_servers_from_every_client(self, monkeypatch):
         removed: list[tuple[str, str]] = []
 
@@ -3522,6 +3715,7 @@ class TestRevertMcpConfigs:
             "copilot": True,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_one_agents_failed_removal_does_not_stop_the_others(self, monkeypatch, capsys):
         removed: list[tuple[str, str]] = []
 
@@ -3544,6 +3738,7 @@ class TestRevertMcpConfigs:
             in _unwrap(capsys.readouterr().out)
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_removes_copilot_servers_from_its_user_config_and_the_legacy_side_file(self):
         user_config = mcp.copilot.copilot_mcp_config_path()
         user_config.parent.mkdir(parents=True, exist_ok=True)
@@ -3561,6 +3756,7 @@ class TestRevertMcpConfigs:
         assert json.loads(user_config.read_text())["mcpServers"] == {"mine": {"x": 1}}
         assert not legacy.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_commented_copilot_config_without_its_cli_does_not_stop_the_revert(
         self, monkeypatch, capsys
     ):
@@ -3588,6 +3784,7 @@ class TestRevertMcpConfigs:
         assert user_config.read_text(encoding="utf-8") == jsonc
         assert "Remove the comments" in _unwrap(capsys.readouterr().out)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_removes_skills_registry_across_its_clients(self, monkeypatch):
         removed: list[tuple[str, str]] = []
         monkeypatch.setattr(
@@ -3626,6 +3823,7 @@ class TestPurgeCrossWorkspaceSkillsEntry:
             monkeypatch.setattr(getattr(mcp, client), "write_user_mcp_servers", make(client))
         return writes
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_global_flag_leaves_cross_workspace_residue(self, monkeypatch):
         # `ug configure --global` writes no per-user MCP registrations, removals included.
         foreign = {"name": "old", "url": "https://other.databricks.com/x", "clients": ["claude"]}
@@ -3640,6 +3838,7 @@ class TestPurgeCrossWorkspaceSkillsEntry:
         assert all(calls == [] for calls in writes.values())
         assert state["mcp_servers"] == [foreign]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_workspace_switch_removes_residue_once_per_client(self, monkeypatch):
         from ucode import state as state_mod
 
@@ -3671,6 +3870,7 @@ class TestPurgeCrossWorkspaceSkillsEntry:
         assert full["workspaces"][WS]["mcp_servers"] == []
         assert full["workspaces"][foreign]["mcp_servers"] == [skills_entry]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_reports_residue_removed_from_other_workspace(self, monkeypatch, capsys):
         from ucode import state as state_mod
 
@@ -3695,6 +3895,7 @@ class TestPurgeCrossWorkspaceSkillsEntry:
         # The other workspace's bucket record is preserved for a later switch back.
         assert state_mod.load_full_state()["workspaces"][other]["mcp_servers"] == [entry]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_repeat_run_silent_when_entries_already_removed(self, monkeypatch, capsys):
         from ucode import state as state_mod
 
@@ -3719,6 +3920,7 @@ class TestPurgeCrossWorkspaceSkillsEntry:
         )
         assert state_mod.load_full_state()["workspaces"][other]["mcp_servers"] == [entry]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_skips_names_the_current_workspace_manages(self, monkeypatch, capsys):
         from ucode import state as state_mod
 
@@ -3748,6 +3950,7 @@ class TestPurgeCrossWorkspaceSkillsEntry:
             capsys.readouterr().out
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_same_name_in_destination_only_protects_its_selected_client(self, monkeypatch):
         from ucode import state as state_mod
 
@@ -3768,6 +3971,7 @@ class TestPurgeCrossWorkspaceSkillsEntry:
         assert writes["codex"] == []
         assert state_mod.load_state()["mcp_servers"] == [selected]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize(
         "failure",
         [RuntimeError("config is locked"), OSError("no such file"), None],
@@ -3805,6 +4009,7 @@ class TestPurgeCrossWorkspaceSkillsEntry:
         assert codex_writes == [({}, {mcp.SKILLS_MCP_SERVER_NAME})]
         assert state_mod.load_state()["mcp_servers"] == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_drops_foreign_workspace_skills_entry(self, monkeypatch):
         saved_states: list[dict] = []
         foreign = "https://other.databricks.com"
@@ -3831,6 +4036,7 @@ class TestResolveManagedMcpServers:
     def _no_real_token_lookup(self, monkeypatch):
         monkeypatch.setattr(mcp, "get_databricks_token", lambda *a, **k: "tok")
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_location_registers_the_whole_schema(self, monkeypatch):
         captured: dict = {}
 
@@ -3848,6 +4054,7 @@ class TestResolveManagedMcpServers:
         assert captured["original"] == []
         assert [s["name"] for s in out] == ["system-ai-a"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_names_build_entries_directly_without_discovery(self, monkeypatch):
         # Explicit FQNs register without a ListMcpServices round-trip: the proxy URL is
         # deterministic from the name, so `ug configure` skips discovery (and the Atlas load a
@@ -3870,6 +4077,7 @@ class TestResolveManagedMcpServers:
         assert github["auth"] == "proxy"
         assert github["clients"] == ["claude", "codex"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_duplicate_names_collapse_to_one_entry(self, monkeypatch):
         monkeypatch.setattr(
             mcp,
@@ -3881,6 +4089,7 @@ class TestResolveManagedMcpServers:
         )
         assert [s["name"] for s in out] == ["system-ai-github"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_malformed_names_are_skipped_with_a_warning(self, monkeypatch):
         # A bare (`github`) or over-qualified (`a.b.c.d`) name isn't a full FQN and can't be
         # located under a single `<catalog>.<schema>`. Skip it with a warning rather than failing,
@@ -3901,6 +4110,7 @@ class TestResolveManagedMcpServers:
         assert {s["name"] for s in out} == {"system-ai-slack"}
         assert warned and "github" in warned[0] and "a.b.c.d" in warned[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_all_malformed_names_returns_empty_without_discovery(self, monkeypatch):
         monkeypatch.setattr(mcp, "print_warning", lambda msg: None)
         monkeypatch.setattr(
@@ -3913,6 +4123,7 @@ class TestResolveManagedMcpServers:
             == []
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_empty_selector_returns_empty(self):
         assert mcp._resolve_managed_mcp_servers({}, WS, None, ["claude"]) == []
 
@@ -3932,6 +4143,7 @@ class TestResolveManagedMcpServers:
 
         return fake_loc
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_sources_register_every_listed_schema(self, monkeypatch):
         # The common case: keep `system.ai` and add a team schema in one managed config.
         discovered: list[str] = []
@@ -3948,6 +4160,7 @@ class TestResolveManagedMcpServers:
         assert sorted(discovered) == ["main.exa", "system.ai"]
         assert {s["name"] for s in out} == {"system-ai-github", "main-exa-search"}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_sources_mix_a_schema_with_a_single_named_service(self, monkeypatch):
         # Exact names in `sources` build directly; only the `.*` pattern drives discovery.
         discovered: list[str] = []
@@ -3965,6 +4178,7 @@ class TestResolveManagedMcpServers:
         assert by_name["main-tools-foo"]["url"] == mcp.build_mcp_service_url(WS, "main.tools.foo")
         assert by_name["main-tools-foo"]["clients"] == ["claude", "codex"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_sources_register_a_service_once_when_a_pattern_also_covers_it(self, monkeypatch):
         discovered: list[str] = []
         monkeypatch.setattr(
@@ -3978,6 +4192,7 @@ class TestResolveManagedMcpServers:
         assert [s["name"] for s in out] == ["system-ai-github"]
         assert discovered == ["system.ai"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_sources_skip_malformed_entries_with_a_warning(self, monkeypatch):
         warned: list[str] = []
         monkeypatch.setattr(mcp, "print_warning", lambda msg: warned.append(msg))
@@ -3993,6 +4208,7 @@ class TestResolveManagedMcpServers:
         assert [s["name"] for s in out] == ["system-ai-slack"]
         assert len(warned) == 1 and all(entry in warned[0] for entry in bad)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_sources_skip_a_schema_the_listing_api_reports_missing(self, monkeypatch):
         # Goes through the real location resolver: the listing API's HTTP 404 for one schema must be
         # skipped while the other schema and the exact name register, and the token is used as given.
@@ -4036,6 +4252,7 @@ class TestResolveManagedMcpServers:
 
         monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_sources_fail_on_a_later_page_error_instead_of_registering_a_partial_set(
         self, monkeypatch
     ):
@@ -4047,6 +4264,7 @@ class TestResolveManagedMcpServers:
                 {"sources": ["system.ai.*"]}, WS, None, ["claude"], token="tok"
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_sources_fail_when_a_later_page_returns_404(self, monkeypatch):
         # A 404 on page 2 is an incomplete listing, not a missing schema, so the schema's servers
         # must not be dropped.
@@ -4064,6 +4282,7 @@ class TestResolveManagedMcpServers:
             )
         assert not isinstance(excinfo.value, mcp.McpLocationNotFound)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_sources_fail_when_every_schema_is_missing(self, monkeypatch):
         # With nothing left to register, a missing schema fails like a missing single location, so
         # reconcile keeps the servers already registered instead of removing them all.
@@ -4076,6 +4295,7 @@ class TestResolveManagedMcpServers:
                 {"sources": ["main.typo.*", "main.gone.*"]}, WS, None, ["claude"], token="tok"
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_sources_treat_a_later_page_rate_limit_as_rate_limited(self, monkeypatch):
         # A later-page 429 keeps the rate-limit handling (skip this run quietly), not a generic error.
         import ucode.databricks as db_mod
@@ -4091,6 +4311,7 @@ class TestResolveManagedMcpServers:
                 {"sources": ["system.ai.*"]}, WS, None, ["claude"], token="tok"
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_names_warn_when_two_services_share_an_entry_name(self, monkeypatch):
         warned: list[str] = []
         monkeypatch.setattr(mcp, "print_warning", lambda msg: warned.append(msg))
@@ -4100,6 +4321,7 @@ class TestResolveManagedMcpServers:
         assert [s["url"] for s in out] == [mcp.build_mcp_service_url(WS, "main.a-b.c")]
         assert len(warned) == 1 and "main.a.b-c" in warned[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_sources_warn_when_two_services_share_an_entry_name(self, monkeypatch):
         warned: list[str] = []
         monkeypatch.setattr(mcp, "print_warning", lambda msg: warned.append(msg))
@@ -4116,6 +4338,7 @@ class TestResolveManagedMcpServers:
 
     # The deprecated single location keeps the lenient paging it always had: on a failed later
     # page it registers the pages it got. Only `sources` requires a complete listing.
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_location_keeps_its_lenient_paging(self, monkeypatch):
         self._two_page_listing_that_fails_on_page_two(monkeypatch)
         out = mcp._resolve_managed_mcp_servers(
@@ -4123,6 +4346,7 @@ class TestResolveManagedMcpServers:
         )
         assert [s["name"] for s in out] == ["system-ai-github"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_sources_propagate_other_discovery_failures(self, monkeypatch):
         # Only a missing schema is skipped; any other failure must not yield a partial set.
         def fake_loc(ws, profile, clients, location, original, services=None, **kwargs):
@@ -4134,6 +4358,7 @@ class TestResolveManagedMcpServers:
                 {"sources": ["system.ai.*", "main.tools.foo"]}, WS, None, ["claude"]
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_sources_take_precedence_over_a_location(self, monkeypatch):
         discovered: list[str] = []
         monkeypatch.setattr(
@@ -4150,6 +4375,7 @@ class TestResolveManagedMcpServers:
         assert discovered == ["main.exa"]
         assert [s["name"] for s in out] == ["main-exa-search"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_sources_propagate_a_rate_limited_schema(self, monkeypatch):
         # A partial result would unregister the rate-limited schema's servers, so the whole resolve
         # fails the same way a single location does and the caller skips MCP setup this run.
@@ -4166,6 +4392,7 @@ class TestResolveManagedMcpServers:
 
 
 class TestReconcileManagedMcpServers:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_other_agent_launch_ignores_codex_machine_conflict(self, tmp_path, monkeypatch):
         from ucode import state as state_mod
 
@@ -4220,6 +4447,7 @@ class TestReconcileManagedMcpServers:
                 launch_agent="codex",
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_partial_user_write_is_removed_on_workspace_switch(self, tmp_path, monkeypatch):
         from ucode import state as state_mod
 
@@ -4269,6 +4497,7 @@ class TestReconcileManagedMcpServers:
         assert state_mod.load_user_mcp_delivery() == (new, [])
         assert not state_mod.user_mcp_delivery_pending()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_failed_switch_retains_source_workspace_for_launch_cleanup(self, tmp_path, monkeypatch):
         from ucode import state as state_mod
 
@@ -4307,6 +4536,7 @@ class TestReconcileManagedMcpServers:
         assert json.loads(path.read_text())["mcpServers"] == {}
         assert state_mod.load_user_mcp_delivery() == (new, [])
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_pending_switch_cleanup_when_returning_to_source(self, tmp_path, monkeypatch):
         from ucode import state as state_mod
 
@@ -4330,6 +4560,7 @@ class TestReconcileManagedMcpServers:
         assert state_mod.load_user_mcp_delivery() == (old, [])
         assert not state_mod.user_mcp_delivery_pending()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_pending_same_workspace_reapplies_after_partial_write(self, monkeypatch):
         from ucode import state as state_mod
 
@@ -4362,6 +4593,7 @@ class TestReconcileManagedMcpServers:
         assert state_mod.load_user_mcp_delivery() == (WS, [server])
         assert not state_mod.user_mcp_delivery_pending()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_cross_workspace_launch_removes_user_entries_without_discovery(
         self, tmp_path, monkeypatch
     ):
@@ -4383,6 +4615,7 @@ class TestReconcileManagedMcpServers:
         assert json.loads(path.read_text())["mcpServers"] == {}
         assert delivery[0] == (new, [])
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_cross_workspace_cleanup_failure_keeps_delivery_for_retry(self, monkeypatch):
         old, new = "https://old.example.com", "https://new.example.com"
         previous = [{"name": "old-tool", "url": f"{old}/mcp", "clients": ["claude"]}]
@@ -4401,6 +4634,7 @@ class TestReconcileManagedMcpServers:
         with pytest.raises(OSError, match="write denied"):
             mcp.clear_previous_workspace_user_mcp_servers({"workspace": new})
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_cross_workspace_cleanup_restores_destination_name_for_other_agent(self, monkeypatch):
         old, new = "https://old.example.com", "https://new.example.com"
         previous = [{"name": "shared", "url": f"{old}/mcp", "clients": ["claude"]}]
@@ -4426,6 +4660,7 @@ class TestReconcileManagedMcpServers:
         assert writes == [(previous, []), ([], [selected])]
         assert delivery == [(new, [])]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_user_scope_tracks_shared_delivery_across_workspace_switches(
         self, tmp_path, monkeypatch
     ):
@@ -4521,6 +4756,7 @@ class TestReconcileManagedMcpServers:
             ),
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_missing_delivery_record_reapplies_saved_user_entries(self, monkeypatch):
         server = {"name": "tool", "url": f"{WS}/mcp", "clients": ["claude"]}
         state = {"workspace": WS, "profile": None, "managed_mcp_servers": [server]}
@@ -4550,6 +4786,7 @@ class TestReconcileManagedMcpServers:
 
         assert applied["force_reapply"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_configure_keeps_pending_record_when_cleanup_fails(self, monkeypatch, capsys):
         previous = {"name": "tool", "url": f"{WS}/mcp", "clients": ["claude"]}
         state = {"workspace": WS, "profile": None, "managed_mcp_servers": [previous]}
@@ -4600,6 +4837,7 @@ class TestReconcileManagedMcpServers:
         assert pending and not completed
         assert "Claude config locked" in _unwrap(capsys.readouterr().out)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_failed_cleanup_names_every_client(self, monkeypatch):
         monkeypatch.setattr(
             mcp.claude,
@@ -4620,6 +4858,7 @@ class TestReconcileManagedMcpServers:
         assert "Claude Code: Claude config locked" in str(excinfo.value)
         assert "Codex: Codex config locked" in str(excinfo.value)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_registers_for_enabled_mcp_clients(self, monkeypatch):
         # Both selector shapes reach reconcile the same way (resolution is unit-tested separately),
         # so a `names` config drives registration for every enabled MCP-client agent.
@@ -4645,6 +4884,7 @@ class TestReconcileManagedMcpServers:
         assert applied["prev"] == [] and applied["working"] == out
         assert saved["managed_mcp_servers"] == out
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("same_url", [True, False])
     def test_first_launch_registers_only_entries_missing_from_machine_file(
         self, monkeypatch, same_url
@@ -4688,6 +4928,7 @@ class TestReconcileManagedMcpServers:
         assert [entry["name"] for entry in applied["working"]] == expected
         assert [entry["name"] for entry in saved["managed_mcp_servers"]] == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("client", ["claude", "codex"])
     @pytest.mark.parametrize("published", [True, False], ids=["published_config", "first_launch"])
     @pytest.mark.parametrize("same_url", [True, False])
@@ -4748,6 +4989,7 @@ class TestReconcileManagedMcpServers:
         assert applied["working"] == expected
         assert saved["managed_mcp_servers"] == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_unpublished_claude_machine_entry_does_not_suppress_first_launch(self, monkeypatch):
         url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
         state = {"workspace": WS, "profile": None, "managed_mcp_servers": []}
@@ -4779,6 +5021,7 @@ class TestReconcileManagedMcpServers:
             {"name": "system-ai-github", "url": url, "clients": ["claude"]}
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_codex_system_config_suppresses_duplicate_user_registration_on_published_configure(
         self, monkeypatch, tmp_path
     ):
@@ -4823,6 +5066,7 @@ class TestReconcileManagedMcpServers:
 
         assert applied["working"] == []
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_codex_machine_entry_for_another_workspace_blocks_user_fallback(self, monkeypatch):
         url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
         previous = {"name": "system-ai-github", "url": url, "clients": ["codex"]}
@@ -4874,6 +5118,7 @@ class TestReconcileManagedMcpServers:
         assert applied == {}
         assert saved == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_codex_native_entry_from_other_workspace_blocks_proxy_collision(self, monkeypatch):
         current_url = f"{WS}{mcp.AIGW_MCP_SERVICES_SEGMENT}github"
         old_url = f"https://old.example.com{mcp.AIGW_MCP_SERVICES_SEGMENT}github"
@@ -4899,6 +5144,7 @@ class TestReconcileManagedMcpServers:
             )
         assert applied == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_published_codex_conflict_directs_admin_to_mdm(self, monkeypatch):
         current_url = f"{WS}{mcp.AIGW_MCP_SERVICES_SEGMENT}github"
         old_url = f"https://old.example.com{mcp.AIGW_MCP_SERVICES_SEGMENT}github"
@@ -4923,6 +5169,7 @@ class TestReconcileManagedMcpServers:
                 {"mcp_servers": {"names": ["system.ai.github"]}}, {"codex"}, user_only=True
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_global_flag_skips_user_scope_fallback(self, monkeypatch, capsys):
         # `ug configure --global` writes no per-user MCP registrations: a server that no managed file
         # delivers is reported, and the saved fallback list stays as the last run left it.
@@ -4954,6 +5201,7 @@ class TestReconcileManagedMcpServers:
         assert state["managed_mcp_servers"] == previous
         assert "system-ai-github" in " ".join(capsys.readouterr().out.split())
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_location_config_registers(self, monkeypatch):
         state = {"workspace": WS, "profile": None, "managed_mcp_servers": []}
         applied: dict = {}
@@ -4983,6 +5231,7 @@ class TestReconcileManagedMcpServers:
         assert seen_selector == {"unity_catalog_location": "system.ai"}
         assert [s["name"] for s in out] == ["system-ai-a"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_reconcile_removes_servers_the_admin_dropped(self, monkeypatch):
         # A config that no longer lists any MCP server clears the previously-registered managed set.
         previous = [{"name": "old", "url": "u", "auth": "proxy", "clients": ["claude"]}]
@@ -5004,6 +5253,7 @@ class TestReconcileManagedMcpServers:
         assert applied["prev"] == previous and applied["working"] == []
         assert saved["managed_mcp_servers"] == []
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_no_selector_and_no_previous_is_a_noop(self, monkeypatch):
         state = {"workspace": WS, "profile": None, "managed_mcp_servers": []}
         monkeypatch.setattr(mcp, "load_state", lambda: state)
@@ -5018,6 +5268,7 @@ class TestReconcileManagedMcpServers:
         )
         assert mcp.reconcile_managed_mcp_servers({}, {"claude"}) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_removes_previous_when_no_mcp_client_installed(self, monkeypatch):
         # No enabled MCP client is installed+configured, so there is nothing to register, but a
         # server a prior configure registered is still unregistered (removal needs no auth/setup).
@@ -5082,6 +5333,7 @@ class TestReconcileManagedMcpServers:
         monkeypatch.setattr(mcp.claude, "reconcile_managed_mcp", claude_reconcile)
         monkeypatch.setattr(mcp.codex, "reconcile_managed_mcp", codex_reconcile)
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize("explicit", [True, False], ids=["configure", "other-run"])
     def test_denied_managed_file_write_fails_only_configure(self, monkeypatch, explicit):
         # `ug configure` must leave the machine-wide file correct, as for agent settings; other
@@ -5116,6 +5368,7 @@ class TestReconcileManagedMcpServers:
             mcp.reconcile_managed_mcp_servers(selector, {"codex"})
             assert [server["name"] for server in applied["working"]] == ["system-ai-github"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_eligible_agents_use_managed_file_not_user_scope(self, monkeypatch):
         # A qualifying claude/codex gets its resolved servers written to the OS-managed file and is
         # left out of the user-scope registration entirely.
@@ -5161,6 +5414,7 @@ class TestReconcileManagedMcpServers:
         assert saved["managed_mcp_servers"] == []
         assert [s["name"] for s in out] == ["system-ai-github"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_regular_configure_keeps_claude_in_user_scope(self, monkeypatch):
         # A writable OS file is not enough: Claude does not consume managedMcpServers without a
         # published policy. Codex can still receive its native entry on the same configure run.
@@ -5193,6 +5447,7 @@ class TestReconcileManagedMcpServers:
         ]
         assert saved["managed_mcp_servers"] == applied["working"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_claude_non_mcp_services_url_falls_back_while_mcp_services_goes_native(
         self, monkeypatch
     ):
@@ -5237,6 +5492,7 @@ class TestReconcileManagedMcpServers:
         assert applied["clients"] == ["claude"]
         assert [s["name"] for s in saved["managed_mcp_servers"]] == ["custom"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_pat_claude_falls_back_codex_uses_managed_file(self, monkeypatch):
         # Claude can't use the managed file (PAT/old/no-OAuth), so its servers stay at user scope
         # while Codex still writes the managed file.
@@ -5267,6 +5523,7 @@ class TestReconcileManagedMcpServers:
         assert applied["working"] == [{"name": "sg", "url": "u", "clients": ["claude"]}]
         assert saved["managed_mcp_servers"] == [{"name": "sg", "url": "u", "clients": ["claude"]}]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_failed_managed_write_falls_back_to_user_scope(self, monkeypatch):
         # An eligible agent whose managed-file write fails must keep the server at user scope, not
         # drop it (removed from user scope but never written).
@@ -5298,6 +5555,7 @@ class TestReconcileManagedMcpServers:
         assert applied["working"] == [{"name": "sg", "url": "u", "clients": ["claude"]}]
         assert saved["managed_mcp_servers"] == [{"name": "sg", "url": "u", "clients": ["claude"]}]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_migration_removes_prior_user_scope_for_managed_file_agents(self, monkeypatch):
         # Servers a prior configure registered at user scope for an agent now on the managed file are
         # unregistered from that agent.
@@ -5342,6 +5600,7 @@ class TestReconcileManagedMcpServers:
         assert ("claude", {}, {"sg"}) in removed
         assert ("codex", {}, {"sg"}) in removed
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_migration_preserves_a_developer_owned_same_name_server(self, monkeypatch):
         # A server the developer also added themselves shares the one user-scope entry, so migrating
         # the managed copy to the managed file must not delete the developer's registration.
@@ -5383,6 +5642,7 @@ class TestReconcileManagedMcpServers:
         )
         assert removed == []
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_switch_to_unmanaged_clears_managed_files(self, monkeypatch):
         # A switch to an unmanaged workspace clears both managed files even when the fallback state is
         # already empty (the managed files, not state, hold the prior workspace's entries).
@@ -5410,9 +5670,11 @@ class TestReconcileManagedMcpServers:
 
 
 class TestIsAppMcpServer:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_app_host_is_an_app(self):
         assert mcp._is_app_mcp_server({"url": "https://myapp-1.databricksapps.com/mcp"}) is True
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_workspace_relative_shapes_are_not_apps(self):
         for url in (
             f"{WS}/api/2.0/mcp/sql",
@@ -5424,11 +5686,13 @@ class TestIsAppMcpServer:
         ):
             assert mcp._is_app_mcp_server({"url": url}) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_non_string_url_is_not_an_app(self):
         assert mcp._is_app_mcp_server({}) is False
 
 
 class TestV2McpSelectors:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_is_v2_mcp_selector_recognizes_prefixes(self):
         assert mcp._is_v2_mcp_selector("vector-search:main.docs")
         assert mcp._is_v2_mcp_selector("uc-functions:main.tools")
@@ -5436,6 +5700,7 @@ class TestV2McpSelectors:
         assert mcp._is_v2_mcp_selector("genie-space:123")
         assert mcp._is_v2_mcp_selector("app:my-app")
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_is_v2_mcp_selector_rejects_mcp_service_names(self):
         assert not mcp._is_v2_mcp_selector("system.ai.github")
         assert not mcp._is_v2_mcp_selector("github")
@@ -5447,6 +5712,7 @@ class TestV2McpSelectors:
         monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude"])
         monkeypatch.setattr(mcp, "get_databricks_token", lambda workspace, profile=None: "tok")
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_non_interactive_vector_search_add(self, monkeypatch):
         saved_states: list[dict] = []
         configured: list[tuple[str, str, str]] = []
@@ -5476,6 +5742,7 @@ class TestV2McpSelectors:
             }
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("append", [True, False])
     def test_v2_selector_preserves_other_registered_agents(self, monkeypatch, append):
         url = f"{WS}/api/2.0/mcp/genie/x"
@@ -5501,6 +5768,7 @@ class TestV2McpSelectors:
         assert removed == []
         assert saved[-1]["mcp_servers"][0]["clients"] == ["claude", "codex"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_app_add_permission_failure_is_actionable(self, monkeypatch):
         self._base_mocks(monkeypatch)
 
@@ -5513,11 +5781,13 @@ class TestV2McpSelectors:
         with pytest.raises(RuntimeError, match="workspace access"):
             mcp.configure_mcp_command(services={"app:my-app"})
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_v2_selector_cannot_combine_with_location(self, monkeypatch):
         monkeypatch.setattr(mcp, "load_state", lambda: pytest.fail("must not reach load_state"))
         with pytest.raises(RuntimeError, match="can't be combined"):
             mcp.configure_mcp_command(location="system.ai", services={"vector-search:main.docs"})
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_v2_selector_cannot_combine_with_plain_service(self, monkeypatch):
         monkeypatch.setattr(mcp, "load_state", lambda: pytest.fail("must not reach load_state"))
         with pytest.raises(RuntimeError, match="can't be combined"):
@@ -5525,6 +5795,7 @@ class TestV2McpSelectors:
 
 
 class TestSingleSourceSkipsPrompt:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_no_source_prompt_opens_picker_directly(self, monkeypatch):
         # There's a single source (MCP services), so there's no "choose sources" step: the picker
         # opens directly with a background loader and without back-navigation.
@@ -5566,6 +5837,7 @@ class TestManagedServersAreNotReAdded:
         )
         monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda *_a: dict(codex_urls or {}))
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_enumeration_merges_state_and_managed_files_scoped_by_agent(self, monkeypatch):
         self._stub_managed_files(
             monkeypatch, claude_urls={"from-file": "u1"}, codex_urls={"codex-only": "u2"}
@@ -5576,6 +5848,7 @@ class TestManagedServersAreNotReAdded:
         assert mcp.managed_mcp_server_names(state, {"codex"}) == {"codex-only"}
         assert mcp.managed_mcp_server_names(state) == {"from-state", "from-file", "codex-only"}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("additive", [True, False])
     def test_managed_service_is_read_only_in_the_picker(self, additive):
         # Managed services remain inspectable but cannot be added or removed.
@@ -5586,12 +5859,14 @@ class TestManagedServersAreNotReAdded:
         assert choice.checked is False
         assert choice.status == "✓ Managed"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_unmanaged_service_is_still_offered_as_an_add(self):
         choice = mcp._mcp_service_choice("system.ai.other", set(), True, {"system-ai-github"})
         assert choice is not None
         assert choice.disabled is None
         assert choice.value.startswith(mcp.MCP_ADD_PREFIX)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_add_picker_shows_status_but_only_unconfigured_services_are_addable(self):
         # Status is visible for every service; configured and managed rows are read-only.
         choices = mcp.build_mcp_picker_choices(
@@ -5617,6 +5892,7 @@ class TestManagedServersAreNotReAdded:
         assert [bool(c.disabled) for c in choices] == [True, True, False]
         assert all(not c.checked for c in choices)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_replace_picker_keeps_managed_read_only_and_own_as_toggle(self):
         # Replace mode keeps managed rows read-only and ug's own rows removable.
         choices = mcp.build_mcp_picker_choices(
@@ -5633,6 +5909,7 @@ class TestManagedServersAreNotReAdded:
         assert by_title["system.ai.github"].checked is False
         assert by_title["system.ai.slack"].checked is True  # own: removable toggle
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_drop_managed_servers_reports_what_it_skipped(self, capsys):
         servers = [
             {"name": "system-ai-github", "url": "a", "clients": ["claude"]},
@@ -5645,6 +5922,7 @@ class TestManagedServersAreNotReAdded:
         assert "managed configuration" in out
         assert "system-ai-github" in out
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_location_add_skips_an_already_managed_service(self, monkeypatch, capsys):
         # The reported case: adding a service managed config already provides used to report a
         # successful add and write a duplicate user-scope registration shadowing the managed one.
@@ -5675,6 +5953,7 @@ class TestManagedServersAreNotReAdded:
 
 
 class TestDiscoverySkipsPermissionErrors:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_discover_mcp_source_skips_permission_denied_quietly(self, monkeypatch, capsys):
         def boom():
             raise mcp.PermissionDeniedError("no workspace access")
@@ -5683,6 +5962,7 @@ class TestDiscoverySkipsPermissionErrors:
         out = capsys.readouterr().out
         assert "Skipped Databricks apps" in out
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_discover_mcp_source_warns_on_other_errors(self, monkeypatch, capsys):
         def boom():
             raise RuntimeError("network down")
@@ -5691,6 +5971,7 @@ class TestDiscoverySkipsPermissionErrors:
         out = capsys.readouterr().out
         assert "network down" in out
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_discover_mcp_source_reraises_invalid_token(self):
         # A rejected token is a blocker, not a skippable source: it must propagate
         # (AIGTWY-4843) instead of being swallowed like a permission/transient error.
@@ -5700,6 +5981,7 @@ class TestDiscoverySkipsPermissionErrors:
         with pytest.raises(mcp.AuthTokenError, match="token rejected"):
             mcp._discover_mcp_source("MCP services", boom)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_discover_mcp_service_names_raises_on_invalid_token(self, monkeypatch):
         # An invalid/expired PAT 403s with an "Invalid access token" body; the reason
         # was previously discarded, so `ug mcp add` silently discovered nothing.
@@ -5731,6 +6013,7 @@ github           dbexec      repo run mcp start-single github     -    -    enab
 
 
 class TestParseMcpListOutput:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_parses_claude_health_output(self):
         assert mcp.parse_mcp_list_output("claude", CLAUDE_MCP_LIST) == {
             "github": mcp.LIVE_CONNECTED,
@@ -5739,10 +6022,12 @@ class TestParseMcpListOutput:
             "web_search": mcp.LIVE_CONNECTED,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_claude_header_line_is_not_a_server(self):
         # The "Checking MCP server health…" header must not become a bogus entry.
         assert "Checking" not in mcp.parse_mcp_list_output("claude", CLAUDE_MCP_LIST)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize(
         "failure_detail",
         ["HTTP 404 Not Found", "sh: 1: my-bin: not found", 'no server named "x"'],
@@ -5759,12 +6044,14 @@ class TestParseMcpListOutput:
         assert parsed["web_search"] == mcp.LIVE_CONNECTED
         assert parsed["broken"] == mcp.LIVE_FAILED
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_no_servers_message_still_reads_as_empty(self):
         # A real "no servers" listing must still come back empty, including for codex, whose
         # table parser would otherwise read the message itself as a server name.
         for client in ("claude", "gemini", "codex"):
             assert mcp.parse_mcp_list_output(client, "No MCP servers configured.") == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_parses_codex_enabled_disabled_table(self):
         assert mcp.parse_mcp_list_output("codex", CODEX_MCP_LIST) == {
             "accounts-admin": mcp.LIVE_ENABLED,
@@ -5772,6 +6059,7 @@ class TestParseMcpListOutput:
             "github": mcp.LIVE_ENABLED,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_parses_copilot_json_listing(self):
         output = json.dumps(
             {
@@ -5786,27 +6074,33 @@ class TestParseMcpListOutput:
             "paused": mcp.LIVE_DISABLED,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilot_listing_followed_by_stderr_still_parses(self):
         output = json.dumps({"mcpServers": {"svc": {"enabled": True}}}) + "\nwarning: slow start\n"
         assert mcp.parse_mcp_list_output("copilot", output) == {"svc": mcp.LIVE_ENABLED}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_unreadable_copilot_listing_returns_no_servers(self):
         assert mcp.parse_mcp_list_output("copilot", "error: something broke") == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_empty_listing_returns_no_servers(self):
         assert mcp.parse_mcp_list_output("gemini", "No MCP servers configured.") == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_colonless_glyph_shape_is_parsed_best_effort(self):
         parsed = mcp.parse_mcp_list_output(
             "gemini", "🟢 alpha - Ready (3 tools)\n🔴 beta - Disconnected\n"
         )
         assert parsed == {"alpha": mcp.LIVE_CONNECTED, "beta": mcp.LIVE_FAILED}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_gemini_disabled_row_uses_server_name_without_status_symbol(self):
         # Gemini 0.44.1 prefixes disabled servers with ○ in untrusted folders.
         output = "Configured MCP servers:\n\n○ ug-audit: /missing (stdio) - Disabled\n"
         assert mcp.parse_mcp_list_output("gemini", output) == {"ug-audit": mcp.LIVE_DISABLED}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_opencode_tree_rows_report_health_without_parsing_details(self):
         # OpenCode 1.18.31 uses the same tree layout as Kilo.
         output = (
@@ -5815,6 +6109,7 @@ class TestParseMcpListOutput:
         )
         assert mcp.parse_mcp_list_output("opencode", output) == {"ug-audit": mcp.LIVE_FAILED}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_opencode_status_reads_the_config_ug_writes(self, monkeypatch):
         captured: dict = {}
 
@@ -5832,10 +6127,12 @@ class TestParseMcpListOutput:
         assert captured["argv"] == ["opencode", "mcp", "list"]
         assert captured["env"]["XDG_CONFIG_HOME"] == str(mcp.opencode.OPENCODE_XDG_CONFIG_HOME)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_cursor_unapproved_server_is_not_reported_missing(self):
         output = "Loading MCPs…\nug-audit: not loaded (needs approval)\n"
         assert mcp.parse_mcp_list_output("cursor", output) == {"ug-audit": mcp.LIVE_NEEDS_APPROVAL}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_ansi_progress_escapes_are_stripped_before_parsing(self, monkeypatch):
         # cursor-agent redraws progress with ANSI escapes that must not leak into server names.
         class _Result:
@@ -5845,17 +6142,20 @@ class TestParseMcpListOutput:
         monkeypatch.setattr(mcp.subprocess, "run", lambda *a, **k: _Result())
         assert mcp.query_live_mcp_status("cursor") == {"github": mcp.LIVE_CONNECTED}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_health_glyph_wins_over_keyword_in_command(self):
         # A healthy server whose name/command contains "error" must not be misread as failed:
         # the ✔ glyph is authoritative.
         out = "error-mcp: /opt/error-runner start - ✔ Connected\n"
         assert mcp.parse_mcp_list_output("claude", out) == {"error-mcp": mcp.LIVE_CONNECTED}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_keyword_fallback_used_when_no_glyph(self):
         assert mcp.parse_mcp_list_output("claude", "foo: bar - Failed to connect\n") == {
             "foo": mcp.LIVE_FAILED
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_needs_authentication_is_its_own_state_not_unknown(self):
         # Claude prints an unauthenticated HTTP OAuth server as "! Needs authentication" (no ✔/✘
         # glyph, no fail/connected keyword). It must map to needs-auth, not the opaque `unknown`,
@@ -5866,6 +6166,7 @@ class TestParseMcpListOutput:
         )
         assert mcp.parse_mcp_list_output("claude", out) == {"system-ai-github": mcp.LIVE_NEEDS_AUTH}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_authentication_failure_glyph_stays_failed(self):
         # A hard ✘ failure whose message happens to mention authentication is still a failure.
         out = "svc: https://ws/x (HTTP) - ✘ Failed to connect — 401 authentication error\n"
@@ -5897,6 +6198,7 @@ class TestConfiguredMcpServersByName:
             ],
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_merges_by_name_and_unions_clients(self):
         by_name = mcp.configured_mcp_servers_by_name(self._state())
         assert set(by_name) == {"system-ai-github", "databricks-genie-abc"}
@@ -5905,15 +6207,18 @@ class TestConfiguredMcpServersByName:
         assert gh["clients"] == ["claude", "codex", "cursor"]
         assert gh["managed"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_excludes_skills_connection(self):
         assert mcp.SKILLS_MCP_SERVER_NAME not in mcp.configured_mcp_servers_by_name(self._state())
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_agents_scope_drops_servers_with_no_in_scope_agent(self):
         by_name = mcp.configured_mcp_servers_by_name(self._state(), agents={"cursor"})
         # Only the github service has a cursor client; genie (claude-only) is dropped.
         assert set(by_name) == {"system-ai-github"}
         assert by_name["system-ai-github"]["clients"] == ["cursor"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_includes_servers_delivered_via_os_managed_files(self, monkeypatch):
         # Managed servers written to the agents' OS-managed files (Claude/Codex) live in those
         # files, not state, so `ug status`/`ug mcp list` must still see them via the managed-file read.
@@ -5932,6 +6237,7 @@ class TestConfiguredMcpServersByName:
         assert entry["managed"] is True
         assert entry["server"]["url"] == url
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_managed_file_read_respects_agents_scope(self, monkeypatch):
         url = f"{WS}/ai-gateway/mcp-services/system.ai.slack"
         monkeypatch.setattr(
@@ -5992,6 +6298,7 @@ class TestListMcpCommand:
             mcp.codex, "read_managed_mcp_urls", lambda *_a: managed_files.get("codex", {})
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_reports_configured_servers_as_a_table(self, monkeypatch, capsys):
         self._patch(
             monkeypatch,
@@ -6022,6 +6329,7 @@ class TestListMcpCommand:
         # The skills connection is NOT listed here — it's reported by the skill commands.
         assert "databricks-skill-registry" not in out
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_tags_servers_from_the_os_managed_files(self, monkeypatch, capsys):
         # Managed servers delivered through the OS-managed files (not ug state) are read back and
         # tagged (managed), unioning their agents with any user-scope registration of the same name.
@@ -6044,12 +6352,14 @@ class TestListMcpCommand:
         assert "(managed)" in out
         assert "claude, codex" in out
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_marks_server_missing_when_absent_from_agent_listing(self, monkeypatch, capsys):
         # Agents list nothing, so servers ug configured show STATUS "missing".
         self._patch(monkeypatch, live={"claude": {}, "codex": {}})
         assert mcp.list_mcp_command() == 0
         assert "missing" in _unwrap(capsys.readouterr().out)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_needs_sign_in_status_and_hint(self, monkeypatch, capsys):
         # Claude reachable but unauthenticated (HTTP OAuth) => "needs sign-in", not "unknown",
         # and the footer explains how to authenticate.
@@ -6068,12 +6378,14 @@ class TestListMcpCommand:
         assert "claude:needs sign-in" in out
         assert "one-time connection login" in out
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_agent_not_installed_is_flagged(self, monkeypatch, capsys):
         # Only claude installed; codex diverges to "not installed" in the split status cell.
         self._patch(monkeypatch, installed=("claude",), live={"claude": {}})
         assert mcp.list_mcp_command() == 0
         assert "not installed" in _unwrap(capsys.readouterr().out)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_summarizes_other_servers_as_a_count(self, monkeypatch, capsys):
         # Servers ug didn't configure are counted per agent, not dumped by name.
         self._patch(
@@ -6086,6 +6398,7 @@ class TestListMcpCommand:
         assert "claude: 1" in out
         assert "some-other-mcp" not in out
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_agents_scope_limits_report(self, monkeypatch, capsys):
         self._patch(
             monkeypatch,
@@ -6100,12 +6413,14 @@ class TestListMcpCommand:
         assert "claude" in out
         assert "codex" not in out
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_codex_caveat_shown_only_when_codex_reported(self, monkeypatch, capsys):
         # With Codex in scope the note carries its enabled/disabled caveat.
         self._patch(monkeypatch, live={"claude": {}, "codex": {}})
         assert mcp.list_mcp_command() == 0
         assert "Codex reports enabled/disabled" in _unwrap(capsys.readouterr().out)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_config_only_status_note_does_not_claim_live_probe(self, monkeypatch, capsys):
         self._patch(monkeypatch, installed=("claude", "codex"))
         monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
@@ -6115,6 +6430,7 @@ class TestListMcpCommand:
         assert "config-only status is from config, not live health" in out
         assert "Codex reports enabled/disabled" not in out
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_caveat_names_codex_and_copilot_when_both_reported(self, monkeypatch, capsys):
         self._patch(
             monkeypatch, installed=("claude", "codex", "copilot"), live={"codex": {}, "copilot": {}}
@@ -6124,17 +6440,20 @@ class TestListMcpCommand:
             capsys.readouterr().out
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_codex_caveat_omitted_when_scoped_out(self, monkeypatch, capsys):
         # Scoping Codex out drops the Codex clause from the note.
         self._patch(monkeypatch, live={"claude": {}, "codex": {}})
         assert mcp.list_mcp_command(agents={"claude"}) == 0
         assert "Codex reports enabled/disabled" not in _unwrap(capsys.readouterr().out)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_unknown_agent_raises(self, monkeypatch):
         self._patch(monkeypatch)
         with pytest.raises(RuntimeError, match="Unknown agent"):
             mcp.list_mcp_command(agents={"bogus"})
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_no_configured_servers_still_succeeds(self, monkeypatch, capsys):
         monkeypatch.setattr(mcp, "load_state", lambda: {"workspace": WS, "available_tools": []})
         monkeypatch.setattr(mcp, "available_mcp_clients", lambda: [])
@@ -6145,6 +6464,7 @@ class TestListMcpCommand:
         assert "No supported MCP clients are installed" in out
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_setup_mcp_clients_user_messages_name_ug_not_ucode(monkeypatch, capsys):
     """User-facing hints must say `ug`; `ucode` is only the internal package name."""
     monkeypatch.setattr(mcp, "purge_cross_workspace_mcp_residue", lambda *a, **k: None)
@@ -6166,6 +6486,7 @@ def test_setup_mcp_clients_user_messages_name_ug_not_ucode(monkeypatch, capsys):
         mcp.setup_mcp_clients({}, "Add MCP Servers")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_setup_mcp_clients_names_vs_code_for_copilot(monkeypatch, capsys):
     """VS Code reads the MCP file ug writes for Copilot CLI, so registering names both."""
     monkeypatch.setattr(mcp, "purge_cross_workspace_mcp_residue", lambda *a, **k: None)
@@ -6184,6 +6505,7 @@ def test_setup_mcp_clients_names_vs_code_for_copilot(monkeypatch, capsys):
 
 
 class TestSameHostWorkspaceSwitch:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_entries_from_another_workspace_on_the_same_host_are_foreign(self):
         from ucode.mcp import _partition_mcp_entries_by_workspace
 

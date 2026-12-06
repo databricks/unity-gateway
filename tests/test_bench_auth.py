@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
+
 ROOT = Path(__file__).parent.parent
 BENCH_AUTH_PATH = ROOT / "bench" / "terminal_bench" / "bench_auth.py"
 SPEC = importlib.util.spec_from_file_location("terminal_bench_auth", BENCH_AUTH_PATH)
@@ -17,6 +19,7 @@ bench_auth = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bench_auth)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
 def test_minted_oauth_token_is_masked_in_github_actions(monkeypatch, capsys):
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("UG_BENCH_CLIENT_ID", "client-id")
@@ -33,6 +36,7 @@ def test_minted_oauth_token_is_masked_in_github_actions(monkeypatch, capsys):
     assert capsys.readouterr().out == "::add-mask::minted-jwt-token\n"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
 def test_minted_oauth_token_does_not_emit_mask_outside_github_actions(monkeypatch, capsys):
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.setenv("UG_BENCH_CLIENT_ID", "client-id")
@@ -49,6 +53,7 @@ def test_minted_oauth_token_does_not_emit_mask_outside_github_actions(monkeypatc
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
 def test_prefetched_bearer_is_masked_in_github_actions(monkeypatch, capsys):
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.delenv("UG_BENCH_CLIENT_ID", raising=False)
@@ -61,6 +66,7 @@ def test_prefetched_bearer_is_masked_in_github_actions(monkeypatch, capsys):
     assert capsys.readouterr().out == "::add-mask::prefetched-token\n"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
 @pytest.mark.parametrize("bad_token", ["", "token\n::error::injected", "token with spaces", None])
 def test_invalid_oauth_token_rejected_before_masking(monkeypatch, capsys, bad_token):
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
@@ -77,6 +83,7 @@ def test_invalid_oauth_token_rejected_before_masking(monkeypatch, capsys, bad_to
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
 def test_agent_env_strips_sp_secrets_and_masks_minted_token(monkeypatch, capsys):
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("UG_BENCH_CLIENT_ID", "client-id")

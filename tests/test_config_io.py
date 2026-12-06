@@ -8,6 +8,7 @@ import pytest
 import tomlkit
 
 import ucode.config_io as config_io
+from tests.owners import TestOwner
 from ucode.config_io import (
     backup_existing_file,
     deep_merge_dict,
@@ -40,13 +41,16 @@ def reset_dry_run():
 
 
 class TestDryRunFlag:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_default_is_false(self):
         assert is_dry_run() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_set_true(self):
         set_dry_run(True)
         assert is_dry_run() is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_reset_to_false(self):
         set_dry_run(True)
         set_dry_run(False)
@@ -59,11 +63,13 @@ class TestDryRunFlag:
 
 
 class TestEnsureParentDir:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_creates_missing_parents(self, tmp_path):
         target = tmp_path / "a" / "b" / "c" / "file.txt"
         ensure_parent_dir(target)
         assert target.parent.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_existing_dir_is_ok(self, tmp_path):
         ensure_parent_dir(tmp_path / "file.txt")  # tmp_path already exists
 
@@ -74,6 +80,7 @@ class TestEnsureParentDir:
 
 
 class TestBackupAndRestore:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_backup_copies_file(self, tmp_path, monkeypatch):
         config = tmp_path / "config.json"
         backup = tmp_path / "backup.json"
@@ -86,11 +93,13 @@ class TestBackupAndRestore:
         assert backup.exists()
         assert backup.read_text() == config.read_text()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_backup_skipped_when_config_missing(self, tmp_path, monkeypatch):
         monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
         result = backup_existing_file(tmp_path / "missing.json", tmp_path / "backup.json")
         assert result is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_backup_idempotent_when_backup_exists(self, tmp_path, monkeypatch):
         config = tmp_path / "config.json"
         backup = tmp_path / "backup.json"
@@ -102,6 +111,7 @@ class TestBackupAndRestore:
 
         assert backup.read_text() == "old"  # original backup preserved
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_backup_skipped_in_dry_run(self, tmp_path, monkeypatch):
         config = tmp_path / "config.json"
         backup = tmp_path / "backup.json"
@@ -114,6 +124,7 @@ class TestBackupAndRestore:
         assert result is False
         assert not backup.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_restore_from_backup(self, tmp_path):
         config = tmp_path / "config.json"
         backup = tmp_path / "backup.json"
@@ -125,6 +136,7 @@ class TestBackupAndRestore:
         assert config.read_text() == "original"
         assert not backup.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_restore_deletes_managed_config_when_no_backup(self, tmp_path):
         config = tmp_path / "config.json"
         config.write_text("managed", encoding="utf-8")
@@ -134,6 +146,7 @@ class TestBackupAndRestore:
         assert result is True
         assert not config.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_restore_returns_false_when_nothing_to_do(self, tmp_path):
         result = restore_file(
             tmp_path / "missing.json",
@@ -149,29 +162,34 @@ class TestBackupAndRestore:
 
 
 class TestWriteHelpers:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_write_text_file(self, tmp_path):
         p = tmp_path / "out.txt"
         write_text_file(p, "hello")
         assert p.read_text() == "hello"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_write_text_file_dry_run_no_write(self, tmp_path):
         set_dry_run(True)
         p = tmp_path / "out.txt"
         write_text_file(p, "hello")
         assert not p.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_write_json_file(self, tmp_path):
         p = tmp_path / "out.json"
         write_json_file(p, {"a": 1})
         data = json.loads(p.read_text())
         assert data == {"a": 1}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_write_json_file_dry_run_no_write(self, tmp_path):
         set_dry_run(True)
         p = tmp_path / "out.json"
         write_json_file(p, {"a": 1})
         assert not p.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_write_toml_file(self, tmp_path):
         p = tmp_path / "out.toml"
         doc = tomlkit.document()
@@ -179,6 +197,7 @@ class TestWriteHelpers:
         write_toml_file(p, doc)
         assert "key" in p.read_text()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_write_toml_file_dry_run_no_write(self, tmp_path):
         set_dry_run(True)
         p = tmp_path / "out.toml"
@@ -187,6 +206,7 @@ class TestWriteHelpers:
         write_toml_file(p, doc)
         assert not p.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_write_dotenv(self, tmp_path):
         p = tmp_path / ".env"
         write_dotenv(p, {"KEY": "value", "OTHER": "123"})
@@ -194,11 +214,13 @@ class TestWriteHelpers:
         assert 'KEY="value"' in text
         assert 'OTHER="123"' in text
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_atomic_write_json_round_trips_and_creates_parent(self, tmp_path):
         p = tmp_path / "nested" / "out.json"
         config_io.atomic_write_json(p, {"a": 1})
         assert json.loads(p.read_text()) == {"a": 1}
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_atomic_write_json_replaces_existing_and_leaves_no_temp(self, tmp_path):
         p = tmp_path / "out.json"
         config_io.atomic_write_json(p, {"a": 1})
@@ -213,25 +235,30 @@ class TestWriteHelpers:
 
 
 class TestReadHelpers:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_read_json_safe_missing_file(self, tmp_path):
         result = read_json_safe(tmp_path / "missing.json")
         assert result == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_read_json_safe_valid(self, tmp_path):
         p = tmp_path / "data.json"
         p.write_text('{"x": 1}', encoding="utf-8")
         assert read_json_safe(p) == {"x": 1}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_read_json_safe_invalid_json(self, tmp_path):
         p = tmp_path / "bad.json"
         p.write_text("not json", encoding="utf-8")
         assert read_json_safe(p) == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_read_json_safe_non_dict(self, tmp_path):
         p = tmp_path / "arr.json"
         p.write_text("[1, 2, 3]", encoding="utf-8")
         assert read_json_safe(p) == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_read_json_safe_non_utf8(self, tmp_path):
         # A file with non-UTF-8 bytes must read as absent rather than raising, so a corrupted
         # cache file can't crash a launch that reads it.
@@ -239,16 +266,19 @@ class TestReadHelpers:
         p.write_bytes(b"\xff\xfe\x00not utf-8")
         assert read_json_safe(p) == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_read_toml_safe_missing_file(self, tmp_path):
         doc = read_toml_safe(tmp_path / "missing.toml")
         assert dict(doc) == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_read_toml_safe_valid(self, tmp_path):
         p = tmp_path / "config.toml"
         p.write_text('[section]\nkey = "val"\n', encoding="utf-8")
         doc = read_toml_safe(p)
         assert doc["section"]["key"] == "val"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_read_toml_safe_invalid(self, tmp_path):
         p = tmp_path / "bad.toml"
         p.write_text("[[[ broken", encoding="utf-8")
@@ -262,34 +292,41 @@ class TestReadHelpers:
 
 
 class TestParseDotenv:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_simple_pairs(self, tmp_path):
         p = tmp_path / ".env"
         p.write_text("KEY=value\nOTHER=123\n", encoding="utf-8")
         assert parse_dotenv(p) == {"KEY": "value", "OTHER": "123"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_quoted_values(self, tmp_path):
         p = tmp_path / ".env"
         p.write_text("KEY=\"quoted\"\nSINGLE='also'\n", encoding="utf-8")
         assert parse_dotenv(p) == {"KEY": "quoted", "SINGLE": "also"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_skips_comments_and_blank_lines(self, tmp_path):
         p = tmp_path / ".env"
         p.write_text("# comment\n\nKEY=value\n", encoding="utf-8")
         assert parse_dotenv(p) == {"KEY": "value"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_skips_lines_without_equals(self, tmp_path):
         p = tmp_path / ".env"
         p.write_text("NOEQUALSSIGN\nKEY=value\n", encoding="utf-8")
         assert parse_dotenv(p) == {"KEY": "value"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_missing_file_returns_empty(self, tmp_path):
         assert parse_dotenv(tmp_path / "missing.env") == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_value_with_equals(self, tmp_path):
         p = tmp_path / ".env"
         p.write_text("URL=http://example.com?a=1\n", encoding="utf-8")
         assert parse_dotenv(p) == {"URL": "http://example.com?a=1"}
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_preserves_trailing_spaces_in_value(self, tmp_path):
         p = tmp_path / ".env"
         p.write_text("TOKEN=abc123 \n", encoding="utf-8")
@@ -297,6 +334,7 @@ class TestParseDotenv:
         assert result == {"TOKEN": "abc123 "}
         assert result["TOKEN"].endswith(" ")
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_preserves_trailing_spaces_around_delimiter(self, tmp_path):
         p = tmp_path / ".env"
         # Leading whitespace after "=" is still trimmed, trailing spaces survive.
@@ -310,38 +348,45 @@ class TestParseDotenv:
 
 
 class TestDeepMergeDict:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_flat_overlay_wins(self):
         base = {"a": 1, "b": 2}
         result = deep_merge_dict(base, {"b": 99, "c": 3})
         assert result == {"a": 1, "b": 99, "c": 3}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_nested_merge(self):
         base = {"env": {"X": "1", "Y": "2"}}
         overlay = {"env": {"Y": "new", "Z": "3"}}
         result = deep_merge_dict(base, overlay)
         assert result == {"env": {"X": "1", "Y": "new", "Z": "3"}}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_overlay_replaces_non_dict_with_dict(self):
         base = {"key": "scalar"}
         overlay = {"key": {"nested": True}}
         result = deep_merge_dict(base, overlay)
         assert result == {"key": {"nested": True}}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_overlay_replaces_dict_with_scalar(self):
         base = {"key": {"nested": True}}
         overlay = {"key": "scalar"}
         result = deep_merge_dict(base, overlay)
         assert result == {"key": "scalar"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_empty_overlay_leaves_base_unchanged(self):
         base = {"a": 1}
         result = deep_merge_dict(base, {})
         assert result == {"a": 1}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_empty_base_returns_overlay(self):
         result = deep_merge_dict({}, {"a": 1})
         assert result == {"a": 1}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_mutates_and_returns_base(self):
         base = {"a": 1}
         result = deep_merge_dict(base, {"b": 2})
@@ -365,42 +410,50 @@ class _StatDeniedPath:
 
 
 class TestReadSafePermissionDenied:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_read_json_safe_returns_empty_on_permission_error(self):
         # Regression: a locked parent dir made path.exists() raise and crashed the whole launch.
         assert read_json_safe(_StatDeniedPath()) == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_read_toml_safe_returns_empty_on_permission_error(self):
         result = read_toml_safe(_StatDeniedPath())
         assert dict(result) == {}
 
 
 class TestPruneKeyPaths:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_removes_leaf_and_leaves_siblings(self):
         doc = {"env": {"MANAGED": "1", "USER": "2"}, "apiKeyHelper": "x"}
         changed = prune_key_paths(doc, [["env", "MANAGED"], ["apiKeyHelper"]])
         assert changed is True
         assert doc == {"env": {"USER": "2"}}
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_drops_emptied_parent(self):
         doc = {"env": {"ONLY": "1"}}
         assert prune_key_paths(doc, [["env", "ONLY"]]) is True
         assert doc == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_keeps_parent_with_remaining_siblings(self):
         doc = {"env": {"A": "1", "B": "2"}}
         assert prune_key_paths(doc, [["env", "A"]]) is True
         assert doc == {"env": {"B": "2"}}
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_missing_path_is_noop(self):
         doc = {"env": {"A": "1"}}
         assert prune_key_paths(doc, [["env", "NOPE"], ["absent"]]) is False
         assert doc == {"env": {"A": "1"}}
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_removes_top_level_key(self):
         doc = {"model_provider": "ucode", "model": "gpt-5", "other": True}
         assert prune_key_paths(doc, [["model_provider"], ["model"]]) is True
         assert doc == {"other": True}
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_partial_path_through_non_dict_is_noop(self):
         doc = {"model": "scalar"}
         assert prune_key_paths(doc, [["model", "nested"]]) is False

@@ -23,6 +23,8 @@ from utils.provider_catalog import (
 )
 from utils.terminal import TerminalProcess
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.managed_fixture, pytest.mark.codex]
 
 
@@ -110,6 +112,7 @@ def _assert_managed_provider_catalog(
     assert models == list(catalog_ids), (models, catalog)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_case_02_managed_codex_uses_admin_discovery_after_configure(
     live_session, workspace, _managed_codex_provider_catalog
 ):
@@ -157,6 +160,7 @@ def test_case_02_managed_codex_uses_admin_discovery_after_configure(
     assert not (session.home / ".ucode" / "codex-model-catalog.json").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_case_02_managed_codex_uses_admin_discovery_from_fresh_state(
     live_session, workspace, _managed_codex_provider_catalog
 ):
@@ -181,6 +185,7 @@ def test_case_02_managed_codex_uses_admin_discovery_from_fresh_state(
     assert app_models == models, (app_models, models)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_case_04_managed_codex_rejects_provider_override_after_configure(
     live_session, workspace, codex_provider
 ):
@@ -213,6 +218,7 @@ def test_case_04_managed_codex_rejects_provider_override_after_configure(
     _assert_rejected_before_codex_started(session, result, before)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_case_04_managed_codex_rejects_provider_override_from_fresh_state(
     live_session, workspace, codex_provider
 ):
@@ -237,6 +243,7 @@ def test_case_04_managed_codex_rejects_provider_override_from_fresh_state(
     _assert_rejected_before_codex_started(session, result)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_case_06_managed_codex_rejects_model_location_override_after_configure(
     live_session, workspace, parent_schema
 ):
@@ -269,6 +276,7 @@ def test_case_06_managed_codex_rejects_model_location_override_after_configure(
     _assert_rejected_before_codex_started(session, result, before)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_case_06_managed_codex_rejects_model_location_override_from_fresh_state(
     live_session, workspace, parent_schema
 ):

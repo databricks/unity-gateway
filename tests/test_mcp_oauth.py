@@ -6,11 +6,15 @@ import io
 import json
 import urllib.error
 
+import pytest
+
+from tests.owners import TestOwner
 from ucode import mcp_oauth
 
 WS = "https://ws.staging.cloud.databricks.com"
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_workspace_cimd_metadata_controls_agent_selected_client(monkeypatch):
     metadata = {
         "client_id_metadata_document_supported": True,
@@ -34,6 +38,7 @@ def test_workspace_cimd_metadata_controls_agent_selected_client(monkeypatch):
         mcp_oauth._workspace_cimd_capability.cache_clear()
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_workspace_cimd_metadata_retries_a_failed_read(monkeypatch):
     attempts = 0
 
@@ -62,6 +67,7 @@ def test_workspace_cimd_metadata_retries_a_failed_read(monkeypatch):
         mcp_oauth._workspace_cimd_capability.cache_clear()
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_pinned_client_probe_distinguishes_published_from_missing(monkeypatch):
     client_id = "https://client.example/metadata.json"
     statuses = iter((400, 401, 503))

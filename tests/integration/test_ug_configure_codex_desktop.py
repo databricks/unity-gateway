@@ -8,6 +8,8 @@ import pytest
 from utils.managed import use_managed_config_fixture
 from utils.terminal import TerminalProcess
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.managed_fixture, pytest.mark.codex]
 
 USER_SETTINGS = "# user-owned Codex settings\n[notice]\nhide_rate_limit_model_nudge = true\n"
@@ -18,6 +20,7 @@ def _digest(path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_ug_configure_codex_desktop_repeat_configure(live_session, workspace):
     """Scenario: configure managed Codex twice beside user-owned settings.
 
@@ -49,6 +52,7 @@ def test_ug_configure_codex_desktop_repeat_configure(live_session, workspace):
     assert (_digest(shared_config), _digest(catalog_path)) == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_ug_configure_codex_desktop_keeps_user_catalog(live_session, workspace):
     """Scenario: the user already points the desktop app at their own model catalog.
 

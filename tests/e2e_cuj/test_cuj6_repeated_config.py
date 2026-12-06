@@ -26,6 +26,7 @@ import pytest
 from tests.integration.utils.evidence import FileTask, fresh_id
 from tests.integration.utils.sql import query_count, resolve_trace_table, resolve_warehouse_id
 from tests.integration.utils.terminal import TerminalProcess
+from tests.owners import TestOwner
 from ucode.agents.claude import CLAUDE_OTEL_TRACE_ENV_KEYS
 
 from .base import BaseCujTest, bearer, make_workspace_client
@@ -593,6 +594,7 @@ class TestCujRepeatedConfig(BaseCujTest):
 
     # Phase A: CUJ 1's config plus a named managed MCP.
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_a_workspace_publishes_plan_config(self, journey):
         config = journey.published["a"]
         configs = Workspace.agent_configs(config)
@@ -605,9 +607,11 @@ class TestCujRepeatedConfig(BaseCujTest):
         assert config["mcp_servers"]["names"] == [FIXTURE_READER_MCP_SERVICE_NAME]
         assert config["skills"]["names"] == [FIXTURE_SUMMARY_SKILL_NAME]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_a_repeat_configure_changes_nothing(self, phase_a):
         assert phase_a.second == phase_a.first
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_a_downloads_the_managed_skill_once(self, phase_a):
         files = phase_a.second
         for root in SKILL_ROOTS:
@@ -615,6 +619,7 @@ class TestCujRepeatedConfig(BaseCujTest):
             for bundle_file in ("SKILL.md", "reference/fixture-facts.md"):
                 assert f"{root}/{MANAGED_SKILL}/{bundle_file}" in files.skill_files
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_phase_a_registers_managed_and_user_mcp_once(self, phase_a):
         files = phase_a.second
         # The developer's own server stays in user scope. Codex always takes the managed server
@@ -628,26 +633,31 @@ class TestCujRepeatedConfig(BaseCujTest):
             assert {MANAGED_MCP_ENTRY, USER_MCP} <= set(listed)
             assert len(listed) == len(set(listed)), listed
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_a_claude_sends_claude_headers(self, phase_a):
         for request in phase_a.claude.requests:
             assert request.headers.get(RUN_HEADER) == "cuj6-phase-a"
             assert request.headers.get(AGENT_HEADER) == "claude"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_a_codex_sends_codex_headers(self, phase_a):
         for request in phase_a.codex.requests:
             assert request.headers.get(RUN_HEADER) == "cuj6-phase-a"
             assert request.headers.get(AGENT_HEADER) == "codex"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_a_claude_runs_its_default(self, phase_a):
         assert CLAUDE_DEFAULT in {canonical_model(m) for m in phase_a.claude.request_models}
         assert_models(phase_a.claude.turn_models, CLAUDE_DEFAULT)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_a_codex_runs_its_default(self, phase_a):
         assert_models(phase_a.codex.request_models, CODEX_SOL_MODEL)
         assert_models(phase_a.codex.turn_models, CODEX_SOL_MODEL)
 
     # Phase B: Claude on an MPS, Codex on UC discovery; headers, MCP, and tracing changed.
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_b_workspace_publishes_plan_config(self, journey):
         config = journey.published["b"]
         configs = Workspace.agent_configs(config)
@@ -664,6 +674,7 @@ class TestCujRepeatedConfig(BaseCujTest):
         assert not config.get("mcp_servers", {}).get("names")
         assert not config.get("skills")
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_b_claude_routes_through_the_provider(self, phase_b):
         assert CLAUDE_PROVIDER_MODEL in phase_b.claude.request_models
         leaf = model_leaf(CLAUDE_PROVIDER_MODEL)
@@ -671,37 +682,44 @@ class TestCujRepeatedConfig(BaseCujTest):
         for request in phase_b.claude.requests:
             assert request.headers.get(PROVIDER_HEADER) == CLAUDE_PROVIDER
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_b_claude_drops_phase_a_headers(self, phase_b):
         for request in phase_b.claude.requests:
             assert not {RUN_HEADER, AGENT_HEADER} & set(request.headers)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_b_codex_routes_through_uc_discovery(self, phase_b):
         assert phase_b.codex.request_models == {CODEX_UC_MODEL}
         assert set(phase_b.codex.turn_models) == {CODEX_UC_MODEL}
         for request in phase_b.codex.requests:
             assert request.headers.get(PARENT_SCHEMA_HEADER) == CODEX_MODEL_LOCATION
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_b_codex_sends_only_the_phase_b_header(self, phase_b):
         for request in phase_b.codex.requests:
             assert request.headers.get(RUN_HEADER) == "cuj6-phase-b"
             assert AGENT_HEADER not in request.headers
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_b_bare_ug_launches_codex_on_its_default(self, phase_b):
         assert phase_b.bare_ug.request_models == {CODEX_UC_MODEL}
         assert set(phase_b.bare_ug.turn_models) == {CODEX_UC_MODEL}
         for request in phase_b.bare_ug.requests:
             assert request.headers.get(RUN_HEADER) == "cuj6-phase-b"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_b_terminal_launch_writes_phase_b_machine_wide_headers(self, phase_b):
         provider = phase_b.os_managed_codex["model_providers"]["Databricks"]
         assert lower_keys(provider["http_headers"]).get(RUN_HEADER) == "cuj6-phase-b"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_b_drops_the_static_claude_picker(self, phase_b):
         settings = phase_b.files.claude_settings
         assert not {"availableModels", "enforceAvailableModels"} & set(settings)
         picker = json.dumps(settings.get("modelPicker", {}))
         assert not [model for model in CLAUDE_STATIC_MODELS if model in picker], picker
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_b_drops_claude_family_defaults(self, phase_b):
         stale = {
             key: value
@@ -711,13 +729,16 @@ class TestCujRepeatedConfig(BaseCujTest):
         }
         assert not stale
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_b_drops_claude_tracing_settings(self, phase_b):
         assert "otelHeadersHelper" not in phase_b.files.claude_settings
         assert not set(CLAUDE_OTEL_TRACE_ENV_KEYS) & set(phase_b.files.claude_env)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_b_drops_the_static_codex_catalog(self, phase_b):
         assert "model_catalog_json" not in phase_b.files.codex_config
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_b_managed_mcp_stays_removed_across_launches(self, phase_b):
         for files in (phase_b.files, phase_b.restarted):
             for registered in (
@@ -730,6 +751,7 @@ class TestCujRepeatedConfig(BaseCujTest):
             ):
                 assert MANAGED_MCP_ENTRY not in registered
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_b_managed_skill_stays_removed_across_launches(self, phase_b):
         # The /skills views open after the task launches, so they also cover restarts.
         for files in (phase_b.files, phase_b.restarted):
@@ -738,6 +760,7 @@ class TestCujRepeatedConfig(BaseCujTest):
         for agent, screen in phase_b.skills.items():
             assert MANAGED_SKILL not in screen, f"{agent} /skills:\n{screen}"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_b_traces_codex_but_not_claude(self, phase_b):
         # Codex's span proves the destination is up before Claude's absence counts.
         assert phase_b.codex_span_count > 0
@@ -745,6 +768,7 @@ class TestCujRepeatedConfig(BaseCujTest):
 
     # Phase C: Claude disabled, Codex on a Luna-only static list without headers or tracing.
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_c_workspace_publishes_plan_config(self, journey):
         config = journey.published["c"]
         assert [entry["agent"] for entry in config["enabled_agents"]] == [CodingAgent.CODEX]
@@ -754,6 +778,7 @@ class TestCujRepeatedConfig(BaseCujTest):
         assert not tracing_enabled(codex) and not codex.get("http_headers")
         assert not config.get("skills")
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_c_managed_skill_stays_removed(self, journey, phase_c):
         for root in SKILL_ROOTS:
             assert skill_bundles(phase_c.final, root) == {USER_SKILL}
@@ -761,18 +786,22 @@ class TestCujRepeatedConfig(BaseCujTest):
             assert not (journey.home / root / MANAGED_SKILL).exists()
         assert MANAGED_SKILL not in phase_c.skills[CODEX], phase_c.skills[CODEX]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_c_terminal_configure_clears_phase_b_machine_wide_headers(self, phase_c):
         provider = phase_c.os_managed_codex["model_providers"]["Databricks"]
         stale = {RUN_HEADER, AGENT_HEADER, PARENT_SCHEMA_HEADER}
         assert not stale & set(lower_keys(provider.get("http_headers", {})))
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_c_codex_drops_phase_b_headers(self, phase_c):
         for request in phase_c.codex.requests:
             assert not {RUN_HEADER, AGENT_HEADER, PARENT_SCHEMA_HEADER} & set(request.headers)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_c_codex_picker_is_only_luna(self, phase_c):
         assert phase_c.picker == (CODEX_LUNA_MODEL,)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_c_codex_and_bare_ug_run_luna(self, phase_c):
         for models in (
             phase_c.codex.request_models,
@@ -782,11 +811,13 @@ class TestCujRepeatedConfig(BaseCujTest):
         ):
             assert_models(models, CODEX_LUNA_MODEL)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_c_claude_is_rejected_before_inference(self, phase_c):
         assert phase_c.disabled_claude_returncode != 0
         assert "doesn't enable Claude Code" in phase_c.disabled_claude_output
         assert phase_c.disabled_claude_requests == 0
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_phase_c_codex_exports_no_span(self, phase_c):
         # Phase B's span is still queryable, so a zero below is not a query outage.
         assert phase_c.phase_b_span_count > 0
@@ -794,6 +825,7 @@ class TestCujRepeatedConfig(BaseCujTest):
 
     # Every phase: the user's own settings, MCP, and skill survive.
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_user_state_survives_every_phase(self, journey, phase_a, phase_b, phase_c):
         seeded = journey.seeded
         expected_claude_settings = {
@@ -896,6 +928,7 @@ class TestCujAgentNativeSettings(BaseCujTest):
         session, workspaces = journey
         return self.configure_and_add_denied_mcp(session, workspaces["b"], "native-settings-b")
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_workspaces_publish_the_expected_native_settings(self, journey):
         _, workspaces = journey
         phase_a = Workspace.agent_configs(workspaces["a"].config())[CodingAgent.CLAUDE_CODE]
@@ -903,18 +936,22 @@ class TestCujAgentNativeSettings(BaseCujTest):
         for agent, config in Workspace.agent_configs(workspaces["b"].config()).items():
             assert "agent_native_settings" not in config, agent
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_phase_a_delivers_settings_into_the_machine_wide_file(self, phase_a):
         assert phase_a.managed["deniedMcpServers"] == NATIVE_SETTINGS["deniedMcpServers"]
         assert phase_a.managed["apiKeyHelper"], phase_a.managed
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_phase_a_claude_enforces_the_denied_server(self, phase_a):
         assert BLOCKED_BY_POLICY in phase_a.add_output, phase_a.add_output
         assert DENIED_MCP not in phase_a.claude_mcp
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_phase_b_withdraws_phase_a_settings(self, phase_b):
         assert "deniedMcpServers" not in phase_b.managed, phase_b.managed
         assert phase_b.managed["apiKeyHelper"], phase_b.managed
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_phase_b_claude_accepts_the_previously_denied_server(self, phase_b):
         assert BLOCKED_BY_POLICY not in phase_b.add_output, phase_b.add_output
         assert DENIED_MCP in phase_b.claude_mcp

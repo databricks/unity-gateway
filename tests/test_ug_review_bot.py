@@ -13,6 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.owners import TestOwner
+
 ROOT = Path(__file__).parent.parent
 AUTH_PATH = ROOT / ".github" / "scripts" / "ug-review" / "auth.py"
 SPEC = importlib.util.spec_from_file_location("ug_review_auth", AUTH_PATH)
@@ -29,6 +31,7 @@ RECOMMENDATION_SPEC.loader.exec_module(recommendation)
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "ug-review.yml"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_oauth_access_token_reuses_service_principal_exchange(monkeypatch):
     monkeypatch.setenv("DATABRICKS_CLIENT_ID", "client-id")
     monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "client-secret")
@@ -51,6 +54,7 @@ def test_oauth_access_token_reuses_service_principal_exchange(monkeypatch):
     assert timeout == 60
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     "payload",
     [{}, [], {"access_token": None}, {"access_token": ""}, {"access_token": "token\ninjected=1"}],
@@ -67,6 +71,7 @@ def test_oauth_rejects_missing_or_unsafe_tokens(monkeypatch, payload):
         gateway_auth._oauth_access_token("https://example.databricks.com")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     ("failure", "message"),
     [
@@ -95,6 +100,7 @@ def test_oauth_failures_are_actionable_without_response_secrets(monkeypatch, fai
     assert "b'secret'" not in str(error.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_auth_masks_token_before_exporting_same_job_output(monkeypatch, tmp_path, capsys):
     output_path = tmp_path / "output"
     output_path.write_text("existing=value\n")
@@ -107,6 +113,7 @@ def test_auth_masks_token_before_exporting_same_job_output(monkeypatch, tmp_path
     assert output_path.read_text() == "existing=value\ntoken=access-token\n"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_auth_missing_configuration_fails_before_requesting_a_token(monkeypatch, capsys):
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
 
@@ -118,6 +125,7 @@ def test_auth_missing_configuration_fails_before_requesting_a_token(monkeypatch,
     assert "GITHUB_OUTPUT is missing" in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_workflow_keeps_authorized_comment_trusted_checkout_and_existing_credentials():
     workflow = WORKFLOW_PATH.read_text()
     assert "issue_comment:\n    types: [created]" in workflow
@@ -134,6 +142,7 @@ def test_workflow_keeps_authorized_comment_trusted_checkout_and_existing_credent
     assert "github.event.pull_request.head.sha" not in workflow
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_workflow_accepts_either_review_label_only_on_in_repo_pull_requests():
     workflow = WORKFLOW_PATH.read_text()
     assert "pull_request:\n    types: [labeled, ready_for_review]" in workflow
@@ -184,6 +193,7 @@ def _review_runs_on_pull_request_event(workflow: str, action: str, label, in_rep
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("workflow", ["ug-review.yml", "polly-review.yml"])
 @pytest.mark.parametrize(
     ("action", "label", "in_repo", "runs"),
@@ -202,6 +212,7 @@ def test_pull_request_guard_runs_ready_for_review_and_review_labels_only_in_repo
     assert _review_runs_on_pull_request_event(workflow, action, label, in_repo) == runs
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_workflow_uses_pinned_open_code_review_action_and_cli():
     workflow = WORKFLOW_PATH.read_text()
     assert "uses: alibaba/open-code-review@cf64e7080f600d507888a26785ad6a8b7a13ab6a\n" in workflow
@@ -217,6 +228,7 @@ def test_workflow_uses_pinned_open_code_review_action_and_cli():
     assert "tests/**/*.py" in rules["include"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_workflow_posts_findings_inline_and_drops_summary_only_when_nothing_was_routed():
     workflow = WORKFLOW_PATH.read_text()
     assert "route_severity_below" not in workflow
@@ -229,6 +241,7 @@ def test_workflow_posts_findings_inline_and_drops_summary_only_when_nothing_was_
     assert "github.rest.issues.deleteComment(args)" in step
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_workflow_routes_review_through_gateway_with_service_principal_token():
     workflow = WORKFLOW_PATH.read_text()
     assert "llm_url: ${{ env.DATABRICKS_HOST }}/ai-gateway/anthropic\n" in workflow
@@ -242,6 +255,7 @@ def test_workflow_routes_review_through_gateway_with_service_principal_token():
     assert "ANTHROPIC_" not in workflow
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_workflow_uses_existing_authenticated_npm_proxy():
     workflow = WORKFLOW_PATH.read_text()
     assert "id-token: write" in workflow
@@ -265,6 +279,7 @@ def test_workflow_uses_existing_authenticated_npm_proxy():
     assert "strict-ssl=false" not in workflow
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_workflow_passes_trusted_rubric_as_background_and_checks_completeness():
     workflow = WORKFLOW_PATH.read_text()
     assert "cat AGENTS.md .github/ug-review-instructions.md" in workflow
@@ -277,6 +292,7 @@ def test_workflow_passes_trusted_rubric_as_background_and_checks_completeness():
     assert not (AUTH_PATH.parent / "review.py").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -314,6 +330,7 @@ def _recommendation_environment(monkeypatch, tmp_path, result, model_output):
     return output_path, body_path, calls
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_zero_finding_complete_review_approves_without_a_model_call(monkeypatch, tmp_path):
     output_path, body_path, calls = _recommendation_environment(
         monkeypatch,
@@ -328,6 +345,7 @@ def test_zero_finding_complete_review_approves_without_a_model_call(monkeypatch,
     assert calls == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_findings_reach_the_model_and_a_reject_marker_parses(monkeypatch, tmp_path):
     finding = {"path": "a.py", "start_line": 1, "end_line": 2, "severity": "high"}
     output_path, body_path, calls = _recommendation_environment(
@@ -345,6 +363,7 @@ def test_findings_reach_the_model_and_a_reject_marker_parses(monkeypatch, tmp_pa
     assert calls[0][2][0]["path"] == "a.py"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "model_output",
     ["Looks fine to me overall.", recommendation.RecommendationError("gateway down")],
@@ -364,6 +383,7 @@ def test_unparseable_or_failed_model_output_gives_no_recommendation(
     assert "ready-to-approve` label is removed" in body
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_findings_with_warnings_do_not_recommend(monkeypatch, tmp_path):
     finding = {"path": "a.py", "start_line": 1, "end_line": 1, "content": "nit"}
     output_path, _, calls = _recommendation_environment(
@@ -378,6 +398,7 @@ def test_findings_with_warnings_do_not_recommend(monkeypatch, tmp_path):
     assert calls == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_truncation_keeps_the_most_severe_findings():
     comments = [
         {"path": f"f{i}.py", "start_line": 1, "end_line": 1, "severity": "low"}
@@ -391,6 +412,7 @@ def test_truncation_keeps_the_most_severe_findings():
     assert briefs[0]["path"] == "late.py"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_gateway_response_without_a_content_list_is_a_handled_failure(monkeypatch):
     monkeypatch.setattr(
         recommendation.urllib.request,
@@ -402,6 +424,7 @@ def test_gateway_response_without_a_content_list_is_a_handled_failure(monkeypatc
         recommendation.request_recommendation("https://example.databricks.com", "t", "m", [])
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_workflow_posts_recommendation_and_syncs_ready_to_approve_label():
     workflow = WORKFLOW_PATH.read_text()
     copy = 'cp .github/scripts/ug-review/recommendation.py "$RUNNER_TEMP/ug-recommendation.py"'

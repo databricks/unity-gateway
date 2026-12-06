@@ -9,6 +9,7 @@ import sys
 import pytest
 
 from tests.conftest import metric_observations
+from tests.owners import TestOwner
 from ucode import claude_answer_delivery as output
 from ucode import metrics
 from ucode.ui import redirect_output_to_stderr
@@ -89,6 +90,7 @@ def _deliver(events):
     return output.deliver_events(_stdout(events))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("tool", ["Agent", "Task"])
 def test_delivers_owned_answer_with_receipt_and_preserves_usage(tool):
     events, receipts, failed = _deliver(_transcript(_child(tool=tool)))
@@ -102,6 +104,7 @@ def test_delivers_owned_answer_with_receipt_and_preserves_usage(tool):
     assert "answer a" not in json.dumps(receipts)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_composes_literals_and_complete_foreground_and_background_answers():
     final = json.dumps(
         {"answer_parts": ["A: ", {"use_agent_answer": "a"}, "; B: ", {"use_agent_answer": "b"}]}
@@ -117,6 +120,7 @@ def test_composes_literals_and_complete_foreground_and_background_answers():
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("index", "field", "value"),
     [
@@ -137,6 +141,7 @@ def test_rejects_unowned_failed_and_stale_selections(index, field, value):
     assert events[-2]["message"]["content"][0]["text"].startswith("Answer delivery rejected:")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     "final",
     [
@@ -154,6 +159,7 @@ def test_rejects_missing_children_and_invalid_selections(final):
     assert events[-1]["result"] == ""
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_requires_unique_child_and_complete_matching_background_notification():
     duplicate = _child() + _child()
     assert _deliver(_transcript(duplicate))[2]
@@ -163,6 +169,7 @@ def test_requires_unique_child_and_complete_matching_background_notification():
     assert _deliver(_transcript(children))[2]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_recognizes_a_foreground_call_that_was_launched_asynchronously():
     children = _child(background=True)
     children[0]["message"]["content"][0]["input"]["run_in_background"] = False
@@ -179,6 +186,7 @@ def test_recognizes_a_foreground_call_that_was_launched_asynchronously():
     assert receipts[0]["source"] == "background_task_notification"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("initial_status", ["completed", "failed"])
 def test_resume_invalidates_old_answer_until_new_revision_completes(initial_status):
     children = _child()
@@ -192,6 +200,7 @@ def test_resume_invalidates_old_answer_until_new_revision_completes(initial_stat
     assert _deliver(_transcript(children + resume))[2]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_ordinary_final_answer_and_native_errors_are_preserved():
     source = _transcript(final="ordinary answer")
     events, receipts, failed = _deliver(_transcript() + source)
@@ -200,12 +209,14 @@ def test_ordinary_final_answer_and_native_errors_are_preserved():
     assert _deliver([error]) == ([error], [], True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("source", ["broken", "[]", '{"type":"assistant"}'])
 def test_rejects_invalid_transcript(source):
     with pytest.raises(ValueError):
         output.deliver_events(source)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("mode", ["text", "json", "stream-json"])
 @pytest.mark.parametrize("redirected", [False, True])
 def test_subprocess_preserves_input_stderr_and_renders_selected_output(
@@ -244,6 +255,7 @@ def test_subprocess_preserves_input_stderr_and_renders_selected_output(
     assert receipts[0]["status"] == "selected" and not marker.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     "flags",
     [
@@ -263,6 +275,7 @@ def test_stream_input_bypasses_delivery_and_preserves_native_output(tmp_path, ca
     assert not (tmp_path / "claude-answer-delivery-receipts.json").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_flags_after_separator_are_prompt_text():
     argv = ["/claude", "-p", "--", "--input-format=stream-json", "--output-format=json"]
     assert not output.has_streaming_input(argv)
@@ -270,6 +283,7 @@ def test_flags_after_separator_are_prompt_text():
     assert requested == "text" and rewritten[-3:] == argv[-3:]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_nonzero_exit_is_preserved_and_capability_is_cleaned_up(tmp_path, capfd, metrics_recorder):
     rc = output.run(
         [sys.executable, "-c", "raise SystemExit(7)"],
@@ -281,6 +295,7 @@ def test_nonzero_exit_is_preserved_and_capability_is_cleaned_up(tmp_path, capfd,
     assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_rejected_selection_records_ug_cli_error(tmp_path, capfd, metrics_recorder):
     source = tmp_path / "source.jsonl"
     source.write_text(_stdout(_transcript(final='{"use_agent_answer":"zzz-unknown"}')))
@@ -298,6 +313,7 @@ def test_rejected_selection_records_ug_cli_error(tmp_path, capfd, metrics_record
     assert labels["phase"] == "agent_session" and labels["error_code"] == "operation_failed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_parse_failure_records_ug_cli_error_when_claude_exits_zero(
     tmp_path, capfd, metrics_recorder
 ):
@@ -315,6 +331,7 @@ def test_parse_failure_records_ug_cli_error_when_claude_exits_zero(
     assert labels["phase"] == "agent_session" and labels["error_code"] == "operation_failed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_run_ends_startup_at_the_spawn_before_claude_exits(tmp_path, metrics_recorder, monkeypatch):
     # The orchestrator print-mode launch spawns Claude here, so the startup phase
     # must end at that spawn; otherwise the whole headless session is reported

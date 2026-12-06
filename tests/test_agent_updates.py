@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import subprocess
 
+import pytest
+
+from tests.owners import TestOwner
 from ucode.agent_updates import latest_version_below, published_versions
 
 _GEMINI_VERSIONS = [
@@ -28,31 +31,37 @@ def _fake_published(monkeypatch, versions):
 
 
 class TestPublishedVersions:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_returns_empty_when_npm_missing(self, monkeypatch):
         monkeypatch.setattr("ucode.agent_updates.shutil.which", lambda _: None)
         assert published_versions("@google/gemini-cli") == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_parses_version_list(self, monkeypatch):
         _fake_published(monkeypatch, _GEMINI_VERSIONS)
         assert published_versions("@google/gemini-cli") == _GEMINI_VERSIONS
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_wraps_single_string_response(self, monkeypatch):
         _fake_published(monkeypatch, "0.44.1")
         assert published_versions("@google/gemini-cli") == ["0.44.1"]
 
 
 class TestLatestVersionBelow:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_picks_newest_stable_below_ceiling(self, monkeypatch):
         _fake_published(monkeypatch, _GEMINI_VERSIONS)
         # 0.44.1 is the newest base < 0.45.0, and it is stable.
         assert latest_version_below("@google/gemini-cli", (0, 45, 0)) == "0.44.1"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_excludes_versions_at_or_above_ceiling(self, monkeypatch):
         _fake_published(monkeypatch, _GEMINI_VERSIONS)
         result = latest_version_below("@google/gemini-cli", (0, 45, 0))
         assert result is not None
         assert not result.startswith("0.45")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_prefers_stable_over_prerelease_at_same_base(self, monkeypatch):
         _fake_published(
             monkeypatch,
@@ -60,6 +69,7 @@ class TestLatestVersionBelow:
         )
         assert latest_version_below("@google/gemini-cli", (0, 45, 0)) == "0.44.0"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_falls_back_to_prerelease_when_no_stable(self, monkeypatch):
         _fake_published(monkeypatch, ["0.44.0-nightly.20260515.g928a311fb"])
         assert (
@@ -67,6 +77,7 @@ class TestLatestVersionBelow:
             == "0.44.0-nightly.20260515.g928a311fb"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_returns_none_when_nothing_qualifies(self, monkeypatch):
         _fake_published(monkeypatch, ["0.45.0", "0.46.0"])
         assert latest_version_below("@google/gemini-cli", (0, 45, 0)) is None

@@ -13,6 +13,7 @@ from subprocess import CalledProcessError
 import pytest
 from typer.testing import CliRunner
 
+from tests.owners import TestOwner
 from tests.test_claude_header_mod import WS, _managed_env
 from ucode import cli as cli_mod
 from ucode import managed_files
@@ -41,6 +42,7 @@ def _headless(monkeypatch, *, explicit: bool) -> None:
         managed_files.request_explicit_managed_writes()
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 @pytest.mark.parametrize("seeded", [False, True], ids=["new-file", "existing-file"])
 def test_headless_configure_writes_claude_managed_settings_and_the_mod(
     tmp_path, monkeypatch, seeded
@@ -61,6 +63,7 @@ def test_headless_configure_writes_claude_managed_settings_and_the_mod(
         assert settings["env"]["ADMIN_ONLY"] == "keep"
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_headless_launch_still_leaves_claude_managed_settings_alone(tmp_path, monkeypatch):
     managed_path, root, writes = _managed_env(tmp_path, monkeypatch)
     monkeypatch.setattr(claude, "_explicit_configure", False)
@@ -73,6 +76,7 @@ def test_headless_launch_still_leaves_claude_managed_settings_alone(tmp_path, mo
     assert not root.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_headless_configure_fails_when_claude_managed_settings_cannot_be_written(
     tmp_path, monkeypatch
 ):
@@ -93,6 +97,7 @@ def test_headless_configure_fails_when_claude_managed_settings_cannot_be_written
     assert "as root" in message and "`--user`" in message
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_unelevated_windows_configure_asks_for_an_elevated_rerun(tmp_path, monkeypatch):
     path = tmp_path / "managed-settings.json"
     monkeypatch.setattr(managed_files, "managed_files_supported", lambda: True)
@@ -114,6 +119,7 @@ def test_unelevated_windows_configure_asks_for_an_elevated_rerun(tmp_path, monke
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_root_runs_privileged_commands_without_sudo(monkeypatch):
     # Containers often run as root with no sudo installed.
     monkeypatch.setattr(managed_files.os, "geteuid", lambda: 0, raising=False)
@@ -121,6 +127,7 @@ def test_root_runs_privileged_commands_without_sudo(monkeypatch):
     assert managed_files._sudo_command("rm", "-f", "/etc/x") == ["rm", "-f", "/etc/x"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 @pytest.mark.parametrize("args", [["configure"], ["revert"]], ids=["configure", "revert"])
 def test_configure_and_revert_request_explicit_writes(monkeypatch, tmp_path, args):
     def stop(*_a, **_kw):
@@ -162,6 +169,7 @@ def _revert():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_headless_revert_restores_the_managed_file(tmp_path, monkeypatch):
     path = _write_policy_env(tmp_path, monkeypatch)
     managed_files.request_explicit_managed_writes()
@@ -173,6 +181,7 @@ def test_headless_revert_restores_the_managed_file(tmp_path, monkeypatch):
     assert not path.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_denied_headless_revert_keeps_the_backup_and_says_so(tmp_path, monkeypatch):
     path = _write_policy_env(tmp_path, monkeypatch)
     managed_files.request_explicit_managed_writes()
@@ -202,6 +211,7 @@ def isolated_revert(monkeypatch):
     monkeypatch.setattr(cli_mod.copilot_agent, "sweep_session_registries", lambda: None)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("tool, display", [("claude", "Claude Code"), ("codex", "Codex")])
 def test_revert_cli_reports_managed_file_deletion_failure(
     tmp_path, monkeypatch, isolated_revert, tool, display
@@ -251,6 +261,7 @@ def test_revert_cli_reports_managed_file_deletion_failure(
     assert cli_mod.load_state() == state_before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("tool, display", [("claude", "Claude Code"), ("codex", "Codex")])
 @pytest.mark.parametrize("manifest_present", [False, True], ids=["no-manifest", "no-agent-record"])
 def test_revert_cli_explains_untracked_managed_file(
@@ -286,6 +297,7 @@ def test_revert_cli_explains_untracked_managed_file(
     assert cli_mod.load_state() == {}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("tool", ["claude", "codex", None], ids=["claude", "codex", "unsupported"])
 def test_revert_cli_omits_manual_cleanup_guidance_when_no_managed_file_exists(
     tmp_path, monkeypatch, isolated_revert, tool
@@ -306,6 +318,7 @@ def test_revert_cli_omits_manual_cleanup_guidance_when_no_managed_file_exists(
     assert "Codex OS-managed settings: unchanged" in result.output
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("tool, display", [("claude", "Claude Code"), ("codex", "Codex")])
 def test_revert_cli_reports_an_uninspectable_managed_path_without_failing_cleanup(
     tmp_path, monkeypatch, isolated_revert, tool, display
@@ -335,6 +348,7 @@ def test_revert_cli_reports_an_uninspectable_managed_path_without_failing_cleanu
     assert cli_mod.load_state() == {}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("tool, display", [("claude", "Claude Code"), ("codex", "Codex")])
 def test_revert_cli_does_not_warn_for_a_restored_managed_file(
     tmp_path, monkeypatch, isolated_revert, tool, display
@@ -367,6 +381,7 @@ def test_revert_cli_does_not_warn_for_a_restored_managed_file(
     assert path.read_text(encoding="utf-8") == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_revert_cli_explains_untracked_settings_after_relay_conflict(
     tmp_path, monkeypatch, isolated_revert
 ):
@@ -395,6 +410,7 @@ def test_revert_cli_explains_untracked_settings_after_relay_conflict(
     assert cli_mod.load_state() == {}
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_missing_sudo_is_reported_like_a_denied_write(tmp_path, monkeypatch):
     # A slim container may have no sudo binary at all.
     path = _write_policy_env(tmp_path, monkeypatch)
@@ -409,6 +425,7 @@ def test_missing_sudo_is_reported_like_a_denied_write(tmp_path, monkeypatch):
         _reconcile(path)
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 @pytest.mark.parametrize(("command", "user_hint"), [("ug configure", True), ("ug revert", False)])
 def test_write_failure_names_the_command_to_rerun(tmp_path, monkeypatch, command, user_hint):
     path = _write_policy_env(tmp_path, monkeypatch)
@@ -426,6 +443,7 @@ def test_write_failure_names_the_command_to_rerun(tmp_path, monkeypatch, command
     assert ("`--user`" in str(raised.value)) is user_hint
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_windows_skipped_write_warning_asks_for_elevation(tmp_path, monkeypatch):
     warnings: list[str] = []
     monkeypatch.setattr(managed_files, "print_warning", warnings.append)
@@ -438,6 +456,7 @@ def test_windows_skipped_write_warning_asks_for_elevation(tmp_path, monkeypatch)
     assert "administrator rights" in warnings[0] and "sudo" not in warnings[0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_configure_fails_on_a_denied_managed_mcp_write(monkeypatch):
     def denied(_managed, _agents):
         raise managed_files.ManagedFileWriteUnavailable("sudo: a password is required")

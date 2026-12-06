@@ -6,9 +6,12 @@ import pytest
 from utils.constants import CODEX_TEST_MODEL
 from utils.evidence import FileTask, assert_completed_task_model
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.codex]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.smoke
 def test_ug_codex_headless_prompt_argument(live_session, workspace):
     """Scenario: configure codex and submit a headless prompt via argument.
@@ -47,6 +50,7 @@ def test_ug_codex_headless_prompt_argument(live_session, workspace):
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_codex_headless_prompt_stdin(live_session, workspace):
     """Scenario: configure codex and submit a headless prompt via stdin.
 
@@ -85,6 +89,7 @@ def test_ug_codex_headless_prompt_stdin(live_session, workspace):
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_codex_headless_prompt_after_separator(live_session, workspace):
     """Scenario: configure codex and submit a headless prompt via after separator.
 
@@ -121,6 +126,7 @@ def test_ug_codex_headless_prompt_after_separator(live_session, workspace):
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("model_form", ["separate", "equals", "short"])
 @pytest.mark.parametrize("model_position", ["before_separator", "exec"])
 def test_ug_codex_headless_explicit_model_bypasses_routing(
@@ -165,6 +171,7 @@ def test_ug_codex_headless_explicit_model_bypasses_routing(
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.usefixtures("unmanaged_workspace")
 def test_ug_codex_headless_fresh_workspace(live_session, workspace):
     """Scenario: launch Codex headlessly against an unmanaged workspace from fresh state.
@@ -195,6 +202,7 @@ def test_ug_codex_headless_fresh_workspace(live_session, workspace):
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.usefixtures("unmanaged_workspace")
 def test_ug_codex_fresh_provider_launch(live_session, workspace, codex_provider):
     """Scenario: launch Codex from fresh state with an explicit provider service.
@@ -251,6 +259,7 @@ def _run_bedrock_codex_headless(session, workspace, provider, model):
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_codex_headless_bedrock_runtime(
     live_session, workspace, codex_bedrock_runtime_provider, codex_bedrock_runtime_model
 ):
@@ -265,6 +274,7 @@ def test_ug_codex_headless_bedrock_runtime(
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_codex_headless_bedrock_mantle(
     live_session, workspace, codex_bedrock_mantle_provider, codex_bedrock_mantle_model
 ):

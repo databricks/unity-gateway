@@ -8,6 +8,7 @@ import pytest
 
 from tests.integration.utils import vscode as vscode_module
 from tests.integration.utils.vscode import VSCode
+from tests.owners import TestOwner
 
 LABEL = "Claude Haiku 4.5"
 # ug's extension switches the chat to its default model once Copilot Chat is on.
@@ -85,6 +86,7 @@ def fast_steps(monkeypatch):
     monkeypatch.setattr(vscode_module, "POLL_S", 0.01)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_model_picker_dismisses_topmost_dropdown_before_closing_editor():
     class Element:
         def __init__(self, window):
@@ -148,6 +150,7 @@ def test_model_picker_dismisses_topmost_dropdown_before_closing_editor():
     assert not window.current["dropdown"] and not window.current["modelsEditor"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("screen", "message"),
     [
@@ -186,6 +189,7 @@ def test_editor_close_timeout_reports_observed_transition(screen, message):
         assert window.actions == [f"  ({message})"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_pick_model_closes_a_language_models_editor_that_opens_as_the_last_one_closes():
     # The second editor is already up on the first read after the first one closed.
     window = ScriptedVSCode(
@@ -197,6 +201,7 @@ def test_pick_model_closes_a_language_models_editor_that_opens_as_the_last_one_c
     assert window.actions == ["language models editor", "language models editor", "picker closed"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_assert_not_in_picker_handles_dropdown_blocking_editor():
     overlap = {"state": "dropdown blocking editor", "modelsEditor": True, "picker": "open"}
     window = ScriptedVSCode(
@@ -217,6 +222,7 @@ def test_assert_not_in_picker_handles_dropdown_blocking_editor():
     assert window.current["picker"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_assert_not_in_picker_closes_a_language_models_editor_that_opens_as_the_last_one_closes():
     window = ScriptedVSCode(
         EDITOR, {"language models editor": [EDITOR, CLOSED], "picker closed": [NO_MATCH]}
@@ -233,6 +239,7 @@ def test_assert_not_in_picker_closes_a_language_models_editor_that_opens_as_the_
     assert window.current["picker"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_pick_model_closes_a_language_models_editor_that_copilot_chat_opens_as_it_starts():
     # Copilot Chat starts after the picked screen held, and opens the second editor as it does.
     window = ScriptedVSCode(
@@ -248,6 +255,7 @@ def test_pick_model_closes_a_language_models_editor_that_copilot_chat_opens_as_i
     assert window.current["state"] == "picked"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_pick_model_from_picker_waits_for_the_session_to_list_the_model():
     # ug's extension already put the model in the chat, but the Copilot session drops that id on
     # send and asks for a sign-in; only a row the picker lists proves the session has its copy.
@@ -269,6 +277,7 @@ def test_pick_model_from_picker_waits_for_the_session_to_list_the_model():
     assert window.current["state"] == "picked"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_pick_model_without_from_picker_keeps_the_model_the_extension_chose():
     window = ScriptedVSCode(PICKED, {}, button=f"Models, {LABEL}")
 

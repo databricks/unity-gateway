@@ -6,9 +6,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.e2e_diagnostics import sanitize
+from tests.owners import TestOwner
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_sanitize_known_secrets_and_unrecognized_secret_fields():
     text = 'token="unknown" Bearer-env-value key=unrelated '
     text += 'authorization: Bearer another-token a-secret-with-"quote'
@@ -23,6 +27,7 @@ def test_sanitize_known_secrets_and_unrecognized_secret_fields():
     assert "key=unrelated" in actual
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_sanitize_escaped_and_explicit_secrets():
     secret = 'synthetic"credential\\path'
     import json
@@ -33,6 +38,7 @@ def test_sanitize_escaped_and_explicit_secrets():
     assert actual.count("<redacted>") == 3
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_sanitize_full_authorization_and_quoted_multiword_values():
     text = 'Authorization: Basic dXNlcjpwYXNz\n"authorization": "Bearer multi word cred"'
     text += ', password: "my pass phrase"'
@@ -43,6 +49,7 @@ def test_sanitize_full_authorization_and_quoted_multiword_values():
     assert actual.count("<redacted>") == 3
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_sanitize_strips_ansi_before_matching():
     credential = "super-secret-credential-value"
     ansi_text = f"error: {credential[:6]}\x1b[0m{credential[6:]} done"
@@ -52,6 +59,7 @@ def test_sanitize_strips_ansi_before_matching():
     assert actual.count("<redacted>") == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_sanitize_authorization_does_not_redact_across_lines():
     text = "Authorization: Basic dXNlcjpwYXNz\nrc=1 ug_ci_case=0123456789abcdef012345 keep"
     actual = sanitize(text, {})
@@ -59,6 +67,7 @@ def test_sanitize_authorization_does_not_redact_across_lines():
     assert "ug_ci_case=0123456789abcdef012345 keep" in actual
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_sanitize_ignores_short_and_numeric_env_values():
     text = "case rc=0 ttl=3600000ms retry-after 86400000"
     actual = sanitize(
@@ -68,6 +77,7 @@ def test_sanitize_ignores_short_and_numeric_env_values():
     assert actual == text
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_rerun_reports_first_timeout_with_redacted_partial_streams(tmp_path):
     script = tmp_path / "test_launch.py"
     script.write_text(
@@ -130,6 +140,7 @@ def test_launch_pi_per_model(_launch_case_tag):
     assert "secret-value" not in output
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_non_retryable_failure_stays_failed_with_redacted_message(tmp_path):
     script = tmp_path / "test_launch.py"
     script.write_text(
@@ -174,6 +185,7 @@ def test_launch_pi_per_model():
     assert "secret-value" not in output, output
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_non_e2e_failure_report_left_unredacted(tmp_path):
     script = tmp_path / "test_other.py"
     script.write_text(

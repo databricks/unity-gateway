@@ -16,6 +16,8 @@ import pytest
 from utils.managed import use_managed_config_fixture
 from utils.terminal import AgentTerminal
 
+from tests.owners import TestOwner
+
 MANAGED_CLAUDE_MODELS = [
     "system.ai.claude-opus-4-8",
     "system.ai.claude-sonnet-4-6",
@@ -24,6 +26,7 @@ MANAGED_CLAUDE_MODELS = [
 MANAGED_CODEX_MODEL = "system.ai.gpt-5-6-sol"
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.managed_fixture
 @pytest.mark.claude
 def test_ug_configure_managed_claude(live_session, workspace):
@@ -51,6 +54,7 @@ def test_ug_configure_managed_claude(live_session, workspace):
         tui.check_input_and_exit()
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.managed_fixture
 @pytest.mark.codex
 def test_ug_configure_managed_codex(live_session, workspace):
@@ -93,6 +97,7 @@ def test_ug_configure_managed_codex(live_session, workspace):
         tui.check_input_and_exit()
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.managed_fixture
 @pytest.mark.claude
 def test_ug_configure_managed_is_idempotent(live_session, workspace):
@@ -117,6 +122,7 @@ def test_ug_configure_managed_is_idempotent(live_session, workspace):
     assert runs == [expected, expected], runs
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 @pytest.mark.managed_fixture
 @pytest.mark.claude
 def test_ug_managed_config_launch_replays_saved_config(live_session, workspace):
@@ -162,6 +168,7 @@ def test_ug_managed_config_launch_replays_saved_config(live_session, workspace):
         assert policy.stat().st_ctime_ns == installed_stat.st_ctime_ns
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 @pytest.mark.managed_fixture
 @pytest.mark.claude
 def test_ug_managed_machine_refuses_foreign_workspace_launch(live_session, workspace):

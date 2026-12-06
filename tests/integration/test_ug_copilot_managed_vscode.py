@@ -3,6 +3,8 @@
 import pytest
 from utils.managed import use_managed_config_fixture
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.copilot, pytest.mark.managed_fixture]
 
 
@@ -10,6 +12,7 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_configure_honors_managed_copilot_vscode_off(live_session, workspace):
     """Scenario: run `ug configure` under a managed config whose GitHub Copilot entry sets
     `vscode_integration.enabled` to false, then `ug status`.

@@ -2,6 +2,9 @@
 
 import json
 
+import pytest
+
+from tests.owners import TestOwner
 from tests.test_e2e import _configure_opencode_minimal_thinking
 
 
@@ -9,6 +12,7 @@ def _write(path, providers):
     path.write_text(json.dumps({"provider": providers}), encoding="utf-8")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_gemini_entries_get_low_or_minimal_and_unrelated_values_survive(tmp_path):
     path = tmp_path / "opencode.json"
     _write(
@@ -37,6 +41,7 @@ def test_gemini_entries_get_low_or_minimal_and_unrelated_values_survive(tmp_path
     assert models["system.ai.gemini-3-5-flash"]["limit"] == {"context": 1}
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_anthropic_and_oss_providers_are_untouched(tmp_path):
     path = tmp_path / "opencode.json"
     _write(

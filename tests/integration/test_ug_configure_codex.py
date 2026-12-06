@@ -8,9 +8,12 @@ from utils.constants import CODEX_TEST_MODEL
 from utils.evidence import FileTask, assert_completed_task_model
 from utils.terminal import AgentTerminal, ConfigureTerminal
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.tui, pytest.mark.codex]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.smoke
 def test_ug_configure_codex_databricks(live_session, workspace):
     """Scenario: configure Codex with Databricks Hosted and use its TUI.
@@ -61,6 +64,7 @@ def test_ug_configure_codex_databricks(live_session, workspace):
         tui.check_input_and_exit()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_configure_codex_openai_mps(
     live_session, workspace, codex_provider, codex_provider_model
 ):
@@ -137,6 +141,7 @@ def _run_codex_openai_dialect_mps_cuj(session, workspace, provider, model, label
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_configure_codex_azure_openai_mps(
     live_session, workspace, codex_azure_provider, codex_azure_provider_model
 ):
@@ -150,6 +155,7 @@ def test_ug_configure_codex_azure_openai_mps(
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_configure_codex_foundry_mps(
     live_session, workspace, codex_foundry_provider, codex_foundry_provider_model
 ):
@@ -164,6 +170,7 @@ def test_ug_configure_codex_foundry_mps(
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.usefixtures("unmanaged_workspace")
 def test_ug_configure_codex_custom_azure_openai_mps(
     live_session, workspace, codex_custom_provider, codex_custom_provider_model
@@ -204,6 +211,7 @@ def test_ug_configure_codex_custom_azure_openai_mps(
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.usefixtures("unmanaged_workspace")
 def test_ug_configure_codex_bedrock_runtime_mps(
     live_session, workspace, codex_bedrock_runtime_provider, codex_bedrock_runtime_model
@@ -243,6 +251,7 @@ def test_ug_configure_codex_bedrock_runtime_mps(
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.usefixtures("unmanaged_workspace")
 def test_ug_configure_codex_bedrock_mantle_mps(
     live_session, workspace, codex_bedrock_mantle_provider, codex_bedrock_mantle_model

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork
 
@@ -31,11 +32,13 @@ def _cowork_root(desktop_root: Path, account: str, org: str) -> Path:
     return root
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_discover_cowork_root_requires_started_session(tmp_path):
     with pytest.raises(RuntimeError, match="start Claude Cowork once"):
         cowork.discover_cowork_root(desktop_root=tmp_path / "Claude-3p")
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_discover_cowork_root_uses_only_candidate(tmp_path):
     desktop_root = tmp_path / "Claude-3p"
     expected = _cowork_root(desktop_root, "account", "org")
@@ -43,6 +46,7 @@ def test_discover_cowork_root_uses_only_candidate(tmp_path):
     assert cowork.discover_cowork_root(desktop_root=desktop_root) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_discover_cowork_root_prefers_marked_candidate(tmp_path):
     desktop_root = tmp_path / "Claude-3p"
     _cowork_root(desktop_root, "account-a", "org-a")
@@ -52,6 +56,7 @@ def test_discover_cowork_root_prefers_marked_candidate(tmp_path):
     assert cowork.discover_cowork_root(desktop_root=desktop_root) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_discover_cowork_root_prefers_new_active_candidate_over_old_marked_candidate(tmp_path):
     desktop_root = tmp_path / "Claude-3p"
     old = _cowork_root(desktop_root, "account-a", "org-a")
@@ -65,6 +70,7 @@ def test_discover_cowork_root_prefers_new_active_candidate_over_old_marked_candi
     assert cowork.discover_cowork_root(desktop_root=desktop_root) == new
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_discover_cowork_root_uses_unique_newest_marker(tmp_path):
     desktop_root = tmp_path / "Claude-3p"
     old = _cowork_root(desktop_root, "account-a", "org-a")
@@ -79,6 +85,7 @@ def test_discover_cowork_root_uses_unique_newest_marker(tmp_path):
     assert cowork.discover_cowork_root(desktop_root=desktop_root) == new
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_discover_cowork_root_rejects_tied_candidates(tmp_path):
     desktop_root = tmp_path / "Claude-3p"
     candidates = [
@@ -95,6 +102,7 @@ def test_discover_cowork_root_rejects_tied_candidates(tmp_path):
         cowork.discover_cowork_root(desktop_root=desktop_root)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_configure_generates_plugin_and_installs_in_cowork_scope(
     tmp_path, monkeypatch, desktop_profile
 ):
@@ -240,6 +248,7 @@ def test_configure_generates_plugin_and_installs_in_cowork_scope(
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_configure_updates_installed_plugin(tmp_path, monkeypatch, desktop_profile):
     cowork_root = tmp_path / "cowork"
     cowork_root.mkdir()
@@ -290,6 +299,7 @@ def test_configure_updates_installed_plugin(tmp_path, monkeypatch, desktop_profi
     assert all(argv[1:3] != ["plugin", "uninstall"] for argv in calls)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "legacy_entry",
     [
@@ -346,6 +356,7 @@ def test_install_replaces_legacy_registration_after_success(
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_install_failure_preserves_legacy_registration(tmp_path, monkeypatch):
     monkeypatch.setattr(cowork.shutil, "which", lambda name: str(tmp_path / "bin" / name))
     calls = []
@@ -370,6 +381,7 @@ def test_install_failure_preserves_legacy_registration(tmp_path, monkeypatch):
     assert all(argv[:2] != ["plugin", "uninstall"] for argv in calls)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_cowork_mcp_config_shortens_uc_names_and_preserves_routing(tmp_path, monkeypatch):
     ug_binary = tmp_path / "bin" / "ug"
     monkeypatch.setattr(cowork.shutil, "which", lambda name: str(ug_binary.parent / name))
@@ -409,6 +421,7 @@ def test_cowork_mcp_config_shortens_uc_names_and_preserves_routing(tmp_path, mon
         }
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("name", "url"),
     [
@@ -429,6 +442,7 @@ def test_cowork_mcp_config_preserves_custom_names(tmp_path, monkeypatch, name, u
     assert list(config["mcpServers"]) == [name]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_cowork_mcp_config_disambiguates_names_independently_of_order(tmp_path, monkeypatch):
     monkeypatch.setattr(cowork.shutil, "which", lambda name: str(tmp_path / "bin" / name))
     servers = [
@@ -464,6 +478,7 @@ def test_cowork_mcp_config_disambiguates_names_independently_of_order(tmp_path, 
         } == expected_urls
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_configure_records_root_before_plugin_command_failure(
     tmp_path, monkeypatch, desktop_profile
 ):
@@ -499,6 +514,7 @@ def test_configure_records_root_before_plugin_command_failure(
     assert desktop_profile.read_bytes() == profile_before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_connectors_do_not_require_a_cowork_session(monkeypatch, desktop_profile, tmp_path):
     monkeypatch.setattr(cowork, "records_for_scope", lambda *args: [])
     monkeypatch.setattr(cowork, "_cowork_sessions_root_exists", lambda: False)
@@ -516,6 +532,7 @@ def test_native_connectors_do_not_require_a_cowork_session(monkeypatch, desktop_
     assert json.loads(desktop_profile.read_text())["managedMcpServers"] == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("invalid_profile", [None, "malformed", "other-workspace"])
 def test_native_connector_preflight_preserves_existing_plugin(
     invalid_profile, monkeypatch, desktop_profile, tmp_path
@@ -543,6 +560,7 @@ def test_native_connector_preflight_preserves_existing_plugin(
     assert (desktop_profile.read_bytes() if desktop_profile.exists() else None) == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_connectors_preserve_workspace_selection(monkeypatch, desktop_profile, tmp_path):
     from ucode.workspace import pin, selector_headers
 
@@ -569,6 +587,7 @@ def test_native_connectors_preserve_workspace_selection(monkeypatch, desktop_pro
     assert desktop_profile.read_bytes() == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_configure_removes_registration_from_previous_cowork_root(tmp_path, monkeypatch):
     app_dir = tmp_path / ".ucode"
     app_dir.mkdir(exist_ok=True)
@@ -599,6 +618,7 @@ def test_configure_removes_registration_from_previous_cowork_root(tmp_path, monk
     assert json.loads((app_dir / cowork.STATE_FILENAME).read_text())["cowork_root"] == str(new_root)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_configure_requires_absolute_ug_binary(monkeypatch):
     monkeypatch.setattr(cowork, "build_mcp_proxy_argv", lambda *args, **kwargs: ["ug", "proxy"])
 
@@ -610,6 +630,7 @@ def test_configure_requires_absolute_ug_binary(monkeypatch):
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_cowork_mcp_config_uses_saved_pat_mode(tmp_path, monkeypatch):
     ug_binary = tmp_path / "bin" / "ug"
     monkeypatch.setattr(
@@ -632,6 +653,7 @@ def test_cowork_mcp_config_uses_saved_pat_mode(tmp_path, monkeypatch):
     assert config["mcpServers"]["github"]["args"][-1] == "--use-pat"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_cowork_mcp_config_skips_custom_oauth(capsys):
     config = cowork._cowork_mcp_config(
         [{"name": "github", "url": "https://mcp.example", "clients": ["claude"]}],
@@ -644,6 +666,7 @@ def test_cowork_mcp_config_skips_custom_oauth(capsys):
     assert "Skipping Cowork MCP server `github`" in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_empty_content_without_prior_plugin_or_cowork_sessions_skips_silently(
     tmp_path, monkeypatch
 ):
@@ -660,6 +683,7 @@ def test_empty_content_without_prior_plugin_or_cowork_sessions_skips_silently(
     assert not cowork.configure_cowork({"workspace": "https://workspace.example"}, [])
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_empty_content_replaces_prior_plugin(tmp_path, monkeypatch):
     app_dir = tmp_path / ".ucode"
     app_dir.mkdir(exist_ok=True)
@@ -682,6 +706,7 @@ def test_empty_content_replaces_prior_plugin(tmp_path, monkeypatch):
     assert installs[0][0] == cowork_root
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_revert_uses_saved_root_and_removes_owned_files(tmp_path, monkeypatch):
     app_dir = tmp_path / ".ucode"
     app_dir.mkdir(exist_ok=True)
@@ -717,6 +742,7 @@ def test_revert_uses_saved_root_and_removes_owned_files(tmp_path, monkeypatch):
     assert not (app_dir / cowork.STATE_FILENAME).exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_revert_accepts_idempotent_json_failure(tmp_path, monkeypatch):
     app_dir = tmp_path / ".ucode"
     app_dir.mkdir(exist_ok=True)
@@ -741,6 +767,7 @@ def test_revert_accepts_idempotent_json_failure(tmp_path, monkeypatch):
     assert not (app_dir / cowork.STATE_FILENAME).exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_revert_removes_orphaned_registration_without_saved_state(tmp_path, monkeypatch):
     app_dir = tmp_path / ".ucode"
     desktop_root = tmp_path / "Claude-3p"
@@ -769,6 +796,7 @@ def test_revert_removes_orphaned_registration_without_saved_state(tmp_path, monk
     assert all(call[1]["env"]["CLAUDE_CONFIG_DIR"] != str(unrelated_root) for call in calls)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_revert_retains_owned_files_when_claude_cli_is_missing(tmp_path, monkeypatch):
     app_dir = tmp_path / ".ucode"
     app_dir.mkdir(exist_ok=True)
@@ -786,6 +814,7 @@ def test_revert_retains_owned_files_when_claude_cli_is_missing(tmp_path, monkeyp
     assert state_path.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("options", [{}, {"code": False}], ids=["default", "explicit-cowork"])
 def test_cowork_connector_skill_matches_guidance_fixture(tmp_path, options):
     """Both Cowork scopes retain discovery, sign-in recovery, and the retry-later fallback."""
@@ -797,6 +826,7 @@ def test_cowork_connector_skill_matches_guidance_fixture(tmp_path, options):
     assert actual == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("code", [False, True])
 def test_connector_skill_description_is_bounded_with_many_connectors(tmp_path, code):
     names = [f"connector_{i:03}_with_a_long_service_name" for i in range(100)]

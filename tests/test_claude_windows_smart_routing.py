@@ -8,6 +8,7 @@ from pathlib import Path, PosixPath
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import custom_oauth
 from ucode.agents import claude
 from ucode.databricks import AnthropicModelCatalog
@@ -24,6 +25,7 @@ def _plugin_agent_models(plugin_dir: Path) -> set[str]:
     return models
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_path, monkeypatch):
     """Windows uses hooks/plugin routing directly, without importing the Unix PTY or fcntl."""
     user_settings = tmp_path / "settings.json"

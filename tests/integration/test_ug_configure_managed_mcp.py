@@ -22,11 +22,14 @@ import pytest
 from utils.managed import use_managed_config_fixture
 from utils.terminal import AgentTerminal, ConfigureTerminal
 
+from tests.owners import TestOwner
+
 # The fixtures list `system.ai.github`, a real MCP service on the managed workspace.
 CODEX_MANAGED_CONFIG_PATH = "/etc/codex/managed_config.toml"
 CODEX_SYSTEM_CONFIG_PATH = "/etc/codex/config.toml"
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.managed_fixture
 @pytest.mark.claude
 def test_managed_fixture_claude_mcp_lists_configured_server(live_session, workspace):
@@ -51,6 +54,7 @@ def test_managed_fixture_claude_mcp_lists_configured_server(live_session, worksp
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.managed_fixture
 @pytest.mark.codex
 def test_managed_fixture_codex_mcp_written_to_managed_file(live_session, workspace):
@@ -82,6 +86,7 @@ def test_managed_fixture_codex_mcp_written_to_managed_file(live_session, workspa
     assert not any("github" in name.lower() for name in personal_servers), personal_servers
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 @pytest.mark.managed_fixture
 @pytest.mark.codex
 def test_managed_fixture_codex_global_mcp_in_system_config(live_session, workspace, shared_ug):
@@ -152,6 +157,7 @@ def test_managed_fixture_codex_global_mcp_in_system_config(live_session, workspa
     assert not marker_path.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.managed_fixture
 @pytest.mark.codex
 def test_managed_fixture_codex_http_headers_in_managed_file(live_session, workspace):

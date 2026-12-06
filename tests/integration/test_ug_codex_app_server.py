@@ -5,9 +5,12 @@ import re
 
 import pytest
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.codex]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("separator", [False, True], ids=["direct", "launcher-separator"])
 @pytest.mark.parametrize(
     "routing",
@@ -48,6 +51,7 @@ def test_ug_codex_app_server_client_initializes(live_session, workspace, separat
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 def test_ug_codex_app_server_runs_unrouted_below_routing_floor(live_session, workspace):
     """Scenario: with smart routing on, connect a real stdio client to ug codex app-server on a
     Codex older than smart routing supports, as the baseline lane installs.

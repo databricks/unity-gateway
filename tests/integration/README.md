@@ -1,5 +1,9 @@
 # Integration tests
 
+Every test declares `@pytest.mark.owner(test_owner=TestOwner.MEMBER)` from
+`tests.owners`; the standalone conftest loads the shared ownership validator even
+with `--confcutdir`. See [test ownership](../README.md#test-ownership).
+
 Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
 loaded from the workflow revision. The integration container installs the CLI in its image
 because host tools do not enter containers.

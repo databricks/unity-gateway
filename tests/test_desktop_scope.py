@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 from typer.testing import CliRunner
 
+from tests.owners import TestOwner
 from tests.test_desktop_bundle import system_source as system_source
 from tests.test_desktop_mdm import WORKSPACE
 from tests.test_desktop_mdm import device as device
@@ -63,6 +64,7 @@ def _configure(*flags):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("flags", [[], ["--user"], ["--global"]], ids=["default", "user", "mdm"])
 def test_desktop_scope_selects_profile_sources_and_registration(
     desktop_configuration, device, flags
@@ -97,6 +99,7 @@ def test_desktop_scope_selects_profile_sources_and_registration(
     assert registration[cowork.MARKETPLACE_NAME]["source"]["path"] == str(source)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("flags", [[], ["--user"]], ids=["default", "user"])
 def test_ordinary_configure_preserves_existing_mdm_deployment(desktop_configuration, device, flags):
     result = _configure("--global")
@@ -115,6 +118,7 @@ def test_ordinary_configure_preserves_existing_mdm_deployment(desktop_configurat
     assert not cowork._state_path().exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_global_preserves_existing_desktop_user_files(desktop_configuration, device):
     result = _configure("--user")
     assert result.exit_code == 0, result.output
@@ -133,6 +137,7 @@ def test_global_preserves_existing_desktop_user_files(desktop_configuration, dev
     assert cowork._state_path().read_bytes() == state
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "selector", [["--agent", "claude"], ["--agents", "claude-code"], ["--agents", "claude,codex"]]
 )
@@ -150,6 +155,7 @@ def test_global_provisions_without_a_desktop_account(
     assert not (tmp_path / "Desktop").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_global_rejects_extra_user_mcp_selection(desktop_configuration, device, monkeypatch):
     configure_mcp = Mock()
     monkeypatch.setattr(cli, "configure_mcp_command", configure_mcp)
@@ -164,6 +170,7 @@ def test_global_rejects_extra_user_mcp_selection(desktop_configuration, device, 
     assert not cowork._marketplace_root().exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("stage", ["preflight", "publication"])
 def test_global_provisioning_failure_warns_and_keeps_cli_configuration(
     desktop_configuration, device, monkeypatch, stage
@@ -194,6 +201,7 @@ def test_global_provisioning_failure_warns_and_keeps_cli_configuration(
     assert not managed_files.machine_wide_only()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("selection", ["managed", "picker"])
 @pytest.mark.parametrize("tool", ["codex", "claude"])
 def test_omitted_agents_keep_configuring_when_desktop_prerequisites_fail(
@@ -228,6 +236,7 @@ def test_omitted_agents_keep_configuring_when_desktop_prerequisites_fail(
     assert not managed_files.machine_wide_only()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("field", ["use_pat", "custom_oauth"])
 def test_global_skips_unsupported_desktop_auth(desktop_configuration, device, field):
     desktop_configuration[field] = True
@@ -240,6 +249,7 @@ def test_global_skips_unsupported_desktop_auth(desktop_configuration, device, fi
     assert not cowork._marketplace_root().exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "options,diagnostic",
     [
@@ -284,6 +294,7 @@ def test_global_keeps_cli_configuration_for_unsupported_desktop_options(
     assert not mdm.MDM_ROOT.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_global_dry_run_writes_no_desktop_files(desktop_configuration, device):
     result = _configure("--global", "--dry-run")
     assert result.exit_code == 0, result.output
@@ -295,6 +306,7 @@ def test_global_dry_run_writes_no_desktop_files(desktop_configuration, device):
     assert not cowork._marketplace_root().exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("platform", ["linux"])
 def test_global_leaves_unsupported_desktop_platforms_unchanged(
     desktop_configuration, device, monkeypatch, platform
@@ -310,6 +322,7 @@ def test_global_leaves_unsupported_desktop_platforms_unchanged(
     assert not cowork._marketplace_root().exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("user_setup", [True, False], ids=["user-and-mdm", "mdm-only"])
 @pytest.mark.parametrize("deny_elevation", [True, False], ids=["sudo-denied", "sudo-allowed"])
 def test_plain_revert_cleans_available_scopes_and_retries_mdm(
@@ -361,6 +374,7 @@ def test_plain_revert_cleans_available_scopes_and_retries_mdm(
     assert repeated.exit_code == 0, repeated.output
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_global_configure_can_request_elevation_when_not_root(
     desktop_configuration, device, monkeypatch
 ):

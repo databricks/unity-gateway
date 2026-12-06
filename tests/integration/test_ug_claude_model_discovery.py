@@ -12,6 +12,8 @@ from utils.model_discovery import claude_model_in_picker
 from utils.provider_catalog import fetch_anthropic_parent_catalog
 from utils.terminal import AgentTerminal
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.claude, pytest.mark.usefixtures("unmanaged_workspace")]
 
 
@@ -81,6 +83,7 @@ def _assert_replacement_picker(session, expected_ids):
     assert [option["model"] for option in picker["options"]] == expected_ids, picker
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.live
 @pytest.mark.tui
 def test_case_09_fresh_claude_discovers_system_models(live_session, workspace):
@@ -99,6 +102,7 @@ def test_case_09_fresh_claude_discovers_system_models(live_session, workspace):
     _assert_system_models_in_picker(session, screen)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.live
 @pytest.mark.tui
 @pytest.mark.anthropic_mps
@@ -146,6 +150,7 @@ def test_case_11_configured_claude_provider_discovers_models_by_default(
     _assert_replacement_picker(session, [claude_provider_model])
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.live
 @pytest.mark.tui
 @pytest.mark.anthropic_mps
@@ -188,6 +193,7 @@ def test_case_11_fresh_claude_provider_discovers_models_by_default(
     _assert_replacement_picker(session, [claude_provider_model])
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.live
 @pytest.mark.tui
 def test_case_13_configured_claude_model_location_overrides_saved_setup(
@@ -226,6 +232,7 @@ def test_case_13_configured_claude_model_location_overrides_saved_setup(
     _assert_replacement_picker(session, _claude_parent_model_ids)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.live
 @pytest.mark.tui
 def test_case_13_fresh_claude_model_location_discovers_parent_models(

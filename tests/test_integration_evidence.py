@@ -28,8 +28,10 @@ from tests.integration.utils.terminal import (
     codex_session_footer_shown,
     codex_trust_dialog_shown,
 )
+from tests.owners import TestOwner
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_telemetry_debug_summary_records_only_bounded_signals(tmp_path):
     debug_file = tmp_path / "debug.log"
     debug_file.write_text(
@@ -48,6 +50,7 @@ def test_claude_telemetry_debug_summary_records_only_bounded_signals(tmp_path):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_antigravity_native_log_evidence_is_bounded_and_redacted(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
@@ -77,6 +80,7 @@ def test_antigravity_native_log_evidence_is_bounded_and_redacted(tmp_path):
         assert log["tail"].endswith("<redacted>\nrequest timed out; retrying\n")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_antigravity_native_log_evidence_without_logs(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
@@ -91,6 +95,7 @@ def test_antigravity_native_log_evidence_without_logs(tmp_path):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_antigravity_terminal_cleanup_saves_logs_without_masking_failure(tmp_path, monkeypatch):
     project = tmp_path / "project"
     project.mkdir()
@@ -119,6 +124,7 @@ def test_antigravity_terminal_cleanup_saves_logs_without_masking_failure(tmp_pat
             raise RuntimeError("original task failure")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_antigravity_native_log_evidence_keeps_recent_files_by_modification_time(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
@@ -143,6 +149,7 @@ def test_antigravity_native_log_evidence_keeps_recent_files_by_modification_time
     assert all(not log["truncated"] for log in value["logs"])
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_antigravity_native_log_redacts_token_crossing_tail_boundary(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
@@ -160,6 +167,7 @@ def test_antigravity_native_log_redacts_token_crossing_tail_boundary(tmp_path):
     assert value["logs"][0]["tail"] == "<redacted>" + "x" * 63_990
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("wrap", ["", "\n "])
 def test_claude_workspace_trust_requires_full_project_path(wrap):
     cwd = PureWindowsPath(r"D:\a\_temp\ug-integration-project-8725e2e1b7c0\project with spaces")
@@ -169,6 +177,7 @@ def test_claude_workspace_trust_requires_full_project_path(wrap):
     assert not claude_workspace_trust_dialog_shown(screen.replace("Accessing workspace:", ""), cwd)
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     ("command", "environment", "missing", "expected"),
     [
@@ -240,6 +249,7 @@ _WINDOWS_TRUST = (
 )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     ("screen", "cwd", "change", "shown"),
     [
@@ -277,6 +287,7 @@ _CODEX_0_156_READY = (
 )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     ("change", "shown"),
     [
@@ -293,6 +304,7 @@ def test_codex_session_footer_accepts_the_warning_badge(change, shown):
     assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("footer", "shown"),
     [
@@ -315,6 +327,7 @@ def test_codex_session_footer_accepts_0_174_input_dividers(footer, shown):
     assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "missing_message",
     ['"SMART_ROUTER_ENV_UNSET"', "'MISSING_SMART_ROUTER_ENV'", '"$(Remove-Item important.txt)"'],
@@ -356,6 +369,7 @@ def test_codex_windows_toggle_approval_accepts_only_the_known_guard(
         assert codex_command_approval_pending(screen, expected)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "condition",
     [
@@ -383,6 +397,7 @@ def test_codex_windows_toggle_approval_rejects_other_guard_conditions(condition)
         codex_command_approval_pending(screen, expected)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("extra_command", ["", " && touch unexpected", "; touch unexpected"])
 def test_codex_posix_toggle_approval_accepts_only_the_known_guard(extra_command):
     command = '"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing'
@@ -440,6 +455,7 @@ _REJECTED = {
 }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("recipient", ["child-id", "child-name"])
 def test_claude_send_resumed_accepts_id_or_name_resolved_to_original_child(recipient):
     records = [{"type": "user", "message": {"content": "An ordinary user prompt"}}]
@@ -447,10 +463,12 @@ def test_claude_send_resumed_accepts_id_or_name_resolved_to_original_child(recip
     assert claude.classify_send_message(_call(to=recipient), records, "child-id") == "resumed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_send_queued_to_the_child():
     assert claude.classify_send_message(_call(), _records(_QUEUED), "child-id") == "queued"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_send_rejected_for_the_child_by_to_or_pin():
     records = _records(_REJECTED)
     assert claude.classify_send_message(_call(), records, "child-id") == "rejected"
@@ -458,6 +476,7 @@ def test_claude_send_rejected_for_the_child_by_to_or_pin():
     assert claude.classify_send_message(_call(to="child-name"), pinned, "child-id") == "rejected"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("call", "result"),
     [
@@ -476,23 +495,27 @@ def test_claude_send_rejects_other_agents_and_unknown_shapes(call, result):
         claude.classify_send_message(call, _records(result), "child-id")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("recipient", [None, "", "  "])
 def test_claude_send_missing_recipient_has_readable_assertion(recipient):
     with pytest.raises(AssertionError, match="requires a nonempty 'to' recipient"):
         claude.classify_send_message(_call(to=recipient), _records(_RESUMED), "child-id")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_send_requires_matching_native_result():
     with pytest.raises(AssertionError, match="No native tool result for SendMessage send-2"):
         claude.classify_send_message(_call(2), _records(_RESUMED), "child-id")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_follow_ups_tolerate_queued_and_rejected_alongside_a_resume():
     calls = [_call(1), _call(2), _call(3)]
     resumed = claude.assert_follow_ups_resumed(calls, _records(_RESUMED, _QUEUED, _REJECTED))
     assert resumed == "child-id"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("results", [(_QUEUED,), (_REJECTED,), (_QUEUED, _REJECTED)])
 def test_claude_follow_ups_require_a_real_resume(results):
     calls = [_call(i) for i in range(1, len(results) + 1)]
@@ -500,12 +523,14 @@ def test_claude_follow_ups_require_a_real_resume(results):
         claude.assert_follow_ups_resumed(calls, _records(*results))
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_follow_ups_fail_when_any_send_targets_another_agent():
     calls = [_call(1), _call(2, to="other-child")]
     with pytest.raises(AssertionError, match="neither resumed nor was queued or rejected"):
         claude.assert_follow_ups_resumed(calls, _records(_RESUMED, _REJECTED))
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_follow_ups_resolve_the_single_resumed_child():
     calls = [_call(1), _call(2), _call(3)]
     assert (
@@ -514,6 +539,7 @@ def test_claude_follow_ups_resolve_the_single_resumed_child():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "results",
     [
@@ -530,6 +556,7 @@ def test_claude_follow_ups_require_exactly_one_resumed_child(results):
         claude.assert_follow_ups_resumed(calls, _records(*results))
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_follow_ups_require_a_native_result():
     with pytest.raises(AssertionError, match="No native tool result for SendMessage send-1"):
         claude.assert_follow_ups_resumed([_call()], [])
@@ -558,6 +585,7 @@ def _claude_peer_delivery(child_id, value):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("assignment_model", ["routed-model", "wrong-model"])
 def test_codex_routing_requires_the_assignment_child_model(tmp_path, assignment_model):
     task = SubagentCalculation("1+1", "2")
@@ -609,6 +637,7 @@ def test_codex_routing_requires_the_assignment_child_model(tmp_path, assignment_
         evidence.assert_subagent_routed(session, "codex", task, child_ids={"assignment-child"})
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_codex_routing_file_read_must_use_selected_child_turn(tmp_path):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
     parent = [
@@ -706,6 +735,7 @@ def _claude_parent_text(value):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_child_answer_requires_delivery_even_when_parent_hallucinates():
     value = "3d3faaf02749"
     fabricated = _claude_parent_text(
@@ -719,6 +749,7 @@ def test_claude_child_answer_requires_delivery_even_when_parent_hallucinates():
     assert claude.claude_delivered_child_answers(sessions, value) == {"ae73fb7e161b59bbb"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_child_delivery_ignores_prompt_and_tool_input_echoes():
     value = "3d3faaf02749"
     parent = "project/session.jsonl"
@@ -745,6 +776,7 @@ def test_claude_child_delivery_ignores_prompt_and_tool_input_echoes():
     assert not claude.claude_delivered_child_answers(sessions, value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_child_delivery_must_belong_to_same_parent_session():
     value = "3d3faaf02749"
     sessions = {
@@ -783,6 +815,7 @@ def _write_answer(home, agent, *, child, value):
     (directory / ("child.jsonl" if child else "parent.jsonl")).write_text(json.dumps(record) + "\n")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     "screen",
     [
@@ -797,6 +830,7 @@ def test_terminal_api_failure_reports_the_actual_error(screen):
     assert screen in str(error.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     "screen",
     [
@@ -809,6 +843,7 @@ def test_transient_retries_and_running_tasks_are_not_terminal_errors(screen):
     assert_no_terminal_api_error(screen)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("reason", ["RESOURCE_EXHAUSTED", "REQUEST_LIMIT_EXCEEDED"])
 def test_antigravity_resource_exhausted_detects_provider_429(reason):
     stdout = json.dumps(
@@ -824,6 +859,7 @@ def test_antigravity_resource_exhausted_detects_provider_429(reason):
     assert antigravity.resource_exhausted(stdout)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "result",
     [
@@ -864,6 +900,7 @@ def _antigravity_web_search_events():
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("encoded", [False, True])
 def test_antigravity_web_search_requires_native_result_and_matching_answer(encoded):
     events = _antigravity_web_search_events()
@@ -877,6 +914,7 @@ def test_antigravity_web_search_requires_native_result_and_matching_answer(encod
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("output", "answer"),
     [
@@ -905,6 +943,7 @@ def test_antigravity_web_search_matches_urls_inside_markdown(output, answer):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("output", "answer"),
     [
@@ -930,6 +969,7 @@ def test_antigravity_web_search_matches_homepage_tracking_urls(output, answer):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("output", "answer"),
     [
@@ -958,6 +998,7 @@ def test_antigravity_web_search_preserves_url_path_query_and_fragment(output, an
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("path", "value"),
     [
@@ -993,6 +1034,7 @@ def test_antigravity_web_search_rejects_incomplete_or_unrelated_evidence(path, v
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_antigravity_resource_exhausted_retry_delay_is_truncated_exponential(monkeypatch):
     monkeypatch.setattr(antigravity.random, "uniform", lambda _start, _end: 0)
 
@@ -1005,12 +1047,14 @@ def test_antigravity_resource_exhausted_retry_delay_is_truncated_exponential(mon
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_tagged_calculation_uses_a_short_native_task_name():
     task = SubagentCalculation("1+2", "3")
 
     assert re.fullmatch(r"[a-z][a-z0-9_]{0,11}", task.marker)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("encrypted", [False, True])
 def test_codex_assignment_digests_match_native_delivery(encrypted):
     marker = "ug_123abc"
@@ -1062,6 +1106,7 @@ def test_codex_assignment_digests_match_native_delivery(encrypted):
     assert not codex.routed_assignment_digests(sessions, marker)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize("child", [False, True])
 def test_tagged_calculation_rejects_mistyped_marker_and_wrong_result(tmp_path, agent, child):
@@ -1074,6 +1119,7 @@ def test_tagged_calculation_rejects_mistyped_marker_and_wrong_result(tmp_path, a
         assert not task.completed(session, agent, child=child)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_tagged_calculation_requires_the_native_child_answer(tmp_path, agent):
     session = _Session(tmp_path)
@@ -1092,6 +1138,7 @@ def test_tagged_calculation_requires_the_native_child_answer(tmp_path, agent):
     assert "1+1" in task.prompt
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize("child", [False, True])
 def test_file_task_child_completion_is_independent_of_parent_answer(tmp_path, agent, child):
@@ -1105,6 +1152,7 @@ def test_file_task_child_completion_is_independent_of_parent_answer(tmp_path, ag
     assert task.completed(session, agent) != child
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 def test_codex_model_identity_uses_only_the_completed_answer_turn():
     records = [
         {
@@ -1129,6 +1177,7 @@ def test_codex_model_identity_uses_only_the_completed_answer_turn():
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 def test_codex_model_identity_rejects_prompt_only_evidence():
     records = [
         {
@@ -1143,6 +1192,7 @@ def test_codex_model_identity_rejects_prompt_only_evidence():
     assert codex.completed_task_models(records, "withheld-file-value") == set()
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_copilot_model_identity_uses_only_answering_assistant_messages():
     records = [
         {"type": "user.message", "data": {"content": "withheld-file-value"}},
@@ -1163,12 +1213,14 @@ def test_copilot_model_identity_uses_only_answering_assistant_messages():
     assert copilot.assistant_answers(records) == ["Reading the file.", "withheld-file-value"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_copilot_model_identity_rejects_an_answer_without_a_model():
     records = [{"type": "assistant.message", "data": {"content": "withheld-file-value"}}]
     with pytest.raises(AssertionError, match="completed-task model"):
         copilot.completed_task_models(records, "withheld-file-value")
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_copilot_selected_models_follow_start_then_switches():
     records = [
         {"type": "session.start", "data": {"selectedModel": "dbx-anthropic/claude"}},
@@ -1179,6 +1231,7 @@ def test_copilot_selected_models_follow_start_then_switches():
     assert copilot.selected_models(records) == ["dbx-anthropic/claude", "dbx-responses/gpt"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 def test_claude_model_identity_uses_assistant_answer_not_tool_output():
     records = [
         {
@@ -1200,6 +1253,7 @@ def test_claude_model_identity_uses_assistant_answer_not_tool_output():
     assert claude.completed_task_models(records, "value") == {"catalog.models.claude_sonnet"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_claude_assistant_answers_include_subagent_handback():
     records = [
         {
@@ -1222,6 +1276,7 @@ def test_claude_assistant_answers_include_subagent_handback():
     assert claude.assistant_answers(records) == ["child answer"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_claude_assistant_answers_ignore_parent_handback():
     records = [
         {
@@ -1265,6 +1320,7 @@ def completed_records(agent, model, answer="value", turn_id="matching"):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize("parent_answer", [None, "value", "unrelated-answer"])
 def test_completed_task_models_excludes_child_only_and_conflicting_child_evidence(
@@ -1281,6 +1337,7 @@ def test_completed_task_models_excludes_child_only_and_conflicting_child_evidenc
     assert evidence.completed_task_models(session, agent, "value") == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_codex_completed_models_without_echo_and_file_read_share_turn():
     records = [
         {"type": "turn_context", "payload": {"turn_id": "child", "model": "routed"}},
@@ -1319,6 +1376,7 @@ def test_codex_completed_models_without_echo_and_file_read_share_turn():
     assert not codex.completed_file_read_turns(records, "input.txt", "99127e")
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 def test_codex_completed_task_models_requires_context_in_same_session(tmp_path):
     context, completion = completed_records("codex", "model")
     session = _transcript_session(
@@ -1330,6 +1388,7 @@ def test_codex_completed_task_models_requires_context_in_same_session(tmp_path):
         evidence.completed_task_models(session, "codex", "value")
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize("models", [[], ["unexpected"], ["expected", "conflicting"]])
 def test_completed_task_model_assertion_requires_exact_singleton(tmp_path, agent, models):
@@ -1339,6 +1398,7 @@ def test_completed_task_model_assertion_requires_exact_singleton(tmp_path, agent
         evidence.assert_completed_task_model(session, agent, "value", "expected")
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "agent,record",
     [
@@ -1386,6 +1446,7 @@ def test_tool_outputs_read_native_string_and_block_results(agent, record):
     assert tool_outputs(agent, [record]) == ["confirmed"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_tool_outputs_exclude_user_echoes_and_assistant_claims(agent):
     records = [
@@ -1412,6 +1473,7 @@ def test_tool_outputs_exclude_user_echoes_and_assistant_claims(agent):
     assert tool_outputs(agent, records) == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize("orchestrator_on", [False, True])
 def test_codex_generic_routing_label_correlates_to_tagged_prompt(orchestrator_on):
     suffix = " [orchestrator on]" if orchestrator_on else ""
@@ -1441,6 +1503,7 @@ def test_codex_generic_routing_label_correlates_to_tagged_prompt(orchestrator_on
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_codex_compacted_prompt_uses_adjacent_native_spawn():
     panel = (
         "• Context compacted\n\n"
@@ -1468,6 +1531,7 @@ def test_codex_compacted_prompt_uses_adjacent_native_spawn():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_codex_skill_confirmation_allows_only_guarded_duplicates_after_success():
     successful = {
         "type": "DynamicToolCall",
@@ -1507,6 +1571,7 @@ def test_codex_skill_confirmation_allows_only_guarded_duplicates_after_success()
         codex.completed_smart_router_results(records(successful, denied), "off")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_follow_ups_accept_repeated_resumes_of_the_same_child():
     calls = [_call(1), _call(2)]
     assert claude.assert_follow_ups_resumed(calls, _records(_RESUMED, _RESUMED)) == "child-id"
@@ -1530,11 +1595,13 @@ def _child(name):
     return {f"/home/.claude/projects/p/parent/subagents/agent-{name}.jsonl": [{"type": "user"}]}
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_one_delegated_task_tolerates_identical_duplicate_spawns():
     sessions = {_PARENT: [_spawn("a"), _spawn("b")], **_child("one"), **_child("two")}
     claude.assert_one_delegated_task(sessions)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "sessions",
     [
@@ -1548,12 +1615,14 @@ def test_claude_one_delegated_task_rejects_other_shapes(sessions):
         claude.assert_one_delegated_task(sessions)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_follow_up_spawned_nothing_accepts_unchanged_children_and_spawns():
     before = {_PARENT: [_spawn("a")], **_child("one")}
     after = {_PARENT: [_spawn("a"), {"type": "user"}], **_child("one")}
     claude.assert_follow_up_spawned_nothing(before, after)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "after",
     [
@@ -1568,6 +1637,7 @@ def test_claude_follow_up_spawned_nothing_rejects_new_children_or_spawns(after):
         claude.assert_follow_up_spawned_nothing(before, after)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("action", ["on", "off"])
 def test_native_smart_router_evidence_requires_correlated_completed_result(action):
     item = {
@@ -1605,6 +1675,7 @@ def _codex_turn(output, answer):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("output", "answer", "wrong"),
     [("VALUE", "VALUF", "VALUF"), ("VALUE", "VALUE", None), ("other", "nothing", None)],
@@ -1620,6 +1691,7 @@ def test_wrong_final_answer_needs_a_finished_turn_that_read_the_value(
     assert task.wrong_final_answer(None, "claude") is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_wrong_final_answer_ignores_a_child_session(monkeypatch):
     task = FileTask.__new__(FileTask)
     task.value = "VALUE"

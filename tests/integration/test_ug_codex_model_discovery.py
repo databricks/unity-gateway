@@ -6,6 +6,8 @@ import pytest
 from utils.model_discovery import assert_codex_default_models as _assert_default_models
 from utils.provider_catalog import fetch_codex_parent_catalog, fetch_codex_provider_catalog
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.codex, pytest.mark.usefixtures("unmanaged_workspace")]
 
 
@@ -28,6 +30,7 @@ def _codex_parent_catalog(unmanaged_workspace, parent_schema, codex_parent_model
     return catalog
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.live
 def test_case_10_fresh_codex_uses_default_models(live_session, workspace):
     """Scenario: launch fresh Codex with --workspace and no source overrides.
@@ -44,6 +47,7 @@ def test_case_10_fresh_codex_uses_default_models(live_session, workspace):
     _assert_default_models(session, models)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.live
 def test_case_12_configured_codex_provider_discovers_models_by_default(
     live_session, workspace, codex_provider, _codex_provider_catalog
@@ -73,6 +77,7 @@ def test_case_12_configured_codex_provider_discovers_models_by_default(
     assert sorted(models) == sorted(_codex_provider_catalog.model_ids)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.live
 def test_case_12_fresh_codex_provider_discovers_models_by_default(
     live_session, workspace, codex_provider, _codex_provider_catalog
@@ -100,6 +105,7 @@ def test_case_12_fresh_codex_provider_discovers_models_by_default(
     assert sorted(models) == sorted(_codex_provider_catalog.model_ids)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.live
 def test_case_14_configured_codex_model_location_overrides_saved_setup(
     live_session, workspace, parent_schema, _codex_parent_catalog
@@ -135,6 +141,7 @@ def test_case_14_configured_codex_model_location_overrides_saved_setup(
     assert sorted(models) == sorted(_codex_parent_catalog.model_ids)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.live
 def test_case_14_fresh_codex_model_location_overrides_saved_setup(
     live_session, workspace, parent_schema, _codex_parent_catalog

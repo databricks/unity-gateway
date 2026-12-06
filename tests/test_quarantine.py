@@ -13,6 +13,7 @@ import pytest
 
 from scripts import quarantine_fetch
 from tests import quarantine as quarantine_plugin
+from tests.owners import TestOwner
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -52,6 +53,7 @@ def _http_error(status, body):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_mint_workspace_token_uses_m2m_oauth(monkeypatch, capsys):
     calls = _capture_urlopen(monkeypatch, {"access_token": "ws-tok"})
     token = quarantine_fetch.mint_workspace_token(
@@ -71,12 +73,14 @@ def test_mint_workspace_token_uses_m2m_oauth(monkeypatch, capsys):
     assert "POST /oidc/v1/token (m2m) -> 200" in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_mint_workspace_token_bearer_source_returns_the_static_token():
     assert (
         quarantine_fetch.mint_workspace_token({"DATABRICKS_BEARER": "static"}, "bearer") == "static"
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_json_request_logs_stage_status_and_sanitized_error(monkeypatch, capsys):
     def forbidden(_request, timeout=None):
         raise _http_error(403, {"error_code": "PERMISSION_DENIED", "message": "not a member"})
@@ -87,6 +91,7 @@ def test_json_request_logs_stage_status_and_sanitized_error(monkeypatch, capsys)
     assert capsys.readouterr().out == ""  # errors carry the detail; the log stays clean
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_json_request_swallows_unparseable_error_bodies(monkeypatch):
     def broken(_request, timeout=None):
         raise urllib.error.HTTPError(
@@ -98,6 +103,7 @@ def test_json_request_swallows_unparseable_error_bodies(monkeypatch):
         quarantine_fetch._json_request("GET /x", object())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_identity_name_reads_scim_username(monkeypatch):
     calls = _capture_urlopen(monkeypatch, {"userName": "app-uuid-or-email"})
     assert quarantine_fetch.identity_name("https://ws.example.com", "tok") == "app-uuid-or-email"
@@ -106,6 +112,7 @@ def test_identity_name_reads_scim_username(monkeypatch):
     assert request.headers["Authorization"] == "Bearer tok"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_mint_pg_password_posts_the_endpoint_name(monkeypatch):
     calls = _capture_urlopen(monkeypatch, {"token": "pg-tok", "expire_time": "soon"})
     token = quarantine_fetch.mint_pg_password(
@@ -118,6 +125,7 @@ def test_mint_pg_password_posts_the_endpoint_name(monkeypatch):
     assert request.headers["Authorization"] == "Bearer ws-tok"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_parse_rows_reads_psql_csv():
     text = (
         'test_id,reason\ntests/test_a.py::T::case[x],"said ""2 of 10"" runs"\ntests/test_b.py::t,\n'
@@ -128,6 +136,7 @@ def test_parse_rows_reads_psql_csv():
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_parse_rows_empty_and_bare_output():
     assert quarantine_fetch.parse_rows("") == []
     assert quarantine_fetch.parse_rows("test_id,reason\n") == []
@@ -144,6 +153,7 @@ def _fake_psql(monkeypatch, stdout="", returncode=0):
     return calls
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_run_query_passes_repo_as_a_psql_variable(monkeypatch):
     calls = _fake_psql(monkeypatch, stdout="test_id,reason\ntests/t.py::a,3/10 failed\n")
     env = {
@@ -165,6 +175,7 @@ def test_run_query_passes_repo_as_a_psql_variable(monkeypatch):
     assert calls["env"]["PGSSLMODE"] == "require"  # libpq defaults to sslmode=prefer
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_run_query_raises_on_psql_failure(monkeypatch):
     _fake_psql(monkeypatch, stdout="", returncode=2)
     with pytest.raises(ValueError, match=r"psql on pg.example.com -> exit 2: boom"):
@@ -194,6 +205,7 @@ def _fetch_env(**overrides):
     } | overrides
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_fetch_prints_the_identity_and_passes_it_to_psql(monkeypatch, capsys):
     _capture_urlopen(
         monkeypatch,
@@ -210,6 +222,7 @@ def test_fetch_prints_the_identity_and_passes_it_to_psql(monkeypatch, capsys):
     assert calls["command"][calls["command"].index("--username") + 1] == "app-uuid"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_fetch_falls_back_to_bearer_when_m2m_fails(monkeypatch, capsys):
     sources_tried = []
 
@@ -232,6 +245,7 @@ def test_fetch_falls_back_to_bearer_when_m2m_fails(monkeypatch, capsys):
     assert calls["command"][calls["command"].index("--username") + 1] == "ci-bot@databricks.com"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_fetch_raises_the_last_error_when_every_source_fails(monkeypatch):
     monkeypatch.setattr(
         quarantine_fetch,
@@ -242,6 +256,7 @@ def test_fetch_raises_the_last_error_when_every_source_fails(monkeypatch):
         quarantine_fetch.fetch(_fetch_env())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_fetch_without_credentials_raises_so_main_fails_open(tmp_path, monkeypatch, capsys):
     for name in ("DATABRICKS_BEARER", "DATABRICKS_CLIENT_ID", "DATABRICKS_CLIENT_SECRET"):
         monkeypatch.delenv(name, raising=False)
@@ -251,6 +266,7 @@ def test_fetch_without_credentials_raises_so_main_fails_open(tmp_path, monkeypat
     assert "continuing with none" in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_main_fails_open_on_network_error(tmp_path, monkeypatch):
     for name in (
         "LAKEBASE_WORKSPACE_HOST",
@@ -272,6 +288,7 @@ def test_main_fails_open_on_network_error(tmp_path, monkeypatch):
     assert json.loads(output.read_text()) == {"tests": []}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_disabled_writes_empty_list(tmp_path):
     output = tmp_path / "q.json"
     assert quarantine_fetch.main([str(output), "--disabled"]) == 0
@@ -311,6 +328,7 @@ def _base_env():
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_plugin_skips_only_listed_ids(tmp_path):
     ids = ["test_inner.py::TestK::test_case[a]"]
     listing = tmp_path / "q.json"
@@ -320,6 +338,7 @@ def test_plugin_skips_only_listed_ids(tmp_path):
     assert "quarantined (flaky): 3/10 failed" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_plugin_ignores_missing_or_corrupt_file(tmp_path):
     corrupt = tmp_path / "q.json"
     corrupt.write_text("{not json")
@@ -341,6 +360,7 @@ def _junit(tmp_path, skips):
     return path
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_integration_runner_tolerates_only_quarantine_skips(tmp_path):
     from scripts.run_integration import require_only_quarantine_skips
 
@@ -353,6 +373,7 @@ def test_integration_runner_tolerates_only_quarantine_skips(tmp_path):
         require_only_quarantine_skips(_junit(tmp_path, ["quarantined by hand"]), 1)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_integration_runner_skips_count_as_tests_for_the_executed_guard():
     # JUnit counts skips in `tests`, so a lane whose every case is quarantined would pass
     # having run nothing if the guard compared only against zero.
@@ -366,6 +387,7 @@ def test_integration_runner_skips_count_as_tests_for_the_executed_guard():
     require_tests_executed({"tests": 3}, 3, exitcode=1)  # pytest already failed
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_integration_runner_skip_prefix_is_pinned_to_the_plugin():
     # run_integration cannot import tests.quarantine (it runs from scripts/), so pin the wording:
     # if the plugin's message drifts, every quarantined skip would fail the integration lane.
@@ -374,6 +396,7 @@ def test_integration_runner_skip_prefix_is_pinned_to_the_plugin():
     assert QUARANTINE_SKIP_PREFIX == f"{quarantine_plugin.REASON_PREFIX}:"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_integration_runner_forwards_the_list(monkeypatch, tmp_path):
     from scripts.run_integration import quarantine_list_path
 
@@ -403,6 +426,7 @@ def _make_repo(tmp_path):
     return tmp_path
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     ("suite_args", "test_id"),
     [
@@ -428,6 +452,7 @@ def test_canonical_id_is_repo_relative_under_every_root(tmp_path, suite_args, te
     assert "quarantined (flaky): r" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_real_conftests_load_the_plugin():
     # Each isolated root's own conftest must register the plugin (the root conftest does not apply).
     for path in ("tests/integration/conftest.py", "tests/e2e_cuj/conftest.py"):

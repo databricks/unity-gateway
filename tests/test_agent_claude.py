@@ -16,6 +16,7 @@ from unittest.mock import ANY, MagicMock, Mock
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import databricks as db_mod
 from ucode import gateway_proxy, managed_files
 from ucode.agents import LaunchOptions, claude
@@ -74,23 +75,28 @@ def _default_managed_config_present(monkeypatch):
 
 
 class TestClaudeSpec:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_binary(self):
         assert claude.SPEC["binary"] == "claude"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_package(self):
         assert claude.SPEC["package"] == "@anthropic-ai/claude-code"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_display(self):
         assert claude.SPEC["display"] == "Claude Code"
 
 
 class TestMinimumVersion:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("version", ["2.1.290", "2.1.291", "3.0.0"])
     def test_supported_version(self, monkeypatch, version):
         monkeypatch.setattr(claude, "agent_version", lambda _binary: version)
 
         assert claude.minimum_version_error() is None
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_older_version_requires_update(self, monkeypatch):
         monkeypatch.setattr(claude, "agent_version", lambda _binary: "2.1.289")
 
@@ -98,6 +104,7 @@ class TestMinimumVersion:
             "ug requires Claude Code 2.1.290 or newer. Your current version is Claude Code 2.1.289."
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_unknown_version_does_not_block(self, monkeypatch):
         monkeypatch.setattr(claude, "agent_version", lambda _binary: "unknown")
 
@@ -105,14 +112,17 @@ class TestMinimumVersion:
 
 
 class TestRenderOverlay:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_long_context_suffix_supports_major_only_claude_versions(self):
         assert claude._maybe_add_1m_suffix("system.ai.claude-sonnet-5") == (
             "system.ai.claude-sonnet-5[1m]"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_long_context_suffix_supports_gpt(self):
         assert claude._maybe_add_1m_suffix("system.ai.gpt-5-5") == ("system.ai.gpt-5-5[1m]")
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_does_not_set_anthropic_model_env(self):
         # We deliberately don't pin ANTHROPIC_MODEL: when set, Claude Code's
         # /model picker surfaces a duplicate catalog row on top of the family
@@ -123,12 +133,14 @@ class TestRenderOverlay:
         )
         assert "ANTHROPIC_MODEL" not in overlay["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_adds_1m_suffix_for_opus_4_6_and_later(self):
         overlay, _ = claude.render_overlay(
             WS, "s4", claude_models={"opus": "databricks-claude-opus-4-7"}
         )
         assert overlay["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "databricks-claude-opus-4-7[1m]"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_adds_1m_suffix_for_sonnet_4_6_and_later(self):
         overlay, _ = claude.render_overlay(
             WS, "s4", claude_models={"sonnet": "databricks-claude-sonnet-4-7"}
@@ -137,30 +149,35 @@ class TestRenderOverlay:
             overlay["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "databricks-claude-sonnet-4-7[1m]"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_does_not_add_1m_suffix_for_haiku(self):
         overlay, _ = claude.render_overlay(
             WS, "s4", claude_models={"haiku": "databricks-claude-haiku-4-6"}
         )
         assert overlay["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "databricks-claude-haiku-4-6"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_does_not_duplicate_1m_suffix(self):
         overlay, _ = claude.render_overlay(
             WS, "s4", claude_models={"opus": "databricks-claude-opus-4-7[1m]"}
         )
         assert overlay["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "databricks-claude-opus-4-7[1m]"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_adds_1m_suffix_for_model_services_name(self):
         overlay, _ = claude.render_overlay(
             WS, "s4", claude_models={"opus": "system.ai.claude-opus-4-8"}
         )
         assert overlay["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "system.ai.claude-opus-4-8[1m]"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_no_1m_suffix_for_model_services_haiku(self):
         overlay, _ = claude.render_overlay(
             WS, "s4", claude_models={"haiku": "system.ai.claude-haiku-4-6"}
         )
         assert overlay["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "system.ai.claude-haiku-4-6"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_default_model_picker_catalog_adds_uc_long_context_suffixes(self):
         catalog = claude.default_model_picker_catalog(
             {
@@ -181,6 +198,7 @@ class TestRenderOverlay:
             "system.ai.claude-haiku-4-5": "Claude Haiku 4.5",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_mps_picker_renders_default_shortcuts_before_catalog_rows(self):
         provider = "main.default.anthropic-mps"
         sonnet = "anthropic.claude-sonnet-4-6"
@@ -213,6 +231,7 @@ class TestRenderOverlay:
             ],
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         "configured_model", ["system.ai.claude-sonnet-5", "system.ai.claude-sonnet-5[1m]"]
     )
@@ -230,6 +249,7 @@ class TestRenderOverlay:
             "system.ai.claude-sonnet-5",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_custom_model_does_not_persist_model_selection(self):
         # Explicit model selection is launch-scoped and must not be written to settings.
         overlay, _ = claude.render_overlay(
@@ -246,6 +266,7 @@ class TestRenderOverlay:
         # No [1m] suffix is appended to the custom id — it's passed through verbatim.
         assert "main.aarushi.claude-opus-5" not in env.values()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_custom_model_does_not_persist_fable_selection(self):
         overlay, _ = claude.render_overlay(
             WS, "s4", claude_models={}, custom_model="system.ai.claude-fable-5"
@@ -253,14 +274,17 @@ class TestRenderOverlay:
         assert "ANTHROPIC_MODEL" not in overlay["env"]
         assert "ANTHROPIC_DEFAULT_FABLE_MODEL" not in overlay["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_sets_anthropic_base_url(self):
         overlay, _ = claude.render_overlay(WS, "s4")
         assert overlay["env"]["ANTHROPIC_BASE_URL"] == f"{WS}/ai-gateway/anthropic"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_sets_custom_headers(self):
         overlay, _ = claude.render_overlay(WS, "s4")
         assert "x-databricks-use-coding-agent-mode" in overlay["env"]["ANTHROPIC_CUSTOM_HEADERS"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         "routing_flag", ["ENABLE_SMART_ROUTING_V2", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY"]
     )
@@ -279,6 +303,7 @@ class TestRenderOverlay:
         assert "Databricks-Smart-Router-Recipe" not in merged
         assert "x-caller: keep" in merged
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     def test_request_tags_header_added_when_env_set(self, monkeypatch):
         # A JSON value (commas + colons) must survive intact: ANTHROPIC_CUSTOM_HEADERS
         # is newline-delimited and split on the first colon, so the value is preserved.
@@ -288,6 +313,7 @@ class TestRenderOverlay:
         headers = overlay["env"]["ANTHROPIC_CUSTOM_HEADERS"]
         assert f"Databricks-Ai-Gateway-Request-Tags: {tags}" in headers.splitlines()
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     def test_request_tags_header_absent_when_env_unset(self, monkeypatch):
         monkeypatch.delenv("AI_GATEWAY_REQUEST_TAGS", raising=False)
         overlay, _ = claude.render_overlay(WS, "s4")
@@ -295,23 +321,28 @@ class TestRenderOverlay:
             "Databricks-Ai-Gateway-Request-Tags" not in overlay["env"]["ANTHROPIC_CUSTOM_HEADERS"]
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_does_not_disable_experimental_betas(self):
         # Would suppress the beta header 1h prompt caching needs.
         overlay, _ = claude.render_overlay(WS, "s4")
         assert "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS" not in overlay["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_enables_prompt_caching_1h(self):
         overlay, _ = claude.render_overlay(WS, "s4")
         assert overlay["env"]["ENABLE_PROMPT_CACHING_1H"] == "1"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_enables_tool_search(self):
         overlay, _ = claude.render_overlay(WS, "s4")
         assert overlay["env"]["ENABLE_TOOL_SEARCH"] == "true"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_enables_use_gateway(self):
         overlay, _ = claude.render_overlay(WS, "s4")
         assert overlay["env"]["CLAUDE_CODE_USE_GATEWAY"] == "1"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("env_value", [None, "", "0", "true", "yes"])
     def test_gateway_model_discovery_disabled_unless_opted_in(self, monkeypatch, env_value):
         if env_value is not None:
@@ -319,22 +350,26 @@ class TestRenderOverlay:
         overlay, _ = claude.render_overlay(WS, "s4")
         assert "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" not in overlay["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_does_not_persist_gateway_model_discovery(self, monkeypatch):
         monkeypatch.setenv("ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY", "1")
         overlay, _ = claude.render_overlay(WS, "s4")
         assert "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" not in overlay["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_smart_routing_does_not_persist_gateway_model_discovery(self, monkeypatch):
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.delenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, raising=False)
         overlay, _ = claude.render_overlay(WS, "s4")
         assert "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" not in overlay["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_gateway_model_discovery_not_persisted_under_provider(self, monkeypatch):
         monkeypatch.setenv("ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY", "1")
         overlay, _ = claude.render_overlay(WS, "s4", provider="main.x.claude-svc")
         assert "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" not in overlay["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_gateway_model_discovery_setting_detects_stale_opt_in(self, monkeypatch):
         monkeypatch.delenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, raising=False)
         monkeypatch.setattr(
@@ -345,11 +380,13 @@ class TestRenderOverlay:
 
         assert claude.gateway_model_discovery_setting_is_absent() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_sets_api_key_helper(self, monkeypatch):
         monkeypatch.setattr("ucode.databricks.shutil.which", lambda command: f"/my tools/{command}")
         overlay, _ = claude.render_overlay(WS, "s4")
         assert shlex.split(overlay["apiKeyHelper"]) == ["/my tools/ug", "auth-token", "--host", WS]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_sets_custom_oauth_api_key_helper(self, monkeypatch):
         monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/opt/ug")
         monkeypatch.setattr(
@@ -377,6 +414,7 @@ class TestRenderOverlay:
             "offline_access,model-serving",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_saved_custom_oauth_profile_uses_minimal_api_key_helper(self, monkeypatch):
         monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/opt/ug")
         monkeypatch.setattr(
@@ -401,6 +439,7 @@ class TestRenderOverlay:
             "custom-profile",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_relayed_omits_api_key_helper(self):
         # Claude Code's own subscription OAuth must own Authorization; an
         # apiKeyHelper would outrank it.
@@ -413,6 +452,7 @@ class TestRenderOverlay:
         )
         assert "apiKeyHelper" not in overlay
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_relayed_points_base_url_at_proxy(self):
         overlay, _ = claude.render_overlay(
             WS,
@@ -423,6 +463,7 @@ class TestRenderOverlay:
         )
         assert overlay["env"]["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:9"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_relayed_sends_mps_header_but_not_swap_token(self):
         # The MPS header selects the service; the swap token is injected by the
         # proxy, never written into settings.
@@ -437,6 +478,7 @@ class TestRenderOverlay:
         assert "Databricks-Model-Provider-Service: c.s.mps" in headers
         assert "X-Databricks-AI-Gateway-Token" not in headers
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_model_overrides_when_all_provided(self):
         models = {
             "sonnet": "databricks-claude-sonnet-4-6",
@@ -449,6 +491,7 @@ class TestRenderOverlay:
         assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "databricks-claude-opus-4-7[1m]"
         assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "databricks-claude-haiku-4-6"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_model_overrides_partial(self):
         models = {"sonnet": "s4"}
         overlay, _ = claude.render_overlay(WS, "s4", claude_models=models)
@@ -456,11 +499,13 @@ class TestRenderOverlay:
         assert "ANTHROPIC_DEFAULT_SONNET_MODEL" in env
         assert "ANTHROPIC_DEFAULT_OPUS_MODEL" not in env
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_model_overrides_not_set_when_no_models(self):
         overlay, _ = claude.render_overlay(WS, "s4")
         env = overlay["env"]
         assert "ANTHROPIC_DEFAULT_SONNET_MODEL" not in env
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_fable_pinned_by_default_when_discovered(self):
         models = {"fable": "databricks-claude-fable-5", "opus": "databricks-claude-opus-4-8"}
         overlay, _ = claude.render_overlay(WS, "s4", claude_models=models)
@@ -468,6 +513,7 @@ class TestRenderOverlay:
         assert env["ANTHROPIC_DEFAULT_FABLE_MODEL"] == "databricks-claude-fable-5"
         assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "databricks-claude-opus-4-8[1m]"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_discovered_fable_uses_unsuffixed_model_id(self):
         models = {"fable": "system.ai.claude-fable-5"}
         overlay, _ = claude.render_overlay(WS, "s4", claude_models=models)
@@ -475,11 +521,13 @@ class TestRenderOverlay:
         # Fable 5 is 1M-context by default, so no `[1m]` suffix is appended.
         assert env["ANTHROPIC_DEFAULT_FABLE_MODEL"] == "system.ai.claude-fable-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_fable_not_pinned_when_not_discovered(self):
         models = {"opus": "databricks-claude-opus-4-8"}
         overlay, _ = claude.render_overlay(WS, "s4", claude_models=models)
         assert "ANTHROPIC_DEFAULT_FABLE_MODEL" not in overlay["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_fable_not_pinned_under_provider(self):
         # A Model Provider Service routes by header and pins no Databricks model.
         models = {"fable": "databricks-claude-fable-5"}
@@ -488,12 +536,14 @@ class TestRenderOverlay:
         )
         assert "ANTHROPIC_DEFAULT_FABLE_MODEL" not in overlay["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_provider_adds_routing_header(self):
         overlay, _ = claude.render_overlay(WS, "s4", provider="main.aarushi.aarushi-claude")
         headers = overlay["env"]["ANTHROPIC_CUSTOM_HEADERS"]
         assert "Databricks-Model-Provider-Service: main.aarushi.aarushi-claude" in headers
         assert "Databricks-Model-Service-Parent-Schema" not in headers
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_provider_skips_model_pinning(self):
         models = {
             "opus": "databricks-claude-opus-4-7",
@@ -508,10 +558,12 @@ class TestRenderOverlay:
         assert "ANTHROPIC_DEFAULT_SONNET_MODEL" not in env
         assert "ANTHROPIC_DEFAULT_HAIKU_MODEL" not in env
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_no_provider_header_without_flag(self):
         overlay, _ = claude.render_overlay(WS, "s4")
         assert "Databricks-Model-Provider-Service" not in overlay["env"]["ANTHROPIC_CUSTOM_HEADERS"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_parent_adds_discovery_header(self):
         overlay, _ = claude.render_overlay(
             WS,
@@ -526,6 +578,7 @@ class TestRenderOverlay:
         assert "ANTHROPIC_DEFAULT_SONNET_MODEL" not in overlay["env"]
         assert "availableModels" not in overlay
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_managed_http_headers_added(self):
         overlay, _ = claude.render_overlay(
             WS, "s4", managed_http_headers={"x-databricks-workspace": "eng-ml-inference"}
@@ -535,6 +588,7 @@ class TestRenderOverlay:
         # ucode's own headers are still emitted alongside the admin header.
         assert "x-databricks-use-coding-agent-mode: true" in lines
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_managed_http_headers_override_ucode_header_in_place(self, monkeypatch):
         monkeypatch.setattr(claude, "ug_version", lambda: "1.0")
         monkeypatch.setattr(claude, "agent_version", lambda _binary: "2.0")
@@ -548,6 +602,7 @@ class TestRenderOverlay:
             "User-Agent: admin-agent/9",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_bedrock_provider_pins_model_ids(self):
         provider_models = {
             "opus": "global.anthropic.claude-opus-4-8",
@@ -571,6 +626,7 @@ class TestRenderOverlay:
             in env["ANTHROPIC_CUSTOM_HEADERS"]
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("explicit_model", [None, "backup-coding"])
     def test_custom_provider_default_preserves_explicit_model(self, explicit_model):
         overlay, _ = claude.render_overlay(
@@ -584,6 +640,7 @@ class TestRenderOverlay:
         assert overlay["env"]["ANTHROPIC_MODEL"] == (explicit_model or "team-coding")
         assert not any(key.startswith("ANTHROPIC_DEFAULT_") for key in overlay["env"])
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_non_relayed_provider_pins_tier_via_anthropic_model(self):
         # A non-relayed api-key Anthropic MPS launched on a specific tier: the tier
         # rides ANTHROPIC_MODEL (route_root_model), the routing header selects the
@@ -602,6 +659,7 @@ class TestRenderOverlay:
         )
         assert "apiKeyHelper" in overlay
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_picker_labels_show_raw_routable_id(self):
         # We deliberately don't set the `_NAME` companion env vars. Showing the
         # raw `system.ai.…` / `databricks-…` id in the picker label tells users
@@ -621,15 +679,18 @@ class TestRenderOverlay:
         assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "system.ai.claude-haiku-4-5"
         assert "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME" not in env
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_managed_keys_include_api_key_helper(self):
         _, keys = claude.render_overlay(WS, "s4")
         assert ["apiKeyHelper"] in keys
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_managed_keys_include_env_entries(self):
         _, keys = claude.render_overlay(WS, "s4")
         env_keys = [k for k in keys if len(k) == 2 and k[0] == "env"]
         assert len(env_keys) > 0
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_static_models_populates_picker(self):
         # Static models are written into the picker allow-list.
         static = ["system.ai.claude-opus-4-8", "system.ai.gpt-5-6-sol"]
@@ -645,6 +706,7 @@ class TestRenderOverlay:
             "label": "GPT 5.6 Sol",
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_static_models_keys_tracked(self):
         # The picker keys are added to managed_keys so they're tracked in the managed file.
         static = ["system.ai.claude-opus-4-8"]
@@ -653,6 +715,7 @@ class TestRenderOverlay:
         assert ["enforceAvailableModels"] in keys
         assert ["modelPicker"] in keys
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_static_models_skipped_when_provider_set(self):
         # When routing through an MPS provider, static models are ignored.
         static = ["system.ai.claude-opus-4-8"]
@@ -660,6 +723,7 @@ class TestRenderOverlay:
         assert "availableModels" not in overlay
         assert "modelPicker" not in overlay
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_static_models_skipped_when_relayed_through_a_provider(self):
         # A relayed Model Provider Service supplies the catalog; static models are ignored.
         static = ["system.ai.claude-opus-4-8"]
@@ -674,6 +738,7 @@ class TestRenderOverlay:
         assert "availableModels" not in overlay
         assert "modelPicker" not in overlay
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("source", ["static", "discovered"])
     def test_picker_description_hides_gateway_prefix_without_changing_model(self, source):
         glm = "anthropic-aigw-77df06ae-system.ai.glm-5-3-flash"
@@ -705,6 +770,7 @@ class TestRenderOverlay:
             assert overlay["availableModels"] == models
             assert all("behavesAs" not in option for option in options)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_picker_preserves_explicit_description_for_gateway_alias(self):
         model = "anthropic-aigw-1234abcd-system.ai.claude-haiku-5-5"
         catalog = db_mod.AnthropicModelCatalog(
@@ -724,6 +790,7 @@ class TestRenderOverlay:
             }
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_static_models_kept_when_relayed_without_a_provider(self):
         # A static list naming a relay-backed model service launches relayed, and the admin's
         # list still owns the picker and allow-list.
@@ -736,6 +803,7 @@ class TestRenderOverlay:
         assert "apiKeyHelper" not in overlay
         assert "Databricks-Model-Provider-Service" not in overlay["env"]["ANTHROPIC_CUSTOM_HEADERS"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_static_models_label_is_prettified(self):
         static = [
             "system.ai.claude-opus-4-8",
@@ -790,6 +858,7 @@ class TestStaticModelsNeedSubscriptionRelay:
         monkeypatch.setattr(claude, "_has_subscription_login", lambda: signed_in)
         return looked_up
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_hosted_only_lists_make_no_request(self, monkeypatch):
         monkeypatch.setattr(
             claude, "get_databricks_token", lambda *_a, **_k: pytest.fail("no lookup needed")
@@ -798,6 +867,7 @@ class TestStaticModelsNeedSubscriptionRelay:
         assert not claude.static_models_need_subscription_relay(state)
         assert not claude.static_models_need_subscription_relay({"workspace": WS})
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "relay_model", ["main.default.relayed", "main.default.relayed.claude-haiku-4-5"]
     )
@@ -808,6 +878,7 @@ class TestStaticModelsNeedSubscriptionRelay:
         assert looked_up == [relay_model, "main.default.oss"]
         assert "claude auth login" not in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_user_without_a_subscription_login_keeps_gateway_auth(self, monkeypatch, capsys):
         # The list is shared, so a user who isn't signed in keeps the rest of it rather than
         # being sent to a browser login; configure names only the relay-backed service.
@@ -818,11 +889,13 @@ class TestStaticModelsNeedSubscriptionRelay:
         assert "main.default.relayed" in out
         assert "main.default.oss" not in out
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_sign_in_note_is_shown_only_on_configure(self, monkeypatch, capsys):
         self._relay_backed(monkeypatch, signed_in=False)
         assert not claude.static_models_need_subscription_relay(dict(self._STATE))
         assert "claude auth login" not in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_oauth_token_env_counts_as_signed_in(self, monkeypatch):
         self._relay_backed(monkeypatch, signed_in=False)
         monkeypatch.setenv(claude.CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR, "sk-ant-oat01-test")
@@ -831,6 +904,7 @@ class TestStaticModelsNeedSubscriptionRelay:
         )
         assert claude.static_models_need_subscription_relay(dict(self._STATE))
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_managed_auth_keeps_gateway_auth_instead_of_blocking(self, monkeypatch, capsys):
         # ug's own managed apiKeyHelper (or an enterprise one) would make the relayed write fail,
         # so the user stays on gateway auth with the way out named.
@@ -841,6 +915,7 @@ class TestStaticModelsNeedSubscriptionRelay:
         assert "apiKeyHelper" in out
         assert "ug revert" in out
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_configure_saves_the_result_and_launch_reuses_it(self, monkeypatch):
         looked_up = self._relay_backed(monkeypatch)
         state = dict(self._STATE)
@@ -850,6 +925,7 @@ class TestStaticModelsNeedSubscriptionRelay:
         assert claude.static_models_need_subscription_relay(state)
         assert looked_up == []
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_launch_looks_up_again_when_the_list_changes_or_the_result_is_old(self, monkeypatch):
         looked_up = self._relay_backed(monkeypatch)
         state = dict(self._STATE)
@@ -866,6 +942,7 @@ class TestStaticModelsNeedSubscriptionRelay:
         claude.static_models_need_subscription_relay(state)
         assert looked_up == ["main.default.relayed", "main.default.oss"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_failed_lookup_warns_and_isnt_saved(self, monkeypatch, capsys):
         self._relay_backed(monkeypatch, unknown=frozenset({"main.default.relayed"}))
         state = dict(self._STATE)
@@ -873,6 +950,7 @@ class TestStaticModelsNeedSubscriptionRelay:
         assert "Couldn't check whether main.default.relayed" in capsys.readouterr().out
         assert claude.CLAUDE_RELAY_DETECTION_KEY not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize("signed_in", [True, False])
     def test_global_configure_keeps_gateway_auth(self, monkeypatch, signed_in):
         # `ug configure --global` can't write a relay, so a signed-in administrator mustn't turn
@@ -889,6 +967,7 @@ class TestStaticModelsNeedSubscriptionRelay:
         finally:
             managed_files.set_machine_wide_only(False)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_no_relay_backed_service_skips_the_login_check(self, monkeypatch):
         self._relay_backed(monkeypatch)
         monkeypatch.setattr(
@@ -899,6 +978,7 @@ class TestStaticModelsNeedSubscriptionRelay:
         )
         assert not claude.static_models_need_subscription_relay(dict(self._STATE))
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_auth_failure_keeps_gateway_auth(self, monkeypatch):
         def fail(*_a, **_k):
             raise RuntimeError("expired")
@@ -909,6 +989,7 @@ class TestStaticModelsNeedSubscriptionRelay:
 
 
 class TestRelayBlockingManagedSettings:
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_skipped_or_missing_managed_settings_dont_block(self, monkeypatch):
         monkeypatch.setattr(claude, "managed_settings_skipped", lambda: True)
         assert claude._relay_blocking_managed_settings() == []
@@ -916,6 +997,7 @@ class TestRelayBlockingManagedSettings:
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
         assert claude._relay_blocking_managed_settings() == []
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_reports_auth_keys_that_override_the_relay(self, monkeypatch, tmp_path):
         path = tmp_path / "managed-settings.json"
         path.write_text(json.dumps({"apiKeyHelper": "ug helper"}), encoding="utf-8")
@@ -925,12 +1007,14 @@ class TestRelayBlockingManagedSettings:
 
 
 class TestRenderOverlayOtelTracing:
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_otel_tracing_off_by_default(self):
         overlay, _ = claude.render_overlay(WS, "s4", claude_models={"opus": "system.ai.x"})
         assert "otelHeadersHelper" not in overlay
         assert "CLAUDE_CODE_ENABLE_TELEMETRY" not in overlay["env"]
         assert "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" not in overlay["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_otel_tracing_writes_env_and_refreshing_headers_helper(self):
         overlay, _ = claude.render_overlay(WS, "s4", otel_tracing=True)
         env = overlay["env"]
@@ -944,6 +1028,7 @@ class TestRenderOverlayOtelTracing:
         assert "otel-headers" in overlay["otelHeadersHelper"]
         assert "OTEL_EXPORTER_OTLP_TRACES_HEADERS" not in env
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_otel_tracing_keys_are_managed(self):
         _, keys = claude.render_overlay(WS, "s4", otel_tracing=True)
         assert ["otelHeadersHelper"] in keys
@@ -958,19 +1043,23 @@ class TestRenderOverlayUserAgent:
         overlay, _ = claude.render_overlay(WS, "s4")
         return overlay["env"]["ANTHROPIC_CUSTOM_HEADERS"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_user_agent_present(self, monkeypatch):
         assert f"User-Agent: ucode/0.1.0 claude/2.1.136 {client_platform()}" in self._ua(
             monkeypatch
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_existing_databricks_header_preserved(self, monkeypatch):
         assert "x-databricks-use-coding-agent-mode: true" in self._ua(monkeypatch)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_headers_newline_delimited(self, monkeypatch):
         assert "\n" in self._ua(monkeypatch)
 
 
 class TestMergeAnthropicCustomHeaders:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_removes_stale_parent_header(self):
         existing = "X-User: keep\nDatabricks-Model-Service-Parent-Schema: main.default"
         managed = "x-databricks-use-coding-agent-mode: true"
@@ -980,6 +1069,7 @@ class TestMergeAnthropicCustomHeaders:
         assert "X-User: keep" in merged
         assert "Databricks-Model-Service-Parent-Schema" not in merged
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_merges_existing_settings_with_ucode_managed_headers(self):
         headers_from_existing_settings = "\n".join(
             [
@@ -1004,6 +1094,7 @@ class TestMergeAnthropicCustomHeaders:
             "x-databricks-use-coding-agent-mode: true",  # Newly added by ucode.
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_preserves_existing_header_order(self):
         headers_from_existing_settings = "\n".join(
             [
@@ -1029,6 +1120,7 @@ class TestMergeAnthropicCustomHeaders:
             "meep: lala",  # Preserved from existing settings in its original position.
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     def test_preserves_existing_request_tags_when_ucode_has_none(self):
         existing = "databricks-ai-gateway-request-tags: source=isaac-cli"
         managed = "x-databricks-use-coding-agent-mode: true"
@@ -1040,6 +1132,7 @@ class TestMergeAnthropicCustomHeaders:
             "x-databricks-use-coding-agent-mode: true",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     def test_replaces_existing_request_tags_when_ucode_sets_them(self):
         existing = "databricks-ai-gateway-request-tags: source=isaac-cli\nmeep: lala"
         managed = 'Databricks-Ai-Gateway-Request-Tags: {"team":"infra"}'
@@ -1053,31 +1146,37 @@ class TestMergeAnthropicCustomHeaders:
 
 
 class TestRenderOverlayWebSearchDisable:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_settings_overlay_never_includes_mcp_servers(self):
         # MCP servers belong in ~/.claude.json, not settings.json.
         overlay, _ = claude.render_overlay(WS, "s4", disable_web_search=True)
         assert "mcpServers" not in overlay
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_disables_builtin_websearch_when_requested(self):
         # A bare `permissions.deny` entry removes the built-in WebSearch tool
         # from Claude's context (Claude Code has no `disabledTools` setting).
         overlay, _ = claude.render_overlay(WS, "s4", disable_web_search=True)
         assert overlay["permissions"] == {"deny": ["WebSearch"]}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_no_disable_when_not_requested(self):
         overlay, _ = claude.render_overlay(WS, "s4", disable_web_search=False)
         assert "permissions" not in overlay
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_managed_keys_include_disabled_tools_when_set(self):
         _, keys = claude.render_overlay(WS, "s4", disable_web_search=True)
         assert ["permissions", "deny"] in keys
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_managed_keys_omit_disabled_tools_when_not_set(self):
         _, keys = claude.render_overlay(WS, "s4", disable_web_search=False)
         assert ["permissions", "deny"] not in keys
 
 
 class TestWebSearchMcpEntry:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_entry_shape(self, monkeypatch):
         monkeypatch.setattr("ucode.databricks.shutil.which", lambda command: f"/tools/{command}")
         entry = claude._web_search_mcp_entry(WS, "databricks-gpt-5")
@@ -1087,6 +1186,7 @@ class TestWebSearchMcpEntry:
         assert entry["env"]["UCODE_WEB_SEARCH_MODEL"] == "databricks-gpt-5"
         assert entry["command"] == "/tools/ug"
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_entry_uses_selected_profile(self):
         entry = claude._web_search_mcp_entry(WS, "search-model", "custom-profile")
         assert entry["env"] == {
@@ -1097,17 +1197,21 @@ class TestWebSearchMcpEntry:
 
 
 class TestResolveWebSearchModel:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_uses_explicit_override(self):
         assert claude._resolve_web_search_model({"web_search_model": "explicit"}) == "explicit"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_falls_back_to_first_codex_model(self):
         state = {"codex_models": ["m1", "m2"]}
         assert claude._resolve_web_search_model(state) == "m1"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_returns_none_when_no_codex_models(self):
         assert claude._resolve_web_search_model({}) is None
         assert claude._resolve_web_search_model({"codex_models": []}) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         ("models", "expected"),
         [
@@ -1120,6 +1224,7 @@ class TestResolveWebSearchModel:
     def test_ignores_invalid_saved_model_entries(self, models, expected):
         assert claude._resolve_web_search_model({"codex_models": models}) == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_override_wins_over_codex_models(self):
         state = {
             "web_search_model": "winner",
@@ -1129,39 +1234,48 @@ class TestResolveWebSearchModel:
 
 
 class TestClaudeDefaultModel:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_prefers_opus(self):
         state = {"claude_models": {"fable": "f5", "sonnet": "s4", "opus": "o4", "haiku": "h4"}}
         assert claude.default_model(state) == "o4"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_falls_back_to_sonnet(self):
         state = {"claude_models": {"sonnet": "s4", "haiku": "h4"}}
         assert claude.default_model(state) == "s4"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_falls_back_to_haiku(self):
         state = {"claude_models": {"fable": "f5", "haiku": "h4"}}
         assert claude.default_model(state) == "h4"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_fable_only_workspace_has_a_default(self):
         assert claude.default_model({"claude_models": {"fable": "f5"}}) == "f5"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_returns_none_when_no_models(self):
         assert claude.default_model({}) is None
         assert claude.default_model({"claude_models": {}}) is None
 
 
 class TestClaudeValidateCmd:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_starts_with_binary(self):
         cmd = claude.validate_cmd("claude")
         assert cmd[0] == "claude"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_has_p_flag(self):
         cmd = claude.validate_cmd("claude")
         assert "-p" in cmd
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_uses_ucode_settings_file(self):
         cmd = claude.validate_cmd("claude")
         assert cmd[:3] == ["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH)]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_has_max_turns(self):
         cmd = claude.validate_cmd("claude")
         assert "--max-turns" in cmd
@@ -1181,6 +1295,7 @@ class TestWriteToolConfigMcpRegistration:
             lambda ws, model, profile=None, **kwargs: calls.append(("register", ws, model)),
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_registers_mcp_when_codex_model_available(self, monkeypatch):
         calls: list = []
         self._common_patches(monkeypatch, calls)
@@ -1188,6 +1303,7 @@ class TestWriteToolConfigMcpRegistration:
         claude.write_tool_config(state, "databricks-claude-sonnet-4")
         assert calls == [("register", WS, "databricks-gpt-5")]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_skips_registration_without_codex_model(self, monkeypatch):
         calls: list = []
         self._common_patches(monkeypatch, calls)
@@ -1195,6 +1311,7 @@ class TestWriteToolConfigMcpRegistration:
         claude.write_tool_config(state, "databricks-claude-sonnet-4")
         assert calls == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_explicit_override_used_over_codex_models(self, monkeypatch):
         calls: list = []
         self._common_patches(monkeypatch, calls)
@@ -1220,6 +1337,7 @@ class TestWriteToolConfigStripsRemovedEnvKeys:
         monkeypatch.setattr(claude, "_register_web_search_mcp", lambda *a, **kw: True)
         monkeypatch.setattr(claude, "managed_writes_allowed", lambda: True)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_strips_stale_disable_experimental_betas(self, monkeypatch):
         existing = {"env": {"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1"}}
         written: list = []
@@ -1231,6 +1349,7 @@ class TestWriteToolConfigStripsRemovedEnvKeys:
         assert written[0]["env"]["ENABLE_TOOL_SEARCH"] == "true"
         assert written[0]["env"]["CLAUDE_CODE_USE_GATEWAY"] == "1"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_strips_stale_gateway_model_discovery(self, monkeypatch):
         existing = {"env": {"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1"}}
         written: list = []
@@ -1241,6 +1360,7 @@ class TestWriteToolConfigStripsRemovedEnvKeys:
 
         assert "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" not in written[0]["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_writes_otel_tracing_when_enabled(self, monkeypatch):
         written: list = []
         self._patch(monkeypatch, {}, written)
@@ -1254,6 +1374,7 @@ class TestWriteToolConfigStripsRemovedEnvKeys:
         assert env["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == f"{WS}/ai-gateway/otel/v1/traces"
         assert "otel-headers" in written[0]["otelHeadersHelper"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_strips_stale_otel_tracing_when_disabled(self, monkeypatch):
         existing = {
             "env": {
@@ -1368,6 +1489,7 @@ class TestWriteToolConfigManagedSettings:
             if key in written_env
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_writes_managed_file_by_default(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -1380,6 +1502,7 @@ class TestWriteToolConfigManagedSettings:
         assert "modelPicker" not in private_writes[0][1]
         assert "modelPicker" not in json.loads(managed_writes[0][1])
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_global_flag_writes_only_managed_file(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -1402,6 +1525,7 @@ class TestWriteToolConfigManagedSettings:
         assert "WebSearch" not in (managed.get("permissions") or {}).get("deny", [])
         assert claude.configured_paths(state) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_global_flag_rejects_relay_and_missing_managed_file(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -1418,6 +1542,7 @@ class TestWriteToolConfigManagedSettings:
         assert private_writes == []
         assert managed_writes == []
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     @pytest.mark.parametrize("opt_out", ["env", "user_scope"])
     def test_skip_env_bypasses_managed_file(self, monkeypatch, opt_out):
         private_writes: list = []
@@ -1437,6 +1562,7 @@ class TestWriteToolConfigManagedSettings:
         assert str(claude.CLAUDE_SETTINGS_PATH) in [p for p, _ in private_writes]
         assert managed_writes == []
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     def test_skip_env_trusts_a_stale_managed_file(self, monkeypatch):
         """The opt-out trusts whatever OS-managed file exists: no check, no write, no error."""
         private_writes: list = []
@@ -1459,6 +1585,7 @@ class TestWriteToolConfigManagedSettings:
         assert str(claude.CLAUDE_SETTINGS_PATH) in [p for p, _ in private_writes]
         assert managed_writes == []
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_user_scope_launches_over_stale_managed_override(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -1475,6 +1602,7 @@ class TestWriteToolConfigManagedSettings:
         claude.write_tool_config(state, "databricks-claude-sonnet-4")
         assert managed_writes == []
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     def test_skip_env_no_error_without_stale_override(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -1486,6 +1614,7 @@ class TestWriteToolConfigManagedSettings:
 
         assert managed_writes == []
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_managed_file_preserves_other_keys(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -1500,6 +1629,7 @@ class TestWriteToolConfigManagedSettings:
         assert written["env"]["ANTHROPIC_BASE_URL"]
         assert written["apiKeyHelper"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_managed_file_updates_gateway_settings_without_changing_model_picker(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -1527,6 +1657,7 @@ class TestWriteToolConfigManagedSettings:
         assert written["modelPicker"] == picker
         assert written["env"]["ANTHROPIC_BASE_URL"] == f"{WS}/ai-gateway/anthropic"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_managed_file_strips_stale_gateway_model_discovery(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -1547,6 +1678,7 @@ class TestWriteToolConfigManagedSettings:
             not in json.loads(managed_writes[0][1])["env"]
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_writes_admin_http_headers(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -1566,6 +1698,7 @@ class TestWriteToolConfigManagedSettings:
         assert "x-databricks-workspace: eng-ml-inference" in lines  # admin header applied
         assert "x-databricks-use-coding-agent-mode: true" in lines  # ucode's own header kept
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_drops_admin_http_header_after_removal(self, monkeypatch):
         # ucode owns ucode-settings.json, so a managed header it no longer emits is dropped with no
         # cross-run state: every header already in that file was written by ucode.
@@ -1595,6 +1728,7 @@ class TestWriteToolConfigManagedSettings:
         assert "x-databricks-workspace: eng-ml-inference" not in lines  # dropped on removal
         assert "x-databricks-use-coding-agent-mode: true" in lines  # ucode's own header kept
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_managed_file_overwrites_dropping_foreign_and_removed_headers(self, monkeypatch):
         # Wholesale overwrite: the written value is exactly ucode's static headers plus the admin's
         # CURRENT http_headers manifest, nothing else. A header that only exists directly in the
@@ -1639,6 +1773,7 @@ class TestWriteToolConfigManagedSettings:
         lines = json.loads(managed_writes[0][1])["env"]["ANTHROPIC_CUSTOM_HEADERS"].splitlines()
         assert not any(line.startswith("x-team:") for line in lines)
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_unmanaged_preserves_foreign_header_and_replaces_ucode_headers_in_place(
         self, monkeypatch
     ):
@@ -1677,6 +1812,7 @@ class TestWriteToolConfigManagedSettings:
             ]
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_unmanaged_preserves_existing_family_defaults(self, monkeypatch):
         monkeypatch.setattr(
             claude, "refresh_managed_config", lambda *a, **kw: _managed_config_result(None)
@@ -1710,6 +1846,7 @@ class TestWriteToolConfigManagedSettings:
         assert managed_env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "developer-managed-sonnet"
         assert managed_env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "system.ai.claude-haiku-4-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_managed_file_wholesale_overwrite_survives_real_reconcile_round_trip(
         self, tmp_path, monkeypatch
     ):
@@ -1808,6 +1945,7 @@ class TestWriteToolConfigManagedSettings:
         )
         return managed_path, sudo_writes
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("can_write", [False, True])
     @pytest.mark.parametrize("managed_routing", [False, True])
     @pytest.mark.parametrize(
@@ -1881,6 +2019,7 @@ class TestWriteToolConfigManagedSettings:
             assert path.read_bytes() == installed
             assert len(writes) == write_count
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize("managed_routing", [False, True])
     @pytest.mark.parametrize("disable", ["without_version", "routing_off"])
     def test_reconfigure_without_auto_version_removes_auto_picker(
@@ -1922,6 +2061,7 @@ class TestWriteToolConfigManagedSettings:
         assert not is_auto_model(settings["env"].get("ANTHROPIC_MODEL", ""))
         assert "ANTHROPIC_CUSTOM_MODEL_OPTION" not in settings["env"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_static_auto_row_adds_one_row_and_keeps_replacement_picker(self):
         from ucode.agents.claude_auto import (
             AUTO_DESCRIPTION,
@@ -1964,6 +2104,7 @@ class TestWriteToolConfigManagedSettings:
         # The input settings are not mutated.
         assert "modelOverrides" not in settings
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_static_auto_row_reconfigure_moves_trailing_auto_first(self):
         from ucode.agents.claude_auto import (
             AUTO_DESCRIPTION,
@@ -2002,6 +2143,7 @@ class TestWriteToolConfigManagedSettings:
         assert add_picker_entry(result, static_auto_row=True) == result
         assert sum(is_auto_model(row["model"]) for row in result["modelPicker"]["options"]) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_custom_slot_mode_still_replaces_built_in_options(self):
         from ucode.agents.claude_auto import add_picker_entry, auto_variant
 
@@ -2019,6 +2161,7 @@ class TestWriteToolConfigManagedSettings:
         )
         assert result["modelOverrides"] == {auto_variant({"model": sonnet}): sonnet}
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_picker_is_configured_recognizes_only_installed_auto_modes(self):
         from ucode.agents.claude_auto import (
             add_picker_entry,
@@ -2056,6 +2199,7 @@ class TestWriteToolConfigManagedSettings:
         # Without any Auto provision neither mode is configured.
         assert picker_is_configured({"modelPicker": {"options": [{"model": sonnet}]}}) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_reapply_unchanged_config_invokes_no_sudo(self, tmp_path, monkeypatch):
         # Repeated `ug claude` launches with an unchanged config and an intact managed file must
         # reach a fixed point: exactly one privileged write, then none.
@@ -2069,6 +2213,7 @@ class TestWriteToolConfigManagedSettings:
         assert len(sudo_writes) == 1  # no further privileged writes
         assert managed_path.read_bytes() == first_bytes  # exact bytes preserved
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_admin_unrelated_edit_invokes_no_sudo(self, tmp_path, monkeypatch):
         # An admin's unrelated edit (a new policy key, keys reordered) is preserved and does not
         # trigger a ug privileged write, because the composed document is semantically unchanged.
@@ -2087,6 +2232,7 @@ class TestWriteToolConfigManagedSettings:
         assert managed_path.read_bytes() == before
         assert json.loads(managed_path.read_text())["adminPolicy"] == {"z": 1, "a": 2}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_settings_passthrough_reapply_unchanged_invokes_no_sudo(self, tmp_path, monkeypatch):
         managed_path, sudo_writes = self._sudo_counting_env(tmp_path, monkeypatch)
         state = {
@@ -2107,6 +2253,7 @@ class TestWriteToolConfigManagedSettings:
         assert len(sudo_writes) == 1
         assert managed_path.read_bytes() == first_bytes
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_settings_passthrough_shared_lists_keep_it_entries_and_withdraw_dropped_ones(
         self, tmp_path, monkeypatch
     ):
@@ -2144,6 +2291,7 @@ class TestWriteToolConfigManagedSettings:
         assert managed["permissions"]["deny"] == ["Bash(rm:*)", "mcp__slack", "WebFetch"]
         assert managed["hooks"]["PreToolUse"] == [it_hook]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_settings_passthrough_warnings_print_once_per_change(
         self, tmp_path, monkeypatch, capsys
     ):
@@ -2170,6 +2318,7 @@ class TestWriteToolConfigManagedSettings:
         claude.write_tool_config(state, "databricks-claude-sonnet-4")
         assert "otelHeadersHelper" in " ".join(capsys.readouterr().out.split())
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_settings_passthrough_withdrawn_end_to_end(self, tmp_path, monkeypatch):
         managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
         managed_path.write_text(json.dumps({"cleanupPeriodDays": 30}), encoding="utf-8")
@@ -2194,6 +2343,7 @@ class TestWriteToolConfigManagedSettings:
             managed_files.managed_file_snapshots("claude", json.loads).settings_passthrough is None
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_settings_passthrough_mcp_allowlist_admits_ug_servers(self, tmp_path, monkeypatch):
         managed_path, sudo_writes = self._sudo_counting_env(tmp_path, monkeypatch)
         managed_path.write_text(
@@ -2227,6 +2377,7 @@ class TestWriteToolConfigManagedSettings:
         claude.write_tool_config(state, "databricks-claude-sonnet-4")
         assert len(sudo_writes) == writes
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_switching_workspace_withdraws_the_previous_workspaces_settings(
         self, tmp_path, monkeypatch
     ):
@@ -2258,6 +2409,7 @@ class TestWriteToolConfigManagedSettings:
         assert managed["cleanupPeriodDays"] == 30
         assert managed["permissions"]["deny"] == ["Bash(rm:*)"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_revert_removes_settings_passthrough_and_restores_baseline(self, tmp_path, monkeypatch):
         managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
         baseline = {"cleanupPeriodDays": 30, "permissions": {"deny": ["Bash(rm:*)"]}}
@@ -2281,6 +2433,7 @@ class TestWriteToolConfigManagedSettings:
 
         assert json.loads(managed_path.read_text()) == baseline
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_revert_keeps_settings_passthrough_value_edited_since(self, tmp_path, monkeypatch):
         managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
         managed_path.write_text(json.dumps({"cleanupPeriodDays": 30}), encoding="utf-8")
@@ -2303,6 +2456,7 @@ class TestWriteToolConfigManagedSettings:
         assert reverted["cleanupPeriodDays"] == 30
         assert "apiKeyHelper" not in reverted
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_foreign_picker_matching_last_write_invokes_no_sudo(self, tmp_path, monkeypatch):
         # Isaac re-adds its picker to the managed file. ug's merge preserved it into last-applied,
         # and the manifest lists the picker keys, but ug never recorded writing it: removing it
@@ -2333,6 +2487,7 @@ class TestWriteToolConfigManagedSettings:
         assert len(sudo_writes) == 1
         assert managed_path.read_bytes() == before
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         ("picker", "warns"),
         [
@@ -2365,6 +2520,7 @@ class TestWriteToolConfigManagedSettings:
     def _recorded_picker() -> dict | None:
         return managed_files.managed_file_snapshots("claude", json.loads).ug_picker
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_recorded_ug_picker_is_removed_when_static_list_dropped(self, tmp_path, monkeypatch):
         managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
         state = {
@@ -2387,6 +2543,7 @@ class TestWriteToolConfigManagedSettings:
             assert key not in written, written
         assert self._recorded_picker() is None
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_recorded_ug_picker_edited_since_is_kept(self, tmp_path, monkeypatch):
         managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
         state = {
@@ -2408,6 +2565,7 @@ class TestWriteToolConfigManagedSettings:
         }
         assert self._recorded_picker() is None
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         ("ug_version", "agent_version"),
         [("1.0", "2.1.289"), ("1.0", "unknown"), ("1.1", "2.1.288")],
@@ -2437,6 +2595,7 @@ class TestWriteToolConfigManagedSettings:
             in private_headers
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         "change",
         [
@@ -2460,6 +2619,7 @@ class TestWriteToolConfigManagedSettings:
         headers = written["env"]["ANTHROPIC_CUSTOM_HEADERS"].splitlines()
         assert f"User-Agent: ucode/1.0 claude/2.1 {client_platform()}" in headers
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_managed_file_applies_model_default_precedence(self, monkeypatch):
         managed_defaults = self._write_managed_model_defaults(
             monkeypatch,
@@ -2481,6 +2641,7 @@ class TestWriteToolConfigManagedSettings:
             "haiku": "system.ai.claude-haiku-5",  # Ucode default took priority.
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_managed_file_omits_workspace_defaults_for_provider(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -2503,6 +2664,7 @@ class TestWriteToolConfigManagedSettings:
         env = json.loads(managed_writes[0][1])["env"]
         assert not set(claude.CLAUDE_DEFAULT_MODEL_ENV_KEYS.values()) & env.keys()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_managed_file_omits_workspace_defaults_for_parent_schema(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -2522,6 +2684,7 @@ class TestWriteToolConfigManagedSettings:
         env = json.loads(managed_writes[0][1])["env"]
         assert not set(claude.CLAUDE_DEFAULT_MODEL_ENV_KEYS.values()) & env.keys()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("with_catalog", [False, True])
     @pytest.mark.parametrize(
         "source", [{"parent_schema": "main.default"}, {"provider": "main.default.anthropic"}]
@@ -2577,6 +2740,7 @@ class TestWriteToolConfigManagedSettings:
             assert written["companyPolicy"] == "keep"
         assert (["modelPicker"] in updated["managed_configs"]["claude"]["keys"]) is with_catalog
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("models", "env_key", "expected"),
         [
@@ -2604,6 +2768,7 @@ class TestWriteToolConfigManagedSettings:
         env = json.loads(managed_writes[0][1])["env"]
         assert env[env_key] == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_managed_file_prunes_static_picker_when_switching_to_provider(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -2636,6 +2801,7 @@ class TestWriteToolConfigManagedSettings:
         for key in claude.CLAUDE_MANAGED_PICKER_KEYS:
             assert key not in written, written
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_managed_file_keeps_admin_picker_added_after_ucode_cleared(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -2665,6 +2831,7 @@ class TestWriteToolConfigManagedSettings:
         assert written["modelPicker"] == admin_picker, written
         assert written["enforceAvailableModels"] is True, written
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_managed_file_keeps_admin_picker_on_repeated_unmanaged_configure(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -2695,6 +2862,7 @@ class TestWriteToolConfigManagedSettings:
         assert written["modelPicker"] == admin_picker, written
         assert written["enforceAvailableModels"] is True, written
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_managed_file_keeps_foreign_picker_matching_last_write_over_stale_baseline(
         self, monkeypatch
     ):
@@ -2722,6 +2890,7 @@ class TestWriteToolConfigManagedSettings:
         written = json.loads(managed_writes[0][1])
         assert written["modelPicker"] == current, written
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_managed_file_reverts_owned_unchanged_picker_when_static_list_dropped(
         self, monkeypatch
     ):
@@ -2755,6 +2924,7 @@ class TestWriteToolConfigManagedSettings:
         assert "availableModels" not in written, written
         assert "enforceAvailableModels" not in written, written
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_managed_file_keeps_admin_edited_picker_as_a_unit(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -2791,6 +2961,7 @@ class TestWriteToolConfigManagedSettings:
         assert written["modelPicker"] == admin_picker, written
         assert written["enforceAvailableModels"] is True, written
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_managed_file_resets_ucode_family_default_outside_the_enforced_list(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -2825,6 +2996,7 @@ class TestWriteToolConfigManagedSettings:
         assert written["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "system.ai.claude-opus-4-8[1m]", written
         assert written["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "system.ai.claude-haiku-4-5", written
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_managed_file_preserves_admin_authored_family_default(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -2845,6 +3017,7 @@ class TestWriteToolConfigManagedSettings:
         written = json.loads(managed_writes[0][1])["env"]
         assert written["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "system.ai.claude-opus-9-admin", written
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         ("picker", "writer_env", "managed_config", "keeps_writer_defaults"),
         [
@@ -2895,6 +3068,7 @@ class TestWriteToolConfigManagedSettings:
         else:
             assert managed_env["ANTHROPIC_DEFAULT_FABLE_MODEL"] == discovered["fable"], managed_env
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         "kwargs",
         [
@@ -2933,6 +3107,7 @@ class TestWriteToolConfigManagedSettings:
         # The launch's own source decides, exactly as if no other writer had a picker.
         assert family_defaults(picker=True) == family_defaults(picker=False)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_managed_file_applies_fable_default_precedence_without_opt_in(self, monkeypatch):
         managed_defaults = self._write_managed_model_defaults(
             monkeypatch,
@@ -2943,6 +3118,7 @@ class TestWriteToolConfigManagedSettings:
 
         assert managed_defaults["fable"] == "coding-agent-config-fable"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_managed_file_preserves_enterprise_permission_denies(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -2970,11 +3146,13 @@ class TestWriteToolConfigManagedSettings:
         managed = json.loads(managed_writes[0][1]) if managed_writes else {}
         return private_writes[0][1], managed
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_fresh_configure_keeps_deny_in_private_file_only(self, monkeypatch):
         private, managed = self._configure_saved(monkeypatch, saved=None)
         assert private["permissions"]["deny"] == ["WebSearch"]
         assert "permissions" not in managed
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize(
         ("saved", "explicit", "passthrough", "expected"),
         [
@@ -3003,6 +3181,7 @@ class TestWriteToolConfigManagedSettings:
         assert managed["permissions"]["deny"] == expected
         assert private["permissions"]["deny"] == ["WebSearch"]
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_explicit_configure_withdrawal_reverts_and_keeps_admin_edit(
         self, tmp_path, monkeypatch
     ):
@@ -3029,6 +3208,7 @@ class TestWriteToolConfigManagedSettings:
         assert "WebSearch" in reverted["permissions"]["deny"]
         assert reverted["cleanupPeriodDays"] == 5
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_relayed_skips_managed_write(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -3042,6 +3222,7 @@ class TestWriteToolConfigManagedSettings:
         assert managed_writes == []
         assert warns == []
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_relayed_without_a_provider_is_marked_cli_only(self, monkeypatch):
         # A relayed launch from relay-backed model services is CLI-only, so Desktop keeps gateway
         # auth; a later non-relayed configure clears the marker.
@@ -3056,6 +3237,7 @@ class TestWriteToolConfigManagedSettings:
         state = claude.write_tool_config(state, "main.default.relayed-sonnet")
         assert CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize(
         "managed_auth",
         [
@@ -3077,6 +3259,7 @@ class TestWriteToolConfigManagedSettings:
 
         assert managed_writes == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_relayed_rejects_invalid_managed_json(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -3090,6 +3273,7 @@ class TestWriteToolConfigManagedSettings:
 
         assert managed_writes == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_windows_non_admin_uses_local_settings_silently(self, monkeypatch):
         # Same as a headless Linux/macOS run: no machine-wide file, no warning.
         private_writes: list = []
@@ -3107,6 +3291,7 @@ class TestWriteToolConfigManagedSettings:
         assert managed_writes == []
         assert warns == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_windows_non_admin_with_conflicting_machine_settings_quits(self, tmp_path, monkeypatch):
         monkeypatch.setenv("ProgramW6432", str(tmp_path / "Program Files"))
         monkeypatch.setattr(claude, "current_os", lambda: managed_files.OS.WINDOWS)
@@ -3127,6 +3312,7 @@ class TestWriteToolConfigManagedSettings:
 
         assert json.loads(path.read_text(encoding="utf-8")) == {"apiKeyHelper": "it-helper"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_noninteractive_uses_local_settings_when_managed_file_is_compatible(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -3138,6 +3324,7 @@ class TestWriteToolConfigManagedSettings:
 
         assert managed_writes == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_setup_outside_configure_warns_that_the_machine_file_was_not_updated(self, monkeypatch):
         # A batched setup that may not write (e.g. `ug agents add` without a terminal);
         # `ug configure` itself always attempts the write.
@@ -3159,6 +3346,7 @@ class TestWriteToolConfigManagedSettings:
             in warnings
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_noninteractive_repairs_conflicting_managed_settings_without_prompting(
         self, monkeypatch
     ):
@@ -3183,6 +3371,7 @@ class TestWriteToolConfigManagedSettings:
         assert written["env"]["ISAAC_ONLY"] == "keep"
         assert "Read(secret.txt)" in written["permissions"]["deny"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_headless_isaac_headers_and_telemetry_are_compatible(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -3210,6 +3399,7 @@ class TestWriteToolConfigManagedSettings:
 
         assert managed_writes == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_disabled_tracing_preserves_managed_telemetry(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -3223,6 +3413,7 @@ class TestWriteToolConfigManagedSettings:
         assert {key: written["env"][key] for key in telemetry_env} == telemetry_env
         assert written["otelHeadersHelper"] == admin["otelHeadersHelper"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_no_managed_config_removes_private_and_preserves_managed_telemetry(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -3254,6 +3445,7 @@ class TestWriteToolConfigManagedSettings:
         assert not any(key in private["env"] for key in claude.CLAUDE_OTEL_TRACE_ENV_KEYS)
         assert "otelHeadersHelper" not in private
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_explicit_ug_tracing_still_rejects_conflicting_managed_telemetry(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -3277,6 +3469,7 @@ class TestWriteToolConfigManagedSettings:
 
         assert managed_writes == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_sudo_failure_uses_local_settings_when_managed_file_is_compatible(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -3308,6 +3501,7 @@ class TestWriteToolConfigManagedSettings:
         assert "continuing with local settings" in warnings[0]
         assert verified == [{"scope": "local-compatible"}]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("interactive", [False, True])
     def test_sudo_failure_remains_fatal_when_managed_file_conflicts(self, monkeypatch, interactive):
         private_writes: list = []
@@ -3332,6 +3526,7 @@ class TestWriteToolConfigManagedSettings:
                 {"workspace": WS, "codex_models": []}, "databricks-claude-sonnet-4"
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_static_models_written_to_picker(self, monkeypatch):
         # Static models from state are rendered into the managed settings picker.
         private_writes: list = []
@@ -3352,6 +3547,7 @@ class TestWriteToolConfigManagedSettings:
         assert "modelPicker" in managed_content
         assert len(managed_content["modelPicker"]["options"]) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_static_models_not_written_when_absent(self, monkeypatch):
         # When claude_static_models is not in state, picker fields are not written.
         private_writes: list = []
@@ -3365,6 +3561,7 @@ class TestWriteToolConfigManagedSettings:
         assert "availableModels" not in managed_content
         assert "modelPicker" not in managed_content
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_settings_passthrough_lands_in_managed_file_only(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -3393,6 +3590,7 @@ class TestWriteToolConfigManagedSettings:
             [[["allowManagedMcpServersOnly"], True], [["env", "DISABLE_AUTOUPDATER"], "1"]]
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_settings_passthrough_skips_ug_owned_leaves(self, monkeypatch, capsys):
         private_writes: list = []
         managed_writes: list = []
@@ -3425,6 +3623,7 @@ class TestWriteToolConfigManagedSettings:
         ):
             assert skipped in out
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_settings_passthrough_merges_into_permission_denies(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -3443,6 +3642,7 @@ class TestWriteToolConfigManagedSettings:
         managed = json.loads(managed_writes[0][1])
         assert managed["permissions"]["deny"] == ["Bash(rm:*)", "mcp__gdrive"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_dropped_settings_passthrough_is_withdrawn(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -3476,6 +3676,7 @@ class TestWriteToolConfigManagedSettings:
 
 
 class TestAddClaudeMcpServer:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_http_pins_claude_cimd_client(self, monkeypatch):
         calls = []
         monkeypatch.setattr(
@@ -3504,6 +3705,7 @@ class TestAddClaudeMcpServer:
             ]
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_registers_stdio_proxy_command(self, monkeypatch):
         calls: list[dict] = []
 
@@ -3522,6 +3724,7 @@ class TestAddClaudeMcpServer:
         assert args[6] == "--"
         assert args[7:] == _proxy_argv()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_always_load_routes_through_add_json_stdio_entry(self, monkeypatch):
         # The skills registry needs `alwaysLoad: true`, which plain `mcp add`
         # can't set — so the proxy argv is wrapped in a stdio entry dict and
@@ -3547,6 +3750,7 @@ class TestAddClaudeMcpServer:
         }
         assert args[5:] == ["-s", "user"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_dict_entry_routes_through_add_json(self, monkeypatch):
         # The web_search server registers a full stdio entry dict with its own
         # env, which only `add-json` can express — a dict must route there rather
@@ -3569,6 +3773,7 @@ class TestAddClaudeMcpServer:
 
 
 class TestRemoveClaudeMcpServer:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_returns_true_when_server_removed(self, monkeypatch):
         calls: list[list[str]] = []
 
@@ -3581,6 +3786,7 @@ class TestRemoveClaudeMcpServer:
         assert claude.remove_claude_mcp_server("github", "user") is True
         assert calls == [["claude", "mcp", "remove", "github", "-s", "user"]]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_returns_false_when_server_missing(self, monkeypatch):
         def fake_run(args, **kwargs):
             raise subprocess.CalledProcessError(1, args, stderr="No MCP server named github found")
@@ -3589,6 +3795,7 @@ class TestRemoveClaudeMcpServer:
 
         assert claude.remove_claude_mcp_server("github", "user") is False
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_returns_false_when_project_local_server_missing(self, monkeypatch):
         def fake_run(args, **kwargs):
             raise subprocess.CalledProcessError(
@@ -3601,6 +3808,7 @@ class TestRemoveClaudeMcpServer:
 
         assert claude.remove_claude_mcp_server("github", "project") is False
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_returns_false_when_user_scoped_server_missing(self, monkeypatch):
         def fake_run(args, **kwargs):
             raise subprocess.CalledProcessError(
@@ -3613,6 +3821,7 @@ class TestRemoveClaudeMcpServer:
 
         assert claude.remove_claude_mcp_server("github", "user") is False
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_unexpected_failure_raises(self, monkeypatch):
         def fake_run(args, **kwargs):
             raise subprocess.CalledProcessError(1, args, stderr="permission denied")
@@ -3632,6 +3841,7 @@ class TestRegisterWebSearchMcp:
     def isolate_mcp_config(self, tmp_path, monkeypatch):
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     @pytest.mark.parametrize("binary", ["ug", "ucode.exe", "ug.EXE"])
     def test_recognizes_its_own_entry_whatever_the_binary_case(self, binary):
         entry = claude._web_search_mcp_entry(WS, "search-model", "workspace-profile")
@@ -3639,6 +3849,7 @@ class TestRegisterWebSearchMcp:
 
         assert claude._generated_search_entry(entry)
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_configuration_uses_saved_custom_oauth_profile(self, monkeypatch):
         # Isolate config writes and Claude CLI registration; execute the actual config writer.
         prior_entry = claude._web_search_mcp_entry(WS, "search-model", "workspace-profile")
@@ -3673,6 +3884,7 @@ class TestRegisterWebSearchMcp:
         assert entry["env"]["DATABRICKS_CONFIG_PROFILE"] == "custom-profile"
         assert result[claude.WEB_SEARCH_MCP_STATE_KEY] == entry
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_legacy_ucode_command_requires_reregistration(self, monkeypatch):
         monkeypatch.setattr("ucode.databricks.shutil.which", lambda command: f"/tools/{command}")
         entry = claude._web_search_mcp_entry(WS, "m", "profile")
@@ -3686,6 +3898,7 @@ class TestRegisterWebSearchMcp:
 
         assert claude._web_search_mcp_is_current(state, entry) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_skips_registration_when_entry_is_current(self, monkeypatch):
         entry = claude._web_search_mcp_entry(WS, "m", "profile")
         state = {claude.WEB_SEARCH_MCP_STATE_KEY: entry}
@@ -3696,12 +3909,14 @@ class TestRegisterWebSearchMcp:
         )
         assert claude._web_search_mcp_is_current(state, entry) is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_detects_registration_drift(self, monkeypatch):
         entry = claude._web_search_mcp_entry(WS, "m", "profile")
         state = {claude.WEB_SEARCH_MCP_STATE_KEY: entry}
         monkeypatch.setattr(claude, "read_json_safe", lambda path: {"mcpServers": {}})
         assert claude._web_search_mcp_is_current(state, entry) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_clears_existing_then_adds(self, monkeypatch):
         removed: list[str] = []
         added: list = []
@@ -3720,6 +3935,7 @@ class TestRegisterWebSearchMcp:
         assert name == "web_search"
         assert entry["env"]["UCODE_WEB_SEARCH_MODEL"] == "databricks-gpt-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_remove_failures_are_swallowed(self, monkeypatch):
         def boom(name, scope):
             raise RuntimeError("nope")
@@ -3734,6 +3950,7 @@ class TestRegisterWebSearchMcp:
         claude._register_web_search_mcp(WS, "m")
         assert added == ["web_search"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_add_failure_is_non_blocking_and_warns(self, monkeypatch, capsys):
         # Regression: a failing `claude mcp add-json` used to abort the whole
         # `ucode claude` setup. It must now warn and return False instead.
@@ -3748,6 +3965,7 @@ class TestRegisterWebSearchMcp:
         captured = capsys.readouterr()
         assert "web_search" in captured.out.lower() or "web search" in captured.out.lower()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_add_failure_warning_shows_bracketed_cli_output(self, monkeypatch, capsys):
         # The agent CLI's own output reaches a Rich-rendered warning; bracketed text such as a
         # closing tag must be shown, not parsed as markup (which raises or drops it).
@@ -3762,6 +3980,7 @@ class TestRegisterWebSearchMcp:
         assert claude._register_web_search_mcp(WS, "m") is False
         assert "invalid entry [/x] in [server config]" in " ".join(capsys.readouterr().out.split())
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_add_success_returns_true(self, monkeypatch):
         monkeypatch.setattr(claude, "remove_claude_mcp_server", lambda name, scope: False)
         monkeypatch.setattr(
@@ -3771,6 +3990,7 @@ class TestRegisterWebSearchMcp:
         )
         assert claude._register_web_search_mcp(WS, "m") is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_write_tool_config_completes_when_mcp_registration_fails(self, monkeypatch):
         # Regression for issue #100: a `claude mcp add-json` failure must not
         # block the rest of `ucode claude` setup (state save, managed-key
@@ -3794,6 +4014,7 @@ class TestRegisterWebSearchMcp:
 
 
 class TestResolveLaunchBinary:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_posix_preserves_bare_command(self, monkeypatch):
         which = Mock(side_effect=AssertionError("POSIX launch should use execvp PATH lookup"))
         monkeypatch.setattr(claude.os, "name", "posix")
@@ -3802,6 +4023,7 @@ class TestResolveLaunchBinary:
         assert claude._resolve_launch_binary("claude") == "claude"
         which.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_windows_uses_native_executable_from_path(self, monkeypatch, tmp_path):
         native_binary = tmp_path / "Claude Code" / "claude.exe"
         monkeypatch.setattr(claude.os, "name", "nt")
@@ -3809,6 +4031,7 @@ class TestResolveLaunchBinary:
 
         assert claude._resolve_launch_binary("claude") == str(native_binary)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("layout", ["global", "local"])
     def test_windows_bypasses_npm_command_shim(self, monkeypatch, tmp_path, layout):
         if layout == "global":
@@ -3826,6 +4049,7 @@ class TestResolveLaunchBinary:
 
         assert claude._resolve_launch_binary("claude") == str(native_binary)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_windows_missing_command_is_actionable(self, monkeypatch):
         monkeypatch.setattr(claude.os, "name", "nt")
         monkeypatch.setattr(claude.shutil, "which", lambda _binary: None)
@@ -3833,6 +4057,7 @@ class TestResolveLaunchBinary:
         with pytest.raises(RuntimeError, match="not found on PATH"):
             claude._resolve_launch_binary("claude")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_windows_batch_shim_without_native_target_is_actionable(self, monkeypatch, tmp_path):
         shim = tmp_path / "npm" / "claude.cmd"
         monkeypatch.setattr(claude.os, "name", "nt")
@@ -3865,6 +4090,7 @@ class TestClaudeLaunch:
             ),
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_gateway_discovery_enabled_for_relayed_provider(self, monkeypatch):
         calls: list[tuple[dict, str, list[str]]] = []
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
@@ -3882,6 +4108,7 @@ class TestClaudeLaunch:
         assert os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] == "1"
         assert calls == [(state, "claude", ["--debug"])]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("options", "tool_args", "model_args"),
         [
@@ -3975,6 +4202,7 @@ class TestClaudeLaunch:
             assert argv[argv.index("--model") : argv.index("--model") + 2] == model_args
         assert calls[-4:] == [("stop",), ("shutdown",), ("server_close",), ("close",)]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_smart_routing_on_windows_uses_native_binary(self, monkeypatch, tmp_path):
         npm_dir = tmp_path / "npm prefix with spaces"
         shim = npm_dir / "claude.cmd"
@@ -3997,6 +4225,7 @@ class TestClaudeLaunch:
 
         assert launch_v2.call_args.kwargs["binary"] == str(native_binary)
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_default_launch_keeps_existing_auth_path(self, monkeypatch):
         calls: list[list[str]] = []
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
@@ -4014,6 +4243,7 @@ class TestClaudeLaunch:
         assert "ANTHROPIC_DEFAULT_MODEL" not in os.environ
         assert calls == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "--debug"]]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_windows_launch_preserves_prompt_as_literal_argv(self, monkeypatch, tmp_path):
         native_binary = tmp_path / "Claude Code" / "claude.exe"
         prompt = 'keep "quotes" & pipes | and %PATH% literal'
@@ -4036,6 +4266,7 @@ class TestClaudeLaunch:
             ]
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_launch_model_is_only_set_for_current_process(self, monkeypatch):
         calls: list[list[str]] = []
         monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
@@ -4061,6 +4292,7 @@ class TestClaudeLaunch:
         settings = json.loads(calls[0][2])
         assert settings["env"]["ANTHROPIC_MODEL"] == "cat.schema.model"
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_launch_custom_model_uses_native_model(self, monkeypatch, tmp_path):
         calls: list[list[str]] = []
         monkeypatch.setenv("ANTHROPIC_MODEL", "stale-model")
@@ -4091,6 +4323,7 @@ class TestClaudeLaunch:
         assert calls[0][3:] == ["--model", custom_model, "--debug"]
         assert settings_path.read_bytes() == original_settings
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_launch_only_model_uses_native_model_flag(self, monkeypatch):
         """A budget pick differing from the managed default rides `--model`, never a file."""
         calls: list[list[str]] = []
@@ -4107,6 +4340,7 @@ class TestClaudeLaunch:
         assert calls[0][3:] == ["--model", "system.ai.claude-haiku-4-5", "--debug"]
         assert os.environ["ANTHROPIC_MODEL"] == "system.ai.claude-haiku-4-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_launch_only_model_reaches_smart_routing_model_flag(self, monkeypatch):
         """With smart routing, the budget pick still rides `--model` unless routing picks its own."""
         monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
@@ -4130,6 +4364,7 @@ class TestClaudeLaunch:
             "system.ai.claude-opus-4-8",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_user_pinned_model_outranks_launch_only_model(self, monkeypatch):
         calls: list[list[str]] = []
         monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
@@ -4147,6 +4382,7 @@ class TestClaudeLaunch:
 
         assert calls[0][3:] == ["--model", "system.ai.claude-opus-4-8"]
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_launch_custom_model_preserves_forwarded_native_model(self, monkeypatch):
         calls: list[list[str]] = []
         monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
@@ -4163,6 +4399,7 @@ class TestClaudeLaunch:
 
         assert calls[0][3:] == ["--model", "claude-sonnet-5"]
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_launch_managed_custom_model_uses_native_model_over_stale_settings(
         self, monkeypatch, tmp_path
     ):
@@ -4199,6 +4436,7 @@ class TestClaudeLaunch:
         assert json.loads(settings_path.read_text()) == original_settings
         assert calls[0][-2:] == ["--model", custom_model]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         ("target", "behaves_as"),
         [
@@ -4243,6 +4481,7 @@ class TestClaudeLaunch:
         assert json.loads(user_path.read_text())["model"] == saved
         assert "modelOverrides" not in json.loads(settings_path.read_text())
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize("static_row", [False, True])
     @pytest.mark.parametrize("routed", [False, True])
     def test_installed_auto_row_cannot_enable_auto_without_the_version(
@@ -4293,6 +4532,7 @@ class TestClaudeLaunch:
             assert auto_decisions == [False]
         assert managed_path.read_bytes() == before
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_launch_default_model_is_inherited_by_smart_routing(self, monkeypatch):
         monkeypatch.delenv("ANTHROPIC_DEFAULT_MODEL", raising=False)
         monkeypatch.setattr(v2, "launch_claude", Mock())
@@ -4309,6 +4549,7 @@ class TestClaudeLaunch:
         assert os.environ["ANTHROPIC_DEFAULT_MODEL"] == "main.default.claude-sonnet-5"
         v2.launch_claude.assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("saved_model", "picker_sonnet", "configured_sonnet"),
         [
@@ -4372,6 +4613,7 @@ class TestClaudeLaunch:
         assert user_settings_path.read_text() == user_settings
         assert settings_path.read_text() == settings
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("saved_model", "configured_sonnet"),
         [
@@ -4424,6 +4666,7 @@ class TestClaudeLaunch:
         assert user_settings_path.read_text() == user_settings
         assert settings_path.read_text() == settings
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         "tool_args",
         [
@@ -4445,6 +4688,7 @@ class TestClaudeLaunch:
         assert calls == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), *tool_args]]
         v2.launch_claude.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("tool_args", [["fix this bug"], ["--", "fix this bug"]])
     def test_v2_positional_prompt_uses_first_prompt_routing(self, monkeypatch, tool_args):
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
@@ -4474,6 +4718,7 @@ class TestClaudeLaunch:
         assert compose.func is claude._compose_v2_settings
         assert compose.keywords == {"server_side_web_search": False}
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_gateway_discovery_uses_direct_gateway(self, monkeypatch):
         calls: list[list[str]] = []
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
@@ -4491,6 +4736,7 @@ class TestClaudeLaunch:
         assert os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] == "1"
         assert calls == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "--debug"]]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_gateway_discovery_enabled_under_provider(self, monkeypatch):
         calls: list[list[str]] = []
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
@@ -4530,6 +4776,7 @@ class TestGatewayModelsCache:
         self.fetch = Mock(return_value=(self.models, None))
         monkeypatch.setattr(claude, "fetch_anthropic_gateway_models", self.fetch)
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     @pytest.mark.parametrize(
         "headers",
         [
@@ -4568,6 +4815,7 @@ class TestGatewayModelsCache:
         assert snapshots[1]["baseUrl"] == f"{WS}/ai-gateway/anthropic"
         assert snapshots[1]["fetchedAt"] > 0
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     @pytest.mark.parametrize("outcome", ["routed", "fallback", "refresh_failure"])
     @pytest.mark.parametrize("relayed", [False, True])
     def test_routing_discovery_refreshes_before_setup_or_fallback(
@@ -4602,6 +4850,7 @@ class TestGatewayModelsCache:
         assert claude.exec_or_spawn.call_count == (outcome == "fallback")
         self.fetch.assert_called_once_with(WS, "token", headers={})
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     def test_custom_oauth_tolerates_extra_saved_state(self, monkeypatch):
         from ucode import custom_oauth
 
@@ -4619,6 +4868,7 @@ class TestGatewayModelsCache:
         assert json.loads(self.cache_path.read_text())["models"] == self.models
         self.fetch.assert_called_once_with(WS, "custom", headers={})
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     def test_discovery_disabled_leaves_cache_untouched(self, monkeypatch):
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "0")
         claude.write_json_file(self.cache_path, {"models": ["existing"]})
@@ -4626,6 +4876,7 @@ class TestGatewayModelsCache:
         self.fetch.assert_not_called()
         assert json.loads(self.cache_path.read_text()) == {"models": ["existing"]}
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     def test_fetch_failure_warns_and_launches_with_existing_cache(self, capsys):
         claude.write_json_file(self.cache_path, {"models": ["existing"]})
         self.fetch.return_value = (None, "HTTP 503")
@@ -4636,6 +4887,7 @@ class TestGatewayModelsCache:
             capsys.readouterr().out
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     def test_write_failure_blocks_launch_without_replacing_cache(self, monkeypatch):
         claude.write_json_file(self.cache_path, {"models": ["existing"]})
         monkeypatch.setattr("ucode.config_io.replace_file", Mock(side_effect=OSError("disk full")))
@@ -4644,6 +4896,7 @@ class TestGatewayModelsCache:
         claude.exec_or_spawn.assert_not_called()
         assert json.loads(self.cache_path.read_text()) == {"models": ["existing"]}
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     @pytest.mark.parametrize("failed", [False, True])
     def test_relay_refreshes_after_port_fallback_and_cleans_up(self, monkeypatch, failed):
         from ucode import gateway_proxy
@@ -4698,6 +4951,7 @@ class TestWriteToolConfigPrunesStaleModelEnv:
         monkeypatch.setattr(claude, "_register_web_search_mcp", lambda *a, **kw: True)
         return written
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_prunes_stale_anthropic_model_from_prior_run(self, monkeypatch):
         existing = {
             "env": {
@@ -4719,6 +4973,7 @@ class TestWriteToolConfigPrunesStaleModelEnv:
         # User-owned keys are untouched.
         assert env["MY_CUSTOM_VAR"] == "keep-me"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_prunes_unused_family_default_when_models_change(self, monkeypatch):
         existing = {
             "env": {
@@ -4732,6 +4987,7 @@ class TestWriteToolConfigPrunesStaleModelEnv:
         assert "ANTHROPIC_DEFAULT_SONNET_MODEL" not in env
         assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "system.ai.claude-opus-4-8[1m]"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_prunes_stale_name_companion_keys_from_older_ucode(self, monkeypatch):
         # An older ucode build briefly wrote `_NAME` companion env vars to give
         # the picker friendly labels. The current build only writes the raw id,
@@ -4756,6 +5012,7 @@ class TestWriteToolConfigPrunesStaleModelEnv:
 
 
 class TestBuildClaudeArgv:
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize("caller_form", ["inline", "file", "equals"])
     @pytest.mark.parametrize("launch_mode", ["direct", "relayed", "routing"])
     def test_caller_search_deny_survives_gateway_settings(
@@ -4795,6 +5052,7 @@ class TestBuildClaudeArgv:
         assert args == original_args
         assert (settings_path.read_bytes(), caller_file.read_bytes()) == original_files
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_multiple_caller_denies_survive_empty_launch_override(self, tmp_path, monkeypatch):
         settings_path = tmp_path / "ucode-settings.json"
         settings_path.write_text(json.dumps({"permissions": {"deny": ["WebSearch"]}}))
@@ -4817,6 +5075,7 @@ class TestBuildClaudeArgv:
         assert merged["env"] == {"PER_LAUNCH": "preserved"}
         assert override == {"permissions": {"deny": []}, "env": {"PER_LAUNCH": "preserved"}}
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize("permissions", [{}, {"deny": []}, {"allow": ["Read"]}])
     def test_caller_without_denies_keeps_native_search_disabled(
         self, tmp_path, monkeypatch, permissions
@@ -4833,11 +5092,13 @@ class TestBuildClaudeArgv:
         assert merged["permissions"]["deny"] == ["WebSearch"]
         assert merged["permissions"].get("allow") == permissions.get("allow")
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_no_caller_settings_uses_ucode_file(self, monkeypatch):
         monkeypatch.setattr(claude, "read_json_safe", lambda p: {"apiKeyHelper": "u"})
         argv = claude._build_claude_argv("claude", ["-p", "hi"])
         assert argv == ["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "-p", "hi"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_non_relayed_does_not_set_setting_sources(self, monkeypatch):
         # Normal launches must keep loading user settings (hooks/permissions) —
         # no --setting-sources so nothing changes for the stored-key path.
@@ -4845,6 +5106,7 @@ class TestBuildClaudeArgv:
         argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=False)
         assert "--setting-sources" not in argv
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_relayed_excludes_user_scope_via_setting_sources(self, monkeypatch):
         # Relayed must drop the user scope so a stale ~/.claude/settings.json
         # apiKeyHelper can't merge through and shadow the subscription OAuth.
@@ -4859,6 +5121,7 @@ class TestBuildClaudeArgv:
         settings = json.loads(argv[argv.index("--settings") + 1])
         assert settings["apiKeyHelper"] == ""
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_relayed_always_suppresses_credentials_and_keeps_preferences(
         self, tmp_path, monkeypatch
     ):
@@ -4892,6 +5155,7 @@ class TestBuildClaudeArgv:
         assert settings["statusLine"] == {"type": "command"}
         assert argv[argv.index("--setting-sources") + 1] == "project,local"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_relayed_with_caller_settings_keeps_setting_sources(self, monkeypatch):
         # Even when composing a caller --settings, relayed still excludes user scope.
         monkeypatch.setattr(claude, "read_json_safe", lambda p: {"env": {}})
@@ -4906,6 +5170,7 @@ class TestBuildClaudeArgv:
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
         monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_relayed_passes_user_scope_mcp_servers_back(self, tmp_path, monkeypatch):
         # --setting-sources project,local also drops user-scope mcpServers, where `ug mcp add`
         # registers managed servers; the relayed launch must hand them back via --mcp-config.
@@ -4918,6 +5183,7 @@ class TestBuildClaudeArgv:
         assert argv[i + 2] == "--settings"
         assert argv[-2:] == ["-p", "hi"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_relayed_mcp_servers_kept_with_caller_settings(self, tmp_path, monkeypatch):
         servers = {"genie": {"type": "http", "url": "https://w/mcp"}}
         self._write_user_mcp(tmp_path, monkeypatch, servers)
@@ -4927,12 +5193,14 @@ class TestBuildClaudeArgv:
         assert json.loads(argv[i + 1]) == {"mcpServers": servers}
         assert argv[i + 2] == "--settings"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_non_relayed_does_not_pass_mcp_config(self, tmp_path, monkeypatch):
         # Normal launches read user scope themselves; no duplicate --mcp-config.
         self._write_user_mcp(tmp_path, monkeypatch, {"s": {"type": "http", "url": "u"}})
         argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=False)
         assert "--mcp-config" not in argv
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_relayed_respects_caller_strict_mcp_config(self, tmp_path, monkeypatch):
         self._write_user_mcp(tmp_path, monkeypatch, {"s": {"type": "http", "url": "u"}})
         argv = claude._build_claude_argv(
@@ -4940,6 +5208,7 @@ class TestBuildClaudeArgv:
         )
         assert argv.count("--mcp-config") == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize("content", [None, "{not json", json.dumps({"mcpServers": {}})])
     def test_relayed_without_user_mcp_servers_adds_nothing(self, tmp_path, monkeypatch, content):
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
@@ -4948,6 +5217,7 @@ class TestBuildClaudeArgv:
         argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=True)
         assert "--mcp-config" not in argv
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_inline_caller_settings_merged_into_single_flag(self, monkeypatch):
         ucode_settings = {
             "apiKeyHelper": "ucode-helper",
@@ -4977,6 +5247,7 @@ class TestBuildClaudeArgv:
         assert "ucode-stop" in stop_cmds
         assert "caller-stop" in stop_cmds
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_equals_form_is_handled(self, monkeypatch):
         monkeypatch.setattr(claude, "read_json_safe", lambda p: {"apiKeyHelper": "u"})
         caller = json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "c"}]}]}})
@@ -4986,6 +5257,7 @@ class TestBuildClaudeArgv:
         assert merged["apiKeyHelper"] == "u"
         assert merged["hooks"]["Stop"][0]["hooks"][0]["command"] == "c"
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_ucode_wins_on_conflicting_env(self, monkeypatch):
         monkeypatch.setattr(
             claude, "read_json_safe", lambda p: {"env": {"ANTHROPIC_BASE_URL": "https://ucode"}}
@@ -4996,6 +5268,7 @@ class TestBuildClaudeArgv:
         assert merged["env"]["ANTHROPIC_BASE_URL"] == "https://ucode"  # ucode wins
         assert merged["env"]["FOO"] == "bar"  # caller's non-conflicting key kept
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_file_path_caller_settings(self, tmp_path, monkeypatch):
         caller_file = tmp_path / "caller.json"
         caller_file.write_text(
@@ -5012,6 +5285,7 @@ class TestBuildClaudeArgv:
         assert merged["apiKeyHelper"] == "u"
         assert merged["hooks"]["SessionStart"][0]["hooks"][0]["command"] == "cs"
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_malformed_inline_json_raises(self, monkeypatch):
         monkeypatch.setattr(claude, "read_json_safe", lambda p: {"apiKeyHelper": "u"})
         # Clearly-intended-as-JSON but broken: fail loudly rather than pass it
@@ -5019,11 +5293,13 @@ class TestBuildClaudeArgv:
         with pytest.raises(RuntimeError, match="not valid JSON"):
             claude._build_claude_argv("claude", ["--settings", '{"hooks": '])
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_nonexistent_file_raises(self, monkeypatch):
         monkeypatch.setattr(claude, "read_json_safe", lambda p: {"apiKeyHelper": "u"})
         with pytest.raises(RuntimeError, match="file not found"):
             claude._build_claude_argv("claude", ["--settings", "/no/such/settings.json"])
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_non_object_file_json_raises(self, tmp_path, monkeypatch):
         # A --settings file whose JSON is not an object (e.g. an array) can't be
         # merged; fail loudly. (An inline value only enters the JSON branch when
@@ -5034,6 +5310,7 @@ class TestBuildClaudeArgv:
         with pytest.raises(RuntimeError, match="must be a JSON object"):
             claude._build_claude_argv("claude", ["--settings", str(bad_file)])
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_malformed_file_json_raises(self, tmp_path, monkeypatch):
         bad_file = tmp_path / "bad.json"
         bad_file.write_text('{"hooks": ')
@@ -5112,6 +5389,7 @@ class TestServerSideWebSearchOptIn:
         monkeypatch.setattr(claude, "recipe_mod_active", lambda: True)
         return lambda **kwargs: getattr(self, request.param)(monkeypatch, **kwargs)
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize("env", [None, "0", "false", "NO", "off"])
     def test_off_unless_forced_on(self, settings_path, monkeypatch, launch_settings, env):
         if env is not None:
@@ -5121,6 +5399,7 @@ class TestServerSideWebSearchOptIn:
         assert settings["deniedMcpServers"] == [{"serverName": "web-search"}]
         assert warnings == []
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize("env", ["1", "true", "YES", "on"])
     @pytest.mark.parametrize("caller_denied", [["web-search"], ["web-search", "web_search"]])
     def test_forced_on_drops_bare_deny_and_hides_gpt_search(
@@ -5141,11 +5420,13 @@ class TestServerSideWebSearchOptIn:
         assert warnings == []
         assert settings_path.read_bytes() == before
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_forced_on_without_caller_settings_goes_inline(self, settings_path, monkeypatch):
         monkeypatch.setenv(self.ENV, "1")
         settings, _ = self._normal(monkeypatch, args=["-p", "hi"])
         assert "WebSearch" not in settings["permissions"]["deny"]
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize(
         ("saved", "env", "on"),
         [
@@ -5196,6 +5477,7 @@ class TestServerSideWebSearchOptIn:
 
         return place
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize(
         "where", ["managed", "drop_in", "user", "managed_bom", "invalid", "utf16"]
     )
@@ -5218,6 +5500,7 @@ class TestServerSideWebSearchOptIn:
         assert str(denying) in warnings[0]
         assert "keeps ug's web_search MCP" in warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
     def test_project_settings_deny_keeps_gpt_search_and_warns(
         self, settings_path, tmp_path, monkeypatch, launch_settings, name
@@ -5233,6 +5516,7 @@ class TestServerSideWebSearchOptIn:
         assert len(warnings) == 1
         assert str(denying) in warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_drop_ins_claude_code_ignores_do_not_block(
         self, settings_path, tmp_path, monkeypatch, launch_settings
     ):
@@ -5248,6 +5532,7 @@ class TestServerSideWebSearchOptIn:
         assert "WebSearch" not in settings["permissions"]["deny"]
         assert warnings == []
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize("scope", ["scoped_managed", "default_user_when_config_dir_set"])
     def test_other_denies_do_not_block(
         self, settings_path, tmp_path, monkeypatch, launch_settings, scope
@@ -5281,6 +5566,7 @@ class TestClaudeSmartRouting:
         monkeypatch.setattr(claude, "save_state", lambda state: None)
         monkeypatch.setattr(claude, "_register_web_search_mcp", lambda *a, **kw: True)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_write_config_removes_legacy_routing_hooks(self, monkeypatch):
         written: list = []
         existing = {
@@ -5305,6 +5591,7 @@ class TestClaudeSmartRouting:
             {"matcher": "Bash", "hooks": [{"command": "user-policy"}]}
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_root_model_pins_anthropic_model(self, monkeypatch):
         written: list = []
         self._capture_write(monkeypatch, {}, written)
@@ -5318,6 +5605,7 @@ class TestClaudeSmartRouting:
         )
         assert written[0]["env"]["ANTHROPIC_MODEL"] == "system.ai.claude-sonnet-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_provider_suppresses_routing_hooks(self, monkeypatch):
         written: list = []
         self._capture_write(monkeypatch, {}, written)
@@ -5327,6 +5615,7 @@ class TestClaudeSmartRouting:
         claude.write_tool_config(state, None, provider="cat.sch.svc")
         assert "hooks" not in written[0] or "PreToolUse" not in written[0]["hooks"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_disable_removes_only_ucode_hooks(self, tmp_path, monkeypatch):
         settings_path = tmp_path / "ucode-settings.json"
         settings_path.write_text(
@@ -5388,6 +5677,7 @@ class TestEnsureSubscriptionLogin:
 
         monkeypatch.setattr(claude.subprocess, "run", _boom)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_oauth_token_env_skips_login(self, monkeypatch):
         # A pre-provisioned CLAUDE_CODE_OAUTH_TOKEN (e.g. `claude setup-token`
         # output in CI) is the credential Claude Code uses directly, so no
@@ -5397,6 +5687,7 @@ class TestEnsureSubscriptionLogin:
         self._forbid_subprocess(monkeypatch)
         claude._ensure_subscription_login()  # returns without touching the CLI
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_existing_login_skips_browser(self, monkeypatch):
         monkeypatch.delenv(claude.CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR, raising=False)
         monkeypatch.setattr(claude, "_has_subscription_login", lambda: True)
@@ -5407,6 +5698,7 @@ class TestEnsureSubscriptionLogin:
         monkeypatch.setattr(claude.subprocess, "run", _boom)
         claude._ensure_subscription_login()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_missing_login_runs_browser_flow(self, monkeypatch):
         monkeypatch.delenv(claude.CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR, raising=False)
         monkeypatch.setattr(claude, "_has_subscription_login", lambda: False)
@@ -5429,6 +5721,7 @@ class TestHasSubscriptionLogin:
         monkeypatch.setattr(claude.subprocess_cross_os, "run", run)
         return calls
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_subscription_login_counts(self, monkeypatch):
         calls = self._status(monkeypatch, '{"loggedIn": true, "authMethod": "claude.ai"}')
 
@@ -5447,6 +5740,7 @@ class TestHasSubscriptionLogin:
             ]
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("auth_method", ["api_key_helper", "api_key", "oauth_token", "none"])
     def test_other_credentials_need_a_subscription_login(self, monkeypatch, auth_method):
         # `auth status` exits 0 for these too, but the relay can't forward them.
@@ -5454,11 +5748,13 @@ class TestHasSubscriptionLogin:
 
         assert claude._has_subscription_login() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_not_logged_in(self, monkeypatch):
         self._status(monkeypatch, '{"loggedIn": false, "authMethod": "none"}', returncode=1)
 
         assert claude._has_subscription_login() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_unreadable_status_needs_a_login(self, monkeypatch):
         self._status(monkeypatch, 'Update available\n{"loggedIn": true}')
 
@@ -5475,6 +5771,7 @@ class TestWriteToolConfigBackup:
         monkeypatch.setattr(claude, "save_state", lambda state: None)
         monkeypatch.setattr(claude, "_register_web_search_mcp", lambda *a, **kw: None)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_first_configure_backs_up_user_owned_file(self, tmp_path, monkeypatch):
         self._patch(monkeypatch, tmp_path)
         (tmp_path / "ucode-settings.json").write_text(
@@ -5488,6 +5785,7 @@ class TestWriteToolConfigBackup:
         backup = (tmp_path / "backup.json").read_text(encoding="utf-8")
         assert backup == '{"permissions": {"allow": ["Read"]}}'
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_reconfigure_does_not_back_up_generated_file(self, tmp_path, monkeypatch):
         self._patch(monkeypatch, tmp_path)
         state = {
@@ -5509,18 +5807,22 @@ class TestManagedMcpUsesManagedFile:
         monkeypatch.setattr(claude, "workspace_supports_cimd", lambda ws: oauth)
         monkeypatch.setattr(claude, "oauth_client_available", lambda ws, client_id: oauth)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_true_when_all_conditions_hold(self, monkeypatch):
         self._wire(monkeypatch)
         assert claude.managed_mcp_uses_managed_file(WS, use_pat=False) is True
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_false_under_pat(self, monkeypatch):
         self._wire(monkeypatch)
         assert claude.managed_mcp_uses_managed_file(WS, use_pat=True) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_false_without_oauth_client(self, monkeypatch):
         self._wire(monkeypatch, oauth=False)
         assert claude.managed_mcp_uses_managed_file(WS, use_pat=False) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_false_when_non_interactive(self, monkeypatch):
         self._wire(monkeypatch, interactive=False)
         assert claude.managed_mcp_uses_managed_file(WS, use_pat=False) is False
@@ -5540,6 +5842,7 @@ class TestClaudeReconcileManagedMcp:
 
         monkeypatch.setattr(claude, "reconcile_managed_file", fake_reconcile)
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize("machine_wide_only", [False, True])
     def test_denied_write_fails_only_a_global_run(self, monkeypatch, machine_wide_only):
         # Without --global the caller falls back to user scope; `--global` has none, so it fails.
@@ -5558,6 +5861,7 @@ class TestClaudeReconcileManagedMcp:
         else:
             assert claude.reconcile_managed_mcp({}, servers) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_writes_managed_mcp_servers_preserving_other_keys(self, monkeypatch):
         captured: dict = {}
         existing = json.dumps({"env": {"X": "1"}, "apiKeyHelper": "ug auth-token"})
@@ -5578,6 +5882,7 @@ class TestClaudeReconcileManagedMcp:
         assert captured["owned_paths"] == [["managedMcpServers"]]
         assert captured["tool"] == "claude"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_admin_mcp_allowlist_admits_every_server_ug_registers(self, monkeypatch):
         # The allowlist is rebuilt from the admin's own entries, so a server ug no longer
         # registers (system-ai-old) drops out while this run's servers are admitted.
@@ -5611,6 +5916,7 @@ class TestClaudeReconcileManagedMcp:
         ]
         assert ["allowedMcpServers"] in captured["owned_paths"]
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_user_scope_returns_false_without_touching_managed_file(self, monkeypatch):
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: FAKE_MANAGED_PATH)
         monkeypatch.setattr(claude, "managed_writes_allowed", lambda: True)
@@ -5626,6 +5932,7 @@ class TestClaudeReconcileManagedMcp:
         )
         assert used is False
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_mcp_allowlist_not_from_agent_native_settings_is_left_alone(self, monkeypatch):
         captured: dict = {}
         existing = json.dumps({"allowedMcpServers": [{"serverName": "jira-internal"}]})
@@ -5642,6 +5949,7 @@ class TestClaudeReconcileManagedMcp:
             {"serverName": "jira-internal"}
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_empty_map_clears_key_preserving_other_keys(self, monkeypatch):
         captured: dict = {}
         existing = json.dumps(
@@ -5654,6 +5962,7 @@ class TestClaudeReconcileManagedMcp:
         assert "managedMcpServers" not in doc
         assert doc["env"] == {"X": "1"}
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_clearing_an_absent_key_never_writes(self, monkeypatch):
         # No managedMcpServers to clear (and possibly no file): must not create or rewrite anything.
         monkeypatch.setattr(
@@ -5667,6 +5976,7 @@ class TestClaudeReconcileManagedMcp:
         )
         assert claude.reconcile_managed_mcp({}, {}) is True
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_non_interactive_returns_false_without_writing(self, monkeypatch):
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: Path("/etc/x.json"))
         monkeypatch.setattr(claude, "managed_writes_allowed", lambda: False)
@@ -5675,6 +5985,7 @@ class TestClaudeReconcileManagedMcp:
         )
         assert claude.reconcile_managed_mcp({}, {"s": claude.managed_mcp_entry(GH_URL)}) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_preserves_prior_verification_scope(self, monkeypatch):
         # An MCP-only write must refresh the fingerprint without downgrading the model reconcile's
         # scope (e.g. relay-compatible), or a relayed launch would re-reconcile and status would drift.
@@ -5694,6 +6005,7 @@ class TestClaudeReconcileManagedMcp:
 
 
 class TestClaudeReadManagedMcpUrls:
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_reads_urls_from_managed_file(self, monkeypatch):
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: Path("/etc/x.json"))
         text = json.dumps({"managedMcpServers": {"gh": {"type": "http", "url": GH_URL}}, "env": {}})
@@ -5701,6 +6013,7 @@ class TestClaudeReadManagedMcpUrls:
         assert claude.read_managed_mcp_urls() == {"gh": GH_URL}
         assert claude.read_managed_mcp_urls("https://w?w=222") == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_native_http_entry_only_matches_its_selected_workspace(self, monkeypatch):
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: Path("/etc/x.json"))
         text = json.dumps(
@@ -5718,11 +6031,13 @@ class TestClaudeReadManagedMcpUrls:
         assert claude.read_managed_mcp_urls("https://w?w=111") == {"gh": GH_URL}
         assert claude.read_managed_mcp_urls("https://w?w=222") == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_empty_when_key_absent(self, monkeypatch):
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: Path("/etc/x.json"))
         monkeypatch.setattr(claude, "read_managed_file", lambda path: json.dumps({"env": {}}))
         assert claude.read_managed_mcp_urls() == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_empty_when_file_unreadable(self, monkeypatch):
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: Path("/etc/x.json"))
 
@@ -5736,6 +6051,7 @@ class TestClaudeReadManagedMcpUrls:
 class TestWriteUserMcpServers:
     """Batched user-scope `mcpServers` writes for the workspace-managed reconcile path."""
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_adds_and_preserves_other_keys(self, tmp_path, monkeypatch):
         path = tmp_path / ".claude.json"
         path.write_text(
@@ -5761,6 +6077,7 @@ class TestWriteUserMcpServers:
             "env": {},
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_removes_named_entries_only(self, tmp_path, monkeypatch):
         path = tmp_path / ".claude.json"
         path.write_text(
@@ -5774,6 +6091,7 @@ class TestWriteUserMcpServers:
         assert "gone" not in servers
         assert "mine" in servers
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_writes_to_a_missing_file(self, tmp_path, monkeypatch):
         path = tmp_path / ".claude.json"
         monkeypatch.setattr(claude, "CLAUDE_CODE_CONFIG_PATH", path)
@@ -5782,6 +6100,7 @@ class TestWriteUserMcpServers:
 
         assert json.loads(path.read_text())["mcpServers"]["a"] == {"type": "http", "url": "u"}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_unparseable_file_falls_back_to_cli_and_does_not_clobber(self, tmp_path, monkeypatch):
         path = tmp_path / ".claude.json"
         path.write_text("{ this is not valid json")
@@ -5811,6 +6130,7 @@ class TestWriteUserMcpServers:
         assert ("http1", "u") in added
         assert removed == [("old", "user")]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_always_load_entry_shape(self):
         entry = claude.user_stdio_mcp_entry(["ug", "mcp-proxy", "u"], always_load=True)
         assert entry == {
@@ -5825,6 +6145,7 @@ class TestWriteUserMcpServers:
         # Constant-based tests must not be perturbed by an ambient CLAUDE_CONFIG_DIR.
         monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_honors_claude_config_dir_env(self, tmp_path, monkeypatch):
         # Regression: the `claude` CLI writes `.claude.json` under $CLAUDE_CONFIG_DIR when set, so a
         # direct write must too — otherwise the servers land in a file Claude never reads.
@@ -5854,6 +6175,7 @@ def _seed_hooks_modules_gate(count: int) -> None:
 class TestEnsureHooksModulesGate:
     """Launch forces Claude Code's mods rollout gate on in `.claude.json`."""
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_overwrites_false_and_preserves_other_keys(self, tmp_path, monkeypatch):
         path = tmp_path / ".claude.json"
         path.write_text(
@@ -5874,6 +6196,7 @@ class TestEnsureHooksModulesGate:
             "cachedGrowthBookFeatures": {"other": 1, "tengu_plugin_hooks_modules": True},
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_creates_feature_cache_when_absent(self, tmp_path, monkeypatch):
         path = tmp_path / ".claude.json"
         monkeypatch.setattr(claude, "CLAUDE_CODE_CONFIG_PATH", path)
@@ -5884,6 +6207,7 @@ class TestEnsureHooksModulesGate:
             "cachedGrowthBookFeatures": {"tengu_plugin_hooks_modules": True}
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_leaves_file_untouched_when_already_on(self, tmp_path, monkeypatch):
         path = tmp_path / ".claude.json"
         original = json.dumps({"cachedGrowthBookFeatures": {"tengu_plugin_hooks_modules": True}})
@@ -5895,6 +6219,7 @@ class TestEnsureHooksModulesGate:
         assert path.read_text() == original
         assert not path.with_name(path.name + claude.CLAUDE_CONFIG_LOCK_SUFFIX).exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_already_enabled_gate_does_not_wait_for_held_lock(self, tmp_path, monkeypatch):
         from ucode.os_compatibility.file_lock_cross_os import (
             acquire_exclusive_file_lock,
@@ -5920,6 +6245,7 @@ class TestEnsureHooksModulesGate:
 
         assert path.read_text() == original
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_enabled_gate_still_removes_stale_top_level_copy(self, tmp_path, monkeypatch):
         path = tmp_path / ".claude.json"
         path.write_text(
@@ -5941,6 +6267,7 @@ class TestEnsureHooksModulesGate:
         }
         assert path.with_name(path.name + claude.CLAUDE_CONFIG_LOCK_SUFFIX).exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize("enabled_by_writer", [False, True])
     def test_rechecks_config_after_waiting_for_writer(
         self, tmp_path, monkeypatch, enabled_by_writer
@@ -5985,6 +6312,7 @@ class TestEnsureHooksModulesGate:
         if enabled_by_writer:
             assert path.read_text() == original
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize("already_enabled", [False, True])
     def test_dry_run_never_locks_or_changes_file(self, tmp_path, monkeypatch, already_enabled):
         from ucode import config_io
@@ -6010,6 +6338,7 @@ class TestEnsureHooksModulesGate:
                 path, {"cachedGrowthBookFeatures": {"tengu_plugin_hooks_modules": True}}
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize("content", [b"{ not json", b"[]", b"null", b"\xff"])
     def test_unparseable_file_is_not_clobbered(self, tmp_path, monkeypatch, content):
         path = tmp_path / ".claude.json"
@@ -6020,6 +6349,7 @@ class TestEnsureHooksModulesGate:
 
         assert path.read_bytes() == content
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_unreadable_file_is_not_clobbered(self, tmp_path, monkeypatch):
         path = tmp_path / ".claude.json"
         path.mkdir()
@@ -6029,6 +6359,7 @@ class TestEnsureHooksModulesGate:
 
         assert path.is_dir()
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("target", "error"),
         [
@@ -6051,6 +6382,7 @@ class TestEnsureHooksModulesGate:
         assert path.read_text() == '{"numStartups": 7}'
         assert not list(tmp_path.glob("*.tmp"))
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_locks_a_file_claude_code_does_not_use(self, tmp_path, monkeypatch):
         # Claude Code locks `<file>.lock` itself; ug's flock must not collide with it.
         path = tmp_path / ".claude.json"
@@ -6061,6 +6393,7 @@ class TestEnsureHooksModulesGate:
         assert (tmp_path / ".claude.json.ug.lock").exists()
         assert not (tmp_path / ".claude.json.lock").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
     def test_keeps_file_mode(self, tmp_path, monkeypatch):
         path = tmp_path / ".claude.json"
@@ -6072,6 +6405,7 @@ class TestEnsureHooksModulesGate:
 
         assert path.stat().st_mode & 0o777 == 0o644
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.skipif(sys.platform == "win32", reason="uses fork to share the patched path")
     def test_concurrent_writers_keep_every_change(self, tmp_path, monkeypatch):
         path = tmp_path / ".claude.json"
@@ -6095,6 +6429,7 @@ class TestEnsureHooksModulesGate:
         assert set(doc["mcpServers"]) == {f"w{w}-{i}" for w in range(4) for i in range(20)}
         assert not list(tmp_path.glob("*.tmp"))
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_launch_enables_gate(self, tmp_path, monkeypatch):
         path = tmp_path / ".claude.json"
         path.write_text(
@@ -6111,6 +6446,7 @@ class TestEnsureHooksModulesGate:
 
 
 class TestManagedUserAgent:
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         ("content", "expected"),
         [
@@ -6151,6 +6487,7 @@ class TestGetFamilyDefaults:
         monkeypatch.delenv(managed_files.SKIP_OS_SETTINGS_ENV, raising=False)
         return lambda text: monkeypatch.setattr(claude, "read_managed_file", lambda path: text)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         ("settings", "expected"),
         [
@@ -6168,6 +6505,7 @@ class TestGetFamilyDefaults:
         managed_file(None if settings is None else json.dumps(settings))
         assert claude.get_family_defaults({}, **self.NO_SOURCE) == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("edited", [False, True])
     def test_only_unchanged_ug_picker_is_ignored(self, managed_file, monkeypatch, edited):
         settings = {"modelPicker": self.PICKER, "env": self.WRITER_ENV}
@@ -6192,15 +6530,18 @@ class TestGetFamilyDefaults:
         )
         assert claude.get_family_defaults({}, **self.NO_SOURCE) == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_invalid_file_counts_as_no_picker(self, managed_file):
         managed_file("not json{")
         assert claude.get_family_defaults({}, **self.NO_SOURCE) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_opting_out_of_os_settings_ignores_the_file(self, managed_file, monkeypatch):
         managed_file(json.dumps({"modelPicker": self.PICKER, "env": self.WRITER_ENV}))
         monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
         assert claude.get_family_defaults({}, **self.NO_SOURCE) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         "source",
         [
@@ -6235,6 +6576,7 @@ class TestAutoConfigurationCleanup:
         )
         return managed, private, native
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_cleans_all_files_and_repairs_native_selection_under_managed_policy(self, files):
         managed, private, native = files
         alias, target = "ug-auto-old", "team.models.main"
@@ -6282,6 +6624,7 @@ class TestAutoConfigurationCleanup:
         claude.cleanup_auto_configuration()
         assert [path.read_bytes() for path in files] == before
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_native_selection_cannot_escape_managed_allowlist(self, files):
         managed, private, native = files
         managed.write_text(json.dumps({"availableModels": ["allowed"]}))
@@ -6290,6 +6633,7 @@ class TestAutoConfigurationCleanup:
         claude.cleanup_auto_configuration()
         assert json.loads(native.read_text()) == {"theme": "dark"}
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_native_alias_only_allowlist_remains_restrictive(self, files):
         _, _, native = files
         native.write_text(
@@ -6308,6 +6652,7 @@ class TestAutoConfigurationCleanup:
             "modelOverrides": {},
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.skipif(os.name == "nt", reason="symlinks require Windows privileges")
     @pytest.mark.parametrize("has_auto", [False, True])
     def test_symlink_only_blocks_required_cleanup_before_any_writes(self, files, has_auto):
@@ -6329,6 +6674,7 @@ class TestAutoConfigurationCleanup:
             assert native.read_bytes() == before[-1]
             assert json.loads(private.read_text()) == {"modelOverrides": {}}
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_failed_native_write_keeps_mappings_for_retry(self, files, monkeypatch):
         managed, private, native = files
         managed.write_text(json.dumps({"modelOverrides": {"ug-auto-opaque": "custom.main"}}))
@@ -6352,6 +6698,7 @@ class TestAutoConfigurationCleanup:
         assert json.loads(managed.read_text()) == {"modelOverrides": {}}
         assert json.loads(private.read_text()) == {"modelOverrides": {}}
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize("scope", ["user", "global", "skip_os", "published", "dry_run"])
     def test_respects_command_scope(self, files, monkeypatch, scope):
         import ucode.config_io as config_io
@@ -6379,6 +6726,7 @@ class TestAutoConfigurationCleanup:
             )
             assert (path.read_bytes() == before[path]) is retained
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_invalid_allowlist_fails_before_any_file_changes(self, files):
         managed, private, native = files
         managed.write_text(json.dumps({"availableModels": ["ug-auto-unresolved"]}))
@@ -6389,6 +6737,7 @@ class TestAutoConfigurationCleanup:
             claude.cleanup_auto_configuration()
         assert [path.read_bytes() for path in files] == before
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         "version",
         [
@@ -6409,6 +6758,7 @@ class TestAutoConfigurationCleanup:
             version in ("subagent_auto_v0_claude_only", "subagent_auto_v0")
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("version", "managed", "expected"),
         [
@@ -6433,6 +6783,7 @@ class TestAutoConfigurationCleanup:
         assert claude.auto_configuration_enabled(manifest) is expected
         assert os.environ.get("SMART_ROUTER_CONFIG_VERSION") == version
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_configure_default_version_is_the_launch_default(self):
         from ucode.smart_routing import config
 
@@ -6443,6 +6794,7 @@ class TestAutoConfigurationCleanup:
         explicit = {"SMART_ROUTER_CONFIG_VERSION": config.SUBAGENT_ORCH_V0}
         assert config.with_default_version(explicit) == explicit
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_resolved_routing_off_overrides_exact_version(self, monkeypatch):
         from ucode.smart_routing import config
 
@@ -6456,6 +6808,7 @@ class TestAutoConfigurationCleanup:
                 v2.restore_smart_routing_env(previous)
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.parametrize("external_edit", [False, True])
 def test_auto_cleanup_follows_managed_backup_restore(tmp_path, monkeypatch, external_edit):
     path, _ = TestWriteToolConfigManagedSettings()._sudo_counting_env(tmp_path, monkeypatch)
@@ -6479,6 +6832,7 @@ def test_auto_cleanup_follows_managed_backup_restore(tmp_path, monkeypatch, exte
         assert restored["newAdminKey"] == "preserve"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_gateway_refresh_does_not_forward_client_identity(monkeypatch, tmp_path):
     monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
@@ -6501,6 +6855,7 @@ def test_gateway_refresh_does_not_forward_client_identity(monkeypatch, tmp_path)
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_relayed_routing_ignores_user_picker_for_refresh(monkeypatch):
     monkeypatch.delenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, raising=False)
     monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())
@@ -6519,6 +6874,7 @@ def test_relayed_routing_ignores_user_picker_for_refresh(monkeypatch):
     assert os.environ.get(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR) == "1"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_routed_launch_reuses_refreshed_gateway_catalog(monkeypatch, tmp_path):
     monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
@@ -6552,6 +6908,7 @@ def test_routed_launch_reuses_refreshed_gateway_catalog(monkeypatch, tmp_path):
     fetch.assert_called_once()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_routed_refresh_scopes_catalog_to_launch_provider(monkeypatch, tmp_path):
     monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
@@ -6568,6 +6925,7 @@ def test_routed_refresh_scopes_catalog_to_launch_provider(monkeypatch, tmp_path)
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_invalid_gateway_utf8_preserves_cache_and_hands_off(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))

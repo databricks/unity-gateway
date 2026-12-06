@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 from typer.testing import CliRunner
 
+from tests.owners import TestOwner
 from ucode import cli
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
@@ -69,6 +70,7 @@ def off(reason=None, *, agent="codex", feedback_collected=False):
     return runner.invoke(cli.app, args)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize("mode", ["omni", "direct", "", None])
 def test_cli_feedback_rule_by_agent_and_launch_mode(inline_feedback, monkeypatch, agent, mode):
@@ -103,6 +105,7 @@ def test_cli_feedback_rule_by_agent_and_launch_mode(inline_feedback, monkeypatch
     assert json.loads(controls.read_text()) == {}
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 @pytest.mark.parametrize(
     "mode,feedback_rule,reason,feedback_collected,expected_text",
     [
@@ -139,6 +142,7 @@ def test_codex_cli_off_needs_the_marker_in_omnigent(
     popen.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 def test_codex_cli_on_and_repeated_off_need_no_marker(inline_feedback, monkeypatch):
     controls, _, _, _ = inline_feedback
     monkeypatch.setenv("ISAAC_LAUNCH_MODE", "omni")
@@ -154,6 +158,7 @@ def test_codex_cli_on_and_repeated_off_need_no_marker(inline_feedback, monkeypat
     assert session_env.session_routing_enabled(controls)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("reason", ["", "  too short  ", "界" * 15])
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_short_cli_reason_does_not_capture_or_disable(inline_feedback, reason, agent):
@@ -167,6 +172,7 @@ def test_short_cli_reason_does_not_capture_or_disable(inline_feedback, reason, a
     popen.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_cli_reason_toggles_without_capturing_or_uploading(inline_feedback, monkeypatch, agent):
     controls, run, popen, _ = inline_feedback
@@ -188,6 +194,7 @@ def test_cli_reason_toggles_without_capturing_or_uploading(inline_feedback, monk
     assert not session_env.session_routing_enabled(controls)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("reenable", ["claude", "codex", "native"])
 def test_native_off_after_reenable_identifies_current_task(
     native_router, inline_feedback, reenable
@@ -214,6 +221,7 @@ def test_native_off_after_reenable_identifies_current_task(
     assert not controls.with_name("feedback-target.json").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("flag", ["0", "false", "off", ""])
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_feedback_disabled_keeps_ordinary_toggle(inline_feedback, monkeypatch, flag, agent):
@@ -227,6 +235,7 @@ def test_feedback_disabled_keeps_ordinary_toggle(inline_feedback, monkeypatch, f
     popen.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_turning_on_needs_no_feedback(inline_feedback):
     controls, run, popen, _ = inline_feedback
     controls.write_text(json.dumps(dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")))
@@ -239,6 +248,7 @@ def test_turning_on_needs_no_feedback(inline_feedback):
     popen.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("failure", ["missing_isaac", "bad_inspection", "timeout"])
 def test_unavailable_native_collection_keeps_routing_on(
     native_router, inline_feedback, monkeypatch, failure
@@ -266,6 +276,7 @@ def test_unavailable_native_collection_keeps_routing_on(
     popen.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_rejects_inspection_of_another_session(native_router, inline_feedback):
     controls, run, popen, _ = inline_feedback
     run.side_effect = None
@@ -317,6 +328,7 @@ def native_call(router, action, **kwargs):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_starts_isaac_with_evidence_and_then_disables(native_router, inline_feedback):
     controls, run, popen, calls = inline_feedback
     assert native_call(native_router, "off")["needs_reason"]
@@ -366,6 +378,7 @@ def test_native_starts_isaac_with_evidence_and_then_disables(native_router, inli
     assert not controls.with_name("feedback-target.json").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_without_prior_task_uses_isaacs_empty_task_selector(native_router, inline_feedback):
     _, run, popen, _ = inline_feedback
     run.side_effect = None
@@ -378,6 +391,7 @@ def test_native_without_prior_task_uses_isaacs_empty_task_selector(native_router
     assert "No earlier task" in result["notices"][0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_cancel_clears_pending_without_upload(native_router, inline_feedback):
     controls, run, popen, _ = inline_feedback
     assert native_call(native_router, "off")["needs_reason"]
@@ -390,6 +404,7 @@ def test_native_cancel_clears_pending_without_upload(native_router, inline_feedb
     popen.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "flag,mode,skip",
     [("0", "direct", "0"), ("1", "omni", "0"), ("0", "omni", "0"), ("1", "direct", "1")],
@@ -429,6 +444,7 @@ def test_native_feedback_exemptions_skip_prompt_and_isaac(
 
 
 # A fixed id keeps collection identical across pytest-xdist workers.
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("thread_id", ["5b0f6c1e-2d47-4b8e-9a3c-7e1d2f4a6b90", None, {}])
 def test_native_rejects_unbound_sessions(native_router, inline_feedback, thread_id):
     controls, run, popen, _ = inline_feedback
@@ -441,6 +457,7 @@ def test_native_rejects_unbound_sessions(native_router, inline_feedback, thread_
     popen.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("exit_code", [0, 1])
 def test_native_delivery_result_matches_isaac_exit(native_router, inline_feedback, exit_code):
     import asyncio
@@ -456,6 +473,7 @@ def test_native_delivery_result_matches_isaac_exit(native_router, inline_feedbac
     assert not native_router.uploads
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_upload_start_failure_keeps_off(native_router, inline_feedback):
     controls, _, popen, _ = inline_feedback
     native_call(native_router, "off")
@@ -468,6 +486,7 @@ def test_native_upload_start_failure_keeps_off(native_router, inline_feedback):
     assert "delivery could not start" in result["message"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("method", ["thread/start", "thread/resume"])
 def test_native_binds_only_correlated_root_responses(inline_feedback, method):
     controls, *_ = inline_feedback
@@ -488,6 +507,7 @@ def test_native_binds_only_correlated_root_responses(inline_feedback, method):
     assert not router.thread_requests
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "thread",
     [
@@ -504,6 +524,7 @@ def test_native_does_not_bind_child_or_malformed_thread(inline_feedback, thread)
     assert not router.threads
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("tools", ["invalid", [{"name": TOOL_NAME}]])
 @pytest.mark.parametrize("method", ["thread/start", "thread/resume"])
 def test_native_preserves_conflicting_user_tools(inline_feedback, tools, method):
@@ -533,6 +554,7 @@ def test_native_preserves_conflicting_user_tools(inline_feedback, tools, method)
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "arguments",
     [
@@ -557,6 +579,7 @@ def test_native_invalid_calls_return_errors_without_mutation(
     popen.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 def test_codex_skill_falls_back_to_exact_cli_toggles_without_the_native_tool():
     text = (Path(__file__).parents[1] / "skills/smart-router/SKILL.md").read_text()
     commands = [
@@ -571,6 +594,7 @@ def test_codex_skill_falls_back_to_exact_cli_toggles_without_the_native_tool():
     assert "sandbox_permissions" not in text
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_feedback_worker_stops_and_reaps_on_timeout():
     import asyncio
 
@@ -580,6 +604,7 @@ def test_feedback_worker_stops_and_reaps_on_timeout():
     process.wait.assert_called_once()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_closing_codex_leaves_detached_feedback_running():
     import asyncio
 
@@ -611,6 +636,7 @@ def test_closing_codex_leaves_detached_feedback_running():
         process.communicate(timeout=3)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_toggle_failure_does_not_cancel_feedback_or_request_approval(
     native_router, inline_feedback, monkeypatch
 ):
@@ -637,6 +663,7 @@ def test_native_toggle_failure_does_not_cancel_feedback_or_request_approval(
     popen.assert_called_once()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "answers,reason",
     [
@@ -686,6 +713,7 @@ def test_native_selector_collects_within_toggle_call(
         popen.assert_called_once()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "answer",
     [
@@ -714,6 +742,7 @@ def test_native_invalid_selector_response_never_submits(native_router, inline_fe
     assert run.call_count == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("reason", [REASON, "slow"])
 def test_native_model_supplied_reason_cannot_bypass_prompt(native_router, inline_feedback, reason):
     import asyncio
@@ -739,6 +768,7 @@ def test_native_model_supplied_reason_cannot_bypass_prompt(native_router, inline
     assert session_env.session_routing_enabled(controls)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_canceled_collection_clears_pending_and_never_submits(
     native_router, inline_feedback
 ):
@@ -771,6 +801,7 @@ def test_native_canceled_collection_clears_pending_and_never_submits(
     popen.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_duplicate_off_cannot_bypass_open_selector(native_router, inline_feedback):
     import asyncio
 
@@ -809,6 +840,7 @@ def test_native_duplicate_off_cannot_bypass_open_selector(native_router, inline_
     popen.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("reason", ["", "slow", "   slow   ", "界" * 15])
 @pytest.mark.parametrize("entry", ["text", "option_note"])
 def test_native_short_reason_ends_attempt_without_reopening(
@@ -862,6 +894,7 @@ def test_native_short_reason_ends_attempt_without_reopening(
     popen.assert_called_once()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "text,selected_skill,allowed",
     [
@@ -912,6 +945,7 @@ def test_native_off_requires_explicit_skill_command_in_current_turn(
         assert "Use $smart-router off" in response["contentItems"][0]["text"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("ending", ["used", "completed", "foreign_turn", "foreign_thread"])
 def test_native_off_command_authorization_cannot_be_reused(native_router, inline_feedback, ending):
     import asyncio
@@ -941,6 +975,7 @@ def test_native_off_command_authorization_cannot_be_reused(native_router, inline
     upload.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("reply_error", [False, True])
 def test_native_off_waits_for_correlated_turn_start_reply(
     native_router, inline_feedback, reply_error
@@ -1038,6 +1073,7 @@ def toggle_router(controls, validate):
     return router
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize(
     ("initially_on", "outcome", "enabled", "message", "published"),
     [
@@ -1123,6 +1159,7 @@ def test_on_checks_the_model_list_before_turning_routing_on(
     assert "Reason:" in session_log.render_validation_detail(row)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize(
     ("initial", "action"),
     [("{}", "on"), (json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")), "off")],
@@ -1140,6 +1177,7 @@ def test_toggling_clears_the_previous_warning(inline_feedback, session_logs, ini
     assert not session_env.validation_dismissed_path(controls).exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("skip", [None, "0", "1", "true", " 1 ", ""])
 def test_feedback_skip_requires_exactly_one(inline_feedback, monkeypatch, skip):
     if skip is None:
@@ -1149,6 +1187,7 @@ def test_feedback_skip_requires_exactly_one(inline_feedback, monkeypatch, skip):
     assert feedback.smart_router_feedback_required() is (skip != "1")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize("version", [None, "subagent_auto_v0"])
 def test_cli_feedback_skip_disables_without_a_reason(inline_feedback, monkeypatch, agent, version):

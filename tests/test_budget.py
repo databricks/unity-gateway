@@ -9,6 +9,7 @@ from urllib.parse import parse_qs
 import pytest
 
 import ucode.databricks as db_mod
+from tests.owners import TestOwner
 from ucode.budget import BudgetLimitStatus, list_current_user_budget_spend_statuses
 
 WS = "https://example.databricks.com"
@@ -27,6 +28,7 @@ class TestListCurrentUserBudgetSpendStatuses:
 
         monkeypatch.setattr(db_mod, "run", unexpected_run)
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_uses_workspace_credentials_and_parses_personal_and_shared_limits(self, monkeypatch):
         calls = []
 
@@ -82,6 +84,7 @@ class TestListCurrentUserBudgetSpendStatuses:
         assert params == {"page_size": ["100"]}
         assert request_token == "workspace-token"
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("deprecated_budget_id", [None, SECOND_BUDGET_ID])
     def test_extracts_the_id_from_name_and_ignores_deprecated_budget_id(
         self, monkeypatch, deprecated_budget_id
@@ -112,6 +115,7 @@ class TestListCurrentUserBudgetSpendStatuses:
             )
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize(
         "name", [None, "", 42, [], {}, f"accounts/{ACCOUNT_ID}/budget-spend-statuses/"]
     )
@@ -128,6 +132,7 @@ class TestListCurrentUserBudgetSpendStatuses:
         assert statuses == []
         assert reason == "budget spend status listing returned a malformed budget status"
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("last_token", [None, ""])
     def test_pages_through_empty_pages_until_the_token_is_absent_or_empty(
         self, monkeypatch, last_token
@@ -175,6 +180,7 @@ class TestListCurrentUserBudgetSpendStatuses:
             "page_token": ["page-2+/="],
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_rejects_a_repeated_page_token(self, monkeypatch):
         def fake_get(url, token, timeout=10):
             return {"budget_spend_statuses": [], "next_page_token": "same"}, None
@@ -186,6 +192,7 @@ class TestListCurrentUserBudgetSpendStatuses:
         assert statuses == []
         assert reason == "budget spend status listing repeated a page token"
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_accepts_an_omitted_empty_status_collection(self, monkeypatch):
         def fake_get(url, token, timeout=10):
             return {}, None
@@ -197,6 +204,7 @@ class TestListCurrentUserBudgetSpendStatuses:
         assert statuses == []
         assert reason is None
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize(
         ("scope_type", "amounts", "spend", "threshold"),
         [
@@ -232,6 +240,7 @@ class TestListCurrentUserBudgetSpendStatuses:
             BudgetLimitStatus(BUDGET_ID, scope_type, "MONTH", None, spend, threshold)
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize(
         "null_fields",
         [
@@ -287,6 +296,7 @@ class TestListCurrentUserBudgetSpendStatuses:
             expected,
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("include_known", [False, True])
     @pytest.mark.parametrize(
         ("scope_type", "time_period"),
@@ -334,6 +344,7 @@ class TestListCurrentUserBudgetSpendStatuses:
             )
         assert statuses == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("field", ["scope_type", "time_period"])
     @pytest.mark.parametrize("invalid_value", ["", " ", None, 1, [], {}])
     def test_rejects_missing_or_malformed_enum_values(self, monkeypatch, field, invalid_value):
@@ -353,6 +364,7 @@ class TestListCurrentUserBudgetSpendStatuses:
         assert statuses == []
         assert reason == "budget spend status listing returned a malformed alert status"
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("field", ["percent_consumed", "spend", "threshold"])
     @pytest.mark.parametrize(
         "invalid_value", ["-1", "-0.01", "NaN", "Infinity", "-Infinity", "invalid"]
@@ -383,6 +395,7 @@ class TestListCurrentUserBudgetSpendStatuses:
         assert statuses == []
         assert reason == "budget spend status listing returned a malformed alert status"
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("amount", ["0", "85.25"])
     def test_accepts_nonnegative_decimal_strings_for_all_amounts(self, monkeypatch, amount):
         payload = {
@@ -417,6 +430,7 @@ class TestListCurrentUserBudgetSpendStatuses:
             )
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize(
         "alert_status",
         [
@@ -458,6 +472,7 @@ class TestListCurrentUserBudgetSpendStatuses:
         assert statuses == []
         assert reason == "budget spend status listing returned a malformed alert status"
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("workspace", [WS, f"{WS}/", f"{WS}/?o=123"])
     def test_uses_workspace_origin_and_preserves_configured_auth(self, monkeypatch, workspace):
         monkeypatch.setenv("DATABRICKS_HOST", "https://another-workspace")
@@ -484,6 +499,7 @@ class TestListCurrentUserBudgetSpendStatuses:
         assert os.environ["DATABRICKS_CONFIG_PROFILE"] == "workspace-profile"
         assert os.environ["DATABRICKS_TOKEN"] == "existing-pat"
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_propagates_api_failures_without_account_fallback(self, monkeypatch):
         failure = "network error: timed out"
         calls = []
@@ -502,6 +518,7 @@ class TestListCurrentUserBudgetSpendStatuses:
             (f"{WS}/api/ai-gateway/v2/budget-spend-statuses?page_size=100", "workspace-token")
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("page_token", [42, [], {}])
     def test_rejects_invalid_page_tokens(self, monkeypatch, page_token):
         monkeypatch.setattr(
@@ -515,6 +532,7 @@ class TestListCurrentUserBudgetSpendStatuses:
         assert statuses == []
         assert reason == "budget spend status listing returned an invalid page token"
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize(
         ("payload", "failure"),
         [
@@ -537,6 +555,7 @@ class TestListCurrentUserBudgetSpendStatuses:
         assert statuses == []
         assert reason == f"budget spend status listing returned {failure}"
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize("failure", [None, "HTTP 503 Service Unavailable"])
     def test_preserves_statuses_only_after_all_pages_succeed(self, monkeypatch, failure):
         pages = iter(

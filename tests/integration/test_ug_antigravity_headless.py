@@ -8,6 +8,8 @@ import pytest
 from utils.agents import antigravity
 from utils.evidence import FileTask, assert_no_bearer_on_disk, fresh_id
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.antigravity]
 
 AGY_SETTINGS = ".gemini/antigravity-cli/settings.json"
@@ -59,6 +61,7 @@ def _assert_through_ug_proxy(session):
     assert antigravity.gateway_authenticated(session)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_antigravity_headless_completes_file_task(live_session, workspace):
     """Scenario: configure Antigravity CLI, then run a headless prompt through `ug antigravity`.
 
@@ -79,6 +82,7 @@ def test_ug_antigravity_headless_completes_file_task(live_session, workspace):
     assert_no_bearer_on_disk(session)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_antigravity_headless_accepts_early_stream_headers(live_session, workspace):
     """Scenario: force ug's early-headers path (threshold 0.05 s, far below the real gateway's
     time to first headers) and run a headless prompt.
@@ -108,6 +112,7 @@ def test_ug_antigravity_headless_accepts_early_stream_headers(live_session, work
     _assert_through_ug_proxy(session)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_antigravity_headless_explicit_model(live_session, workspace):
     """Scenario: launch a headless task on a specific discovered Gemini model with `--model`,
     through the `ug agy` alias.
@@ -144,6 +149,7 @@ def test_ug_antigravity_headless_explicit_model(live_session, workspace):
     assert antigravity.requested_models(session) == {expected}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_antigravity_headless_gemini_mps(
     live_session, workspace, antigravity_provider, antigravity_provider_models
 ):
@@ -171,6 +177,7 @@ def test_ug_antigravity_headless_gemini_mps(
     assert session.workspace_state()["provider_services"]["antigravity"] == antigravity_provider
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_antigravity_mcp_web_search(live_session, workspace):
     """Scenario: register web search for Antigravity with `ug mcp add`, then ask a headless
     Gemini 3.8 Flash session to find Databricks' official website through that MCP service.
@@ -220,6 +227,7 @@ def test_ug_antigravity_mcp_web_search(live_session, workspace):
     assert settings.read_bytes() == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_antigravity_loads_ug_skill_directory(live_session, workspace):
     """Scenario: a user has a skill in `~/.agents/skills` (where `ug skills add` downloads) and
     their own `~/.gemini/config/skills.json` entry; they configure Antigravity and ask for the

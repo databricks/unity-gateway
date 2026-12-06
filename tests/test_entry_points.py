@@ -12,9 +12,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
+
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("command", ["ug", "ucode"])
 @pytest.mark.parametrize(
     "flag",

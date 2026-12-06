@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 import ucode.cli as cli_mod
 import ucode.databricks as db_mod
 from tests.conftest import metric_observations
+from tests.owners import TestOwner
 from ucode import metrics
 from ucode.cli import app
 from ucode.custom_oauth import (
@@ -29,6 +30,7 @@ runner = CliRunner()
 
 
 class TestCustomOAuthLock:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_releases_lock_when_login_fails(self, tmp_path):
         with pytest.raises(ValueError, match="login failed"):
             with _custom_oauth_lock(tmp_path, "http://localhost:8020/callback"):
@@ -79,6 +81,7 @@ class TestCustomClientToken:
             scopes=list(TEST_SCOPES),
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_saved_cli_profile_helper_omits_setup_options(self, monkeypatch):
         monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/tools/ug")
 
@@ -99,6 +102,7 @@ class TestCustomClientToken:
             "custom-profile",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_browser_login_uses_custom_client_and_redirect(self, capsys, metrics_recorder):
         redirect_url = "http://localhost:41735/ai-devtools-workspace-oauth"
         token = get_custom_client_token(
@@ -125,6 +129,7 @@ class TestCustomClientToken:
         assert login_labels["login_method"] == "sdk"
         assert metrics_recorder.startup_labels["interactive_login"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_reuses_cached_token_without_refresh_or_login(self):
         self._cache().save(self._credentials("cached", "refresh"))
         assert (
@@ -134,6 +139,7 @@ class TestCustomClientToken:
         self.browser.assert_not_called()
         self.refresh.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_expired_token_refreshes_with_custom_client_and_saves_rotation(self):
         cached = self._credentials("expired", "old-refresh")
         self._cache().save(cached)
@@ -149,6 +155,7 @@ class TestCustomClientToken:
         self.browser.assert_not_called()
         assert self._cache().load().token().refresh_token == "rotated-refresh"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_force_refresh_bypasses_fresh_access_token(self):
         self._cache().save(self._credentials("cached", "refresh"))
         assert (
@@ -160,6 +167,7 @@ class TestCustomClientToken:
         self.refresh.assert_called_once()
         self.browser.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_refresh_failure_falls_back_to_browser(self, capsys):
         self._cache().save(self._credentials("cached", "revoked-refresh"))
         self.refresh.side_effect = ValueError("sensitive server response")
@@ -174,6 +182,7 @@ class TestCustomClientToken:
         assert "Sign in again" in output.err
         assert "sensitive server response" not in output.err
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_invalid_redirect_fails_before_network(self):
         with pytest.raises(RuntimeError, match="--redirect-url must be"):
             get_custom_client_token(
@@ -184,6 +193,7 @@ class TestCustomClientToken:
             )
         self.discovery.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     def test_login_failure_is_actionable_and_does_not_expose_response(self, metrics_recorder):
         self.browser.side_effect = ValueError("sensitive server response")
         with pytest.raises(RuntimeError, match="registered redirect URL") as error:
@@ -195,6 +205,7 @@ class TestCustomClientToken:
         assert error_labels["operation"] == metrics.DATABRICKS_LOGIN_OPERATION
         assert "sensitive server response" not in str(list(metrics_recorder.pending))
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("scopes", [["offline_access"], ["catalog.catalogs:read"]])
     def test_api_scopes_are_required(self, scopes):
         with pytest.raises(RuntimeError, match="OAuth scopes|API OAuth scope"):
@@ -210,6 +221,7 @@ class TestCustomClientCommand:
             Mock(side_effect=AssertionError("Custom auth must not use production auth")),
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_custom_client_dispatches_with_explicit_scopes(self):
         with (
             patch(
@@ -246,6 +258,7 @@ class TestCustomClientCommand:
             force_refresh=True,
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("options", "message"),
         [
@@ -264,6 +277,7 @@ class TestCustomClientCommand:
 
 
 class TestConfigureCustomOAuth:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_forwards_config_to_claude_configuration(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -297,6 +311,7 @@ class TestConfigureCustomOAuth:
             },
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_configure_without_custom_options_resets_custom_oauth(self):
         state = {"workspace": WS, "available_tools": ["claude"]}
         with (
@@ -313,6 +328,7 @@ class TestConfigureCustomOAuth:
         assert result == 0
         assert shared.call_args.kwargs["clear_custom_oauth"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_shared_state_persists_custom_oauth(self, monkeypatch):
         custom_oauth = {
             "client_id": "custom-client",
@@ -334,6 +350,7 @@ class TestConfigureCustomOAuth:
         assert state["custom_oauth"] == custom_oauth
         assert saved[-1]["custom_oauth"] == custom_oauth
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_shared_state_clears_custom_oauth(self, monkeypatch):
         monkeypatch.setattr(
             cli_mod,
@@ -354,6 +371,7 @@ class TestConfigureCustomOAuth:
 
 
 class TestLaunchCustomOAuth:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("command", ["auth-token", "configure", "claude", "codex"])
     def test_options_are_hidden(self, command):
         result = runner.invoke(app, [command, "--help"])
@@ -362,6 +380,7 @@ class TestLaunchCustomOAuth:
         assert "--redirect-url" not in result.output
         assert "--scopes" not in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("tool", ["claude", "codex"])
     def test_launch_forwards_custom_oauth(self, tool):
         with patch("ucode.cli._launch_tool") as launch:
@@ -387,6 +406,7 @@ class TestLaunchCustomOAuth:
             "scopes": ["offline_access", "model-serving"],
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_auto_configure_receives_custom_oauth(self):
         custom_oauth = {
             "client_id": "custom-client",
@@ -408,6 +428,7 @@ class TestLaunchCustomOAuth:
             custom_oauth=custom_oauth,
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_auto_configure_does_not_clear_custom_oauth(self):
         state = {"workspace": WS, "profile": None, "available_tools": ["claude"]}
         with (

@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import gateway_proxy
 from ucode.agents import antigravity
 from ucode.agents.args import LaunchOptions
@@ -30,10 +31,12 @@ def _state(**extra) -> dict:
 
 
 class TestSpec:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_binary_and_display(self):
         assert antigravity.SPEC["binary"] == "agy"
         assert antigravity.SPEC["display"] == "Antigravity CLI"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_requires_gateway_mode_version(self, monkeypatch):
         monkeypatch.setattr(antigravity, "agent_version", lambda _binary: "1.2.14")
 
@@ -43,6 +46,7 @@ class TestSpec:
         assert "1.2.15 or newer" in message
         assert "agy update" in message
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_version_gate_checks_the_installed_binary_off_path(self, monkeypatch):
         seen = []
         monkeypatch.setattr(antigravity, "resolve_binary", lambda: "/home/u/.local/bin/agy")
@@ -53,6 +57,7 @@ class TestSpec:
         assert "too old" in (antigravity.minimum_version_error() or "")
         assert seen == ["/home/u/.local/bin/agy"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("version", ["1.2.15", "1.4.9", "unknown"])
     def test_supported_or_unknown_version_passes(self, monkeypatch, version):
         monkeypatch.setattr(antigravity, "agent_version", lambda _binary: version)
@@ -61,6 +66,7 @@ class TestSpec:
 
 
 class TestModelNames:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize(
         ("databricks", "expected"),
         [
@@ -79,6 +85,7 @@ class TestModelNames:
     def test_maps_databricks_ids_to_google_names(self, databricks, expected):
         assert antigravity.agy_model_name(databricks) == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_catalog_drops_image_models_and_keeps_newest_first(self):
         catalog = antigravity.model_catalog(_state())
 
@@ -91,6 +98,7 @@ class TestModelNames:
         ]
         assert catalog["gemini-3.8-flash"] == "system.ai.gemini-3-8-flash"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_catalog_keeps_first_endpoint_for_a_shared_name(self):
         state = _state(gemini_models=["system.ai.gemini-3-8-flash", "databricks-gemini-3-8-flash"])
 
@@ -98,6 +106,7 @@ class TestModelNames:
             "gemini-3.8-flash": "system.ai.gemini-3-8-flash"
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_catalog_under_provider_is_the_pinned_target(self):
         state = _state(**{antigravity.PROVIDER_MODEL_STATE_KEY: "gemini-3.1-pro-preview"})
 
@@ -105,12 +114,15 @@ class TestModelNames:
             "gemini-3.1-pro-preview": "gemini-3.1-pro-preview"
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_catalog_empty_without_gemini_models(self):
         assert antigravity.model_catalog({"workspace": WS}) == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_default_model_is_newest_databricks_model(self):
         assert antigravity.default_model(_state()) == "system.ai.gemini-4-argon"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize(
         ("requested", "expected"),
         [
@@ -126,6 +138,7 @@ class TestModelNames:
 
         assert antigravity._resolve_launch_model(requested, catalog) == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_unknown_launch_model_is_actionable(self):
         catalog = antigravity.model_catalog(_state())
 
@@ -134,6 +147,7 @@ class TestModelNames:
 
 
 class TestRequestRewrites:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_rewrites_model_in_gemini_path(self):
         catalog = {"gemini-3.8-flash": "system.ai.gemini-3-8-flash"}
 
@@ -147,6 +161,7 @@ class TestRequestRewrites:
             ":streamGenerateContent?alt=sse"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_leaves_unknown_model_and_other_paths_alone(self):
         catalog = {"gemini-3.8-flash": "system.ai.gemini-3-8-flash"}
         unknown = "/ai-gateway/gemini/v1beta/models/other:generateContent"
@@ -156,6 +171,7 @@ class TestRequestRewrites:
             "/ai-gateway/gemini/v1beta/x"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_drops_include_thoughts_when_thinking_is_off(self):
         body = json.dumps(
             {
@@ -176,6 +192,7 @@ class TestRequestRewrites:
             "thinkingConfig": {"thinkingBudget": 0},
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize(
         "body",
         [
@@ -193,6 +210,7 @@ class TestRequestRewrites:
 
         assert antigravity.rewrite_request_body("/ai-gateway/gemini/v1beta/m", raw) is raw
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("model", "thinking"),
         [
@@ -211,6 +229,7 @@ class TestRequestRewrites:
         expected = {k: v for k, v in thinking.items() if k != "thinkingBudget"}
         assert rewritten["generationConfig"]["thinkingConfig"] == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_keeps_thinking_budget_for_gemini_3(self):
         raw = json.dumps(
             {
@@ -223,11 +242,13 @@ class TestRequestRewrites:
 
         assert antigravity.rewrite_request_body(path, raw) is raw
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_keeps_non_json_bodies(self):
         assert antigravity.rewrite_request_body("/ai-gateway/gemini/x", b"not json") == b"not json"
 
 
 class TestProxyHeaders:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_user_agent_identifies_antigravity(self, monkeypatch):
         monkeypatch.setattr(antigravity, "agent_version", lambda _binary: "1.4.9")
 
@@ -236,6 +257,7 @@ class TestProxyHeaders:
         assert "antigravity/1.4.9" in headers["User-Agent"]
         assert MODEL_PROVIDER_SERVICE_HEADER not in headers
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_provider_routes_by_header(self):
         headers = antigravity.proxy_headers("cat.sch.svc")
 
@@ -243,6 +265,7 @@ class TestProxyHeaders:
 
 
 class TestRuntimeEnv:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_sets_gateway_mode_and_drops_org_gateway_overrides(self, monkeypatch):
         monkeypatch.setenv("AGY_LLM_GATEWAY_CA_CERT", "/etc/ca.pem")
         monkeypatch.setenv("AGY_LLM_GATEWAY_HEADERS", "X-Team: a")
@@ -258,6 +281,7 @@ class TestRuntimeEnv:
         assert "AGY_LLM_GATEWAY_CA_CERT" not in env
         assert "AGY_LLM_GATEWAY_HEADERS" not in env
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_model_arg_is_added_or_replaced(self):
         assert antigravity._with_model_arg(["-p", "hi"], "gemini-3.8-flash-high") == [
             "--model",
@@ -286,6 +310,7 @@ AGY_MODELS_OUTPUT = (
 
 
 class TestCatalogName:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_variant_belongs_to_the_longest_matching_name(self):
         catalog = {"gemini-3.5-flash": "a", "gemini-3.5-flash-lite": "b"}
 
@@ -294,6 +319,7 @@ class TestCatalogName:
         )
         assert antigravity._catalog_name("gemini-3.5-flash-high", catalog) == "gemini-3.5-flash"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_preview_model_tier_belongs_to_the_preview_name(self):
         catalog = antigravity.model_catalog(_state())
 
@@ -319,6 +345,7 @@ class TestSelectionId:
         assert seen["env"] == {"AGY_LLM_GATEWAY_URL": "u"}
         return selection
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize(
         ("model", "expected"),
         [
@@ -333,6 +360,7 @@ class TestSelectionId:
     def test_maps_to_agy_selection_ids(self, monkeypatch, model, expected):
         assert self._select(monkeypatch, model) == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_another_models_ids_are_not_counted_as_tiers(self, monkeypatch):
         listing = (
             "gemini-3.5-flash-high\tGemini 3.5 Flash (High)\n"
@@ -354,6 +382,7 @@ class TestSelectionId:
             == "gemini-3.5-flash-high"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_falls_back_to_the_name_when_listing_fails(self, monkeypatch):
         def fail(argv, **kwargs):
             raise OSError("boom")
@@ -364,6 +393,7 @@ class TestSelectionId:
 
 
 class TestWriteToolConfig:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_declares_downloaded_skills_dir_with_absolute_path(self, monkeypatch, tmp_path):
         monkeypatch.setattr(antigravity, "UG_AGENTS_SKILLS_DIR", tmp_path / ".agents" / "skills")
 
@@ -373,6 +403,7 @@ class TestWriteToolConfig:
         assert written == {"entries": [{"path": str(tmp_path / ".agents" / "skills")}]}
         assert state["managed_configs"]["antigravity"] == {"keys": ["entries"]}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_preserves_user_entries_and_adds_ours_once(self, monkeypatch, tmp_path):
         skills_dir = tmp_path / ".agents" / "skills"
         monkeypatch.setattr(antigravity, "UG_AGENTS_SKILLS_DIR", skills_dir)
@@ -394,6 +425,7 @@ class TestWriteToolConfig:
         assert written["entries"] == [{"path": "/mine"}, "kept-as-is", {"path": str(skills_dir)}]
         assert not antigravity.AGY_SKILLS_CREATED_MARKER.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_revert_removes_only_our_entry_and_keeps_later_user_edits(self, monkeypatch, tmp_path):
         skills_dir = tmp_path / ".agents" / "skills"
         monkeypatch.setattr(antigravity, "UG_AGENTS_SKILLS_DIR", skills_dir)
@@ -412,6 +444,7 @@ class TestWriteToolConfig:
         }
         assert antigravity.revert_skills_config() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_revert_deletes_a_file_ug_created_when_nothing_else_was_added(self):
         antigravity.write_tool_config(_state(), None)
         assert antigravity.AGY_SKILLS_CREATED_MARKER.exists()
@@ -421,6 +454,7 @@ class TestWriteToolConfig:
         assert not antigravity.AGY_SKILLS_CONFIG_PATH.exists()
         assert not antigravity.AGY_SKILLS_CREATED_MARKER.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_revert_keeps_a_file_ug_created_once_the_user_adds_to_it(self):
         antigravity.write_tool_config(_state(), None)
         config = json.loads(antigravity.AGY_SKILLS_CONFIG_PATH.read_text())
@@ -433,6 +467,7 @@ class TestWriteToolConfig:
             "entries": [{"path": "/later"}]
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_provider_persists_routing_and_target(self):
         state = antigravity.write_tool_config(
             _state(), "gemini-3.1-pro-preview", provider="cat.sch.svc"
@@ -441,6 +476,7 @@ class TestWriteToolConfig:
         assert state["provider_services"]["antigravity"] == "cat.sch.svc"
         assert antigravity.persisted_provider_model(state) == "gemini-3.1-pro-preview"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_databricks_model_is_not_persisted(self):
         state = antigravity.write_tool_config(_state(), "system.ai.gemini-3-8-flash")
 
@@ -448,6 +484,7 @@ class TestWriteToolConfig:
 
 
 class TestMcpConfig:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_stdio_entry_matches_agy_mcp_add(self):
         assert antigravity.build_mcp_server_entry(["/bin/ug", "mcp-proxy", "--url", "u"]) == {
             "command": "/bin/ug",
@@ -455,6 +492,7 @@ class TestMcpConfig:
             "disabled": False,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_write_and_remove_keep_other_servers(self):
         path = antigravity.AGY_MCP_CONFIG_PATH
         path.parent.mkdir(parents=True)
@@ -469,6 +507,7 @@ class TestMcpConfig:
         assert antigravity.remove_mcp_server_config("ug-sql") is False
         assert set(json.loads(path.read_text())["mcpServers"]) == {"mine"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_batched_writer_reports_removed_names(self):
         antigravity.write_user_mcp_servers({"a": {"command": "x"}, "b": {"command": "y"}}, set())
 
@@ -510,6 +549,7 @@ class TestLaunch:
         assert exc.value.code == 0
         return captured
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("models", "expected", "selection"),
         [
@@ -539,6 +579,7 @@ class TestLaunch:
         assert captured["proxy"]["allowed_path_prefixes"] == ("/ai-gateway/gemini/",)
         assert captured["proxy"]["workspace"] == WS
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_ug_model_option_selects_and_leads_the_catalog(self, monkeypatch):
         captured = self._launch(
             monkeypatch,
@@ -550,24 +591,28 @@ class TestLaunch:
         assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.8-flash"]
         assert captured["env"]["AGY_LLM_GATEWAY_MODELS"].split(",")[0] == "gemini-3.8-flash"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_forwarded_databricks_model_arg_is_renamed(self, monkeypatch):
         captured = self._launch(monkeypatch, _state(), ["--model", "system.ai.gemini-3-1-pro"])
 
         assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.1-pro-low-thinking"]
         assert captured["env"]["AGY_LLM_GATEWAY_MODELS"].split(",")[0] == "gemini-3.1-pro-preview"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_variant_selects_its_model_first(self, monkeypatch):
         captured = self._launch(monkeypatch, _state(), ["--model", "gemini-3.8-flash-high"])
 
         assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.8-flash-high"]
         assert captured["env"]["AGY_LLM_GATEWAY_MODELS"].split(",")[0] == "gemini-3.8-flash"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_preview_tier_launches_and_leads_the_catalog(self, monkeypatch):
         captured = self._launch(monkeypatch, _state(), ["--model", "gemini-3.1-pro-low-thinking"])
 
         assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.1-pro-low-thinking"]
         assert captured["env"]["AGY_LLM_GATEWAY_MODELS"].split(",")[0] == "gemini-3.1-pro-preview"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("model", [None, "system.ai.gemini-3-8-flash"])
     def test_subcommands_run_without_model(self, monkeypatch, model):
         captured = self._launch(
@@ -576,6 +621,7 @@ class TestLaunch:
 
         assert captured["argv"] == ["/opt/bin/agy", "mcp", "list"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_provider_launch_routes_to_pinned_target(self, monkeypatch):
         state = _state(
             provider_services={"antigravity": "cat.sch.svc"},
@@ -613,6 +659,7 @@ class TestLaunch:
         server.server_close.assert_called_once()
         client.close.assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_spawn_failure_stops_the_proxy(self, monkeypatch):
         proxy = self._failing_launch(monkeypatch, popen_error=OSError("exec format error"))
 
@@ -621,6 +668,7 @@ class TestLaunch:
 
         self._assert_proxy_stopped(*proxy)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_nonzero_exit_is_returned_and_stops_the_proxy(self, monkeypatch):
         proxy = self._failing_launch(monkeypatch, wait=[3])
 
@@ -630,6 +678,7 @@ class TestLaunch:
         assert exc.value.code == 3
         self._assert_proxy_stopped(*proxy)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_ctrl_c_keeps_the_proxy_up_until_agy_exits(self, monkeypatch):
         server, cache, client = self._failing_launch(monkeypatch, wait=[KeyboardInterrupt, 130])
 
@@ -639,22 +688,26 @@ class TestLaunch:
         assert exc.value.code == 130
         self._assert_proxy_stopped(server, cache, client)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_no_gemini_models_is_actionable(self):
         with pytest.raises(RuntimeError, match="No Gemini model is available"):
             antigravity.launch({"workspace": WS}, [], options=LaunchOptions())
 
 
 class TestEarlyHeadersSetting:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_defaults_to_thirty_seconds(self, monkeypatch):
         monkeypatch.delenv(antigravity.EARLY_HEADERS_ENV, raising=False)
         assert antigravity.early_headers_after_s() == 30.0
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_env_overrides_and_zero_disables(self, monkeypatch):
         monkeypatch.setenv(antigravity.EARLY_HEADERS_ENV, "12.5")
         assert antigravity.early_headers_after_s() == 12.5
         monkeypatch.setenv(antigravity.EARLY_HEADERS_ENV, "0")
         assert antigravity.early_headers_after_s() == 0
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_garbage_falls_back_to_default(self, monkeypatch):
         monkeypatch.setenv(antigravity.EARLY_HEADERS_ENV, "soon")
         assert antigravity.early_headers_after_s() == 30.0

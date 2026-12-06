@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
 
+
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("inherited", [None, "", "audit-inherited"], ids=["absent", "empty", "set"])
 def test_bearer_fixture_restores_inherited_environment(inherited):
     tests_dir = Path(__file__).resolve().parent
@@ -44,6 +47,7 @@ def test_bearer_fixture_restores_inherited_environment(inherited):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("safe", [False, True], ids=["mixed-cleanup", "shared-stack"])
 @pytest.mark.parametrize("target", ["FUTURE_TEST_SETTING", "attribute"])
 def test_guard_detects_arbitrary_fixture_leaks(tmp_path, target, safe):
@@ -163,6 +167,7 @@ def _run_scope_journey(tmp_path, files):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_guard_allows_nested_and_late_outer_fixtures(tmp_path):
     result = _run_scope_journey(
         tmp_path,
@@ -223,6 +228,7 @@ def test_guard_allows_nested_and_late_outer_fixtures(tmp_path):
     assert "5 passed" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("scope", ["function", "module", "session"])
 def test_guard_reports_scope_leaks_without_repairing_them(tmp_path, scope):
     result = _run_scope_journey(
@@ -260,6 +266,7 @@ def test_guard_reports_scope_leaks_without_repairing_them(tmp_path, scope):
     assert "FINAL_MOCK_PRESENT=True" in output
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("outcome", ["fail", "skip", "marker"])
 def test_guard_preserves_fixture_setup_failure_or_skip(tmp_path, outcome):
     if outcome == "marker":

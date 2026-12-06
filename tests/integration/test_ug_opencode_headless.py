@@ -3,9 +3,12 @@
 import pytest
 from utils.evidence import FileTask
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.opencode]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_opencode_headless_prompt_argument(live_session, workspace):
     """Scenario: configure opencode and submit a headless prompt via argument.
 

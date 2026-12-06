@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 from tests.integration.utils.model_discovery import claude_desktop_model_id
+from tests.owners import TestOwner
 from ucode import managed_config, managed_files
 from ucode.agents.desktop import mdm, mdm_windows, setup
 from ucode.databricks import AnthropicModelCatalog
@@ -89,6 +90,7 @@ def machine(tmp_path, monkeypatch):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_publish_refresh_remove_preserves_unrelated_policy_and_files(machine):
     mdm_windows.publish(machine.source, machine.files, machine.policy)
     assert machine.registry.values["inferenceProvider"] == ("gateway", 1)
@@ -109,6 +111,7 @@ def test_publish_refresh_remove_preserves_unrelated_policy_and_files(machine):
     assert not mdm_windows.remove()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("field", ["inferenceProvider", "INFERENCECREDENTIALHELPER"])
 def test_foreign_policy_is_rejected_before_publication(machine, field):
     machine.registry.values[field] = ("foreign", 1)
@@ -120,6 +123,7 @@ def test_foreign_policy_is_rejected_before_publication(machine, field):
     assert not machine.plugin.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("operation", ["publish", "remove"])
 def test_external_policy_edits_are_preserved(machine, operation):
     mdm_windows.publish(machine.source, machine.files, machine.policy)
@@ -134,6 +138,7 @@ def test_external_policy_edits_are_preserved(machine, operation):
     assert (machine.runtime / "ownership.json").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_registry_failure_rolls_back_and_can_be_retried(machine):
     mdm_windows.publish(machine.source, machine.files, machine.policy)
     before = dict(machine.registry.values)
@@ -148,6 +153,7 @@ def test_registry_failure_rolls_back_and_can_be_retried(machine):
     assert not json.loads((machine.runtime / "ownership.json").read_bytes())["pending_registry"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_failed_rollback_keeps_original_error(machine, monkeypatch):
     mdm_windows.publish(machine.source, machine.files, machine.policy)
 
@@ -161,6 +167,7 @@ def test_failed_rollback_keeps_original_error(machine, monkeypatch):
     assert any("Registry rollback failed" in note for note in raised.value.__notes__)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_dependency_failure_keeps_registry_and_retries(machine, monkeypatch):
     mdm_windows.publish(machine.source, machine.files, machine.policy)
     before = dict(machine.registry.values)
@@ -179,6 +186,7 @@ def test_dependency_failure_keeps_registry_and_retries(machine, monkeypatch):
     assert mdm_windows.remove()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_unowned_plugin_is_not_replaced(machine):
     machine.plugin.mkdir(parents=True)
     (machine.plugin / "foreign.txt").write_text("keep")
@@ -187,6 +195,7 @@ def test_unowned_plugin_is_not_replaced(machine):
     assert (machine.plugin / "foreign.txt").read_text() == "keep"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_link_inside_plugin_is_not_followed_or_deleted(machine, tmp_path):
     outside = tmp_path / "outside"
     outside.write_text("keep")
@@ -197,6 +206,7 @@ def test_link_inside_plugin_is_not_followed_or_deleted(machine, tmp_path):
     assert "inferenceProvider" not in machine.registry.values
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_bundle_replacement_restores_previous_directory(machine, monkeypatch):
     mdm_windows.publish(machine.source, machine.files, machine.policy)
     old = (machine.plugin / ".claude-plugin/plugin.json").read_bytes()
@@ -214,6 +224,7 @@ def test_bundle_replacement_restores_previous_directory(machine, monkeypatch):
     assert (machine.plugin / ".claude-plugin/plugin.json").read_bytes() == old
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_invalid_ownership_never_removes_registry(machine):
     mdm_windows.publish(machine.source, machine.files, machine.policy)
     (machine.runtime / "ownership.json").write_text(
@@ -225,6 +236,7 @@ def test_invalid_ownership_never_removes_registry(machine):
     assert machine.registry.values == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_windows_global_setup_failure_only_warns(monkeypatch, capsys):
     monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(setup, "machine_wide_only", lambda: True)
@@ -235,6 +247,7 @@ def test_windows_global_setup_failure_only_warns(monkeypatch, capsys):
     assert "Claude Code setup is unchanged" in output
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_windows_requires_elevation(monkeypatch):
     monkeypatch.setattr(mdm, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(mdm.system_cross_os, "is_admin", lambda: False)
@@ -276,6 +289,7 @@ def workspace(machine, monkeypatch):
     return manifest, runtime
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("alias_source", ["none", "workspace", "schema"])
 @pytest.mark.parametrize(
     "custom", ["main.models.custom", "main.mcao.my_gpt_model_service", "main.mcao.claude_gpt"]
@@ -314,6 +328,7 @@ def test_windows_mdm_preserves_static_custom_alias_selection(
         ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_windows_rendering_uses_consumer_auth_and_has_no_managed_skills(machine, workspace):
     _, runtime = workspace
     mdm.configure("https://workspace.example", "ADMIN_PROFILE")
@@ -342,6 +357,7 @@ def test_windows_rendering_uses_consumer_auth_and_has_no_managed_skills(machine,
             assert b"provisioning-secret" not in path.read_bytes()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("previously_managed", [False, True])
 @pytest.mark.parametrize("reason", [None, "FEATURE_DISABLED: coding agent configs unavailable"])
 def test_windows_setup_without_managed_config_discovers_models(
@@ -388,6 +404,7 @@ def test_windows_setup_without_managed_config_discovers_models(
     assert (machine.runtime / "runtime.py").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_windows_unrestricted_managed_config_retains_connectors(machine, workspace):
     manifest, _ = workspace
     manifest["enabled_agents"] = []
@@ -396,6 +413,7 @@ def test_windows_unrestricted_managed_config_retains_connectors(machine, workspa
     assert [server["name"] for server in servers] == ["github"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("failure", ["fetch_denied", "claude_disabled"])
 def test_windows_config_errors_preserve_previous_deployment(
     machine, workspace, monkeypatch, failure
@@ -416,6 +434,7 @@ def test_windows_config_errors_preserve_previous_deployment(
     assert machine.registry.values == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_runtime_discards_provisioning_auth_but_keeps_current_user_home(
     machine, workspace, monkeypatch
 ):
@@ -440,6 +459,7 @@ def test_runtime_discards_provisioning_auth_but_keeps_current_user_home(
     assert not any(value == "administrator-only" for value in os.environ.values())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("rejected", [False, True])
 def test_acl_validation_exchanges_text_with_process(tmp_path, monkeypatch, rejected):
     monkeypatch.setattr(
@@ -466,6 +486,7 @@ def test_acl_validation_exchanges_text_with_process(tmp_path, monkeypatch, rejec
         windows_machine_paths.validate(tmp_path, required=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_hard_linked_package_files_are_accepted_but_symlinks_are_not(tmp_path):
     cached = tmp_path / "cache-file.py"
     cached.write_text("installed from uv's cache")

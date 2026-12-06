@@ -20,6 +20,7 @@ from tests.endpoint_rates_transport import SYNTHETIC_BEARER, WORKSPACE, Endpoint
 from tests.native_claude.messages_api import messages_api
 from tests.native_claude.session import Session
 from tests.native_claude.test_mod import _recorded_usage
+from tests.owners import TestOwner
 from ucode.smart_routing import orchestrator, pricing, routing, savings
 from ucode.workspace import workspace_key
 
@@ -200,6 +201,7 @@ def _assert_rates_request(transport):
     assert request["headers"]["authorization"] == f"Bearer {SYNTHETIC_BEARER}"
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_savings_launch_completes_a_turn_before_rates_arrive(native_binary, tmp_path):
     root = tmp_path / "session"
     other_cache = _cache_path(root / ".ucode", "222")
@@ -273,6 +275,7 @@ def test_savings_launch_completes_a_turn_before_rates_arrive(native_binary, tmp_
     assert other_cache.read_bytes() == other_bytes
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "disconnect,cached",
     [
@@ -327,6 +330,7 @@ def test_savings_launch_survives_failed_rate_refresh(native_binary, tmp_path, di
     assert not _cache_path(root / ".ucode").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     ("turn_off", "idle_days"),
     [(False, 0), (True, 0), (False, 29), (True, 40)],

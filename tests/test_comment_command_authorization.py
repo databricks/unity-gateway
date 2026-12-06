@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.owners import TestOwner
+
 WORKFLOWS = Path(__file__).parent.parent / ".github/workflows"
 JOBS = [
     ("fork-integration.yml", "authorize", "/integration-test"),
@@ -51,6 +53,7 @@ def _job_accepts(workflow, job, association, own_pr, comment, *, is_pr=True):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.parametrize(("workflow", "job", "command"), JOBS)
 @pytest.mark.parametrize(
     ("association", "own_pr", "allowed"),
@@ -76,6 +79,7 @@ def test_comment_command_authorizes_members_or_prior_contributors_on_own_pr(
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.parametrize(("workflow", "job", "command"), JOBS)
 @pytest.mark.parametrize(("comment", "is_pr"), [("Thanks!", True), (None, False)])
 def test_comment_command_ignores_ordinary_comments_and_non_pr_issues(

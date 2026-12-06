@@ -4,6 +4,7 @@ from copy import deepcopy
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.agents.claude_auto import auto_variant, remove_auto_configuration
 
 SONNET = "system.ai.claude-sonnet-5-5"
@@ -11,6 +12,7 @@ HAIKU = "system.ai.claude-haiku-4-5"
 ALIAS = auto_variant({"model": SONNET})
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_removes_only_ug_metadata_without_mutating_input():
     settings = {
         "model": ALIAS,
@@ -53,6 +55,7 @@ def test_removes_only_ug_metadata_without_mutating_input():
     assert remove_auto_configuration(cleaned) == cleaned
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("custom", ["team-auto", None])
 def test_foreign_or_unattributed_custom_option_metadata_survives(custom):
     settings = {
@@ -66,6 +69,7 @@ def test_foreign_or_unattributed_custom_option_metadata_survives(custom):
     assert remove_auto_configuration(settings) == settings
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "alias,target,mapping",
     [
@@ -98,6 +102,7 @@ def test_saved_alias_resolves_only_from_mapping_or_verified_identity(alias, targ
     assert remove_auto_configuration({"model": alias}, alias_targets=mapping) == {"model": target}
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_effective_mapping_wins_conflicting_local_mapping_and_digest():
     settings = {"model": ALIAS, "modelOverrides": {ALIAS: SONNET}}
     assert remove_auto_configuration(settings, alias_targets={ALIAS: HAIKU}) == {
@@ -109,6 +114,7 @@ def test_effective_mapping_wins_conflicting_local_mapping_and_digest():
     ) == {"modelOverrides": {}}
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "settings,policy",
     [
@@ -126,6 +132,7 @@ def test_unresolved_or_disallowed_alias_selection_is_removed(settings, policy):
     assert remove_auto_configuration(cleaned, model_policy=policy) == cleaned
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "key",
     [
@@ -150,6 +157,7 @@ def test_anthropic_model_selectors_are_repaired_without_changing_other_env(key):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_alias_only_allowlist_becomes_bounded_real_targets():
     haiku_alias = auto_variant({"model": HAIKU})
     settings = {
@@ -167,6 +175,7 @@ def test_alias_only_allowlist_becomes_bounded_real_targets():
     assert remove_auto_configuration(cleaned) == cleaned
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "aliases,denied",
     [(["ug-auto-unknown"], []), ([ALIAS], [SONNET]), (["ug-auto"], [])],
@@ -179,11 +188,13 @@ def test_alias_only_allowlist_cannot_become_unrestricted(aliases, denied):
     assert settings == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_mixed_allowlist_drops_unknown_alias_without_adding_a_target():
     settings = {"availableModels": [HAIKU, "ug-auto-unknown", ALIAS]}
     assert remove_auto_configuration(settings) == {"availableModels": [HAIKU]}
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "settings",
     [{}, {"model": SONNET}, {"env": None, "modelPicker": []}, {"modelOverrides": "foreign"}],
@@ -192,6 +203,7 @@ def test_unrelated_documents_are_unchanged(settings):
     assert remove_auto_configuration(settings) == settings
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_cleanup_does_not_depend_on_feature_environment(monkeypatch):
     monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_auto_v0_claude_only")
     monkeypatch.setenv("ENABLE_SMART_ROUTER_AUTO_MODE", "1")

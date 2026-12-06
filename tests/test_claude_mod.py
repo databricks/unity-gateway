@@ -10,10 +10,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import config, route_validation, routing, v2
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_plugin_contains_mod_entry_point(tmp_path):
     v2._write_routed_claude_plugin(tmp_path, [])
 
@@ -48,6 +50,7 @@ def test_plugin_contains_mod_entry_point(tmp_path):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_the_mods_default_recipe_matches_the_launch_default():
     """The recipe mod bundles these constants, and it is the only extra-body writer: its fallback
     recipe must not drift from the launch-side default in ``routing.ROUTER_NAME``."""
@@ -58,6 +61,7 @@ def test_the_mods_default_recipe_matches_the_launch_default():
     assert match and match.group(1) == routing.ROUTER_NAME
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_the_mods_timeout_reason_matches_route_validation():
     """The mod records a startup check with no result like the Python timeout."""
     constants = (
@@ -67,6 +71,7 @@ def test_the_mods_timeout_reason_matches_route_validation():
     assert match and match.group(1) == route_validation.TIMED_OUT_FAILURE_REASON
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_native_subagent_statusline_command(tmp_path):
     plugin = tmp_path / "plugin with spaces"
     v2._write_routed_claude_plugin(plugin, [])
@@ -151,6 +156,7 @@ def test_native_subagent_statusline_command(tmp_path):
         assert render(invalid) == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("version", [*config._VERSIONS, "", "unsupported_v99"])
 def test_launch_options_resolve_versions_without_mutating_input(version):
     env = {
@@ -187,6 +193,7 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
     assert env == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_launch_options_preserve_empty_and_absent_values():
     isaac = shutil.which("isaac")
     assert v2._claude_mod_launch_options({"ENABLE_SMART_ROUTING_V2": ""}) == {
@@ -210,6 +217,7 @@ def test_launch_options_preserve_empty_and_absent_values():
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("version", [None, "", "unknown_v99", *config._VERSIONS])
 def test_mod_auto_flag_is_derived_only_from_version(version):
     env = {"ENABLE_SMART_ROUTER_AUTO_MODE": "1"}

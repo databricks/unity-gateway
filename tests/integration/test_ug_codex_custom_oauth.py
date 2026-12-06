@@ -6,9 +6,12 @@ import json
 import pytest
 from utils.terminal import AgentTerminal
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.tui, pytest.mark.codex]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.smoke
 def test_ug_codex_custom_oauth_cli_boots(live_session, workspace):
     """Scenario: launch Codex with the CLI OAuth flag and databricks-cli client ID.

@@ -16,6 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.owners import TestOwner
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/macos"
 redact = runpy.run_path(str(SCRIPTS / "diagnostics.py"))["redact"]
 controls = runpy.run_path(str(SCRIPTS / "controls.py"))
@@ -23,6 +25,7 @@ matches_labels = controls["matches_labels"]
 claude_unavailable_details = controls["claude_unavailable_details"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("error", "details"),
     [
@@ -42,6 +45,7 @@ def test_claude_unavailable_details(error, details):
     assert claude_unavailable_details(error) == details
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_desktop_evidence_redacts_credentials_and_preserves_diagnostics(monkeypatch):
     monkeypatch.setenv("DATABRICKS_BEARER", "ci-secret")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-secret")
@@ -58,6 +62,7 @@ def test_desktop_evidence_redacts_credentials_and_preserves_diagnostics(monkeypa
     assert redact("Claude responded: 48213") == "Claude responded: 48213"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("existing", [None, ["Read(secret/**)"], ["WebSearch"]])
 def test_mcp_search_policy_restores_profile_bytes(tmp_path, existing):
     profile = tmp_path / "profile.json"
@@ -99,6 +104,7 @@ def test_mcp_search_policy_restores_profile_bytes(tmp_path, existing):
     assert not backup.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_mcp_preflight_passes_connector_diagnostics_to_the_child():
     check = runpy.run_path(str(SCRIPTS.parent / "mcp-connect-check.py"))["check"]
     server = {
@@ -114,6 +120,7 @@ def test_mcp_preflight_passes_connector_diagnostics_to_the_child():
     assert json.loads(result["stdout"])["result"] == "1"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("invalid", ["WebSearch", ["Read", 42]])
 def test_mcp_search_policy_rejects_malformed_existing_rules(tmp_path, invalid):
     profile = tmp_path / "profile.json"
@@ -137,6 +144,7 @@ def test_mcp_search_policy_rejects_malformed_existing_rules(tmp_path, invalid):
     assert not backup.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_mcp_search_policy_refuses_to_overwrite_existing_backup(tmp_path):
     profile = tmp_path / "profile.json"
     backup = tmp_path / "profile.backup"
@@ -160,6 +168,7 @@ def test_mcp_search_policy_refuses_to_overwrite_existing_backup(tmp_path):
     assert backup.read_bytes() == b"earlier backup"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("snapshot", "expected"),
     [
@@ -174,6 +183,7 @@ def test_desktop_control_wait_requires_exact_enabled_label(snapshot, expected):
     assert matches_labels(json.dumps([snapshot]), "Start task", enabled=True) is expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("answer", ["48213", "48214", "Reply with 48213", ""])
 @pytest.mark.parametrize("finished", [True, False])
 def test_desktop_response_requires_exact_answer_and_completion(answer, finished):
@@ -187,6 +197,7 @@ def test_desktop_response_requires_exact_answer_and_completion(answer, finished)
     ) is (answer == "48213" and finished)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("value", ["\n", "\n\n", "line one\nline two | value"])
 def test_desktop_prompt_with_multiline_value_remains_accessible(value):
     snapshot = json.dumps([["AXTextArea", "", "Write your prompt to Claude", value, "", "1", "0"]])
@@ -212,6 +223,7 @@ def harness(monkeypatch, tmp_path):
     return SimpleNamespace(**modules, root=tmp_path)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
 @pytest.mark.parametrize(
     "failure",
@@ -351,6 +363,7 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
         assert not (evidence / "file/result.json").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
 @pytest.mark.parametrize(
     "failure",
@@ -505,6 +518,7 @@ def test_inference_and_mcp_apply_policy_before_launch_and_restore_after_exit(
             assert "policyRestoreError" in result
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("operation", "error", "ax_status", "recorded_operation"),
     [
@@ -535,6 +549,7 @@ def test_accessibility_window_failure_retains_bounded_metadata(
     assert "private" not in text
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_accessibility_capture_failure_preserves_original_error(harness, monkeypatch):
     monkeypatch.setattr(harness.probe, "EVIDENCE", harness.root / "missing")
     monkeypatch.setattr(
@@ -551,6 +566,7 @@ def test_accessibility_capture_failure_preserves_original_error(harness, monkeyp
     assert str(failure.value) == "Claude window is unavailable (AX error -25204)"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_accessibility_capture_stays_bounded(harness, monkeypatch):
     path = harness.probe.EVIDENCE / "accessibility-failures.jsonl"
     path.write_text("x" * 16_384)
@@ -568,6 +584,7 @@ def test_accessibility_capture_stays_bounded(harness, monkeypatch):
     assert path.stat().st_size == 16_384
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_accessibility_capture_does_not_swallow_probe_stop(harness, monkeypatch):
     monkeypatch.setattr(
         harness.probe,
@@ -590,6 +607,7 @@ def test_accessibility_capture_does_not_swallow_probe_stop(harness, monkeypatch)
         harness.probe.ui("snapshot")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_configure_reads_profile_from_current_home(harness, monkeypatch):
     monkeypatch.setattr(harness.probe.Path, "home", lambda: harness.root)
     monkeypatch.setattr(harness.probe, "MCP_SERVICE", "")
@@ -616,6 +634,7 @@ def test_configure_reads_profile_from_current_home(harness, monkeypatch):
     assert (harness.root / ".databrickscfg").is_file()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("layout", "missing_control"),
     [
@@ -691,6 +710,7 @@ def test_cowork_navigation_requires_complete_task_screen(
         assert matches_labels(navigation, ("Cowork", "Scheduled"), enabled=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("label", "status", "role", "enabled", "expected_error"),
     [
@@ -733,6 +753,7 @@ def test_stale_sidebar_press_requires_enabled_postcondition_without_replay(
     assert now == (3 if label == "Show sidebar" and status == -25202 and expected_error else 0)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("stopped", [False, True])
 def test_stale_sidebar_verification_spawn_failure_preserves_error(harness, monkeypatch, stopped):
     error = "AXPress failed for Show sidebar: -25202"
@@ -756,6 +777,7 @@ def test_stale_sidebar_verification_spawn_failure_preserves_error(harness, monke
     assert presses == [["click", "Show sidebar"]]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_new_task_recovers_a_stale_sidebar_press_without_replaying_it(harness, tasks, monkeypatch):
     snapshot = json.dumps([["AXButton", "", "Show sidebar", "", "", "1", "0"]])
     task_snapshot = json.dumps(
@@ -788,6 +810,7 @@ def test_new_task_recovers_a_stale_sidebar_press_without_replaying_it(harness, t
     assert presses == ["Show sidebar", "New"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("recovers", [True, False])
 def test_accessibility_timeout_uses_remaining_wait_budget(harness, monkeypatch, recovers):
     now = 0
@@ -825,6 +848,7 @@ def test_accessibility_timeout_uses_remaining_wait_budget(harness, monkeypatch, 
         assert "timed out" in state["lastObservation"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("restart", "relaunched_at"),
     [
@@ -879,6 +903,7 @@ def test_wait_outlasts_desktop_relaunch_after_vm_startup_failure(
     assert now == relaunched_at
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_short_successful_wait_does_not_overwrite_wait_evidence(harness, monkeypatch):
     now = 0
     snapshots = iter(["[]", json.dumps([["AXButton", "Ready", "", "", "", "1", "0"]])])
@@ -901,6 +926,7 @@ def _row(label, enabled="1"):
     return ["AXButton", "", label, "", "", enabled, "0"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("initial", ["Model: Haiku", "Model: Haiku Extended"])
 def test_model_selection_keeps_the_target_when_already_selected(harness, monkeypatch, initial):
     def unexpected_action(args, **kwargs):
@@ -912,6 +938,7 @@ def test_model_selection_keeps_the_target_when_already_selected(harness, monkeyp
     assert harness.probe.select_model(snapshot, "Haiku") == initial
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("picker_works", [True, False])
 def test_model_selection_switches_from_desktop_default(harness, monkeypatch, picker_works):
     now = 0
@@ -953,6 +980,7 @@ def test_model_selection_switches_from_desktop_default(harness, monkeypatch, pic
     assert actions == ["Model: Claude Sonnet 3.7", "Haiku Fastest for quick answers"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("row", "expected"),
     [
@@ -968,6 +996,7 @@ def test_model_option_requires_an_enabled_option_for_the_exact_label(row, expect
     assert model_option_label(json.dumps([row]), "Haiku") == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_model_selection_requires_an_enabled_model_picker(harness):
     snapshot = json.dumps([_row("Model: Haiku", enabled="0")])
     with pytest.raises(RuntimeError, match="did not show a model picker"):
@@ -977,6 +1006,7 @@ def test_model_selection_requires_an_enabled_model_picker(harness):
 RELAY_HELPER_ARGS = ["claude-desktop-auth", "--relay", "--claude-binary", "/usr/local/bin/claude"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("provider", "relay", "headers", "helper_args", "error"),
     [
@@ -1041,6 +1071,7 @@ def test_profile_must_use_the_selected_model_source(
         harness.probe.check_model_source(profile)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("provider", "token"), [("", "token"), ("main.relay", ""), ("main.relay", " ")]
 )
@@ -1052,6 +1083,7 @@ def test_relay_probe_requires_service_and_subscription_token(harness, monkeypatc
         harness.probe.configure()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(("returncode", "stdout"), [(1, "unexpected-output"), (0, "")])
 def test_pat_setup_failure_retains_redacted_traceback(harness, monkeypatch, returncode, stdout):
     monkeypatch.setattr(harness.probe, "MCP_SERVICE", "system.ai.web_search")
@@ -1077,6 +1109,7 @@ def test_pat_setup_failure_retains_redacted_traceback(harness, monkeypatch, retu
     assert "unexpected-output" not in saved
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_probe_reads_its_model_source_from_the_environment(harness, monkeypatch):
     monkeypatch.setenv("UG_COWORK_PROVIDER", "main.relay")
     monkeypatch.setenv("UG_COWORK_MODEL", "claude-haiku-4-5-20251001")
@@ -1092,6 +1125,7 @@ def test_probe_reads_its_model_source_from_the_environment(harness, monkeypatch)
     assert harness.probe.MODEL == "system.ai.claude-haiku-4-5"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("label", [None, "Haiku"])
 def test_target_model_label_is_unambiguous(harness, label):
     target = {"name": harness.probe.MODEL, "labelOverride": label}
@@ -1101,6 +1135,7 @@ def test_target_model_label_is_unambiguous(harness, label):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("model", "wire_id"),
     [
@@ -1121,6 +1156,7 @@ def test_canonical_model_selects_its_desktop_wire_id(
     assert harness.probe.configured_model_label(profile) == "Requested model"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("model", "wire_id"),
     [
@@ -1144,6 +1180,7 @@ def test_desktop_model_id_helper_entrypoint(model, wire_id):
     assert converted.stdout.strip() == wire_id
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("other", [{"name": "Haiku"}, {"name": "other", "labelOverride": "Haiku"}])
 def test_target_model_rejects_duplicate_display_labels(harness, other):
     models = [{"name": harness.probe.MODEL, "labelOverride": "Haiku"}, other]
@@ -1151,6 +1188,7 @@ def test_target_model_rejects_duplicate_display_labels(harness, other):
         harness.probe.configured_model_label({"inferenceModels": models})
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("target_count", [0, 2])
 def test_target_model_must_appear_exactly_once(harness, target_count):
     models = [{"name": harness.probe.MODEL}] * target_count
@@ -1158,6 +1196,7 @@ def test_target_model_must_appear_exactly_once(harness, target_count):
         harness.probe.configured_model_label({"inferenceModels": models})
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals and permissions")
 @pytest.mark.parametrize("failure", ["launch", "cleanup", "native_log", "result"])
 def test_probe_failures_preserve_evidence_and_restore_signals(harness, monkeypatch, failure):
@@ -1229,6 +1268,7 @@ def test_probe_failures_preserve_evidence_and_restore_signals(harness, monkeypat
         assert not (private / "native.log").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("relay", [True, False])
 @pytest.mark.parametrize("expected_model", [None, "system.ai.gpt-6-luna"])
 def test_terminal_forwards_only_the_probe_environment(harness, monkeypatch, relay, expected_model):
@@ -1275,6 +1315,7 @@ def test_terminal_forwards_only_the_probe_environment(harness, monkeypatch, rela
     assert forwarded == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_terminal_launch_failure_removes_credentials_and_retains_diagnostics(harness, monkeypatch):
     def fail_to_open_terminal(args, **kwargs):
         private = Path(args[-1]).parent
@@ -1295,6 +1336,7 @@ def test_terminal_launch_failure_removes_credentials_and_retains_diagnostics(har
     assert "test-bearer" not in text
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
 @pytest.mark.parametrize("invalid_group", [True, False])
 @pytest.mark.parametrize("launch_error", [True, False])
@@ -1334,6 +1376,7 @@ def test_cleanup_errors_still_remove_credentials_and_keep_logs(
     assert (evidence / "native.log").read_text() == "Authorization: Bearer [REDACTED]"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_terminal_surfaces_wait_and_failure_diagnostics(harness, monkeypatch, capsys):
     def open_terminal(args, **kwargs):
         private = Path(args[-1]).parent
@@ -1352,6 +1395,7 @@ def test_terminal_surfaces_wait_and_failure_diagnostics(harness, monkeypatch, ca
     assert "unrelated native chatter" not in console
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("case", ["inference-timeout", "file-passes", "file-timeout"])
 def test_shared_terminal_keeps_a_timeout_per_phase(harness, monkeypatch, case):
     clock = [0]
@@ -1382,6 +1426,7 @@ def test_shared_terminal_keeps_a_timeout_per_phase(harness, monkeypatch, case):
         assert clock[0] == (10 if case == "inference-timeout" else 16)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_shared_terminal_reports_both_phase_results(harness, monkeypatch, capsys):
     def open_terminal(args, **kwargs):
         private = Path(args[-1]).parent
@@ -1400,6 +1445,7 @@ def test_shared_terminal_reports_both_phase_results(harness, monkeypatch, capsys
     assert console.count("Cowork file passed") == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("capability", ["file", "mcp"])
 def test_shared_terminal_timeout_keeps_phase_evidence(harness, monkeypatch, capability):
     clock = [0]
@@ -1432,6 +1478,7 @@ def test_shared_terminal_timeout_keeps_phase_evidence(harness, monkeypatch, capa
     assert "did not finish" in (evidence / capability / "terminal.txt").read_text()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
 @pytest.mark.parametrize(
     ("snapshot", "exit_code"),
@@ -1461,6 +1508,7 @@ def test_terminal_denied_signal_preserves_exited_probe_status(
     assert not list(harness.root.glob("macos-probe-*"))
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
 @pytest.mark.parametrize("inspection", ["empty", "malformed", "exit", "timeout"])
 def test_denied_group_inspection_fails_closed(harness, monkeypatch, inspection):
@@ -1490,6 +1538,7 @@ def test_denied_group_inspection_fails_closed(harness, monkeypatch, inspection):
     assert not private.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
 def test_denied_signal_checks_real_process_group_liveness(harness, monkeypatch):
     private = harness.root / "private"
@@ -1519,6 +1568,7 @@ def test_denied_signal_checks_real_process_group_liveness(harness, monkeypatch):
         child.wait(timeout=5)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
 def test_terminal_timeout_stops_process_and_preserves_final_evidence(harness, monkeypatch):
     children = []
@@ -1595,6 +1645,7 @@ def tasks(monkeypatch, tmp_path):
     return module
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("capability", ["file", "skill", "mcp", "routing-on", "routing-off"])
 def test_prepared_task_prompts_have_distinct_nonces(harness, tasks, monkeypatch, capability):
     profile = harness.root / harness.probe.DESKTOP_PROFILE
@@ -1643,6 +1694,7 @@ def test_prepared_task_prompts_have_distinct_nonces(harness, tasks, monkeypatch,
     assert first["prompt"] != second["prompt"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("returncode", [0, 1])
 def test_routing_task_uses_cli_controls_without_a_file(
@@ -1678,6 +1730,7 @@ def test_routing_task_uses_cli_controls_without_a_file(
     assert (harness.probe.EVIDENCE / "routing-configure.txt").read_text() == "[REDACTED]"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
 def test_activity_capture_tolerates_incomplete_native_transcripts(
     harness, tasks, monkeypatch, encoding
@@ -1699,6 +1752,7 @@ def test_activity_capture_tolerates_incomplete_native_transcripts(
     assert captured[0][1] == label
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
     harness, tasks, monkeypatch
 ):
@@ -1753,6 +1807,7 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("restart", "failures", "error", "status", "task_page", "recovers"),
     [
@@ -1899,6 +1954,7 @@ def test_completed_followup_recovers_a_snapshot_only_after_vm_restart(
     assert submitted == ["Send message"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_task_timing_artifact_retains_correlated_failure_without_private_content(
     harness, tasks, monkeypatch
 ):
@@ -1945,6 +2001,7 @@ def test_task_timing_artifact_retains_correlated_failure_without_private_content
     assert "private" not in text and "test-bearer" not in text
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("capture_mode", "initial_session"),
     [("ok", False), ("ok", True), ("io-error", False), ("io-timeout", False), ("alarm", False)],
@@ -2028,6 +2085,7 @@ def test_task_timing_does_not_change_success(
         assert "private prompt" not in artifact.read_text()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("alarm", [False, True])
 def test_timing_version_read_distinguishes_io_timeout_from_probe_alarm(
     harness, tasks, monkeypatch, alarm
@@ -2056,6 +2114,7 @@ def test_timing_version_read_distinguishes_io_timeout_from_probe_alarm(
         assert all(event["desktop_version"] is None for event in events)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_timing_samples_boundaries_before_metadata_io(harness, tasks, monkeypatch):
     now = [0.0]
     reads = []
@@ -2085,6 +2144,7 @@ def test_timing_samples_boundaries_before_metadata_io(harness, tasks, monkeypatc
     assert all(event["desktop_version"] == "4.23118.0" for event in events)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("action", "name", "phase"),
     [("off", "command", "off"), ("logs --id private-id", "logs-detail", "logs-detail")],
@@ -2151,6 +2211,7 @@ def test_session_command_timing_is_correlated_without_recording_arguments(
     assert "private-id" not in text
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("native_format", ["system", "assistant"])
 @pytest.mark.parametrize("defect", [None, "wrong-model", "inference"])
 @pytest.mark.parametrize(
@@ -2211,6 +2272,7 @@ def test_session_command_checks_rendered_markdown_without_accepting_wrong_output
         tasks.run_session_command(desktop, transcript, action, expected, task_page="page")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(("kind", "delay"), [("task", 301), ("command", 61)])
 def test_timing_write_does_not_extend_default_deadlines(harness, tasks, monkeypatch, kind, delay):
     from contextlib import contextmanager
@@ -2251,6 +2313,7 @@ def test_timing_write_does_not_extend_default_deadlines(harness, tasks, monkeypa
     assert now[0] == delay
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_timing_artifact_rejects_untrusted_identifiers(harness, tasks, monkeypatch):
     for key in (
         "GITHUB_RUN_ID",
@@ -2282,6 +2345,7 @@ def test_timing_artifact_rejects_untrusted_identifiers(harness, tasks, monkeypat
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_timing_artifact_bounds_metadata(harness, tasks, monkeypatch):
     monkeypatch.setenv("GITHUB_RUN_ID", "123")
     monkeypatch.setenv("GITHUB_SERVER_URL", "https://" + "a" * 254)
@@ -2296,6 +2360,7 @@ def test_timing_artifact_bounds_metadata(harness, tasks, monkeypatch):
     assert all(event["run_url"] is None and event["desktop_version"] is None for event in events)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("capability", ["file", "routing"])
 def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
     harness, tasks, monkeypatch, capsys, capability
@@ -2343,6 +2408,7 @@ def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
     assert "Cowork wait:" in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("snapshot", ["not-json", '[[] , ["AXWebArea"]]'])
 @pytest.mark.parametrize("retained", [False, True])
 def test_task_page_capture_ignores_invalid_snapshot(
@@ -2363,6 +2429,7 @@ def test_task_page_capture_ignores_invalid_snapshot(
         assert report["taskPageCaptureError"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "initial_page, final_page",
     [
@@ -2407,6 +2474,7 @@ def test_successful_routing_task_retains_page_from_initial_or_final_snapshot(
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "pages",
     [
@@ -2444,6 +2512,7 @@ def test_toggle_command_failure_keeps_phase_evidence(harness, tasks, monkeypatch
     assert phase["error"] == "Claude process is unavailable [REDACTED]"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_wait_diagnostics_keep_clean_embedded_json_unchanged(harness):
     clean = '[["AXTextArea","Write your prompt to Claude"]]'
     assert harness.probe.redact_json_value({"ui": clean, "count": "3"}) == {
@@ -2452,6 +2521,7 @@ def test_wait_diagnostics_keep_clean_embedded_json_unchanged(harness):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_wait_diagnostics_redact_ui_and_console(harness, capsys):
     snapshot = json.dumps(
         [["AXTextArea", "Authorization: Bearer\nfake-value", "Bearer quoted-value", "test-bearer"]]
@@ -2474,6 +2544,7 @@ def test_wait_diagnostics_redact_ui_and_console(harness, capsys):
     assert "fake-value" not in saved_snapshot and "quoted-value" not in saved_snapshot
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_unreadable_desktop_log_does_not_fail_successful_toggles(harness, tasks, monkeypatch):
     (harness.probe.EVIDENCE / "response-ui.json").write_text(
         json.dumps([["AXWebArea", "Invoice - Claude"]])
@@ -2523,6 +2594,7 @@ def test_unreadable_desktop_log_does_not_fail_successful_toggles(harness, tasks,
     ).read_text() == "available"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_routing_capture_retains_matching_parent_child_and_decision(harness, tasks):
     parent = tasks.session_root() / "org/account/projects/session/current.jsonl"
     child = parent.parent / "current/subagents/agent-child.jsonl"
@@ -2555,6 +2627,7 @@ def test_routing_capture_retains_matching_parent_child_and_decision(harness, tas
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "recent, click_error",
     [(None, False), ("other", False), ("matching", False), ("matching", True)],
@@ -2624,6 +2697,7 @@ def test_folder_selection_handles_recent_menu_before_native_picker(
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_mcp_task_restricts_native_search_only_while_desktop_runs(harness, tasks, monkeypatch):
     private = harness.root / "private"
     private.mkdir(mode=0o700)
@@ -2692,6 +2766,7 @@ def test_mcp_task_restricts_native_search_only_while_desktop_runs(harness, tasks
     assert profile.read_bytes() == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals and permissions")
 @pytest.mark.parametrize("capture_failure", [False, True])
 def test_task_diagnostics_preserve_report_and_independent_errors(
@@ -2748,6 +2823,7 @@ def test_task_diagnostics_preserve_report_and_independent_errors(
     assert signal.alarm(0) == 0
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_macos_file_fixture_keeps_answer_out_of_prompt(tasks, tmp_path):
     task = tasks.prepare_task("file", SimpleNamespace(TEMP=tmp_path))
     assert Path(task["expectedFile"]).read_text() == task["expected"]
@@ -2755,6 +2831,7 @@ def test_macos_file_fixture_keeps_answer_out_of_prompt(tasks, tmp_path):
     assert Path(task["expectedFile"]).parent == Path(task["folder"])
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("listing", ["id", "pluginId", "name"])
 @pytest.mark.parametrize("failure", [None, "exit", "outcome", "disabled"])
 def test_macos_skill_install_checks_native_result(tasks, tmp_path, monkeypatch, listing, failure):
@@ -2799,6 +2876,7 @@ def test_macos_skill_install_checks_native_result(tasks, tmp_path, monkeypatch, 
     assert "diagnostic outside JSON" in logs["skill-install-3.txt"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "copies, matches_source, found",
     [(0, True, False), (1, True, True), (1, False, False), (2, True, None), (2, False, False)],
@@ -2828,6 +2906,7 @@ def test_macos_skill_runtime_copy_must_match_installed_fixture(
     assert result == ({**task, "expectedFile": str(expected)} if found else None)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_macos_skill_runtime_copy_waits_for_partial_copy(tasks, tmp_path):
     source = tmp_path / "installed/skills/probe-summary/references/facts.txt"
     source.parent.mkdir(parents=True)
@@ -2862,6 +2941,7 @@ WEB_SEARCH_PROXY = {
 }
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("servers", "error"),
     [
@@ -2900,6 +2980,7 @@ def test_macos_mcp_task_requires_the_configured_web_search_connector(
     assert task["prompt"].split(". ", 1)[1] == tasks.FIXTURE["prompts"]["mcp"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("enabled", [True, False])
 def test_macos_configure_selects_the_mcp_service_only_when_enabled(monkeypatch, enabled):
     if enabled:
@@ -2914,6 +2995,7 @@ def test_macos_configure_selects_the_mcp_service_only_when_enabled(monkeypatch, 
     assert probe.MCP_SERVICE == ("system.ai.web_search" if enabled else "")
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("label", [None, "Allow once", "Always allow"])
 def test_macos_mcp_task_approves_a_connector_prompt(tasks, label, monkeypatch):
     rows = [["AXButton", label, "", "", "", "1", "0"]] if label else []
@@ -2930,6 +3012,7 @@ def test_macos_mcp_task_approves_a_connector_prompt(tasks, label, monkeypatch):
     assert report.get("toolPermission") == label
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_macos_mcp_task_retries_when_the_prompt_closes_before_the_click(tasks):
     def ui(*args, **kwargs):
         if args[0] == "snapshot":
@@ -2941,6 +3024,7 @@ def test_macos_mcp_task_retries_when_the_prompt_closes_before_the_click(tasks):
     assert "toolPermission" not in report
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_macos_mcp_task_saves_recent_desktop_logs(tasks, tmp_path):
     logs = tmp_path / "Library/Logs/Claude-3p"
     logs.mkdir(parents=True)
@@ -2965,6 +3049,7 @@ def test_macos_mcp_task_saves_recent_desktop_logs(tasks, tmp_path):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_macos_desktop_log_save_failure_is_not_swallowed(tasks, tmp_path):
     logs = tmp_path / "Library/Logs/Claude-3p"
     logs.mkdir(parents=True)
@@ -2977,6 +3062,7 @@ def test_macos_desktop_log_save_failure_is_not_swallowed(tasks, tmp_path):
         tasks.capture_desktop_logs(SimpleNamespace(save=save), started=1)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("source", ["bearer", "bearer_command"])
 def test_desktop_pat_is_minted_with_the_jobs_bearer_or_bearer_command(
     monkeypatch, tmp_path, source
@@ -3011,6 +3097,7 @@ def test_desktop_pat_is_minted_with_the_jobs_bearer_or_bearer_command(
     assert sent == [("https://workspace.example/api/2.0/token/create", "Bearer job-bearer")]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_desktop_pat_profile_is_minted_on_disk_and_revoked(monkeypatch, tmp_path):
     pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
     monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example/")
@@ -3043,6 +3130,7 @@ def test_desktop_pat_profile_is_minted_on_disk_and_revoked(monkeypatch, tmp_path
     assert not state.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_desktop_pat_revoke_retries_a_dropped_connection(monkeypatch, tmp_path):
     pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
     calls = []
@@ -3063,6 +3151,7 @@ def test_desktop_pat_revoke_retries_a_dropped_connection(monkeypatch, tmp_path):
     assert not state.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("status", [401, 403])
 def test_desktop_pat_revoke_does_not_retry_an_api_rejection(monkeypatch, tmp_path, status):
     pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
@@ -3084,6 +3173,7 @@ def test_desktop_pat_revoke_does_not_retry_an_api_rejection(monkeypatch, tmp_pat
     assert "secret" not in str(failure.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     ("code", "body"),
     [
@@ -3132,6 +3222,7 @@ def test_desktop_pat_revoke_retry_accepts_a_token_already_deleted(
     assert not state.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_desktop_pat_first_revoke_reports_a_missing_token(monkeypatch, tmp_path):
     pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
     error = pat_script["urllib"].error
@@ -3147,6 +3238,7 @@ def test_desktop_pat_first_revoke_reports_a_missing_token(monkeypatch, tmp_path)
     assert state.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_bearer_token_retries_a_dropped_connection(monkeypatch, capsys):
     bearer = runpy.run_path(str(SCRIPTS.parent / "bearer-token.py"))
     monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example/")
@@ -3175,6 +3267,7 @@ def test_bearer_token_retries_a_dropped_connection(monkeypatch, capsys):
     assert capsys.readouterr().out == "fresh-token\n"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_connector_readiness_waits_for_new_connection(tmp_path):
     log = tmp_path / "main.log"
     log.write_text("[custom3p-mcp] connected { name: 'web_search' }\n")
@@ -3203,6 +3296,7 @@ def test_connector_readiness_waits_for_new_connection(tmp_path):
             proc.communicate()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_connector_readiness_expired_deadline_reports_missing_connector(tmp_path):
     log = tmp_path / "main.log"
     log.write_text("still starting\n")
@@ -3217,6 +3311,7 @@ def test_connector_readiness_expired_deadline_reports_missing_connector(tmp_path
     assert "web_search connector did not connect within the task deadline" in result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_connector_readiness_fails_fast_when_the_desktop_log_never_existed(tmp_path):
     log = tmp_path / "main.log"
     result = subprocess.run(
@@ -3231,6 +3326,7 @@ def test_connector_readiness_fails_fast_when_the_desktop_log_never_existed(tmp_p
     assert "cannot observe the web_search connector" in result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_connector_readiness_sentinel_prefix_hash_matches_the_real_hash(tmp_path):
     log = tmp_path / "main.log"
     log.write_text("startup\n")
@@ -3252,6 +3348,7 @@ def test_connector_readiness_sentinel_prefix_hash_matches_the_real_hash(tmp_path
     assert "web_search connector did not connect within the task deadline" in result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_connector_readiness_reports_proxy_connection_failure(tmp_path):
     log = tmp_path / "main.log"
     log.write_text(
@@ -3268,6 +3365,7 @@ def test_connector_readiness_reports_proxy_connection_failure(tmp_path):
     assert "connect failed" in result.stderr and "Connection closed" in result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_connector_readiness_survives_a_parked_failure_until_the_lazy_retry(tmp_path):
     # A passing run parked the first connect and still reached the session with the
     # connector attached, so a parked failure must not end the wait early.
@@ -3301,6 +3399,7 @@ def test_connector_readiness_survives_a_parked_failure_until_the_lazy_retry(tmp_
             proc.communicate()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_connector_readiness_accepts_replaced_log_longer_than_old_offset(tmp_path):
     import base64
     import hashlib
@@ -3327,6 +3426,7 @@ def test_connector_readiness_accepts_replaced_log_longer_than_old_offset(tmp_pat
     assert "[custom3p-mcp] connected" in result.stdout
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "label, visible",
     [
@@ -3370,6 +3470,7 @@ def test_native_routing_display_matches_selected_model(tasks, tmp_path, label, v
             tasks.assert_routing_display(desktop, result, timeout=0)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "cards,late_cards,visible",
     [
@@ -3441,6 +3542,7 @@ def test_routing_display_requires_a_card_for_each_child(
             tasks.assert_routing_display(desktop, result, timeout=timeout)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_bearer_deadline_bounds_attempt_timeouts_and_backoff(monkeypatch, capsys):
     bearer = runpy.run_path(str(SCRIPTS.parent / "bearer-token.py"))
     monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example")
@@ -3474,6 +3576,7 @@ def test_bearer_deadline_bounds_attempt_timeouts_and_backoff(monkeypatch, capsys
     assert now[0] <= 12 < 15
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("status", [401, 403])
 def test_bearer_auth_rejection_is_not_retried(monkeypatch, capsys, status):
     bearer = runpy.run_path(str(SCRIPTS.parent / "bearer-token.py"))
@@ -3494,6 +3597,7 @@ def test_bearer_auth_rejection_is_not_retried(monkeypatch, capsys, status):
     assert "secret" not in output.err
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_bearer_retries_503_then_succeeds(monkeypatch, capsys):
     bearer = runpy.run_path(str(SCRIPTS.parent / "bearer-token.py"))
     monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example")
@@ -3514,6 +3618,7 @@ def test_bearer_retries_503_then_succeeds(monkeypatch, capsys):
     assert len(calls) == 2 and output.out == "fresh-token\n" and not output.err
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("resolver_error", ["EAI_NONAME", "EAI_AGAIN"])
 @pytest.mark.parametrize("failures", [1, 3])
 def test_desktop_pat_create_retries_only_dns_before_writing_state(
@@ -3550,6 +3655,7 @@ def test_desktop_pat_create_retries_only_dns_before_writing_state(
     assert waits == ([2] if failures == 1 else [2, 4])
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("reason", ["dropped", "timeout", "tls", "http503"])
 def test_desktop_pat_create_never_retries_ambiguous_failure(monkeypatch, tmp_path, reason):
     pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
@@ -3573,6 +3679,7 @@ def test_desktop_pat_create_never_retries_ambiguous_failure(monkeypatch, tmp_pat
     assert len(calls) == 1 and not (tmp_path / "state").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_desktop_pat_revoke_exhaustion_is_redacted_and_preserves_state(monkeypatch, tmp_path):
     pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
     calls = []
@@ -3592,6 +3699,7 @@ def test_desktop_pat_revoke_exhaustion_is_redacted_and_preserves_state(monkeypat
     assert "secret" not in str(error.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_bearer_deadline_interrupts_a_stuck_network_call(monkeypatch, capsys):
     import threading
 
@@ -3619,6 +3727,7 @@ def test_bearer_deadline_interrupts_a_stuck_network_call(monkeypatch, capsys):
         release.set()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     ("code", "body"),
     [
@@ -3655,6 +3764,7 @@ def test_desktop_pat_revoke_keeps_state_for_ambiguous_missing_resource(
     assert len(calls) == 2 and state.read_text() == "token-1"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("status", [429, 500, 503, 599])
 def test_desktop_pat_revoke_retries_rate_limiting_and_server_errors(monkeypatch, tmp_path, status):
     pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
@@ -3674,6 +3784,7 @@ def test_desktop_pat_revoke_retries_rate_limiting_and_server_errors(monkeypatch,
     assert len(calls) == 2 and not state.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_desktop_pat_revoke_total_deadline_bounds_retry_budget(monkeypatch, tmp_path):
     pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
     now = [0.0]
@@ -3699,6 +3810,7 @@ def test_desktop_pat_revoke_total_deadline_bounds_retry_budget(monkeypatch, tmp_
     assert "TimeoutError" in str(error.value) and "secret" not in str(error.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_desktop_pat_revoke_stuck_call_hits_deadline_without_removing_state(monkeypatch, tmp_path):
     import threading
 
@@ -3722,6 +3834,7 @@ def test_desktop_pat_revoke_stuck_call_hits_deadline_without_removing_state(monk
         release.set()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("status", [429, 500])
 def test_bearer_non_retryable_http_status_fails_immediately(monkeypatch, capsys, status):
     bearer = runpy.run_path(str(SCRIPTS.parent / "bearer-token.py"))
@@ -3742,6 +3855,7 @@ def test_bearer_non_retryable_http_status_fails_immediately(monkeypatch, capsys,
     assert "secret" not in output.err
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_desktop_pat_truncated_absence_exhausts_retries_and_keeps_state(monkeypatch, tmp_path):
     pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
     calls = []
@@ -3771,6 +3885,7 @@ def test_desktop_pat_truncated_absence_exhausts_retries_and_keeps_state(monkeypa
     assert "partial-secret" not in str(error.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(("bearer_seconds", "expected_timeout"), [(3, 3), (7, None)])
 def test_desktop_pat_call_bounds_timeout_after_bearer_lookup(
     monkeypatch, bearer_seconds, expected_timeout
@@ -3800,6 +3915,7 @@ def test_desktop_pat_call_bounds_timeout_after_bearer_lookup(
         assert timeouts == [expected_timeout]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_desktop_pat_non_transient_absence_body_failure_is_not_retried(monkeypatch, tmp_path):
     pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
     calls = []
@@ -3826,6 +3942,7 @@ def test_desktop_pat_non_transient_absence_body_failure_is_not_retried(monkeypat
     assert "PermissionError" in str(error.value) and "private detail" not in str(error.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypatch):
     prompt = (
         "Next task abc123. Use the Agent or Task tool.  Keep both spaces.\nReturn only its value."
@@ -3866,6 +3983,7 @@ def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypat
     assert pasted == [prompt]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "current_page, recent_count, collapsed, snapshot_failure, invalid, recent_delay",
     [
@@ -3990,6 +4108,7 @@ def test_followup_keeps_the_completed_task_after_desktop_returns_home(
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("prompt", ["/smart-router logs", "Read the follow-up file"])
 def test_followup_does_not_type_when_desktop_returns_home_during_composer_readiness(
     harness, tasks, monkeypatch, prompt
@@ -4030,6 +4149,7 @@ def test_followup_does_not_type_when_desktop_returns_home_during_composer_readin
     assert not delivered
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("page", ["New task - Claude", "Existing task - Claude"])
 def test_initial_cowork_input_requires_the_new_task_web_area(harness, tasks, monkeypatch, page):
     snapshot = json.dumps(
@@ -4078,6 +4198,7 @@ def test_initial_cowork_input_requires_the_new_task_web_area(harness, tasks, mon
         assert not delivered
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_open_task_page_reuses_the_matching_snapshot(tasks):
     snapshot = json.dumps([["AXWebArea", "Invoice - Claude", "", "", "", "1", "0"]])
     snapshots = iter([snapshot])
@@ -4085,6 +4206,7 @@ def test_open_task_page_reuses_the_matching_snapshot(tasks):
     assert tasks.open_task_page(desktop, "Invoice - Claude") == snapshot
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("prompt", ["/smart-router logs", "Follow-up task"])
 def test_followup_timing_separates_navigation_readiness_focus_and_input(
     harness, tasks, monkeypatch, prompt
@@ -4146,6 +4268,7 @@ def test_followup_timing_separates_navigation_readiness_focus_and_input(
     assert prompt not in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("action", ["off", "on", "logs", "logs --id abcd1234"])
 @pytest.mark.parametrize("lost_window", ["initial", "visibility-poll"])
 def test_completed_command_recovers_vm_restart_without_resubmitting(
@@ -4154,6 +4277,7 @@ def test_completed_command_recovers_vm_restart_without_resubmitting(
     _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_window)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "defect",
     ["no-restart", "wrong-output", "inference", "other-error", "second-loss", "wrong-page"],

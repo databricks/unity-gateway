@@ -6,6 +6,8 @@ import pytest
 from utils.evidence import FileTask
 from utils.terminal import TerminalProcess
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.claude]
 
 MANAGED_SETTINGS_PATH = "/etc/claude-code/managed-settings.json"
@@ -17,6 +19,7 @@ PREEXISTING_FAMILY_DEFAULTS = {
 }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_unmanaged_claude_preserves_preexisting_family_defaults(live_session, unmanaged_workspace):
     """Scenario: seed Claude's OS-managed family defaults, then configure ug against a real
     workspace verified to publish no CodingAgentConfig.
@@ -64,6 +67,7 @@ def test_unmanaged_claude_preserves_preexisting_family_defaults(live_session, un
             session.run("rm", "-f", MANAGED_SETTINGS_PATH, binary=session.which("sudo"))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_configure_claude_repeat_and_revert(live_session, workspace):
     """Scenario: configure twice over user-owned settings, use the agent, then revert.
 
@@ -136,6 +140,7 @@ def test_ug_configure_claude_repeat_and_revert(live_session, workspace):
         terminal.finish()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_configure_claude_rejects_invalid_credentials(live_session, workspace):
     """Scenario: configure claude against the real workspace with a rejected bearer.
 

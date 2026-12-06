@@ -16,6 +16,7 @@ from tests.integration.utils.evidence import (
     is_child_session,
     read_jsonl,
 )
+from tests.owners import TestOwner
 from ucode.smart_routing import routing
 from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
@@ -305,6 +306,7 @@ def completed_smart_routing_runs(cuj):
 class TestCujAutoModelPicker(BaseCujTest):
     WORKSPACE_URL = "https://dbc-1a9622fc-2e91.cloud.databricks.com/"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_codex_auto_picker_selects_main_model_for_completed_task(self, cuj):
         """Scenario: select Auto in Codex's native picker and choose a main model and effort.
 
@@ -403,6 +405,7 @@ class TestCujAutoModelPicker(BaseCujTest):
                 )
                 tui.exit_normally()
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_auto_preset_starts_on_managed_default_and_toggles_routing(self, cuj):
         """Scenario: select the Auto preset, launch Claude, switch to manual, then back.
 
@@ -577,6 +580,7 @@ class TestCujAutoModelPicker(BaseCujTest):
 class TestCujSmartRouting(BaseCujTest):
     WORKSPACE_URL = "https://dbc-1a9622fc-2e91.cloud.databricks.com/"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize(
         "SMART_ROUTER_CONFIG_VERSION, agent",
         [(version, agent) for version in SMART_ROUTER_CONFIG_VERSIONS for agent in AGENTS]
@@ -869,6 +873,7 @@ class TestCujSmartRouting(BaseCujTest):
                     )
                 tui.exit_normally()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("SMART_ROUTER_CONFIG_VERSION", SMART_ROUTER_CONFIG_VERSIONS)
     def test_smart_router_preset_claude_status_band_and_hint_row_follow_launch_and_toggles(
         self, cuj, SMART_ROUTER_CONFIG_VERSION
@@ -941,6 +946,7 @@ class TestCujSmartRouting(BaseCujTest):
                     )
                 tui.exit_normally()
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     @pytest.mark.parametrize(
         ("agent", "version"), [(CLAUDE, SUBAGENT_ORCH_V0_CLAUDE_ONLY), (CODEX, SUBAGENT_ORCH_V0)]
     )
@@ -977,6 +983,7 @@ class TestCujSmartRouting(BaseCujTest):
                 tui.exit_normally()
             _assert_single_supported_validation(recorder, checkpoint, agent)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("agent", AGENTS)
     def test_agent_completes_real_first_prompt_file_task_without_model_override(
         self, completed_smart_routing_runs, agent
@@ -987,6 +994,7 @@ class TestCujSmartRouting(BaseCujTest):
         assert case.observation.turn is not None
         assert case.task.value in case.observation.turn.answer
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_managed_smart_routing_orchestrates_claude_without_routing_the_first_prompt(
         self, completed_smart_routing_runs
     ):
@@ -994,6 +1002,7 @@ class TestCujSmartRouting(BaseCujTest):
         assert not [request for request in case.requests if request.path == ROUTING_PATH]
         assert ORCHESTRATOR_CONTEXT.encode() in case.inference_request.body
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_managed_smart_routing_orchestrates_codex_without_routing_the_first_prompt(
         self, completed_smart_routing_runs
     ):
@@ -1007,6 +1016,7 @@ class TestCujSmartRouting(BaseCujTest):
         assert case.inference_request.headers["databricks-smart-router-recipe"]
         assert ORCHESTRATOR_CONTEXT.encode() in case.inference_request.body
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("agent", AGENTS)
     def test_admin_default_model_serves_the_first_prompt(self, completed_smart_routing_runs, agent):
         case = completed_smart_routing_runs.no_model_override[agent]
@@ -1020,6 +1030,7 @@ class TestCujSmartRouting(BaseCujTest):
         )
         assert case.task.value in result["answer"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("agent", AGENTS)
     def test_with_model_override_bypasses_router_and_uses_requested_model(
         self, completed_smart_routing_runs, agent
@@ -1040,6 +1051,7 @@ class TestCujSmartRouting(BaseCujTest):
             expected=expected,
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.skip(reason="Requires a separate read-only workspace with routing disabled")
     def test_routing_disabled_fresh_sessions_use_defaults_without_router_decisions(self):
         """Covered when a second, preconfigured routing-disabled CUJ workspace is available."""

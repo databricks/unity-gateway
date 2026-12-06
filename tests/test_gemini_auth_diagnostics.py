@@ -9,9 +9,11 @@ from urllib import error as urllib_error
 import pytest
 
 from tests import test_e2e
+from tests.owners import TestOwner
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     ("inherited", "expected"),
     [
@@ -55,6 +57,7 @@ def test_auth_recovery_gets_fresh_correlated_request_tags(monkeypatch, capsys, i
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("failure", ["timeout", "url-timeout", "http"])
 def test_auth_recovery_failure_identifies_the_sent_case(monkeypatch, failure):
     case_id = "0123456789abcdef01234567"
@@ -88,6 +91,7 @@ def test_auth_recovery_failure_identifies_the_sent_case(monkeypatch, failure):
         assert re.search(r"timed out after [0-9]+s", message)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_auth_recovery_without_tags_does_not_invent_correlation(monkeypatch):
     monkeypatch.delenv(AI_GATEWAY_REQUEST_TAGS_ENV_VAR, raising=False)
 

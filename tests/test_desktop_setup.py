@@ -11,6 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from tests.integration.utils.model_discovery import claude_desktop_model_id as desktop_alias
+from tests.owners import TestOwner
 from ucode import cli
 from ucode import state as state_store
 from ucode.agents.desktop import claude as claude_desktop
@@ -72,6 +73,7 @@ def configured_profile(directory):
     return json.loads((directory / f"{metadata['appliedId']}.json").read_text())
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("source", ["static", "discovery", "schema", "provider"])
 def test_desktop_migrates_only_hosted_non_claude_models(desktop, monkeypatch, source):
     models = [
@@ -121,6 +123,7 @@ def test_desktop_migrates_only_hosted_non_claude_models(desktop, monkeypatch, so
     assert models[0] == "system.ai.gpt-5"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("alias_source", ["workspace", "schema", "unavailable"])
 def test_static_custom_aliases_survive_reconfigure(desktop, monkeypatch, alias_source):
     custom = "main.models.custom"
@@ -161,6 +164,7 @@ def test_static_custom_aliases_survive_reconfigure(desktop, monkeypatch, alias_s
     assert state["claude_static_models"] == models
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("source", ["static", "schema"])
 def test_custom_service_names_are_encoded_only_for_desktop(desktop, monkeypatch, source):
     models = [
@@ -200,6 +204,7 @@ def test_custom_service_names_are_encoded_only_for_desktop(desktop, monkeypatch,
         assert state["claude_static_models"] == models
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("source", ["static", "schema"])
 @pytest.mark.parametrize("support", ["raw", "failed", "advertised", "schema_advertised"])
 @pytest.mark.parametrize(
@@ -254,6 +259,7 @@ def test_custom_desktop_encoding_requires_workspace_alias_support(
         assert configured_profile(desktop)["inferenceModels"] == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("duplicate_labels", [False, True])
 def test_provider_model_metadata_is_preserved(desktop, monkeypatch, duplicate_labels):
     models = [
@@ -290,6 +296,7 @@ def test_provider_model_metadata_is_preserved(desktop, monkeypatch, duplicate_la
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("wire_format", ["legacy", "numeric"])
 def test_encoded_catalog_ids_are_not_used_as_display_labels(desktop, monkeypatch, wire_format):
     entity = "system.ai.gpt-5"
@@ -313,6 +320,7 @@ def test_encoded_catalog_ids_are_not_used_as_display_labels(desktop, monkeypatch
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_static_hosted_models_keep_catalog_alias_labels(desktop, monkeypatch):
     model = "system.ai.gpt-5"
     alias = "anthropic-aigw-3a82a4ec-system.ai.gpt-5"
@@ -335,6 +343,7 @@ def test_static_hosted_models_keep_catalog_alias_labels(desktop, monkeypatch):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("source", ["static", "discovery"])
 def test_desktop_keeps_claude_metadata_names_and_gpt_context_hints(desktop, monkeypatch, source):
     models = [
@@ -372,6 +381,7 @@ def test_desktop_keeps_claude_metadata_names_and_gpt_context_hints(desktop, monk
     assert all("prefer1m" not in model for model in [inventory[0], *inventory[2:]])
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_configure_uses_claude_catalog_and_absolute_helper(desktop, tmp_path, capsys):
     desktop_setup.configure_claude_desktop(
         {"workspace": "https://workspace.example/", "profile": "chosen-profile"}
@@ -416,6 +426,7 @@ def test_configure_uses_claude_catalog_and_absolute_helper(desktop, tmp_path, ca
     assert "default-model" not in output
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("source", ["discovery", "static"])
 @pytest.mark.parametrize("tracing", [None, False, True])
 def test_configure_otel_follows_claude_tracing_setting(desktop, source, tracing):
@@ -462,6 +473,7 @@ def test_configure_otel_follows_claude_tracing_setting(desktop, source, tracing)
     assert state == original_state
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_otel_reconfigure_switch_disable_and_revert_preserve_other_profiles(desktop):
     previous_id = "74074d15-5e9e-4465-a670-2d5bb1b83d00"
     previous = {"otlpEndpoint": "https://other-collector.example", "otlpTracesEnabled": True}
@@ -505,6 +517,7 @@ def test_otel_reconfigure_switch_disable_and_revert_preserve_other_profiles(desk
     assert json.loads(metadata_path.read_text()) == metadata
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("removed_directory", ["library", "app-root"])
 def test_otel_revert_cleans_helper_after_desktop_removal(desktop, tmp_path, removed_directory):
     desktop_setup.configure_claude_desktop(
@@ -530,6 +543,7 @@ def test_otel_revert_cleans_helper_after_desktop_removal(desktop, tmp_path, remo
     assert not original_directory.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("failed_file", ["helper", "state"])
 def test_otel_revert_after_desktop_removal_rolls_back(desktop, tmp_path, monkeypatch, failed_file):
     desktop_setup.configure_claude_desktop(
@@ -566,6 +580,7 @@ def test_otel_revert_after_desktop_removal_rolls_back(desktop, tmp_path, monkeyp
     assert not desktop.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("failed_file", ["helper", "profile", "metadata", "state"])
 @pytest.mark.parametrize("operation", ["enable", "switch", "disable", "revert"])
 def test_otel_write_failure_rolls_back_existing_profile(
@@ -632,6 +647,7 @@ def test_otel_write_failure_rolls_back_existing_profile(
     assert "rolled back" in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_reconfigure_repairs_otel_helper_execute_permission(desktop):
     state = {
         "workspace": "https://workspace.example",
@@ -650,6 +666,7 @@ def test_reconfigure_repairs_otel_helper_execute_permission(desktop):
     assert helper.stat().st_mode & stat.S_IWUSR
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("source", ["discovery", "static", "static_late_alias"])
 def test_configure_preserves_claude_names_and_model_order_and_duplicates(
     desktop, monkeypatch, source
@@ -694,6 +711,7 @@ def test_configure_preserves_claude_names_and_model_order_and_duplicates(
     assert model_ids == original_ids
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("source", ["discovery", "static"])
 def test_custom_service_labels_use_entity_names(desktop, monkeypatch, source):
     services = {
@@ -720,6 +738,7 @@ def test_custom_service_labels_use_entity_names(desktop, monkeypatch, source):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_static_custom_models_use_alias_support_without_expanding_allowlist(desktop, monkeypatch):
     models = ["main.models.custom", "main.models.other", "main.models.claude_haiku"]
     alias = "anthropic-aigw-42886d28-main.models.custom"
@@ -749,6 +768,7 @@ def test_static_custom_models_use_alias_support_without_expanding_allowlist(desk
     assert state["claude_static_models"] == models
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_static_custom_models_keep_original_when_alias_unavailable(desktop, monkeypatch):
     state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
     desktop_setup.configure_claude_desktop(state)
@@ -767,6 +787,7 @@ def test_static_custom_models_keep_original_when_alias_unavailable(desktop, monk
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("source", ["discovery", "static"])
 @pytest.mark.parametrize("existing", [False, True])
 def test_non_claude_hosted_models_configure_desktop(desktop, monkeypatch, source, existing):
@@ -793,6 +814,7 @@ def test_non_claude_hosted_models_configure_desktop(desktop, monkeypatch, source
     assert profile["modelDiscoveryEnabled"] is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_reconfigure_refreshes_existing_profile_without_deletion(desktop, capsys, tmp_path):
     state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
     desktop_setup.configure_claude_desktop(state)
@@ -844,6 +866,7 @@ def test_reconfigure_refreshes_existing_profile_without_deletion(desktop, capsys
     assert "Could not configure Claude Desktop" not in output
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_configure_overwrites_reserved_uuid_without_ownership_record(desktop, capsys):
     profile_id = claude_desktop.PROFILE_ID
     profile_path = desktop / f"{profile_id}.json"
@@ -874,6 +897,7 @@ def test_configure_overwrites_reserved_uuid_without_ownership_record(desktop, ca
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_managed_static_catalog_keeps_models_missing_from_discovery(desktop, monkeypatch):
     haiku = "main.models.claude-haiku-4-5"
     extra = "system.ai.claude-sonnet-5"
@@ -912,6 +936,7 @@ def test_managed_static_catalog_keeps_models_missing_from_discovery(desktop, mon
     assert profile["inferenceCustomHeaders"]["X-Admin"] == "configured"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_managed_static_catalog_keeps_ids_when_label_discovery_fails(desktop, monkeypatch):
     haiku = "main.models.claude-haiku-4-5"
     monkeypatch.setattr(
@@ -935,6 +960,7 @@ def test_managed_static_catalog_keeps_ids_when_label_discovery_fails(desktop, mo
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_configure_refreshes_model_labels_from_discovery(desktop, monkeypatch):
     sonnet = "system.ai.claude-sonnet-5"
     opus = "system.ai.claude-opus-5"
@@ -1035,6 +1061,7 @@ def test_configure_refreshes_model_labels_from_discovery(desktop, monkeypatch):
     assert model_ids == original_ids
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_system_ai_claude_ids_get_behaves_as_including_collided_labels(desktop, monkeypatch):
     sonnet_a = "system.ai.claude-sonnet-4-5"
     sonnet_b = "system.ai.claude-sonnet-4-6"
@@ -1064,6 +1091,7 @@ def test_system_ai_claude_ids_get_behaves_as_including_collided_labels(desktop, 
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "model_id,label,behaves_as",
     [
@@ -1114,6 +1142,7 @@ def test_provider_models_get_readable_labels_when_discovery_names_are_missing_or
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("catalog_labels", [False, True])
 def test_model_label_collisions_keep_distinct_routes_visible(desktop, monkeypatch, catalog_labels):
     us = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
@@ -1143,6 +1172,7 @@ def test_model_label_collisions_keep_distinct_routes_visible(desktop, monkeypatc
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("parent", [None, "main.models"])
 def test_discovery_and_native_headers_use_same_source(desktop, monkeypatch, parent):
     calls = []
@@ -1191,6 +1221,7 @@ def test_discovery_and_native_headers_use_same_source(desktop, monkeypatch, pare
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "key,value",
     [
@@ -1207,6 +1238,7 @@ def test_unsupported_auth_warns_without_modifying_profiles(desktop, capsys, key,
     assert "Could not configure Claude Desktop" in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_pat_profile_helpers_read_the_profile_pat(desktop):
     state = {"workspace": "https://workspace.example/", "profile": "pat-profile", "use_pat": True}
 
@@ -1221,6 +1253,7 @@ def test_pat_profile_helpers_read_the_profile_pat(desktop):
     assert "component-token" not in json.dumps(profile)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_pat_profile_otel_helper_reads_the_profile_pat(desktop):
     state = {
         "workspace": "https://workspace.example/",
@@ -1235,6 +1268,7 @@ def test_pat_profile_otel_helper_reads_the_profile_pat(desktop):
     assert "--use-pat" in helper
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_subscription_relay_uses_direct_gateway_and_combined_helper(desktop, monkeypatch):
     claude_binary = os.path.abspath(os.path.join("bin", "claude"))
     monkeypatch.setattr(desktop_setup.shutil, "which", lambda binary: claude_binary)
@@ -1259,6 +1293,7 @@ def test_subscription_relay_uses_direct_gateway_and_combined_helper(desktop, mon
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_relay_for_cli_model_services_keeps_desktop_on_gateway_auth(desktop, monkeypatch):
     # Relay-backed model services in a static list are CLI-only: Desktop has no per-model proxy.
     monkeypatch.setattr(
@@ -1276,6 +1311,7 @@ def test_relay_for_cli_model_services_keeps_desktop_on_gateway_auth(desktop, mon
     assert "--relay" not in configured_profile(desktop)["inferenceCredentialHelperArgs"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_subscription_relay_without_claude_code_preserves_profiles(desktop, monkeypatch, capsys):
     before = (desktop / "_meta.json").read_bytes()
     monkeypatch.setattr(desktop_setup.shutil, "which", lambda binary: None)
@@ -1293,6 +1329,7 @@ def test_subscription_relay_without_claude_code_preserves_profiles(desktop, monk
     assert "Install Claude Code" in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_discovery_failure_is_warning_and_preserves_profile(desktop, monkeypatch, capsys):
     state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
     desktop_setup.configure_claude_desktop(state)
@@ -1309,6 +1346,7 @@ def test_discovery_failure_is_warning_and_preserves_profile(desktop, monkeypatch
     assert "Discovery unavailable" in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("operation", ["configure", "revert"])
 def test_profile_lock_timeout_warns_and_preserves_state(desktop, monkeypatch, capsys, operation):
     state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
@@ -1336,6 +1374,7 @@ def test_profile_lock_timeout_warns_and_preserves_state(desktop, monkeypatch, ca
     assert "retry" in output
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_revert_failure_retains_workspace_state_and_allows_retry(desktop, monkeypatch):
     previous_id = "12345678-1234-4abc-8def-123456789abc"
     (desktop / f"{previous_id}.json").write_text("{}")
@@ -1405,6 +1444,7 @@ def test_revert_failure_retains_workspace_state_and_allows_retry(desktop, monkey
     assert repeated.exit_code == 0, repeated.output
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_dry_run_does_not_discover_or_create_profiles(desktop, monkeypatch):
     monkeypatch.setattr(desktop_setup, "is_dry_run", lambda: True)
     before = {p.name: p.read_bytes() for p in desktop.glob("*.json")}
@@ -1414,6 +1454,7 @@ def test_dry_run_does_not_discover_or_create_profiles(desktop, monkeypatch):
     assert before == {p.name: p.read_bytes() for p in desktop.glob("*.json")}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_unsupported_platform_does_not_configure_desktop(monkeypatch, capsys):
     monkeypatch.setattr(desktop_setup, "sys", SimpleNamespace(platform="freebsd"))
     desktop_setup.configure_claude_desktop({})
@@ -1421,6 +1462,7 @@ def test_unsupported_platform_does_not_configure_desktop(monkeypatch, capsys):
     assert desktop_setup.revert_desktop() == "unchanged"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("platform", ["win32", "linux"])
 def test_missing_app_warns_before_model_discovery(platform, monkeypatch, tmp_path, capsys):
     home = tmp_path / "home"
@@ -1443,6 +1485,7 @@ def test_missing_app_warns_before_model_discovery(platform, monkeypatch, tmp_pat
     assert not directory.parent.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_revert_removes_profile_and_selection_state(desktop):
     state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
     desktop_setup.configure_claude_desktop(state)
@@ -1452,6 +1495,7 @@ def test_revert_removes_profile_and_selection_state(desktop):
     assert desktop_setup.revert_desktop() == "unchanged"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_revert_without_desktop_ownership_leaves_existing_settings_untouched(desktop):
     before = {path.name: path.read_bytes() for path in desktop.iterdir()}
 
@@ -1460,6 +1504,7 @@ def test_revert_without_desktop_ownership_leaves_existing_settings_untouched(des
     assert {path.name: path.read_bytes() for path in desktop.iterdir()} == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_revert_cleans_cowork_when_native_desktop_is_unavailable(monkeypatch):
     monkeypatch.setattr(desktop_setup, "claude_desktop_directory", lambda: None)
     monkeypatch.setattr(desktop_setup, "revert_claude_cowork", lambda: "removed")
@@ -1467,6 +1512,7 @@ def test_revert_cleans_cowork_when_native_desktop_is_unavailable(monkeypatch):
     assert desktop_setup.revert_desktop() == "removed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_reconfigure_recreates_deleted_profile_with_fixed_id(desktop, capsys):
     state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
     desktop_setup.configure_claude_desktop(state)
@@ -1508,6 +1554,7 @@ def test_reconfigure_recreates_deleted_profile_with_fixed_id(desktop, capsys):
     assert "Could not configure Claude Desktop" not in output
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_switching_workspace_replaces_one_reserved_profile(desktop):
     desktop_setup.configure_claude_desktop(
         {"workspace": "https://first.example", "profile": "first"}
@@ -1535,6 +1582,7 @@ def test_switching_workspace_replaces_one_reserved_profile(desktop):
     assert not (desktop / f"{claude_desktop.PROFILE_ID}.json").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("desktop", ["win32"], indirect=True)
 @pytest.mark.parametrize(
     "installation",

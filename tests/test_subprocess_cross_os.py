@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.os_compatibility import subprocess_cross_os
 
 
@@ -19,6 +20,7 @@ def windows_os_view() -> SimpleNamespace:
 
 
 class TestProcessWrappers:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_run_resolves_windows_argv_and_preserves_kwargs(self):
         argv = ["codex", "--model", "m"]
         resolved = [r"C:\\node\\codex.exe", "--model", "m"]
@@ -41,6 +43,7 @@ class TestProcessWrappers:
             errors="replace",
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_popen_resolves_windows_argv_and_preserves_kwargs(self):
         argv = ["claude", "--settings", "settings.json"]
         resolved = [r"C:\\tools\\claude.exe", "--settings", "settings.json"]
@@ -68,6 +71,7 @@ class TestProcessWrappers:
             env={"TEST": "1"},
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "args, kwargs",
         [
@@ -87,6 +91,7 @@ class TestProcessWrappers:
         resolve.assert_not_called()
         run.assert_called_once_with(args, **kwargs)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_popen_preserves_executable_override(self):
         argv = ["codex", "--help"]
         with (
@@ -101,6 +106,7 @@ class TestProcessWrappers:
         resolve.assert_not_called()
         popen.assert_called_once_with(argv, executable="/bin/sh")
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("kwargs", "expected"),
         [
@@ -125,6 +131,7 @@ class TestProcessWrappers:
 
         run.assert_called_once_with(argv, **expected)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "kwargs",
         [
@@ -139,6 +146,7 @@ class TestProcessWrappers:
 
         run.assert_called_once_with(argv, **kwargs)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_run_leaves_binary_mode_unchanged(self):
         argv = ["codex", "--help"]
         with patch.object(subprocess_cross_os.subprocess, "run", return_value=MagicMock()) as run:
@@ -146,6 +154,7 @@ class TestProcessWrappers:
 
         run.assert_called_once_with(argv, capture_output=True, text=False)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_popen_uses_text_defaults(self):
         argv = ["codex", "--help"]
         with patch.object(
@@ -157,6 +166,7 @@ class TestProcessWrappers:
             argv, stdin=subprocess.PIPE, text=True, encoding="utf-8", errors="replace"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_posix_passes_argv_to_run_unchanged(self):
         argv = ["codex", "--help"]
         with (
@@ -169,6 +179,7 @@ class TestProcessWrappers:
         resolve.assert_called_once_with(argv)
         run.assert_called_once_with(argv)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_popen_resolves_windows_npm_shim(self):
         process = MagicMock()
         shim = r"C:\Users\me\AppData\Roaming\npm\codex.CMD"
@@ -182,10 +193,12 @@ class TestProcessWrappers:
         assert result is process
         popen.assert_called_once_with([shim, "--model", "m"])
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_missing_command_keeps_subprocess_error(self):
         with pytest.raises(FileNotFoundError):
             subprocess_cross_os.run(["ucode-launcher-command-that-does-not-exist-872"])
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_real_run_preserves_text_and_bytes_results(self):
         command = [
             sys.executable,
@@ -203,6 +216,7 @@ class TestProcessWrappers:
         assert bytes_result.returncode == 0
         assert bytes_result.stdout == "“run”".encode() + b"\xff"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_real_popen_preserves_context_manager_and_exit_status(self):
         with subprocess_cross_os.popen(
             [
@@ -219,6 +233,7 @@ class TestProcessWrappers:
         assert stdout == "“popen”".encode() + b"\xff"
         assert stderr == b""
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_real_popen_decodes_utf8_and_replaces_invalid_bytes(self):
         with subprocess_cross_os.popen(
             [
@@ -238,6 +253,7 @@ class TestProcessWrappers:
 
 
 class TestResolveCommand:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_windows_resolves_bare_name_to_full_path(self):
         shim = r"C:\Program Files\nodejs\npm.CMD"
         with (
@@ -248,6 +264,7 @@ class TestResolveCommand:
         assert argv == [shim, "install", "-g", "pkg"]
         which.assert_called_once_with("npm")
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_windows_leaves_argv_when_not_found(self):
         with (
             patch.object(subprocess_cross_os.os, "name", "nt"),
@@ -255,6 +272,7 @@ class TestResolveCommand:
         ):
             assert subprocess_cross_os.resolve_command(["missing", "--x"]) == ["missing", "--x"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_posix_is_unchanged(self):
         with (
             patch.object(subprocess_cross_os.os, "name", "posix"),
@@ -263,10 +281,12 @@ class TestResolveCommand:
             assert subprocess_cross_os.resolve_command(["npm", "view"]) == ["npm", "view"]
         which.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_empty_argv(self):
         with patch.object(subprocess_cross_os.os, "name", "nt"):
             assert subprocess_cross_os.resolve_command([]) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_windows_runs_an_npm_shims_program_directly(self, tmp_path):
         # Through cmd.exe, Codex's `hooks.PreToolUse=[{matcher = "Agent|..."}]` config
         # arg is split at `|` as a pipe; the unwrapped program receives it verbatim.
@@ -337,12 +357,14 @@ def _write_shim(tmp_path, name, template, target, *, create_target=True):
 
 
 class TestUnwrapNpmShim:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_node_script_shim_runs_node_on_the_script(self, tmp_path):
         shim, script = _write_shim(tmp_path, "codex.cmd", NODE_SCRIPT_SHIM, "codex.js")
         with patch.object(subprocess_cross_os.shutil, "which", return_value="/opt/node") as which:
             assert subprocess_cross_os._unwrap_npm_shim(str(shim)) == ["/opt/node", str(script)]
         which.assert_called_once_with("node")
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_prefers_the_node_next_to_the_shim(self, tmp_path):
         shim, script = _write_shim(tmp_path, "codex.cmd", NODE_SCRIPT_SHIM, "codex.js")
         (tmp_path / "node.exe").write_text("", encoding="utf-8")
@@ -351,15 +373,18 @@ class TestUnwrapNpmShim:
         assert argv == [str(tmp_path / "node.exe"), str(script)]
         which.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_native_exe_shim_runs_the_exe(self, tmp_path):
         shim, exe = _write_shim(tmp_path, "opencode.cmd", NATIVE_EXE_SHIM, "opencode.exe")
         assert subprocess_cross_os._unwrap_npm_shim(str(shim)) == [str(exe)]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_legacy_shim_layout(self, tmp_path):
         shim, script = _write_shim(tmp_path, "gemini.cmd", LEGACY_NODE_SCRIPT_SHIM, "cli.js")
         with patch.object(subprocess_cross_os.shutil, "which", return_value="/opt/node"):
             assert subprocess_cross_os._unwrap_npm_shim(str(shim)) == ["/opt/node", str(script)]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "launch_line",
         [
@@ -375,6 +400,7 @@ class TestUnwrapNpmShim:
         with patch.object(subprocess_cross_os.shutil, "which", return_value="/opt/node"):
             assert subprocess_cross_os._unwrap_npm_shim(str(shim)) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_missing_target_runs_through_cmd_as_before(self, tmp_path):
         shim, _ = _write_shim(
             tmp_path, "codex.cmd", NODE_SCRIPT_SHIM, "codex.js", create_target=False
@@ -382,22 +408,26 @@ class TestUnwrapNpmShim:
         with patch.object(subprocess_cross_os.shutil, "which", return_value="/opt/node"):
             assert subprocess_cross_os._unwrap_npm_shim(str(shim)) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_no_node_runs_through_cmd_as_before(self, tmp_path):
         shim, _ = _write_shim(tmp_path, "codex.cmd", NODE_SCRIPT_SHIM, "codex.js")
         with patch.object(subprocess_cross_os.shutil, "which", return_value=None):
             assert subprocess_cross_os._unwrap_npm_shim(str(shim)) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_unreadable_shim(self, tmp_path):
         assert subprocess_cross_os._unwrap_npm_shim(str(tmp_path / "missing.cmd")) is None
 
 
 class TestShellCommand:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_windows_uses_cmd_quoting(self, monkeypatch):
         monkeypatch.setattr(subprocess_cross_os.platform, "system", lambda: "Windows")
         assert subprocess_cross_os.shell_command([r"C:\Program Files\ug.EXE", "route"]) == (
             r'"C:\Program Files\ug.EXE" route'
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_posix_uses_shell_quoting(self, monkeypatch):
         monkeypatch.setattr(subprocess_cross_os.platform, "system", lambda: "Linux")
         assert subprocess_cross_os.shell_command(["/opt/my ug/ug", "route"]) == (
@@ -405,6 +435,7 @@ class TestShellCommand:
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_failure_detail_keeps_the_visible_text_of_terminal_hyperlinks():
     link = "\x1b]8;;https://docs.example/mcp\x1b\\the MCP docs\x1b]8;;\x1b\\"
     error = subprocess.CalledProcessError(1, ["claude"], stderr=f"\x1b[31mError:\x1b[0m see {link}")

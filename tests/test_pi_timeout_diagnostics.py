@@ -5,9 +5,11 @@ import sys
 
 import pytest
 
+from tests.owners import TestOwner
 from tests.pi_timeout_diagnostics import run_pi
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("outcome", ["success", "timeout"])
 def test_pi_lifecycle_is_retained_without_output_or_secrets(tmp_path, monkeypatch, outcome):
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
@@ -55,6 +57,7 @@ def test_pi_lifecycle_is_retained_without_output_or_secrets(tmp_path, monkeypatc
     assert "private" not in text
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_diagnostics_do_not_delay_the_process_timeout(monkeypatch):
     import tests.pi_timeout_diagnostics as diagnostics
 
@@ -95,6 +98,7 @@ def test_diagnostics_do_not_delay_the_process_timeout(monkeypatch):
     assert events == ["spawn", "timeout", "exit"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_pi_e2e_timeout_keeps_redacted_partial_output_and_artifact(tmp_path, monkeypatch, capsys):
     from tests.test_e2e import _run_agent
 
@@ -112,6 +116,7 @@ def test_pi_e2e_timeout_keeps_redacted_partial_output_and_artifact(tmp_path, mon
     assert (tmp_path / "pi-launch-diagnostics.jsonl").is_file()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process cleanup")
 def test_pi_timeout_distinguishes_exited_parent_from_held_pipe(tmp_path, monkeypatch):
     import select
@@ -152,6 +157,7 @@ def test_pi_timeout_distinguishes_exited_parent_from_held_pipe(tmp_path, monkeyp
         process.communicate(timeout=15)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("outcome", ["success", "timeout"])
 def test_pi_diagnostics_write_failure_preserves_result(tmp_path, monkeypatch, outcome):
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
@@ -173,6 +179,7 @@ def test_pi_diagnostics_write_failure_preserves_result(tmp_path, monkeypatch, ou
         assert result.returncode == 0 and result.stdout.strip() == "ok"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_pi_spawn_failure_retains_metadata(tmp_path, monkeypatch):
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
@@ -186,6 +193,7 @@ def test_pi_spawn_failure_retains_metadata(tmp_path, monkeypatch):
     assert events[0]["pid"] is None and events[0]["process_alive"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_pi_diagnostics_discard_untrusted_metadata(tmp_path, monkeypatch):
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("GITHUB_ACTIONS", "true")

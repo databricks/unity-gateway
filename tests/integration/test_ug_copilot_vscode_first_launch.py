@@ -7,6 +7,8 @@ import zipfile
 
 import pytest
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.copilot]
 
 # Stands in for `code` with no VS Code running: records each call and keeps the package ug installs.
@@ -43,6 +45,7 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_configure_installs_the_extension_build_that_refreshes_its_models(
     live_session, workspace
 ):

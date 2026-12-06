@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import ownership
 from ucode.agents import claude, codex
 from ucode.ownership import __main__ as ownership_cli
@@ -28,26 +29,31 @@ def _codex_entries(section: str) -> dict[str, ownership.Entry]:
 
 
 class TestTables:
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_tables_load_and_validate(self):
         for agent in ownership.AGENTS:
             table = ownership.load_table(agent)
             for name, entries in table.sections.items():
                 assert entries, f"{agent}.{name} is empty"
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_sections_are_the_native_config_fields(self):
         assert list(ownership.load_table("claude").sections) == ["managed_settings"]
         assert list(ownership.load_table("codex").sections) == ["requirements", "config"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_unknown_class_is_rejected(self):
         with pytest.raises(ValueError, match="unknown class"):
             ownership._parse_entry({"path": "x", "class": "owned", "note": "n"}, source="t")
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_conditional_entry_needs_a_feature(self):
         with pytest.raises(ValueError, match="needs a feature"):
             ownership._parse_entry(
                 {"path": "x", "class": "conditionally_reserved", "note": "n"}, source="t"
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_default_needs_a_value(self):
         with pytest.raises(ValueError, match="needs a value"):
             ownership._parse_entry({"path": "x", "class": "default", "note": "n"}, source="t")
@@ -56,6 +62,7 @@ class TestTables:
 class TestDocsAreGenerated:
     """CI: the admin docs' tables are regenerated whenever a table changes."""
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_docs_section_matches_tables(self):
         text = DOCS.read_text(encoding="utf-8")
         assert ownership.replace_docs_section(text) == text, (
@@ -63,6 +70,7 @@ class TestDocsAreGenerated:
             "`uv run python -m ucode.ownership --write docs/admin-managed-settings-reference.md`."
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_check_command_fails_on_stale_docs(self, tmp_path, capsys):
         stale = tmp_path / "docs.md"
         stale.write_text(
@@ -78,6 +86,7 @@ class TestDocsAreGenerated:
 class TestClaudeParity:
     """CI: the Claude table agrees with the constants the non-MDM code paths use."""
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_gateway_keys_are_reserved_and_written(self):
         entries = _claude_entries()
         overlay, keys = claude.render_overlay("https://example.cloud.databricks.com", None)
@@ -90,6 +99,7 @@ class TestClaudeParity:
             assert entries[dotted].cls == ownership.RESERVED
             assert entries[dotted].in_managed_file
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_defaults_match_render_overlay(self):
         overlay, _keys = claude.render_overlay("https://example.cloud.databricks.com", None)
         for dotted, value in ownership.defaults(
@@ -98,12 +108,14 @@ class TestClaudeParity:
             section, key = dotted.split(".", 1)
             assert overlay[section][key] == value, f"{dotted} default differs from render_overlay"
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_trace_keys_are_reserved_while_tracing(self):
         entries = _claude_entries()
         for path in claude.CLAUDE_OTEL_TRACE_PATHS:
             entry = entries[".".join(path)]
             assert (entry.cls, entry.feature) == (ownership.CONDITIONALLY_RESERVED, "tracing")
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_picker_keys_are_reserved_while_models_are_set(self):
         entries = _claude_entries()
         for key in claude.CLAUDE_MANAGED_PICKER_KEYS:
@@ -112,6 +124,7 @@ class TestClaudeParity:
                 "models",
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_model_keys_are_reserved(self):
         entries = _claude_entries()
         for key in claude.CLAUDE_MANAGED_MODEL_ENV_KEYS:
@@ -119,12 +132,14 @@ class TestClaudeParity:
             assert entry.cls in (ownership.RESERVED, ownership.CONDITIONALLY_RESERVED)
             assert entry.in_managed_file == (key in claude.CLAUDE_DEFAULT_MODEL_ENV_KEYS.values())
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_launch_and_removed_keys_never_reach_the_managed_file(self):
         entries = _claude_entries()
         for key in (*claude.CLAUDE_CONDITIONAL_ENV_KEYS, *claude.CLAUDE_REMOVED_ENV_KEYS):
             assert entries[f"env.{key}"].cls == ownership.RESERVED
             assert not entries[f"env.{key}"].in_managed_file
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_credential_blanks_and_mcp_keys_are_reserved(self):
         entries = _claude_entries()
         for path in claude.CLAUDE_BLANKED_ENV_PATHS:
@@ -135,6 +150,7 @@ class TestClaudeParity:
 
 
 class TestCodexParity:
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_provider_is_reserved_in_both_files(self):
         requirements = _codex_entries("requirements")
         settings = _codex_entries("config")
@@ -145,6 +161,7 @@ class TestCodexParity:
         )
         assert not settings["model_provider"].in_managed_file
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_hook_lockdowns_are_reserved_while_smart_routing(self):
         requirements = _codex_entries("requirements")
         for key in ("allow_managed_hooks_only", "features.hooks"):
@@ -163,6 +180,7 @@ class TestCompose:
         ownership.Entry(("mcp",), ownership.SHARED_TABLE, "mcp"),
     )
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_layers_and_report(self):
         composed = ownership.compose(
             self.ENTRIES,
@@ -186,6 +204,7 @@ class TestCompose:
         assert outcomes["env.TRACE"] == ownership.APPLIED
         assert outcomes["never"] == ownership.SKIPPED
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_feature_on_takes_the_key(self):
         composed = ownership.compose(
             self.ENTRIES,
@@ -196,10 +215,12 @@ class TestCompose:
         assert composed.doc["env"]["TRACE"] == "ug"
         assert composed.items[0].outcome == ownership.SKIPPED
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_default_written_when_admin_is_silent(self):
         composed = ownership.compose(self.ENTRIES, native=None, ug_values={}, features=set())
         assert composed.doc == {"env": {"CACHE": "1"}}
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_whole_object_counts_as_every_key_inside(self):
         composed = ownership.compose(
             self.ENTRIES, native={"env": None}, ug_values={"env": {"BASE": "gw"}}, features=set()
@@ -207,6 +228,7 @@ class TestCompose:
         assert composed.doc["env"] == {"BASE": "gw", "CACHE": "1"}
         assert composed.items[0].outcome == ownership.SKIPPED
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_replacing_a_shared_parent_is_skipped(self):
         composed = ownership.compose(
             self.ENTRIES,
@@ -216,6 +238,7 @@ class TestCompose:
         )
         assert composed.doc["permissions"] == {"deny": ["WebSearch"]}
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_shared_table_drops_admin_entries_with_ug_names(self):
         composed = ownership.compose(
             self.ENTRIES,
@@ -226,6 +249,7 @@ class TestCompose:
         )
         assert composed.doc["mcp"] == {"jira": {"url": "j"}, "github": {"url": "ug"}}
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_a_dropped_shared_table_entry_is_reported_once(self):
         composed = ownership.compose(
             self.ENTRIES,
@@ -236,6 +260,7 @@ class TestCompose:
         )
         assert [item.path for item in composed.items] == ["mcp.github"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_ug_may_not_write_keys_the_table_does_not_reserve(self):
         with pytest.raises(ValueError, match="ownership table"):
             ownership.compose(self.ENTRIES, native=None, ug_values={"unlisted": 1}, features=set())

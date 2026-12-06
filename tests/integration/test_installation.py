@@ -4,6 +4,8 @@ import json
 
 import pytest
 
+from tests.owners import TestOwner
+
 pytestmark = pytest.mark.installation
 
 
@@ -12,6 +14,7 @@ def sibling_entry_point(selected_binary, name):
     return selected_binary.with_name(name + selected_binary.suffix)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_installed_wheel_exposes_help_and_version(session):
     """Scenario: invoke both console scripts from a freshly installed wheel.
 
@@ -24,6 +27,7 @@ def test_ug_installed_wheel_exposes_help_and_version(session):
         assert session.run("--version", binary=binary).stdout.strip()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_status_in_fresh_home_is_unconfigured(session):
     """Scenario: inspect ug before any setup in a fresh home.
 
@@ -33,6 +37,7 @@ def test_ug_status_in_fresh_home_is_unconfigured(session):
     assert not (session.home / ".ucode/state.json").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_auth_without_configuration_explains_how_to_configure(session):
     """Scenario: request an auth token before configuring ug.
 
@@ -44,6 +49,7 @@ def test_ug_auth_without_configuration_explains_how_to_configure(session):
     assert "Traceback" not in result.stdout + result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_and_ucode_auth_helpers_emit_only_the_supplied_bearer(session):
     """Scenario: invoke both installed auth helpers noninteractively with a supplied bearer.
 
@@ -72,6 +78,7 @@ def test_ug_and_ucode_auth_helpers_emit_only_the_supplied_bearer(session):
     assert not (session.home / ".ucode/state.json").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_and_ucode_web_search_helpers_preserve_mcp_stdio(session):
     """Scenario: initialize and list tools through both installed web-search commands.
 
@@ -103,6 +110,7 @@ def test_ug_and_ucode_web_search_helpers_preserve_mcp_stdio(session):
         assert result.stderr == ""
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 def test_ucode_smart_router_describe_reports_the_launch_environment_offline(session):
     """Scenario: a launcher such as Isaac asks the installed ucode command what a launch with
     the Claude-only preset would route, then asks again without a preset, in a fresh home.

@@ -7,11 +7,14 @@ from utils.constants import CLAUDE_TEST_MODEL, COPILOT_HEADLESS_FLAGS
 from utils.evidence import fresh_id
 from utils.request_recorder import TuiRequestRecorder
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.copilot]
 
 INFERENCE_PATH = "/ai-gateway/anthropic/v1/messages"
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_sends_one_session_id_and_an_id_per_subagent(live_session, workspace):
     """Scenario: configure Copilot through a recording proxy in front of the workspace, then
     run a headless prompt that delegates two lookups to subagents.

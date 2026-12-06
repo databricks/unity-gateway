@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.owners import TestOwner
 from tests.test_claude_header_mod import _managed_env
 from ucode.agents import claude
 
@@ -42,6 +43,7 @@ def _drop_blanks_like_a_second_writer(path):
 STATE = {"workspace": WS, "codex_models": []}
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_overlay_blanks_both_for_helper_and_relayed_launches():
     for relayed in (False, True):
         overlay, keys = claude.render_overlay(
@@ -55,6 +57,7 @@ def test_overlay_blanks_both_for_helper_and_relayed_launches():
         assert all(["env", k] in keys for k in ALL_BLANKS)
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_configure_writes_blanks_to_both_files(env):
     claude.write_tool_config(dict(STATE), MODEL)
     assert _blanks(env.user) == ALL_BLANKS
@@ -62,6 +65,7 @@ def test_configure_writes_blanks_to_both_files(env):
     assert env.writes.count(str(env.managed)) == 1  # same privileged write as the rest of the file
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_plain_launch_after_second_writer_dropped_them_makes_no_write(env):
     claude.write_tool_config(dict(STATE), MODEL)
     _drop_blanks_like_a_second_writer(env.managed)
@@ -78,6 +82,7 @@ def test_plain_launch_after_second_writer_dropped_them_makes_no_write(env):
     assert _blanks(env.user) == ALL_BLANKS
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_plain_launch_does_not_add_blanks_to_a_fresh_managed_file(env):
     claude.request_explicit_configure(False)
     claude.write_tool_config(dict(STATE), MODEL)
@@ -85,6 +90,7 @@ def test_plain_launch_does_not_add_blanks_to_a_fresh_managed_file(env):
     assert _blanks(env.user) == ALL_BLANKS
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_plain_launch_leaves_present_blanks_and_values_alone(env):
     claude.write_tool_config(dict(STATE), MODEL)
     count = len(env.writes)
@@ -103,6 +109,7 @@ def test_plain_launch_leaves_present_blanks_and_values_alone(env):
     assert _blanks(env.user) == ALL_BLANKS
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_conflicts_ignore_the_blanks():
     existing = {"env": {"ANTHROPIC_API_KEY": "x", "ANTHROPIC_BASE_URL": "a"}}
     desired = {"env": {"ANTHROPIC_BASE_URL": "b"}}
@@ -112,6 +119,7 @@ def test_conflicts_ignore_the_blanks():
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_relayed_launch_blanks_user_file_and_leaves_managed_file_alone(env):
     claude.request_explicit_configure(False)
     claude.write_tool_config(dict(STATE), MODEL, relayed=True)
@@ -122,6 +130,7 @@ def test_relayed_launch_blanks_user_file_and_leaves_managed_file_alone(env):
     assert env.writes == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_skip_mode_writes_only_the_user_file(env):
     env.mp.setenv("UG_SKIP_OS_SETTINGS", "1")
     claude.write_tool_config(dict(STATE), MODEL)
@@ -130,6 +139,7 @@ def test_skip_mode_writes_only_the_user_file(env):
     assert env.writes == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_revert_removes_blanks_from_the_managed_file(env):
     env.managed.write_text(json.dumps({"env": {"KEEP": "1"}}), encoding="utf-8")
     claude.write_tool_config(dict(STATE), MODEL)
@@ -139,6 +149,7 @@ def test_revert_removes_blanks_from_the_managed_file(env):
     assert json.loads(env.managed.read_text()) == {"env": {"KEEP": "1"}}
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_revert_removes_blanks_added_by_configure_after_a_launch_rewrite(env):
     claude.write_tool_config(dict(STATE), MODEL)
     claude.request_explicit_configure(False)
@@ -149,6 +160,7 @@ def test_revert_removes_blanks_added_by_configure_after_a_launch_rewrite(env):
     assert not env.managed.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_admin_passthrough_cannot_override_the_blanks(env):
     state = {
         **STATE,
@@ -165,6 +177,7 @@ def test_admin_passthrough_cannot_override_the_blanks(env):
     assert _blanks(env.managed) == ALL_BLANKS
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_configure_keeps_a_value_someone_else_set_and_warns(env, capsys):
     env.managed.write_text(
         json.dumps({"env": {"ANTHROPIC_API_KEY": "it-key", "ANTHROPIC_AUTH_TOKEN": ""}}),
@@ -179,6 +192,7 @@ def test_configure_keeps_a_value_someone_else_set_and_warns(env, capsys):
     assert _blanks(env.user) == ALL_BLANKS  # ug's own file is still blanked
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_configure_keeps_a_provider_switch_someone_else_set_and_warns(env, capsys):
     env.managed.write_text(
         json.dumps({"env": {"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_USE_VERTEX": ""}}),

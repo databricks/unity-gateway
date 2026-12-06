@@ -5,14 +5,17 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 from session import Session, install_header_mod
 
 from tests.native_claude.messages_api import messages_api
+from tests.owners import TestOwner
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork_routing
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_cowork_stream_display(native_binary, tmp_path):
     """Preserve native permission checks while displaying independent routing decisions."""
     plugin = tmp_path / "plugin"
@@ -37,6 +40,7 @@ def test_native_cowork_stream_display(native_binary, tmp_path):
         assert "(fail)" not in result.stdout + result.stderr, result.stdout + result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_path):
     """Inspect native parent and child requests across local off/on commands.
 

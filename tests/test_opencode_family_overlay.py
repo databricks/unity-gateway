@@ -9,6 +9,7 @@ import copy
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import databricks
 from ucode.agents import kilo, opencode
 from ucode.workspace import activate
@@ -56,6 +57,7 @@ def _ua(product: str) -> str:
 
 @pytest.mark.parametrize(("agent", "product"), AGENTS)
 class TestWholeOverlay:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_all_three_providers_exactly(self, agent, product, monkeypatch):
         _pin_versions(monkeypatch, agent)
         monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", TAGS)
@@ -104,6 +106,7 @@ class TestWholeOverlay:
             ["provider", "databricks-oss"],
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_missing_and_empty_buckets_are_skipped(self, agent, product):
         models = {"anthropic": None, "gemini": [], "unknown": ["x"], "oss": ["system.ai.k"]}
 
@@ -112,6 +115,7 @@ class TestWholeOverlay:
         assert list(overlay["provider"]) == ["databricks-oss"]
         assert keys == [["model"], ["provider", "databricks-oss"]]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("bucket", ["anthropic", "gemini", "oss"])
     def test_a_provider_with_models_needs_its_base_url(self, agent, product, bucket):
         other_urls = {name: url for name, url in BASE_URLS.items() if name != bucket}
@@ -119,6 +123,7 @@ class TestWholeOverlay:
         with pytest.raises(KeyError, match=bucket):
             agent.render_overlay("m", "tok", other_urls, {bucket: ["x"]})
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_does_not_change_its_arguments(self, agent, product):
         urls, models = copy.deepcopy(BASE_URLS), copy.deepcopy(ALL_MODELS)
 
@@ -127,6 +132,7 @@ class TestWholeOverlay:
         assert urls == BASE_URLS
         assert models == ALL_MODELS
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_model_selector_follows_the_provider_that_lists_it(self, agent, product):
         pick = {
             "gemini-a": "databricks-google/gemini-a",
@@ -138,6 +144,7 @@ class TestWholeOverlay:
             overlay, _ = agent.render_overlay(model, "tok", BASE_URLS, ALL_MODELS)
             assert overlay["model"] == selector
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_user_agent_uses_the_installed_version_of_its_own_binary(
         self, agent, product, monkeypatch
     ):
@@ -151,6 +158,7 @@ class TestWholeOverlay:
         assert entry["headers"]["User-Agent"] == _ua(product)
         assert seen == [product]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_request_tags_with_a_line_break_are_dropped(self, agent, product, monkeypatch):
         monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", 'a\n{"x":"y"}')
 
@@ -162,6 +170,7 @@ class TestWholeOverlay:
 
 @pytest.mark.parametrize(("agent", "product"), AGENTS)
 class TestWorkspaceSelector:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_selector_rides_on_provider_and_model_headers_of_every_provider(self, agent, product):
         activate(SHARED, WSID)
         urls = {name: url.replace(WS, SHARED) for name, url in BASE_URLS.items()}
@@ -173,6 +182,7 @@ class TestWorkspaceSelector:
             for entry in provider["models"].values():
                 assert {k: entry["headers"][k] for k in SELECTOR} == SELECTOR
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_selector_is_read_from_the_first_base_url(self, agent, product):
         activate(SHARED, WSID)
         urls = {"oss": f"{SHARED}/ai-gateway/mlflow/v1", "anthropic": BASE_URLS["anthropic"]}
@@ -182,6 +192,7 @@ class TestWorkspaceSelector:
         headers = overlay["provider"]["databricks-oss"]["options"]["headers"]
         assert headers["X-Databricks-Org-Id"] == WSID
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_no_selector_on_another_host_or_without_base_urls(self, agent, product):
         activate(SHARED, WSID)
 
@@ -195,6 +206,7 @@ class TestWorkspaceSelector:
 
 @pytest.mark.parametrize(("agent", "product"), AGENTS)
 class TestTokenLimits:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_only_oss_models_get_limits_whatever_their_id(self, agent, product):
         models = {
             "anthropic": ["glm-in-anthropic"],

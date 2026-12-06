@@ -6,8 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from tests.integration.utils.managed import codex_state_and_agent_files
+from tests.owners import TestOwner
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("directory", ["arg0", "arg0-linux"])
 def test_codex_snapshot_never_reads_disposable_executables(tmp_path, monkeypatch, directory):
     session = SimpleNamespace(home=tmp_path)
@@ -34,6 +36,7 @@ def test_codex_snapshot_never_reads_disposable_executables(tmp_path, monkeypatch
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "relative_path",
     [
@@ -62,6 +65,7 @@ def test_codex_snapshot_detects_persistent_file_changes(tmp_path, relative_path)
     assert codex_state_and_agent_files(session) == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_codex_snapshot_excludes_only_expected_control_plane_cache(tmp_path):
     session = SimpleNamespace(home=tmp_path)
     (tmp_path / ".ucode").mkdir(exist_ok=True)

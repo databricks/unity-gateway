@@ -8,6 +8,7 @@ import pytest
 
 from tests.integration.utils import macos_app
 from tests.integration.utils.macos_app import matches
+from tests.owners import TestOwner
 
 
 class RecordingSession:
@@ -36,6 +37,7 @@ def mac_app(session, pid=1813, client=None):
     return app
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("row", "role", "label", "expected"),
     [
@@ -52,6 +54,7 @@ def test_ax_rows_match_role_and_label(row, role, label, expected):
     assert matches(row, role, label) is expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_click_waits_and_clicks_through_one_native_command(tmp_path):
     session = RecordingSession(tmp_path / "artifacts")
     app = mac_app(session, pid=1813, client=tmp_path / "macos-ax")
@@ -80,6 +83,7 @@ def test_click_waits_and_clicks_through_one_native_command(tmp_path):
     assert default["timeout"] == 90
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_wait_gone_returns_once_the_screen_leaves_the_element(tmp_path, monkeypatch):
     monkeypatch.setattr(macos_app.time, "sleep", lambda seconds: None)
     app = mac_app(RecordingSession(tmp_path / "artifacts"))
@@ -97,6 +101,7 @@ def test_wait_gone_returns_once_the_screen_leaves_the_element(tmp_path, monkeypa
     app.wait_gone("AXButton", "Go to ChatGPT", 60)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_wait_gone_keeps_waiting_while_the_traversal_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(macos_app.time, "sleep", lambda seconds: None)
     app = mac_app(RecordingSession(tmp_path / "artifacts"))
@@ -119,6 +124,7 @@ def test_wait_gone_keeps_waiting_while_the_traversal_fails(tmp_path, monkeypatch
     app.wait_gone("AXButton", "Go to ChatGPT", 60)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_wait_gone_ignores_errors_beyond_the_web_content(tmp_path, monkeypatch):
     monkeypatch.setattr(macos_app.time, "sleep", lambda seconds: None)
     app = mac_app(RecordingSession(tmp_path / "artifacts"))
@@ -158,6 +164,7 @@ def test_wait_gone_ignores_errors_beyond_the_web_content(tmp_path, monkeypatch):
     app.wait_gone("AXButton", "Go to ChatGPT", 60)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_wait_gone_fails_with_the_ax_tree_when_the_dialog_stays(tmp_path, monkeypatch):
     clock = iter([0, 1000])
     monkeypatch.setattr(macos_app.time, "monotonic", lambda: next(clock))
@@ -182,6 +189,7 @@ def test_wait_gone_fails_with_the_ax_tree_when_the_dialog_stays(tmp_path, monkey
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_app_environment_turns_off_the_app_sparkle_updater():
     session_env = {"HOME": "/session/home", "CODEX_HOME": "/session/home/.codex"}
 
@@ -192,6 +200,7 @@ def test_app_environment_turns_off_the_app_sparkle_updater():
     assert "CODEX_SPARKLE_ENABLED" not in session_env
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("state", ["dropped", "left", "stuck"])
 def test_click_until_gone_repeats_a_dropped_click(tmp_path, monkeypatch, state):
     clock = itertools.count(0, 5)

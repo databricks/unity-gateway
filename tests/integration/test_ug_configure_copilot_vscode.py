@@ -16,6 +16,8 @@ from utils.vscode import (
     vscode_user_dir,
 )
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.vscode]
 
 EXTENSION_ID = "databricks.unity-gateway"
@@ -128,6 +130,7 @@ def _assert_turn(session, recorder, checkpoint, task, answer, model, route, head
         assert_served(recorder, request, model)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_configure_copilot_vscode_installs_and_reverts_the_extension(live_session, workspace):
     """Scenario: a developer with VS Code and their own settings runs `ug configure --agents
     copilot` twice, then `ug revert`.
@@ -162,6 +165,7 @@ def test_ug_configure_copilot_vscode_installs_and_reverts_the_extension(live_ses
     assert settings.read_bytes() == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 @pytest.mark.harness_latest
 def test_vscode_copilot_chat_switches_from_claude_to_gpt_in_one_window(live_session, workspace):
     """Scenario: after `ug configure --agents copilot`, a developer opens VS Code for the first time,
@@ -207,6 +211,7 @@ def test_vscode_copilot_chat_switches_from_claude_to_gpt_in_one_window(live_sess
     assert_no_bearer_on_disk(session)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_vscode_copilot_chat_reads_a_file_on_a_provider_service_model(
     live_session, workspace, codex_provider, codex_provider_model
 ):
@@ -247,6 +252,7 @@ def test_vscode_copilot_chat_reads_a_file_on_a_provider_service_model(
             _assert_saved_turns(session, [(task, codex_provider_model)])
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_vscode_copilot_chat_lists_the_new_models_after_reconfigure(
     live_session, workspace, codex_provider, codex_provider_model
 ):

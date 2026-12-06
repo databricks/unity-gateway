@@ -13,6 +13,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import databricks, mcp_web_search
 from ucode.agents import claude
 
@@ -35,6 +36,7 @@ def _drive(requests: list[dict]) -> list[dict]:
 
 
 class TestInitialize:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_returns_protocol_and_server_info(self):
         responses = _drive([{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}])
         assert len(responses) == 1
@@ -45,12 +47,14 @@ class TestInitialize:
 
 
 class TestNotifications:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_initialized_notification_produces_no_response(self):
         responses = _drive([{"jsonrpc": "2.0", "method": "notifications/initialized"}])
         assert responses == []
 
 
 class TestToolsList:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_lists_web_search_tool(self):
         responses = _drive([{"jsonrpc": "2.0", "id": 2, "method": "tools/list"}])
         tools = responses[0]["result"]["tools"]
@@ -61,6 +65,7 @@ class TestToolsList:
 
 
 class TestToolsCallSuccess:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_unwraps_responses_api_text(self, monkeypatch):
         captured: dict[str, Any] = {}
 
@@ -100,6 +105,7 @@ class TestToolsCallSuccess:
 
 
 class TestToolsCallErrors:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_missing_query_returns_tool_error(self, monkeypatch):
         responses = _drive(
             [
@@ -115,6 +121,7 @@ class TestToolsCallErrors:
         assert result["isError"] is True
         assert "query" in result["content"][0]["text"].lower()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_http_failure_surfaces_as_tool_error(self, monkeypatch):
         def boom(query: str) -> dict:
             raise RuntimeError("Responses API returned HTTP 500: oops")
@@ -134,6 +141,7 @@ class TestToolsCallErrors:
         assert result["isError"] is True
         assert "HTTP 500" in result["content"][0]["text"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_empty_response_text_returns_tool_error(self, monkeypatch):
         monkeypatch.setattr(mcp_web_search, "_call_responses_api", lambda q: {"output": []})
         responses = _drive(
@@ -148,6 +156,7 @@ class TestToolsCallErrors:
         )
         assert responses[0]["result"]["isError"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_unknown_tool_name_returns_protocol_error(self):
         responses = _drive(
             [
@@ -164,10 +173,12 @@ class TestToolsCallErrors:
 
 
 class TestProtocolErrors:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_unknown_method(self):
         responses = _drive([{"jsonrpc": "2.0", "id": 8, "method": "frobnicate"}])
         assert responses[0]["error"]["code"] == -32601
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_invalid_json_emits_parse_error(self):
         stdin = io.StringIO("not json\n")
         stdout = io.StringIO()
@@ -178,6 +189,7 @@ class TestProtocolErrors:
 
 
 class TestExtractText:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_concatenates_all_message_text_chunks(self):
         payload = {
             "output": [
@@ -193,6 +205,7 @@ class TestExtractText:
         }
         assert mcp_web_search._extract_response_text(payload) == "a\nb"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_skips_non_message_items(self):
         payload = {
             "output": [
@@ -203,18 +216,21 @@ class TestExtractText:
 
 
 class TestCallResponsesApi:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_missing_workspace_env(self, monkeypatch):
         monkeypatch.delenv("DATABRICKS_HOST", raising=False)
         monkeypatch.setenv("UCODE_WEB_SEARCH_MODEL", "x")
         with pytest.raises(RuntimeError, match="DATABRICKS_HOST"):
             mcp_web_search._call_responses_api("query")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_missing_model_env(self, monkeypatch):
         monkeypatch.setenv("DATABRICKS_HOST", WS)
         monkeypatch.delenv("UCODE_WEB_SEARCH_MODEL", raising=False)
         with pytest.raises(RuntimeError, match="UCODE_WEB_SEARCH_MODEL"):
             mcp_web_search._call_responses_api("query")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_posts_to_responses_endpoint(self, monkeypatch):
         monkeypatch.setenv("DATABRICKS_HOST", WS)
         monkeypatch.setenv("UCODE_WEB_SEARCH_MODEL", "databricks-gpt-5")
@@ -309,6 +325,7 @@ class TestConfiguredSearchAuthentication:
             ]
         )[0]["result"]
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize("profile", ["workspace-profile", "custom-profile"])
     def test_search_refreshes_through_selected_cli_profile(self, monkeypatch, profile):
         self.configure(monkeypatch, profile)
@@ -335,6 +352,7 @@ class TestConfiguredSearchAuthentication:
             profile,
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_cli_auth_timeout_returns_tool_error(self, monkeypatch):
         self.configure(monkeypatch, "custom-profile")
         calls = []
@@ -357,6 +375,7 @@ class TestConfiguredSearchAuthentication:
         self.search()
         assert [timeout for _, timeout in calls] == [15, 10, 15]
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize("profile", ["workspace-profile", "custom-profile"])
     def test_profile_auth_preserves_explicit_bearer_override(self, monkeypatch, profile):
         self.configure(monkeypatch, profile)
@@ -422,6 +441,7 @@ class TestCallResponsesApiConnectRetry:
         monkeypatch.setattr(mcp_web_search.time, "sleep", sleeps.append)
         return attempts, writes, sleeps, timeouts, connections
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         "error",
         [ssl.SSLEOFError("private TLS detail"), ConnectionRefusedError("private address")],
@@ -440,6 +460,7 @@ class TestCallResponsesApiConnectRetry:
         assert type(error).__name__ in logged
         assert "private" not in logged and "tok" not in logged
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_connect_failures_are_capped_at_three_attempts(self, monkeypatch):
         self._configure(monkeypatch)
         attempts, writes, sleeps, _, _ = self._network(
@@ -451,6 +472,7 @@ class TestCallResponsesApiConnectRetry:
         assert writes == []
         assert sleeps == [0.5, 1.0]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         "error",
         [
@@ -468,6 +490,7 @@ class TestCallResponsesApiConnectRetry:
         assert writes == []
         assert sleeps == []
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_tls_eof_while_sending_is_not_retried(self, monkeypatch):
         self._configure(monkeypatch)
         attempts, writes, sleeps, _, _ = self._network(
@@ -479,6 +502,7 @@ class TestCallResponsesApiConnectRetry:
         assert len(writes) == 1
         assert sleeps == []
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_tls_eof_while_reading_headers_is_not_retried(self, monkeypatch):
         self._configure(monkeypatch)
         attempts, writes, sleeps, _, _ = self._network(
@@ -491,6 +515,7 @@ class TestCallResponsesApiConnectRetry:
         assert sum(b'"tools"' in data for data in writes) == 1
         assert sleeps == []
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("bypass", [False, True])
     def test_https_proxy_and_bypass_are_preserved(self, monkeypatch, bypass):
         self._configure(monkeypatch)
@@ -504,6 +529,7 @@ class TestCallResponsesApiConnectRetry:
         assert connections[0]._tunnel_host == (None if bypass else "example.databricks.com")
         assert sum(data.startswith(b"POST ") for data in writes) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         "error",
         [
@@ -527,6 +553,7 @@ class TestCallResponsesApiConnectRetry:
         assert len(calls) == 1
         assert sleeps == []
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("wrapped", [False, True])
     def test_tls_eof_while_reading_response_is_not_retried(self, monkeypatch, wrapped):
         self._configure(monkeypatch)
@@ -547,6 +574,7 @@ class TestCallResponsesApiConnectRetry:
             mcp_web_search._call_responses_api("hello")
         assert len(requests) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_http_error_is_not_retried(self, monkeypatch):
         self._configure(monkeypatch)
         sleeps: list[float] = []

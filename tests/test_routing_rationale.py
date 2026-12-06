@@ -1,6 +1,10 @@
+import pytest
+
+from tests.owners import TestOwner
 from ucode.smart_routing.rationale import format_rationale
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_plain_language_reason():
     selection = {
         "params": {
@@ -21,6 +25,7 @@ def test_plain_language_reason():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_unknown_response_is_preserved():
     rationale = "A custom routing explanation."
     assert format_rationale({}, rationale) == rationale

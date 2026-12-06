@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.agents import cursor
 
 WS = "https://example.databricks.com"
@@ -15,6 +16,7 @@ PROXY_ARGV = ["ucode", "mcp-proxy", "--url", f"{WS}/api/2.0/mcp/functions/system
 
 
 class TestMcpServerEntry:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_builds_stdio_command_entry_from_proxy_argv(self):
         entry = cursor.build_mcp_server_entry(PROXY_ARGV)
         # Cursor's stdio schema splits argv into command + args; no token here —
@@ -22,12 +24,14 @@ class TestMcpServerEntry:
         assert entry == {"command": "ucode", "args": PROXY_ARGV[1:]}
         assert "headers" not in entry
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_http_entry_pins_cursor_cimd_client(self):
         assert cursor.build_http_mcp_server_entry("https://ws/mcp", "https://cursor.com/id") == {
             "url": "https://ws/mcp",
             "auth": {"CLIENT_ID": "https://cursor.com/id"},
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize(
         ("version", "supported"),
         [("2026.01.23-abc", False), ("2026.10.22-abc", True)],
@@ -42,6 +46,7 @@ class TestMcpServerEntry:
 
 
 class TestWriteMcpServerConfig:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_writes_without_clobbering_existing_entries(self, tmp_path, monkeypatch):
         config_file = tmp_path / "mcp.json"
         monkeypatch.setattr(cursor, "CURSOR_MCP_CONFIG_PATH", config_file)
@@ -61,6 +66,7 @@ class TestWriteMcpServerConfig:
             "args": PROXY_ARGV[1:],
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_creates_config_when_absent(self, tmp_path, monkeypatch):
         config_file = tmp_path / "mcp.json"
         monkeypatch.setattr(cursor, "CURSOR_MCP_CONFIG_PATH", config_file)
@@ -72,6 +78,7 @@ class TestWriteMcpServerConfig:
             "ucode"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_reports_replaced_entry(self, tmp_path, monkeypatch):
         config_file = tmp_path / "mcp.json"
         monkeypatch.setattr(cursor, "CURSOR_MCP_CONFIG_PATH", config_file)
@@ -90,6 +97,7 @@ class TestWriteMcpServerConfig:
 
 
 class TestRemoveMcpServerConfig:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_removes_without_clobbering_others(self, tmp_path, monkeypatch):
         config_file = tmp_path / "mcp.json"
         monkeypatch.setattr(cursor, "CURSOR_MCP_CONFIG_PATH", config_file)
@@ -112,6 +120,7 @@ class TestRemoveMcpServerConfig:
         assert "databricks-sql" not in written["mcpServers"]
         assert written["mcpServers"]["proxy"] == {"command": "keep"}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_returns_false_when_absent(self, tmp_path, monkeypatch):
         config_file = tmp_path / "mcp.json"
         monkeypatch.setattr(cursor, "CURSOR_MCP_CONFIG_PATH", config_file)
@@ -121,6 +130,7 @@ class TestRemoveMcpServerConfig:
 
 
 class TestLaunch:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_execs_cursor_agent_without_token_wiring(self, monkeypatch):
         # No OAUTH_TOKEN is set: the proxy handles auth, so launch is a thin exec.
         execs: list[list[str]] = []
@@ -132,6 +142,7 @@ class TestLaunch:
 
 
 class TestWriteUserMcpServers:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_batched_add_remove_preserves_user_entries(self, tmp_path, monkeypatch):
         path = tmp_path / "mcp.json"
         path.write_text(json.dumps({"mcpServers": {"mine": {"command": "z"}, "gone": {}}}))

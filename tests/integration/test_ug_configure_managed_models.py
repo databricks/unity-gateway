@@ -19,6 +19,8 @@ from utils.managed import use_managed_config_fixture, use_smart_routing_fixture
 from utils.provider_catalog import fetch_anthropic_parent_catalog, fetch_anthropic_provider_catalog
 from utils.terminal import AgentTerminal, TerminalProcess
 
+from tests.owners import TestOwner
+
 # The picker fixture lists sonnet-5 but not haiku-4-5, which the managed workspace's own list has.
 LIVE_ONLY = "haiku-4-5"
 CODEX_DEFAULT = "system.ai.gpt-5-6-terra"
@@ -50,6 +52,7 @@ FIRST_PROMPT_SELECTOR = "first_prompt_and_subagent_no_orch_v0"
 PASTE_REPLAY_LOG = "[PASTE] held prompt was one paste; replaying its body"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.managed_fixture
 @pytest.mark.claude
 @pytest.mark.anthropic_mps
@@ -105,6 +108,7 @@ def test_managed_claude_mps_defaults_accompany_discovery(live_session, workspace
                 assert option["label"] == display_name, option
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.managed_fixture
 @pytest.mark.claude
 def test_managed_claude_parent_schema_defaults_accompany_discovery(live_session, workspace):
@@ -169,6 +173,7 @@ def test_managed_claude_parent_schema_defaults_accompany_discovery(live_session,
                 assert option["label"] == display_name, option
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.managed_fixture
 @pytest.mark.claude
 def test_managed_fixture_claude_model_picker_reflects_the_config(live_session, workspace):
@@ -192,6 +197,7 @@ def test_managed_fixture_claude_model_picker_reflects_the_config(live_session, w
         assert LIVE_ONLY not in tui.visible, tui.visible
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.managed_fixture
 @pytest.mark.codex
 @pytest.mark.parametrize(
@@ -247,6 +253,7 @@ def test_ug_configure_managed_codex_catalog_fallback(live_session, workspace, ro
         tui.exit_normally()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.managed_fixture
 @pytest.mark.claude
 @pytest.mark.harness_latest
@@ -285,6 +292,7 @@ def test_managed_fixture_claude_smart_routing_banner(live_session, workspace):
     task.assert_completed(session, "claude")
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 @pytest.mark.managed_fixture
 @pytest.mark.claude
 @pytest.mark.harness_latest
@@ -345,6 +353,7 @@ def test_managed_fixture_claude_smart_routing_pasted_first_prompt(live_session, 
     assert wrappers == int(replayed_body), prompts[-1]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.managed_fixture
 @pytest.mark.codex
 @pytest.mark.harness_latest

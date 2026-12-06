@@ -6,8 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from tests.integration.utils.windows_app import WindowsApp
+from tests.owners import TestOwner
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_uia_timeout_records_phase_and_still_fails():
     evidence = []
     app = WindowsApp.__new__(WindowsApp)

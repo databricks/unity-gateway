@@ -103,7 +103,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then python=python; fi
           echo "BUDGET_PYTHON=$python" >> "$GITHUB_ENV"
           echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-      # The same three checks `just lint` runs locally.
+      # Run the local lint gate plus exhaustive ownership validation.
       - name: Run every check and list each failure
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
@@ -114,6 +114,7 @@ jobs:
           "$VENV_BIN/ruff" check src/ tests/ || failed+=("ruff check")
           "$VENV_BIN/ruff" format --check src/ tests/ || failed+=("ruff format --check")
           "$VENV_BIN/ty" check src/ || failed+=("ty check")
+          "$VENV_BIN/python" -m tests.owners || failed+=("test ownership")
           if [ ${#failed[@]} -gt 0 ]; then
             echo "::error::Failed checks: ${failed[*]}"
           fi

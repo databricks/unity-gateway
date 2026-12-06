@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 import ucode.cli as cli_mod
+from tests.owners import TestOwner
 from ucode.cli import app
 from ucode.state import (
     SELF_MANAGED_AGENTS_KEY,
@@ -45,47 +46,57 @@ def no_state_writes(monkeypatch):
 
 
 class TestSelfManagedAgentsHelpers:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_empty_when_key_absent(self):
         assert self_managed_agents({}) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_returns_list_copy(self):
         state = {SELF_MANAGED_AGENTS_KEY: ["opencode"]}
         result = self_managed_agents(state)
         result.append("gemini")
         assert state[SELF_MANAGED_AGENTS_KEY] == ["opencode"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_is_self_managed_false_when_absent(self):
         assert not is_self_managed({}, "opencode")
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_is_self_managed_true_when_present(self):
         state = {SELF_MANAGED_AGENTS_KEY: ["opencode"]}
         assert is_self_managed(state, "opencode")
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_add_appends_tool(self):
         state: dict = {}
         add_self_managed_agent(state, "opencode")
         assert state[SELF_MANAGED_AGENTS_KEY] == ["opencode"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_add_is_idempotent(self):
         state = {SELF_MANAGED_AGENTS_KEY: ["opencode"]}
         add_self_managed_agent(state, "opencode")
         assert state[SELF_MANAGED_AGENTS_KEY] == ["opencode"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_remove_drops_tool(self):
         state = {SELF_MANAGED_AGENTS_KEY: ["opencode", "gemini"]}
         remove_self_managed_agent(state, "opencode")
         assert state[SELF_MANAGED_AGENTS_KEY] == ["gemini"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_remove_drops_key_when_list_becomes_empty(self):
         state = {SELF_MANAGED_AGENTS_KEY: ["opencode"]}
         remove_self_managed_agent(state, "opencode")
         assert SELF_MANAGED_AGENTS_KEY not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_remove_is_noop_when_absent(self):
         state: dict = {}
         remove_self_managed_agent(state, "opencode")
         assert state == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_self_managed_survives_state_mutation(self):
         """add/remove mutate the dict in place so the caller's save_state sees the change."""
         state: dict = {"workspace": WORKSPACE}
@@ -116,6 +127,7 @@ class TestAgentsAdd:
             result = runner.invoke(app, ["agents", "add", *args])
         return result, setup_spy, add_spy, save_spy
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_sets_up_and_records(self):
         managed = {"enabled_agents": {"claude": {}}}
         result, setup_spy, add_spy, save_spy = self._run(["opencode"], managed=managed)
@@ -126,6 +138,7 @@ class TestAgentsAdd:
         assert save_spy.called
         assert "self-managed" in result.output.lower() or "Added" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_idempotent_when_already_self_managed(self):
         state = {**BASE_STATE, SELF_MANAGED_AGENTS_KEY: ["opencode"]}
         managed = {"enabled_agents": {"claude": {}}}
@@ -135,6 +148,7 @@ class TestAgentsAdd:
         assert not add_spy.called
         assert "already" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_noop_when_admin_managed(self):
         managed = {"enabled_agents": {"opencode": {}}}
         result, setup_spy, add_spy, _ = self._run(["opencode"], managed=managed)
@@ -143,6 +157,7 @@ class TestAgentsAdd:
         assert not add_spy.called
         assert "admin" in result.output.lower()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_sets_up_and_records_when_no_managed_config(self):
         result, setup_spy, add_spy, save_spy = self._run(["opencode"], managed=None)
         assert result.exit_code == 0
@@ -150,11 +165,13 @@ class TestAgentsAdd:
         assert add_spy.called
         assert save_spy.called
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_unknown_agent_exits_1(self):
         result, *_ = self._run(["notanagent"])
         assert result.exit_code == 1
         assert "Unknown agent" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_antigravity_can_be_self_managed(self):
         # The managed config has no Antigravity agent, so self-managed is its only path.
         managed = {"enabled_agents": {"claude": {}}}
@@ -163,12 +180,14 @@ class TestAgentsAdd:
         assert setup_spy.called
         assert add_spy.called
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_no_workspace_exits_1(self):
         result, setup_spy, *_ = self._run(["opencode"], state={})
         assert result.exit_code == 1
         assert "ug configure" in result.output
         assert not setup_spy.called
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_all_valid_agent_names_accepted(self):
         managed = {"enabled_agents": {"claude": {}}}
         for tool in ("codex", "gemini", "copilot", "pi", "opencode"):
@@ -196,6 +215,7 @@ class TestAgentsRemove:
             result = runner.invoke(app, ["agents", "remove", *args])
         return result, rm_spy, save_spy
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_removes_existing_self_managed_agent(self):
         state = {**BASE_STATE, SELF_MANAGED_AGENTS_KEY: ["opencode"]}
         managed = {"enabled_agents": {"claude": {}}}
@@ -205,6 +225,7 @@ class TestAgentsRemove:
         assert save_spy.called
         assert "Removed" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_noop_when_not_in_list(self):
         managed = {"enabled_agents": {"claude": {}}}
         result, rm_spy, save_spy = self._run(["opencode"], managed=managed)
@@ -213,6 +234,7 @@ class TestAgentsRemove:
         assert not save_spy.called
         assert "not in" in result.output.lower()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_error_when_admin_managed(self):
         managed = {"enabled_agents": {"opencode": {}}}
         result, rm_spy, save_spy = self._run(["opencode"], managed=managed)
@@ -221,10 +243,12 @@ class TestAgentsRemove:
         assert not save_spy.called
         assert "admin" in result.output.lower()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_unknown_agent_exits_1(self):
         result, _, _ = self._run(["notanagent"])
         assert result.exit_code == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_no_workspace_exits_1(self):
         result, _, _ = self._run(["opencode"], state={})
         assert result.exit_code == 1
@@ -246,17 +270,20 @@ class TestAgentsList:
             result = runner.invoke(app, ["agents", "list"])
         return result
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_shows_agent_table(self):
         managed = {"enabled_agents": {"claude": {}}}
         result = self._run(managed=managed)
         assert result.exit_code == 0, result.output
         assert "Claude Code" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_labels_admin_managed(self):
         managed = {"enabled_agents": {"claude": {}}}
         result = self._run(managed=managed)
         assert "admin-managed" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_labels_self_managed(self):
         state = {**BASE_STATE, SELF_MANAGED_AGENTS_KEY: ["opencode"]}
         managed = {"enabled_agents": {"claude": {}}}
@@ -264,6 +291,7 @@ class TestAgentsList:
         assert "self-managed" in result.output
         assert "OpenCode" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_omits_agents_the_managed_config_does_not_enable(self):
         # In a managed workspace, an agent that is neither admin-enabled nor self-managed is hidden
         # (no "not enabled" row); `ug agents add` surfaces it.
@@ -276,6 +304,7 @@ class TestAgentsList:
         assert "OpenCode" in result.output  # self-managed, shown
         assert "Gemini" not in result.output  # neither, omitted
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_self_managed_agent_disappears_after_removal(self):
         managed = {"enabled_agents": {"claude": {}}}
         with_opencode = self._run(
@@ -285,6 +314,7 @@ class TestAgentsList:
         without_opencode = self._run(managed=managed, state=dict(BASE_STATE))
         assert "OpenCode" not in without_opencode.output
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_no_managed_config_shows_only_self_managed(self):
         # Same shape as a managed workspace: no "available" rows, only agents set up as self-managed.
         state = {**BASE_STATE, SELF_MANAGED_AGENTS_KEY: ["codex"]}
@@ -295,12 +325,14 @@ class TestAgentsList:
         assert "Codex" in result.output and "self-managed" in result.output
         assert "OpenCode" not in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_no_managed_config_and_nothing_set_up(self):
         result = self._run(managed=None)
         assert result.exit_code == 0, result.output
         assert "No agents set up" in result.output
         assert "ug agents add" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_no_workspace_exits_1(self):
         result = self._run(state={})
         assert result.exit_code == 1
@@ -318,14 +350,17 @@ class TestRejectDisabledAgentHint:
     def _reject(managed, tool):
         cli_mod._reject_disabled_agent(managed, tool)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_hint_in_error_message(self):
         managed = {"enabled_agents": {"claude": {}}}
         with pytest.raises(RuntimeError, match="ug agents add opencode"):
             self._reject(managed, "opencode")
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_admin_enabled_tool_not_blocked(self):
         self._reject({"enabled_agents": {"claude": {}}}, "claude")
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_no_managed_config_not_blocked(self):
         self._reject(None, "opencode")
 
@@ -359,6 +394,7 @@ class TestSelfManagedLaunchGate:
             result = runner.invoke(app, [tool])
         return result, resolve_state_spy
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_self_managed_tool_is_allowed(self):
         state = {
             "workspace": WORKSPACE,
@@ -375,6 +411,7 @@ class TestSelfManagedLaunchGate:
         # Self-managed: managed config nulled, so resolve_state never called.
         resolve_spy.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_self_managed_launch_prints_self_managed_note(self):
         state = {
             "workspace": WORKSPACE,
@@ -390,6 +427,7 @@ class TestSelfManagedLaunchGate:
         assert "self-managed" in result.output
         assert "No managed coding agent config found" not in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_non_self_managed_still_blocked(self):
         state = {
             "workspace": WORKSPACE,
@@ -403,6 +441,7 @@ class TestSelfManagedLaunchGate:
         assert result.exit_code == 1
         assert "doesn't enable" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_admin_enabled_agent_applies_managed_config(self):
         """Admin-enabled tool: managed config is applied even if the developer also added it."""
         state = {
@@ -443,10 +482,12 @@ class TestConfigureSharedStateWorkspaceIsolation:
         # skip_preflight returns right after the base state is assembled — no login/discovery.
         return cli_mod.configure_shared_state(dest, skip_preflight=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_destination_does_not_inherit_source_list(self, monkeypatch):
         state = self._configure(monkeypatch, source_list=["opencode"], dest_list=[])
         assert self_managed_agents(state) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_destination_keeps_its_own_list(self, monkeypatch):
         state = self._configure(monkeypatch, source_list=["opencode"], dest_list=["copilot"])
         assert self_managed_agents(state) == ["copilot"]
@@ -465,6 +506,7 @@ class TestUnmanagedConfigureRecordsSelfManaged:
         monkeypatch.setattr(cli_mod, "_configure_managed_skills", lambda m: None)
         monkeypatch.setattr(cli_mod, "install_databricks_ai_tools_for_agents", lambda *a, **k: None)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_agents_flag_records_configured_agents(self, monkeypatch):
         state = dict(BASE_STATE)
         self._patch_common(monkeypatch, state, None)
@@ -480,6 +522,7 @@ class TestUnmanagedConfigureRecordsSelfManaged:
         saved = cli_mod.save_state.call_args.args[0]
         assert self_managed_agents(saved) == ["codex", "opencode"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_failed_agent_not_recorded(self, monkeypatch):
         state = dict(BASE_STATE)
         self._patch_common(monkeypatch, state, None)
@@ -495,6 +538,7 @@ class TestUnmanagedConfigureRecordsSelfManaged:
         saved = cli_mod.save_state.call_args.args[0]
         assert self_managed_agents(saved) == ["codex"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_single_agent_recorded_without_managed_config(self, monkeypatch):
         state = dict(BASE_STATE)
         self._patch_common(monkeypatch, state, None)
@@ -503,6 +547,7 @@ class TestUnmanagedConfigureRecordsSelfManaged:
             cli_mod.configure_workspace_command(tool="opencode", workspaces=[(WORKSPACE, None)])
         assert is_self_managed(state, "opencode")
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_single_agent_not_recorded_with_managed_config(self, monkeypatch):
         state = dict(BASE_STATE)
         self._patch_common(monkeypatch, state, {"enabled_agents": {"claude": {}}})
@@ -511,6 +556,7 @@ class TestUnmanagedConfigureRecordsSelfManaged:
             cli_mod.configure_workspace_command(tool="opencode", workspaces=[(WORKSPACE, None)])
         assert not is_self_managed(state, "opencode")
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_managed_configure_records_nothing(self, monkeypatch):
         state = dict(BASE_STATE)
         self._patch_common(monkeypatch, state, {"enabled_agents": {"claude": {}}})
@@ -545,6 +591,7 @@ class TestBlockedLaunchSkipsInstall:
             result = runner.invoke(app, ["pi"])
         return result, fetch, bootstrap, auto_configure
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_blocked_agent_rejected_before_install(self):
         state = {**BASE_STATE, "available_tools": ["claude"]}
         result, _, bootstrap, auto_configure = self._run(state, {"enabled_agents": {"claude": {}}})
@@ -553,11 +600,13 @@ class TestBlockedLaunchSkipsInstall:
         bootstrap.assert_not_called()  # pi is never downloaded
         auto_configure.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_self_managed_agent_still_installs(self):
         state = {**BASE_STATE, "available_tools": ["claude"], SELF_MANAGED_AGENTS_KEY: ["pi"]}
         _, _, bootstrap, _ = self._run(state, {"enabled_agents": {"claude": {}}})
         bootstrap.assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_no_early_read_without_cli_or_bearer(self):
         # Credentials can't be read yet, so the early check is skipped and setup proceeds.
         state = {**BASE_STATE, "available_tools": ["claude"]}

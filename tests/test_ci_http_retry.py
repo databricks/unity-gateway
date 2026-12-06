@@ -6,8 +6,10 @@ import urllib.error
 import pytest
 
 from scripts import ci_http_retry
+from tests.owners import TestOwner
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("errno_name", ["EAI_NONAME", "EAI_AGAIN"])
 def test_retry_recovers_after_resolver_outage_with_bounded_backoff(monkeypatch, errno_name):
     calls, waits = [], []
@@ -26,6 +28,7 @@ def test_retry_recovers_after_resolver_outage_with_bounded_backoff(monkeypatch, 
     assert waits == [2, 4]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_retry_exhausts_after_three_resolver_outages(monkeypatch):
     calls = []
     monkeypatch.setattr(ci_http_retry.time, "sleep", lambda seconds: None)
@@ -41,6 +44,7 @@ def test_retry_exhausts_after_three_resolver_outages(monkeypatch):
     assert len(calls) == 3
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "failure",
     [

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.smart_routing import pricing, savings
 from ucode.smart_routing.pricing import ModelPrice
 
@@ -105,6 +106,7 @@ def priced(usage: Path, price_cache: Path, *, first_prompt: bool = False) -> dic
 
 
 class TestUsageSavings:
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_prices_tokens_against_each_entrys_baseline(self, tmp_path, price_cache):
         entries = [
             entry("main", OPUS_ID, OPUS_ID, MAIN_USAGE),
@@ -114,6 +116,7 @@ class TestUsageSavings:
         # Baseline $0.38005 - actual $0.19705.
         assert priced(write_usage(tmp_path, entries), price_cache) == saved("$0.18", "48%")
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_an_entrys_baseline_is_the_main_model_when_its_request_ran(self, tmp_path, price_cache):
         entries = [
             entry("main", OPUS_ID, OPUS_ID, MAIN_USAGE),
@@ -125,6 +128,7 @@ class TestUsageSavings:
 
         assert priced(write_usage(tmp_path, entries), price_cache) == saved("$0.18", "34%")
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_shows_a_net_cost_increase_honestly(self, tmp_path, price_cache):
         entries = [
             entry("main", SONNET_ID, SONNET_ID, MAIN_USAGE),
@@ -134,11 +138,13 @@ class TestUsageSavings:
         # Baseline $0.15202 vs actual $0.33502.
         assert priced(write_usage(tmp_path, entries), price_cache) == cost_more("$0.18", "120%")
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_nothing_to_claim_until_a_model_was_swapped(self, tmp_path, price_cache):
         entries = [entry("main", OPUS_ID, OPUS_ID, MAIN_USAGE)]
 
         assert priced(write_usage(tmp_path, entries), price_cache) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_bills_entries_without_the_cache_write_split_as_one_hour_writes(
         self, tmp_path, price_cache
     ):
@@ -154,6 +160,7 @@ class TestUsageSavings:
             write_usage(tmp_path, [entry("a1", OPUS_ID, SONNET_ID, usage)]), price_cache
         ) == saved("$0.18", "60%")
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize(
         ("served", "split"),
         [
@@ -182,6 +189,7 @@ class TestUsageSavings:
             :2
         ] == (Decimal("0.184"), Decimal("0.23"))
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_translated_gpt_cache_writes_keep_splits_and_require_used_rates(
         self, tmp_path, price_cache
     ):
@@ -212,6 +220,7 @@ class TestUsageSavings:
             priced(path, price_cache) is None
         )  # Neither input nor 1h rates replace missing base rates.
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize(
         "served",
         [
@@ -232,6 +241,7 @@ class TestUsageSavings:
         )
         assert priced(path, price_cache) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_honors_an_explicit_cache_write_split(self, tmp_path, price_cache):
         usage = {
             "input_tokens": 1_000,
@@ -245,6 +255,7 @@ class TestUsageSavings:
             write_usage(tmp_path, [entry("a1", OPUS_ID, SONNET_ID, usage)]), price_cache
         ) == saved("$0.14", "60%")
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_skips_entries_without_tokens(self, tmp_path, price_cache):
         entries = [
             entry("a1", OPUS_ID, SONNET_ID, SUBAGENT_USAGE),
@@ -253,6 +264,7 @@ class TestUsageSavings:
 
         assert priced(write_usage(tmp_path, entries), price_cache) == saved("$0.18", "60%")
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_first_prompt_routing_prices_against_the_start_model(self, tmp_path, price_cache):
         entries = [
             entry("main", OPUS_ID, SONNET_ID, MAIN_USAGE, before_user_switch=True),
@@ -264,6 +276,7 @@ class TestUsageSavings:
         assert priced(usage, price_cache, first_prompt=True) == saved("$0.23", "60%")
         assert priced(usage, price_cache) == saved("$0.23", "60%")
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_first_prompt_routing_prices_entries_after_a_user_switch_as_their_own(
         self, tmp_path, price_cache
     ):
@@ -279,6 +292,7 @@ class TestUsageSavings:
         # Baseline $0.48512 - actual $0.25709.
         assert priced(usage, price_cache, first_prompt=True) == saved("$0.23", "47%")
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize("start_model", [None, ""])
     def test_legacy_first_prompt_routing_without_a_start_model_has_no_estimate(
         self, tmp_path, price_cache, start_model
@@ -291,6 +305,7 @@ class TestUsageSavings:
 
         assert priced(usage, price_cache, first_prompt=True) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize(
         ("baseline", "served"),
         [
@@ -313,6 +328,7 @@ class TestUsageSavings:
 
         assert priced(write_usage(tmp_path, entries), price_cache) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize(
         "bad", ["nope", 7, {"baseline": OPUS_ID, "served": SONNET_ID}, {"baseline": OPUS_ID}]
     )
@@ -321,6 +337,7 @@ class TestUsageSavings:
 
         assert priced(write_usage(tmp_path, entries), price_cache) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize("first_prompt", [False, True])
     def test_incomplete_usage_hides_previously_positive_totals(
         self, tmp_path, price_cache, first_prompt
@@ -333,6 +350,7 @@ class TestUsageSavings:
 
         assert priced(usage, price_cache, first_prompt=first_prompt) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_prices_a_seven_digit_gateway_alias(self, tmp_path, price_cache):
         usage = write_usage(
             tmp_path,
@@ -341,12 +359,14 @@ class TestUsageSavings:
 
         assert priced(usage, price_cache) == saved("$0.18", "60%")
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_without_prices_there_is_no_estimate(self, tmp_path, price_cache):
         price_cache.unlink()
         entries = [entry("a1", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)]
 
         assert priced(write_usage(tmp_path, entries), price_cache) is None
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize(
         "text",
         [None, "not json", "[]", json.dumps({"version": 2, "entries": []}), '{"version": 1}'],
@@ -359,6 +379,7 @@ class TestUsageSavings:
         assert priced(usage, price_cache) is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("first_prompt", [False, True])
 def test_unrouted_children_add_cost_without_attributed_savings(tmp_path, price_cache, first_prompt):
     entries = [
@@ -377,6 +398,7 @@ def test_unrouted_children_add_cost_without_attributed_savings(tmp_path, price_c
     assert priced(usage, price_cache, first_prompt=first_prompt) == saved("$0.18", "36%")
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("first_prompt", [False, True])
 def test_unrouted_children_never_use_a_main_model_baseline(tmp_path, price_cache, first_prompt):
     usage = write_usage(
@@ -390,6 +412,7 @@ def test_unrouted_children_never_use_a_main_model_baseline(tmp_path, price_cache
     assert priced(usage, price_cache, first_prompt=first_prompt) is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("attribution", [None, "true", 1])
 @pytest.mark.parametrize("first_prompt", [False, True])
 def test_unknown_child_attribution_hides_totals_without_discarding_usage(
@@ -407,16 +430,19 @@ def test_unknown_child_attribution_hides_totals_without_discarding_usage(
 
 
 class TestSavingsSegment:
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_rounds_to_cents_and_whole_percent(self):
         assert savings.savings_segment(Decimal("1234.565"), Decimal("2469.13")) == saved(
             "$1,234.57", "50%"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_negative_reads_as_a_cost_increase(self):
         assert savings.savings_segment(Decimal("-0.04"), Decimal("0.40")) == cost_more(
             "$0.04", "10%"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize("value,amount", [("0.004", "<$0.01"), ("0", "$0.00")])
     def test_formats_sub_cent_and_zero_amounts(self, value, amount):
         assert savings.savings_segment(Decimal(value), Decimal("1")) == saved(amount, "0%")
@@ -458,6 +484,7 @@ class TestPricerCommand:
             check=False,
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize("persist", [False, True])
     def test_prints_exactly_one_json_line(self, tmp_path, price_cache, persist):
         usage = write_usage(tmp_path, [entry("a1", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)])
@@ -473,6 +500,7 @@ class TestPricerCommand:
         if snapshot is not None:
             assert json.loads(usage.read_bytes()) == json.loads(snapshot)
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize(
         "snapshot",
         [
@@ -495,6 +523,7 @@ class TestPricerCommand:
         assert json.loads(result.stdout) == {"savings": None}
         assert usage.read_bytes() == previous
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_save_only_preserves_usage_without_computing_an_estimate(self, tmp_path, price_cache):
         usage = write_usage(tmp_path, [entry("a1", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)])
         snapshot = usage.read_bytes()
@@ -506,12 +535,14 @@ class TestPricerCommand:
         assert json.loads(result.stdout) == {"savings": None}
         assert json.loads(usage.read_bytes()) == json.loads(snapshot)
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     def test_never_fails_the_mod(self, tmp_path, price_cache):
         result = self.run(price_cache, tmp_path / "missing.json", first_prompt=True)
 
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout) == {"savings": None}
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize("flag", [None, "", "0", "true"])
     def test_disabled_pricer_returns_no_estimate(self, tmp_path, price_cache, flag):
         usage = write_usage(tmp_path, [entry("a1", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)])
@@ -519,6 +550,7 @@ class TestPricerCommand:
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout) == {"savings": None}
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize("persist", [False, True])
     def test_pricer_obeys_session_controls(self, tmp_path, price_cache, persist):
         usage = write_usage(tmp_path, [entry("a1", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)])
@@ -544,6 +576,7 @@ class TestPricerCommand:
         assert fallback.stderr == b""
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("earlier_model", [OPUS_ID, SONNET_ID])
 def test_estimate_validity_uses_only_the_models_it_prices(tmp_path, monkeypatch, earlier_model):
     clock = [100.0]
@@ -577,6 +610,7 @@ def test_estimate_validity_uses_only_the_models_it_prices(tmp_path, monkeypatch,
     assert usage.read_bytes() == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "field",
     [
@@ -627,6 +661,7 @@ def test_malformed_saved_counts_hide_the_whole_estimate_and_preserve_snapshots(
     assert usage.read_bytes() == valid_bytes
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "counts",
     [
@@ -654,6 +689,7 @@ def test_inconsistent_cache_splits_hide_the_estimate_and_preserve_snapshots(
     assert usage.read_bytes() == previous
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("total,amount", [(None, "$0.18"), (30_000, "$0.24")])
 def test_partial_and_split_only_cache_breakdowns_remain_priceable(
     tmp_path, price_cache, total, amount
@@ -671,6 +707,7 @@ def test_partial_and_split_only_cache_breakdowns_remain_priceable(
     assert json.loads(usage.read_bytes()) == json.loads(snapshot)
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("unknown", [{}, {"cache_creation": {}}, {"model": SONNET_ID}])
 def test_unknown_usage_hides_previously_positive_totals(tmp_path, price_cache, unknown):
     usage = write_usage(
@@ -685,6 +722,7 @@ def test_unknown_usage_hides_previously_positive_totals(tmp_path, price_cache, u
     assert usage.read_bytes() == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_zero_counts_and_absent_optional_counts_remain_priceable(tmp_path, price_cache):
     usage = write_usage(
         tmp_path,
@@ -715,6 +753,7 @@ def test_zero_counts_and_absent_optional_counts_remain_priceable(tmp_path, price
     assert json.loads(usage.read_bytes()) == json.loads(snapshot)
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("first_prompt", [False, True])
 def test_legacy_ambiguous_baseline_does_not_depend_on_launch_mode(
     tmp_path, price_cache, first_prompt
@@ -730,6 +769,7 @@ def test_legacy_ambiguous_baseline_does_not_depend_on_launch_mode(
     assert usage.read_bytes() == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("first_prompt", [False, True])
 @pytest.mark.parametrize(
     "agent,routed,before,baseline",
@@ -757,6 +797,7 @@ def test_legacy_unambiguous_baseline_remains_priceable(
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("first_prompt", [False, True])
 def test_resumed_presets_keep_each_recorded_baseline(tmp_path, price_cache, first_prompt):
     entries = [
@@ -775,6 +816,7 @@ def test_resumed_presets_keep_each_recorded_baseline(tmp_path, price_cache, firs
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("pending", [1, True, -1, 0.5])
 def test_pending_or_malformed_request_counts_hide_the_estimate(
     tmp_path, price_cache, pending, monkeypatch, capsys
@@ -809,6 +851,7 @@ def test_pending_or_malformed_request_counts_hide_the_estimate(
         assert usage.read_bytes() == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_native_session_storage_is_durable_and_workspace_scoped(tmp_path):
     from ucode.workspace import workspace_key
 
@@ -819,6 +862,7 @@ def test_native_session_storage_is_durable_and_workspace_scoped(tmp_path):
     assert first != savings.usage_directory(tmp_path, "https://other.cloud.databricks.com")
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_saving_usage_prunes_only_stale_snapshots_in_the_same_workspace(tmp_path):
     first = savings.usage_directory(tmp_path, "https://shared.example?w=111")
     other = savings.usage_directory(tmp_path, "https://shared.example?w=222")
@@ -851,6 +895,7 @@ def test_saving_usage_prunes_only_stale_snapshots_in_the_same_workspace(tmp_path
     assert separate.is_file()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_failed_usage_save_keeps_prior_snapshots(tmp_path):
     current = tmp_path / "current.json"
     current.mkdir()
@@ -863,6 +908,7 @@ def test_failed_usage_save_keeps_prior_snapshots(tmp_path):
     assert stale.read_text() == "retained"
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_usage_retention_failure_does_not_fail_a_successful_save(tmp_path, monkeypatch):
     current = tmp_path / "current.json"
     stale = tmp_path / "stale.json"

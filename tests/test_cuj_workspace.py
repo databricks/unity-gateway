@@ -11,6 +11,7 @@ from tests.e2e_cuj import base
 from tests.e2e_cuj.base import BaseCujTest
 from tests.e2e_cuj.helpers.constants import CLAUDE, CODEX
 from tests.e2e_cuj.helpers.workspace import Workspace
+from tests.owners import TestOwner
 
 
 @pytest.fixture
@@ -19,6 +20,7 @@ def client(monkeypatch):
     return WorkspaceClient(host="https://example.test", token="test-token", auth_type="pat")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_cuj_workspace_auth_uses_each_class_selected_credentials(monkeypatch):
     calls = []
 
@@ -60,6 +62,7 @@ def test_cuj_workspace_auth_uses_each_class_selected_credentials(monkeypatch):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_cuj_catalog_rejects_unknown_agent_before_network_access(client, monkeypatch):
     workspace = Workspace(client)
 
@@ -71,6 +74,7 @@ def test_cuj_catalog_rejects_unknown_agent_before_network_access(client, monkeyp
         workspace.model_ids("unsupported")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("changed", [False, True])
 def test_cuj_workspace_reads_shared_config_and_never_repairs_it(client, monkeypatch, changed):
     published = {"name": "coding-agent-configs/test", "spec_version": 1, "enabled_agents": []}
@@ -97,6 +101,7 @@ def test_cuj_workspace_reads_shared_config_and_never_repairs_it(client, monkeypa
     assert len(calls) == 3
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
 def test_cuj_catalog_uses_sdk_queries_and_pagination(client, monkeypatch, agent):
     workspace = Workspace(client)

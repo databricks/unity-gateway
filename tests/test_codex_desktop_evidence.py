@@ -21,12 +21,14 @@ from tests.integration.utils.codex_desktop import (
     assert_skill_mcp_turn,
     write_search_skill,
 )
+from tests.owners import TestOwner
 
 QUERY = "Databricks Unity Catalog documentation a13b42"
 MARKER = "b39c21"
 MODEL = "system.ai.gpt-5-6-sol"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_persistent_windows_uia_protocol_preserves_process_and_errors():
     helper = (
         "import json,sys\n"
@@ -49,6 +51,7 @@ def test_persistent_windows_uia_protocol_preserves_process_and_errors():
     assert client.proc.poll() is not None
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_persistent_uia_reports_closed_input_and_preserves_stderr(monkeypatch):
     helper = "import sys; print('helper evidence', file=sys.stderr, flush=True)"
     client = windows_app.WindowsUIAProcess([sys.executable, "-u", "-c", helper])
@@ -65,6 +68,7 @@ def test_persistent_uia_reports_closed_input_and_preserves_stderr(monkeypatch):
     assert "helper evidence" in client.stderr_output
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_persistent_uia_preserves_helper_stderr_after_exit():
     helper = "import sys; print('startup failed', file=sys.stderr)"
     client = windows_app.WindowsUIAProcess([sys.executable, "-u", "-c", helper])
@@ -75,6 +79,7 @@ def test_persistent_uia_preserves_helper_stderr_after_exit():
     assert "startup failed" in client.stderr_output
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_persistent_uia_waits_for_helper_ready_before_sending_command():
     class Responses:
         def __init__(self):
@@ -102,6 +107,7 @@ def test_persistent_uia_waits_for_helper_ready_before_sending_command():
     assert client.last_metrics["wait_ms"] == 3
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_persistent_uia_timeout_cannot_reuse_a_stale_response():
     class Responses:
         def get(self, timeout):
@@ -122,6 +128,7 @@ def test_persistent_uia_timeout_cannot_reuse_a_stale_response():
         client.request("tree")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_persistent_uia_wait_keeps_the_original_timeout():
     class Responses:
         timeout = 0
@@ -140,6 +147,7 @@ def test_persistent_uia_wait_keeps_the_original_timeout():
     assert client.responses.timeout >= 240
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_click_uses_single_native_condition_wait():
     app = object.__new__(windows_app.WindowsApp)
     actions = []
@@ -148,6 +156,7 @@ def test_windows_click_uses_single_native_condition_wait():
     assert actions == [("click", "ControlType.Button", "Continue", "17")]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_failed_native_click_records_accessibility_tree():
     app = object.__new__(windows_app.WindowsApp)
     app.name = "chatgpt"
@@ -164,6 +173,7 @@ def test_windows_failed_native_click_records_accessibility_tree():
     assert evidence["chatgpt-tree.json"]["tree"] == [["ControlType.Text", "stuck", ""]]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_uia_uses_persistent_client_for_each_action():
     helper = (
         "import json,sys\n"
@@ -185,6 +195,7 @@ def test_windows_uia_uses_persistent_client_for_each_action():
     assert [row["action"] for row in app.timings] == ["tree", "type"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_uia_records_native_click_poll_count():
     helper = (
         "import json,sys\n"
@@ -213,6 +224,7 @@ def test_windows_uia_records_native_click_poll_count():
     assert "Continue" not in repr(app.timings) and "private" not in repr(app.timings)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_restart_experiment_requires_post_setup_start_connected_and_model_list():
     app = object.__new__(windows_app.WindowsApp)
     app.setup_condition = threading.Condition()
@@ -230,6 +242,7 @@ def test_restart_experiment_requires_post_setup_start_connected_and_model_list()
     assert app.timings[-1]["phase"] == "restart-experiment-gate-open"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_restart_experiment_accepts_setup_the_app_started_before_any_click():
     # The order a failed CI journey recorded before its first onboarding click.
     order = (
@@ -244,6 +257,7 @@ def test_restart_experiment_accepts_setup_the_app_started_before_any_click():
     assert app.timings[-1]["phase"] == "restart-experiment-gate-open"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_restart_experiment_rejects_stale_or_out_of_order_responses():
     app = object.__new__(windows_app.WindowsApp)
     app.setup_condition = threading.Condition()
@@ -261,6 +275,7 @@ def test_restart_experiment_rejects_stale_or_out_of_order_responses():
         app.wait_for_setup_restart(time.monotonic())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_runtime_install_wait_accepts_already_recorded_outcome():
     app = object.__new__(windows_app.WindowsApp)
     app.setup_condition = threading.Condition()
@@ -270,6 +285,7 @@ def test_runtime_install_wait_accepts_already_recorded_outcome():
     assert app.timings[-1]["phase"] == "runtime-install-complete"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_runtime_install_wait_wakes_for_later_log_event(tmp_path):
     waiting = threading.Event()
 
@@ -295,6 +311,7 @@ def test_runtime_install_wait_wakes_for_later_log_event(tmp_path):
     assert app.timings[-1]["phase"] == "runtime-install-complete"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_runtime_install_wait_rejects_non_installed_outcome():
     app = object.__new__(windows_app.WindowsApp)
     app.setup_condition = threading.Condition()
@@ -308,6 +325,7 @@ def test_runtime_install_wait_rejects_non_installed_outcome():
     assert app.timings == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_runtime_install_wait_rejects_missing_outcome_at_deadline():
     app = object.__new__(windows_app.WindowsApp)
     app.setup_condition = threading.Condition()
@@ -318,6 +336,7 @@ def test_runtime_install_wait_rejects_missing_outcome_at_deadline():
     assert app.timings == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_restart_experiment_reports_identity_errors_relative_to_first_interaction():
     timings = [
         {"phase": "restart-experiment-gate-open", "started_at": "2026-11-25T00:00:01+00:00"},
@@ -334,6 +353,7 @@ def test_restart_experiment_reports_identity_errors_relative_to_first_interactio
     assert result["gate_opened"] is True
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_setup_banner_wait_has_a_utc_boundary():
     app = object.__new__(windows_app.WindowsApp)
     app.timings = []
@@ -343,6 +363,7 @@ def test_windows_setup_banner_wait_has_a_utc_boundary():
     assert datetime.fromisoformat(entry["started_at"]).utcoffset().total_seconds() == 0
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_picker_trace_is_forwarded_to_the_helper():
     helper = (
         "import json,sys\n"
@@ -364,6 +385,7 @@ def test_windows_picker_trace_is_forwarded_to_the_helper():
     assert app.timings[0]["diagnostics"] == {"picker": "picker"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_uia_samples_legacy_tree_only_once(monkeypatch):
     monkeypatch.setenv("UG_UIA_BASELINE_SAMPLE", "1")
     monkeypatch.setattr(windows_app.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
@@ -386,6 +408,7 @@ def test_windows_uia_samples_legacy_tree_only_once(monkeypatch):
     assert app.timings[0]["returncode"] == 0
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_sandbox_diagnostic_records_only_selection_and_availability(tmp_path):
     directory = tmp_path / ".codex" / ".sandbox"
     directory.mkdir(parents=True)
@@ -412,6 +435,7 @@ def test_windows_sandbox_diagnostic_records_only_selection_and_availability(tmp_
     assert "secret" not in repr(evidence)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_provisioning_snapshot_excludes_credentials(tmp_path, monkeypatch):
     home = tmp_path / "home"
     codex = home / ".codex"
@@ -445,6 +469,7 @@ def test_windows_provisioning_snapshot_excludes_credentials(tmp_path, monkeypatc
     assert "private" not in repr(snapshot)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_registered_receipt_reports_only_provisioning_booleans(tmp_path):
     receipt = {
         "user_sid": "private-sid",
@@ -476,6 +501,7 @@ def test_windows_registered_receipt_reports_only_provisioning_booleans(tmp_path)
     assert "private" not in repr(result)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_machine_provisioning_reports_platform_state(tmp_path):
     state = windows_app._windows_machine_provisioning(tmp_path)
     if sys.platform == "win32":
@@ -484,11 +510,13 @@ def test_windows_machine_provisioning_reports_platform_state(tmp_path):
         assert state == {"status": "unsupported"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_sandbox_account_state_reports_missing_account():
     api = SimpleNamespace(NetUserGetInfo=lambda server, account, level, buffer: 2221)
     assert windows_app._windows_sandbox_account(api, "CodexSandboxOffline") == {"exists": False}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_sandbox_account_reports_disabled_without_password():
     import ctypes
     from ctypes import wintypes
@@ -523,6 +551,7 @@ def test_windows_sandbox_account_reports_disabled_without_password():
     assert "private" not in repr(result)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_sandbox_account_empty_success_is_not_reported_as_ready():
     api = SimpleNamespace(NetUserGetInfo=lambda server, account, level, buffer: 0)
     assert windows_app._windows_sandbox_account(api, "CodexSandboxOffline") == {
@@ -531,6 +560,7 @@ def test_windows_sandbox_account_empty_success_is_not_reported_as_ready():
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_sandbox_account_query_error_is_not_reported_as_absent():
     api = SimpleNamespace(NetUserGetInfo=lambda server, account, level, buffer: 5)
     assert windows_app._windows_sandbox_account(api, "CodexSandboxOffline") == {
@@ -539,6 +569,7 @@ def test_windows_sandbox_account_query_error_is_not_reported_as_absent():
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_proxy_diagnostics_allowlist_traceback_without_credentials(tmp_path):
     log = tmp_path / ".ucode/mcp-proxy/private-key/backend.log"
     log.parent.mkdir(parents=True)
@@ -571,6 +602,7 @@ def test_windows_proxy_diagnostics_allowlist_traceback_without_credentials(tmp_p
     assert "private" not in repr(evidence)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_app_records_provisioning_before_launch(tmp_path, monkeypatch):
     evidence = {}
     app = object.__new__(windows_app.WindowsApp)
@@ -592,6 +624,7 @@ def test_windows_app_records_provisioning_before_launch(tmp_path, monkeypatch):
     assert evidence["windows-sandbox-prelaunch.json"]["config"]["exists"] is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_app_log_preserves_and_timestamps_every_line(tmp_path):
     log = tmp_path / "app.log"
     windows_app._capture_app_log(io.StringIO("first\nsecond\n"), log, [], threading.Condition())
@@ -601,6 +634,7 @@ def test_windows_app_log_preserves_and_timestamps_every_line(tmp_path):
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\S+ second", lines[1])
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_app_log_records_sandbox_and_app_server_process_timestamps(tmp_path, monkeypatch):
     monkeypatch.setattr(
         windows_app,
@@ -647,6 +681,7 @@ def test_app_log_records_sandbox_and_app_server_process_timestamps(tmp_path, mon
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_app_log_records_only_bounded_runtime_install_outcome(tmp_path):
     lines = (
         "[install-primary-runtime] primary_runtime_bundle_install_outcome outcome=installed\n"
@@ -666,6 +701,7 @@ def test_app_log_records_only_bounded_runtime_install_outcome(tmp_path):
         assert datetime.fromisoformat(event["observed_at"]).utcoffset().total_seconds() == 0
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_app_log_redacts_service_principal_secret(monkeypatch):
     monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "private-client-secret")
     session = SimpleNamespace(redact=lambda text: text)
@@ -673,6 +709,7 @@ def test_windows_app_log_redacts_service_principal_secret(monkeypatch):
     assert result == "error <redacted>"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_uia_timing_excludes_input_and_records_failed_actions():
     helper = (
         "import json,sys\n"
@@ -696,6 +733,7 @@ def test_windows_uia_timing_excludes_input_and_records_failed_actions():
     assert "private-prompt" not in repr(app.timings)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_wait_uses_native_condition_and_returns_tree():
     app = object.__new__(windows_app.WindowsApp)
     app.name = "chatgpt"
@@ -708,6 +746,7 @@ def test_windows_wait_uses_native_condition_and_returns_tree():
     assert actions == [("wait", "ControlType.Text", "Ready", "17")]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_wait_requires_the_returned_tree_to_contain_the_target():
     app = object.__new__(windows_app.WindowsApp)
     app.name = "chatgpt"
@@ -718,6 +757,7 @@ def test_windows_wait_requires_the_returned_tree_to_contain_the_target():
         app.wait_for("ControlType.Text", "Ready")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_windows_wait_records_poll_count_without_control_text():
     helper = (
         "import json,sys\n"
@@ -741,6 +781,7 @@ def test_windows_wait_records_poll_count_without_control_text():
     assert "private-label" not in repr(app.timings)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("failure", [None, "configure", "identity"])
 def test_token_profile_removes_bypasses_and_stops_on_failure(tmp_path, failure):
     calls = []
@@ -781,6 +822,7 @@ def test_token_profile_removes_bypasses_and_stops_on_failure(tmp_path, failure):
     assert len(calls) == (1 if failure == "configure" else 2)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("state", ["ready", "recovers", "fails"])
 def test_windows_readiness_recheck_is_visible_and_bounded(state):
     error = [["ControlType.Text", "Couldn’t check Windows setup", ""]]
@@ -803,6 +845,7 @@ def test_windows_readiness_recheck_is_visible_and_bounded(state):
     assert clicks == ([] if state == "ready" else [("ControlType.Button", "Try again")])
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("state", ["banner", "recovers", "repeats", "stuck", "elevated"])
 def test_windows_setup_finishes_one_transient_readiness_error(state, monkeypatch, tmp_path):
     monkeypatch.setattr(codex_desktop.time, "sleep", lambda seconds: None)
@@ -842,6 +885,7 @@ def test_windows_setup_finishes_one_transient_readiness_error(state, monkeypatch
     assert clicks == ([("ControlType.Button", "Try again")] if first else [])
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("mode", [None, "unelevated", "elevated"])
 def test_windows_setup_requires_the_native_elevated_mode(tmp_path, mode):
     config = tmp_path / ".codex/config.toml"
@@ -863,6 +907,7 @@ def test_windows_setup_requires_the_native_elevated_mode(tmp_path, mode):
         assert "chatgpt-tree.json" in evidence
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("initial", [None, "[windows"])
 @pytest.mark.parametrize("recovers", [False, True])
 def test_windows_setup_waits_for_missing_or_partial_config(
@@ -894,6 +939,7 @@ def test_windows_setup_waits_for_missing_or_partial_config(
         assert elapsed[0] == 2
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     ("text_role", "button_role"),
     [("AXStaticText", "AXButton"), ("ControlType.Text", "ControlType.Button")],
@@ -936,6 +982,7 @@ def test_gui_approves_only_the_requested_search(monkeypatch, text_role, button_r
         assert clicks == [(button_role, "Allow once")]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_gui_skill_answer_ignores_a_chat_title_equal_to_the_token(monkeypatch):
     # A failed Windows journey: the app titled the chat with the token before asking for approval.
     tree = [["ControlType.Text", MARKER, ""], ["ControlType.Group", "Conversation", ""]]
@@ -948,6 +995,7 @@ def test_gui_skill_answer_ignores_a_chat_title_equal_to_the_token(monkeypatch):
     codex_desktop.wait_for_skill_answer(*args, 0)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     ("kind", "role", "text", "submitted"),
     [
@@ -1016,6 +1064,7 @@ def records():
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_skill_values_are_only_in_the_reference_file(tmp_path):
     skill = write_search_skill(tmp_path, QUERY, MARKER)
 
@@ -1028,6 +1077,7 @@ def test_skill_values_are_only_in_the_reference_file(tmp_path):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_native_mcp_receipts_allow_extra_successful_calls(records):
     assert_skill_mcp_turn(records, QUERY, MARKER, MODEL)
     extra_call = copy.deepcopy(records[2])
@@ -1051,11 +1101,13 @@ def desktop_session(monkeypatch, records):
     return session
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_desktop_root_allows_child_rollouts_and_records_all_evidence(desktop_session):
     codex_desktop.assert_desktop_skill_mcp_session(desktop_session, QUERY, MARKER, MODEL)
     assert desktop_session.evidence["agent-sessions.json"] == desktop_session.sessions
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("root_count", [0, 2])
 def test_missing_or_ambiguous_desktop_roots_fail(desktop_session, root_count):
     if root_count == 0:
@@ -1066,6 +1118,7 @@ def test_missing_or_ambiguous_desktop_roots_fail(desktop_session, root_count):
         codex_desktop.assert_desktop_skill_mcp_session(desktop_session, QUERY, MARKER, MODEL)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     ("index", "changes"),
     [
@@ -1085,6 +1138,7 @@ def test_wrong_origin_model_turn_or_answer_fails(records, desktop_session, index
         codex_desktop.assert_desktop_skill_mcp_session(desktop_session, QUERY, MARKER, MODEL)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "changes",
     [
@@ -1107,6 +1161,7 @@ def test_every_matching_mcp_receipt_must_succeed(records, changes):
         assert_skill_mcp_turn(records, QUERY, MARKER, MODEL)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_success_cannot_hide_another_failed_matching_call(records):
     failed_call = copy.deepcopy(records[2])
     failed_call["payload"]["item"].update(id="failed-call", status="failed")
@@ -1115,6 +1170,7 @@ def test_success_cannot_hide_another_failed_matching_call(records):
         assert_skill_mcp_turn(records, QUERY, MARKER, MODEL)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_final_answer_alone_cannot_prove_tool_use(records, desktop_session):
     del records[2]
     with pytest.raises(AssertionError, match="No native web_search receipt"):

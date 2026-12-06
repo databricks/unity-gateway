@@ -18,6 +18,7 @@ import pytest
 from typer.testing import CliRunner
 
 from tests.integration.utils.request_recorder import TuiRequestRecorder
+from tests.owners import TestOwner
 from ucode import claude_answer_delivery, cli, config_io, managed_config, state
 from ucode import databricks as db
 from ucode.agents.desktop import claude as desktop
@@ -113,6 +114,7 @@ class _Response:
         return False
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("tool", ["Agent", "Task"])
 @pytest.mark.parametrize("selected", [HAIKU, SONNET])
 def test_hook_routes_preserves_assignment_and_records_model(configured, selected, tool):
@@ -154,6 +156,7 @@ def test_hook_routes_preserves_assignment_and_records_model(configured, selected
     assert {key: traces[0][key] for key in payload["display"]} == payload["display"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_routes_when_classifier_takes_longer_than_ten_seconds(configured):
     release_response = Event()
 
@@ -218,6 +221,7 @@ def test_routes_when_classifier_takes_longer_than_ten_seconds(configured):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("agent_type", ["Explore", "Plan", "foreign:custom"])
 def test_preserves_specialized_agents_without_auth_or_routing(configured, agent_type, monkeypatch):
     payload = spawn()
@@ -228,6 +232,7 @@ def test_preserves_specialized_agents_without_auth_or_routing(configured, agent_
     assert cowork_routing.hook_output(payload, configured) == {}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("field", ["resume"])
 def test_preserves_resumed_agents(configured, field, monkeypatch):
     payload = spawn()
@@ -238,6 +243,7 @@ def test_preserves_resumed_agents(configured, field, monkeypatch):
     assert cowork_routing.hook_output(payload, configured) == {}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_off_immediately_stops_cached_hooks(configured, monkeypatch):
     saved = state.load_state()
     saved[cowork_routing.ENABLED_STATE_KEY] = False
@@ -248,6 +254,7 @@ def test_off_immediately_stops_cached_hooks(configured, monkeypatch):
     assert cowork_routing.hook_output(spawn(), configured) == {}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("task", ["", "  ", None, "gAAAAA" + "x" * 40])
 def test_missing_plaintext_assignment_does_not_authenticate(configured, monkeypatch, task):
     payload = spawn()
@@ -258,6 +265,7 @@ def test_missing_plaintext_assignment_does_not_authenticate(configured, monkeypa
     assert cowork_routing.hook_output(payload, configured) == {}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("failure", ["http", "unoffered", "malformed"])
 def test_router_failures_preserve_original_spawn(configured, failure):
     opener, _ = transport(
@@ -275,6 +283,7 @@ def test_router_failures_preserve_original_spawn(configured, failure):
     assert session_log.read_decisions("cowork", "session") == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "failure, diagnostic",
     [("timeout", "timed out"), ("http", "HTTP 403"), ("network", "could not be reached")],
@@ -305,6 +314,7 @@ def test_router_failure_reports_safe_reason_without_backend_contents(
     assert session_log.read_decisions("cowork", "session") == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("failure", ["auth", "verdict-write"])
 def test_auth_failure_and_missing_config_fail_open(configured, tmp_path, monkeypatch, failure):
     path = tmp_path / "config.json"
@@ -342,6 +352,7 @@ def test_auth_failure_and_missing_config_fail_open(configured, tmp_path, monkeyp
     assert cowork_routing.run_hook(spawn(), path, "https://other.example") == {}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("mismatch", ["workspace", "workspace-id", "selection", "missing"])
 def test_stale_workspace_plugin_does_not_authenticate_or_send_assignment(
     configured, tmp_path, monkeypatch, mismatch
@@ -380,6 +391,7 @@ def test_stale_workspace_plugin_does_not_authenticate_or_send_assignment(
     assert session_log.read_decisions("cowork", "session") == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_session_toggles_preserve_other_sessions_and_workspace(configured, monkeypatch):
     control = {"hook_event_name": "NativeControl", "session_id": "session"}
     prompt = {"hook_event_name": "UserPromptSubmit", "session_id": "session"}
@@ -432,6 +444,7 @@ def test_session_toggles_preserve_other_sessions_and_workspace(configured, monke
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_off_needs_no_auth_and_failed_on_stays_disabled(configured, monkeypatch):
     control = {"hook_event_name": "NativeControl", "session_id": "session"}
     monkeypatch.setattr(
@@ -456,6 +469,7 @@ def test_off_needs_no_auth_and_failed_on_stays_disabled(configured, monkeypatch)
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monkeypatch, tmp_path):
     assignment = (
         "Read report.txt and return its value. "
@@ -509,6 +523,7 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
     assert "No routed subagents" in empty.output
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "contents",
     [
@@ -559,6 +574,7 @@ def test_invalid_session_controls_disable_routing_until_explicit_on(
     assert requests
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_cli_off_wins_over_delayed_status_initialization(cowork_cli, monkeypatch):
     runner, root, _ = cowork_cli
     assert runner.invoke(cli.app, ["cowork-smart-routing", "on"]).exit_code == 0
@@ -623,6 +639,7 @@ def test_cli_off_wins_over_delayed_status_initialization(cowork_cli, monkeypatch
     assert not requests
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "response, reason", [({"is_supported": False}, None), (None, "route validation timed out")]
 )
@@ -667,6 +684,7 @@ def test_session_validation_disables_unsupported_models(configured, monkeypatch,
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_routes_with_provider_schema_and_workspace_context(configured):
     configured["workspace_id"] = "111"
     saved = state.load_state()
@@ -686,6 +704,7 @@ def test_routes_with_provider_schema_and_workspace_context(configured):
     assert request.get_header("X-databricks-workspace-id") == "111"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_config_uses_profile_models_without_persisting_auth(configured):
     saved = state.load_state()
     alias = "anthropic-aigw-77df06ea-system.ai.claude-sonnet-4-6"
@@ -726,6 +745,7 @@ def test_config_uses_profile_models_without_persisting_auth(configured):
     assert glm_result["display_model"] == "system.ai.glm-5-3-flash"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_config_routes_non_claude_profile_without_claude_models(configured):
     saved = state.load_state()
     gpt_alias = routing.claude_desktop_model_id("system.ai.gpt-6-luna")
@@ -751,6 +771,7 @@ def test_config_routes_non_claude_profile_without_claude_models(configured):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("source", ["static", "schema"])
 @pytest.mark.parametrize("include_hosted", [False, True], ids=["custom-only", "mixed"])
 def test_generated_custom_profile_routes_all_profile_models(
@@ -801,6 +822,7 @@ def test_generated_custom_profile_routes_all_profile_models(
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.usefixtures("isolated_databricks_bearer")
 def test_pat_profile_is_resolved_as_a_profile_not_used_as_bearer(configured, monkeypatch):
     configured["use_pat"] = True
@@ -821,6 +843,7 @@ def test_pat_profile_is_resolved_as_a_profile_not_used_as_bearer(configured, mon
     assert requests[0][0].get_header("Authorization") == "Bearer fixture-pat"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("enabled", [False, True])
 def test_validation_eviction_preserves_explicit_session_controls(configured, monkeypatch, enabled):
     monkeypatch.setattr(cowork_routing, "MAX_VALIDATION_SESSIONS", 2)
@@ -855,6 +878,7 @@ def test_validation_eviction_preserves_explicit_session_controls(configured, mon
     assert result.get("model") == (SONNET if enabled else None)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_validation_cache_is_bounded_and_workspace_cleanup_is_scoped(configured, monkeypatch):
     monkeypatch.setattr(cowork_routing, "MAX_VALIDATION_SESSIONS", 2)
     for index in range(4):
@@ -870,6 +894,7 @@ def test_validation_cache_is_bounded_and_workspace_cleanup_is_scoped(configured,
     assert not root.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_plugin_keeps_connector_hooks(configured, tmp_path):
     hooks = {"hooks": {"SessionStart": [{"hooks": [{"command": "connector"}]}]}}
     cowork._write_marketplace(
@@ -899,6 +924,7 @@ def test_plugin_keeps_connector_hooks(configured, tmp_path):
     assert not (root / cowork_routing.CONFIG_FILENAME).exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_windows_hooks_use_bash_quoting(configured, tmp_path, monkeypatch):
     monkeypatch.setattr(cowork_routing.sys, "executable", r"C:\a\_temp\runtime\python.exe")
     cowork_routing.write_plugin(tmp_path, configured, None)
@@ -923,6 +949,7 @@ def test_windows_hooks_use_bash_quoting(configured, tmp_path, monkeypatch):
     assert shlex.split(command)[0] == "C:/a/_temp/runtime/ug.exe"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("status", [200, 503])
 def test_off_during_classifier_request_preserves_original_spawn(configured, status):
     opener, _ = transport(status=status)
@@ -967,6 +994,7 @@ def cowork_cli(configured, tmp_path, monkeypatch):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "models",
     [[SONNET], [HAIKU, SONNET], [CUSTOM_CLAUDE_ALIAS], [CUSTOM_CLAUDE_ALIAS, SONNET]],
@@ -1004,6 +1032,7 @@ def test_cli_controls_without_workspace_skills_or_connectors(cowork_cli, monkeyp
     assert not (root / "agents").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_managed_routing_defaults_and_explicit_workspace_controls(cowork_cli):
     runner, root, _ = cowork_cli
     saved = state.load_state()
@@ -1061,6 +1090,7 @@ def test_managed_routing_defaults_and_explicit_workspace_controls(cowork_cli):
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("source_override", "destination_override"),
     [(False, None), (True, False)],
@@ -1118,6 +1148,7 @@ def test_configure_switch_keeps_workspace_routing_preferences(
         assert (key in workspaces[destination_key]) is (destination_override is not None)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("models", "kept_non_claude"),
     [
@@ -1176,12 +1207,14 @@ def test_oversized_routing_inventory_keeps_workspace_skill_sync(
     assert set(kept_non_claude) <= set(config["models"])
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_empty_routing_inventory_disables_routing(configured):
     profile = {"inferenceModels": [{"name": ""}, {"label": "not a model"}]}
     with pytest.raises(RuntimeError, match="Cowork routing needs at least one model"):
         cowork_routing.configuration(state.load_state(), profile)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_routing_inventory_at_the_candidate_limit_routes_mixed_families(configured):
     glm_alias = "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash"
     gpt_alias = routing.claude_desktop_model_id("system.ai.gpt-6-luna")
@@ -1205,6 +1238,7 @@ def test_routing_inventory_at_the_candidate_limit_routes_mixed_families(configur
     assert len(json.loads(requests[0][0].data)["route_options"]) == routing.MAX_ROUTE_OPTIONS
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_hook_cli_outputs_only_json_on_invalid_input(tmp_path):
     result = CliRunner().invoke(
         cli.app,
@@ -1215,6 +1249,7 @@ def test_hook_cli_outputs_only_json_on_invalid_input(tmp_path):
     assert json.loads(result.stdout) == {}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_hook_cli_preserves_utf8_assignment_on_windows(configured, tmp_path, monkeypatch, capsys):
     payload = spawn()
     assignment = "Read résumé.txt — return 日本語 and 🐈 verbatim."
@@ -1236,6 +1271,7 @@ def test_hook_cli_preserves_utf8_assignment_on_windows(configured, tmp_path, mon
     assert decision["prompt"]["sha256"] == hashlib.sha256(assignment.encode("utf-8")).hexdigest()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_display_trace_is_local_and_excludes_sensitive_fields(configured, monkeypatch):
     def no_auth(*args):
         pytest.fail("Display diagnostics must not authenticate or call the router")
@@ -1266,6 +1302,7 @@ def test_native_display_trace_is_local_and_excludes_sensitive_fields(configured,
     assert session_log.read_decisions("cowork", "session") == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("display", [None, [], "sensitive", {"native_call_has_label": "sensitive"}])
 def test_native_display_trace_rejects_unstructured_values(configured, display):
     assert (
@@ -1285,6 +1322,7 @@ def test_native_display_trace_rejects_unstructured_values(configured, display):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_display_trace_write_failure_preserves_delegation(configured, tmp_path, monkeypatch):
     blocked = tmp_path / "not-a-directory"
     blocked.write_text("occupied")
@@ -1306,6 +1344,7 @@ def test_native_display_trace_write_failure_preserves_delegation(configured, tmp
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "payload",
     [
@@ -1337,6 +1376,7 @@ def test_orchestrator_context_names_cowork_roles_and_follows_live_state(
     assert off["additionalContext"] == orchestrator.DISABLED_CONTEXT
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("role", ["explorer", "worker"])
 def test_native_route_selects_model_for_orchestrator_roles(configured, role):
     payload = spawn(hook_event_name="NativeRoute")

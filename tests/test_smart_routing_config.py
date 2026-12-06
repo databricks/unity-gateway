@@ -6,6 +6,7 @@ import os
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
@@ -141,6 +142,7 @@ _HIDDEN_MODEL_DETAIL_AGENTS = {
 }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "selector", [None, "", "   ", "unsupported_version", " unsupported_version "]
 )
@@ -164,6 +166,7 @@ def test_absent_or_unknown_selector_is_a_no_op(selector):
     assert applied == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 @pytest.mark.parametrize(
     "legacy_values",
@@ -239,6 +242,7 @@ def test_smart_routing_config_precedence(agent, legacy_values, SMART_ROUTER_CONF
     assert applied == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("version", "expected_routing"),
     [
@@ -268,6 +272,7 @@ def test_legacy_preset_equivalence(version, expected_routing):
         ) == expected_routing
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "failure",
     [
@@ -299,12 +304,14 @@ def test_agent_presets_require_complete_valid_configuration(failure):
         config._validate_versions({"invalid_v0": agents})
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_codex_uses_expected_presets():
     for version, expected in _EXPECTED_CODEX_PRESETS.items():
         source = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: version}
         assert config.resolve_environment(source, agent=AGENT_CODEX) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "version",
     [
@@ -324,6 +331,7 @@ def test_claude_only_versions_turn_codex_routing_off(version):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 @pytest.mark.parametrize(
     ("version", "agent"),
     [
@@ -344,6 +352,7 @@ def test_first_prompt_orch_routes_the_first_prompt_with_orchestration(version, a
     assert not config.auto_mode_enabled(source)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_blind_orch_claude_only_claude_matches_blind_preset():
     source = {
         SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY
@@ -354,12 +363,14 @@ def test_blind_orch_claude_only_claude_matches_blind_preset():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("hidden", ["0", "1", None])
 def test_subagent_model_visible_only_when_not_zero(hidden):
     env = {} if hidden is None else {ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: hidden}
     assert config.subagent_model_visible(env) is (hidden != "0")
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 @pytest.mark.parametrize(
     ("selector", "expected"),
     [
@@ -376,6 +387,7 @@ def test_known_version(selector, expected):
     assert config.known_version(env) is expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 @pytest.mark.parametrize("selector", [None, "", "   ", "unsupported_version"])
 def test_enabled_version_selects_shared_preset_over_legacy_flags(agent, selector):
@@ -400,6 +412,7 @@ def test_enabled_version_selects_shared_preset_over_legacy_flags(agent, selector
     assert applied == inherited
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 @pytest.mark.parametrize("version", sorted(config._VERSIONS))
 def test_enabled_version_keeps_a_known_version(agent, version):
@@ -430,6 +443,7 @@ def test_enabled_version_keeps_a_known_version(agent, version):
     assert applied == inherited
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     ("selector", "routes"),
     [
@@ -477,6 +491,7 @@ def test_enabled_version_routes(selector, routes):
     assert env == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent, enabled", [(AGENT_CLAUDE, "1"), (AGENT_CODEX, "0")])
 def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabled, tmp_path):
     monkeypatch.setitem(
@@ -514,6 +529,7 @@ def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabl
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_savings_preset_launch_and_session_off_restore_the_baseline(agent, tmp_path):
     source = {
@@ -534,12 +550,14 @@ def test_savings_preset_launch_and_session_off_restore_the_baseline(agent, tmp_p
     assert effective[ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_savings_alone_does_not_enable_routing():
     source = {ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1"}
     assert not v2.smart_routing_enabled(source, default=False, agent=AGENT_CLAUDE)
     assert not v2.first_prompt_routing_enabled(source, agent=AGENT_CLAUDE)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_unreadable_controls_fallback_is_silent(tmp_path, capsys, agent):
     controls = tmp_path / "controls.json"
@@ -549,6 +567,7 @@ def test_unreadable_controls_fallback_is_silent(tmp_path, capsys, agent):
     assert capsys.readouterr() == ("", "")
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 @pytest.mark.parametrize("shell_value", ["0", "1"])
 @pytest.mark.parametrize(
     ("version", "harnesses"),
@@ -586,6 +605,7 @@ def test_describe_routing_reports_each_version_over_shell_flags(version, harness
     assert source == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 @pytest.mark.parametrize(
     ("source", "harnesses"),
     [
@@ -606,6 +626,7 @@ def test_describe_routing_without_a_known_version_reports_shell_flags(source, ha
     assert v2.describe_routing(source) == v2.RoutingDescription(harnesses=harnesses)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_enabled_version_routes_ignores_uncovered_agent():
     env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_V0_CLAUDE_ONLY}
 
@@ -613,12 +634,14 @@ def test_enabled_version_routes_ignores_uncovered_agent():
     assert config.enabled_version_routes({}, agent="opencode") is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_auto_flag_alone_does_not_enable_routing():
     assert not v2.smart_routing_enabled(
         {ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "1"}, default=False, agent=AGENT_CLAUDE
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 @pytest.mark.parametrize("version", [None, "unknown_v99", *config._VERSIONS])
 @pytest.mark.parametrize("inherited", [None, "0", "1"])
@@ -644,12 +667,14 @@ def test_subagent_model_display_version_precedence_and_restoration(agent, versio
     assert source == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_subagent_model_display_alone_does_not_enable_routing():
     assert not v2.smart_routing_enabled(
         {ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1"}, default=False, agent=AGENT_CLAUDE
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("version", [None, "", "unknown_v99", *config._VERSIONS])
 @pytest.mark.parametrize("legacy_flag", ["0", "1"])
 def test_auto_requires_exact_version(version, legacy_flag):
@@ -667,6 +692,7 @@ def test_auto_requires_exact_version(version, legacy_flag):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_version_scope_retains_identity_without_reapplying_flags(monkeypatch):
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_AUTO_V0_CLAUDE_ONLY)
     with config.version_scope():
@@ -686,6 +712,7 @@ def test_version_scope_retains_identity_without_reapplying_flags(monkeypatch):
     assert not config.auto_mode_enabled()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("override", ["", "unknown_v99", config.SUBAGENT_ONLY_V0])
 def test_nested_version_scope_overrides_and_restores_identity(monkeypatch, override):
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_AUTO_V0_CLAUDE_ONLY)
@@ -701,6 +728,7 @@ def test_nested_version_scope_overrides_and_restores_identity(monkeypatch, overr
     assert not config.auto_mode_enabled()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_savings_preset_preserves_blinded_orchestration(agent):
     default = config.resolve_environment(
@@ -717,6 +745,7 @@ def test_savings_preset_preserves_blinded_orchestration(agent):
     assert orchestrator.feature_enabled(enabled, agent=agent)
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_auto_savings_preserves_auto_routing_and_codex_opt_out(agent):
     base = config.resolve_environment(
@@ -730,6 +759,7 @@ def test_auto_savings_preserves_auto_routing_and_codex_opt_out(agent):
     assert config.enabled_version_routes(source, agent=agent) is (agent == AGENT_CLAUDE)
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("override", [None, "", config.SUBAGENT_ORCH_V0])
 def test_auto_savings_launch_respects_explicit_version_precedence(override):
     source = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY}
@@ -737,6 +767,7 @@ def test_auto_savings_launch_respects_explicit_version_precedence(override):
     assert options[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] == ("1" if override is None else "0")
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("version", sorted(config._VERSIONS))
 def test_only_savings_presets_enable_accounting_over_inherited_flags(version):
     source = {
@@ -751,6 +782,7 @@ def test_only_savings_presets_enable_accounting_over_inherited_flags(version):
     assert v2.savings_enabled(source) is enabled
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_default_version_reports_blind_orchestration_inside_the_launch_scope(monkeypatch, agent):
     monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
@@ -769,6 +801,7 @@ def test_default_version_reports_blind_orchestration_inside_the_launch_scope(mon
     assert not config.auto_mode_enabled()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 @pytest.mark.parametrize(
     "version", [config.SUBAGENT_ORCH_V0, config.SUBAGENT_ONLY_V0, config.SUBAGENT_AUTO_V0]
@@ -784,6 +817,7 @@ def test_explicit_version_is_kept_inside_the_launch_scope(monkeypatch, agent, ve
             v2.restore_smart_routing_env(previous)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_routing_off_beats_the_default_version(monkeypatch, agent):
     monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)

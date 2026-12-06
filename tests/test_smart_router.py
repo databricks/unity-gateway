@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 from typer.testing import CliRunner
 
+from tests.owners import TestOwner
 from ucode import cli, config_io, skills
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.skills import SMART_ROUTER_SKILL
@@ -20,6 +21,7 @@ from ucode.smart_routing import orchestrator, session_env, v2
 runner = CliRunner()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     ("frontmatter", "expected"),
     [
@@ -40,6 +42,7 @@ def test_orchestrator_skill_version_reads_direct_metadata_child(
     assert orchestrator.skill_version(agent="claude") == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_orchestrator_skill_version_selects_the_codex_entrypoint(tmp_path, monkeypatch):
     (tmp_path / "SKILL.claude.md").write_text('---\nmetadata:\n  version: "1.0"\n---\n')
     (tmp_path / "SKILL.codex.md").write_text('---\nmetadata:\n  version: "2.0"\n---\n')
@@ -48,6 +51,7 @@ def test_orchestrator_skill_version_selects_the_codex_entrypoint(tmp_path, monke
     assert orchestrator.skill_version(agent="codex") == "2.0"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_orchestrator_hook_activates_in_fresh_process(tmp_path, agent):
     controls = tmp_path / "controls.json"
@@ -72,6 +76,7 @@ def test_orchestrator_hook_activates_in_fresh_process(tmp_path, agent):
     assert "Smart Router Orchestrator is on for this session." in output["additionalContext"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_subagent_audit_mismatch_is_silent(monkeypatch, caplog, agent):
     caplog.set_level("DEBUG", logger="ucode.cli")
@@ -103,6 +108,7 @@ def _checkout_skill_bundle(monkeypatch):
     monkeypatch.setattr(session_env, "CONTROLS_READ_RETRY_SECONDS", 0)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_smart_routed_session_installs_skill(tmp_path, monkeypatch, agent):
     monkeypatch.delenv(session_env.SESSION_ENV_VAR, raising=False)
@@ -118,6 +124,7 @@ def test_smart_routed_session_installs_skill(tmp_path, monkeypatch, agent):
     assert os.environ["UCODE_SMART_ROUTER_PYTHON"] == sys.executable
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.skipif(os.name == "nt", reason="Exercises the skill's POSIX shell commands")
 def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp_path, monkeypatch):
     agent = "claude"
@@ -153,6 +160,7 @@ def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp
         assert json.loads(session_path.read_text()) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "write_step,error_number",
     [
@@ -246,6 +254,7 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
     route.assert_called_once()
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 @pytest.mark.parametrize(
     "launch_mode,reason,turned_off",
     [
@@ -274,6 +283,7 @@ def test_omni_launches_turn_routing_off_without_a_reason(tmp_path, launch_mode, 
     assert saved == (dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0") if turned_off else {})
 
 
+@pytest.mark.owner(test_owner=TestOwner.XSH310)
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_session_controls_reply_with_the_session_state(tmp_path, agent):
     session_file = tmp_path / "env.json"

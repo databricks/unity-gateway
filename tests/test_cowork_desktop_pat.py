@@ -4,9 +4,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
+
 PAT_SCRIPT = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/desktop-pat.py"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("dns_error", [socket.EAI_NONAME, socket.EAI_AGAIN])
 def test_desktop_pat_revoke_retries_dns_failures(monkeypatch, tmp_path, dns_error):
     pat = runpy.run_path(str(PAT_SCRIPT))
@@ -27,6 +30,7 @@ def test_desktop_pat_revoke_retries_dns_failures(monkeypatch, tmp_path, dns_erro
     assert not state.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(("dns_error", "attempts"), [(socket.EAI_NONAME, 3), (socket.EAI_FAIL, 1)])
 def test_desktop_pat_revoke_fails_and_keeps_state_on_dns_errors(
     monkeypatch, tmp_path, dns_error, attempts

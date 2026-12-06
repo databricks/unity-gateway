@@ -9,6 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 from tests.integration.utils.model_discovery import claude_desktop_model_id
+from tests.owners import TestOwner
 from ucode import cli, config_io, managed_config, managed_files, state
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork, cowork_routing
@@ -20,6 +21,7 @@ from ucode.databricks import AnthropicModelCatalog
 from ucode.mcp import McpServiceListingRateLimited
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("flags", [[], ["--user"], ["--global"]])
 @pytest.mark.parametrize("failed", [False, True])
 def test_explicit_global_desktop_scope_is_command_local(monkeypatch, flags, failed):
@@ -48,6 +50,7 @@ def test_explicit_global_desktop_scope_is_command_local(monkeypatch, flags, fail
     assert not managed_files.machine_wide_only()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_global_skips_user_desktop_setup(monkeypatch):
     from ucode.agents.desktop import mdm
 
@@ -68,6 +71,7 @@ def test_global_skips_user_desktop_setup(monkeypatch):
     machine_configure.assert_called_once_with("https://workspace.example", None)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_global_skips_desktop_mdm_on_other_platforms(monkeypatch):
     from ucode.agents.desktop import mdm
 
@@ -82,6 +86,7 @@ def test_global_skips_desktop_mdm_on_other_platforms(monkeypatch):
     profile_write.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_global_desktop_provisioning_failure_warns(monkeypatch, capsys):
     message = "Could not update Desktop plugin: sudo authentication failed"
     from ucode.agents.desktop import mdm
@@ -149,6 +154,7 @@ def cowork_plugin(configuration, tmp_path, monkeypatch):
     return config_io.APP_DIR / cowork.MARKETPLACE_DIRECTORY_NAME / "plugins/ug"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("flow", ["single", "managed", "selected"])
 def test_successful_claude_setup_configures_desktop_once(configuration, monkeypatch, flow):
     configure = Mock()
@@ -181,6 +187,7 @@ def test_successful_claude_setup_configures_desktop_once(configuration, monkeypa
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("selection", [{"tool": "claude"}, {"selected_tools": ["claude"]}])
 def test_custom_model_location_is_forwarded_to_desktop(configuration, monkeypatch, selection):
     configure = Mock()
@@ -200,6 +207,7 @@ def test_custom_model_location_is_forwarded_to_desktop(configuration, monkeypatc
     assert configure.call_args.args[0]["workspace"] == configuration["workspace"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("flow", ["interactive", "single", "selected"])
 def test_custom_model_location_replaces_default_desktop_inventory(
     configuration, monkeypatch, tmp_path, flow
@@ -247,6 +255,7 @@ def test_custom_model_location_replaces_default_desktop_inventory(
     assert configuration["model_locations"]["claude"] == "main.default"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_failed_claude_is_not_setup_from_prior_available_tools(configuration, monkeypatch):
     configuration["last_configured_tools"] = ["codex"]
     configure = Mock()
@@ -264,6 +273,7 @@ def test_failed_claude_is_not_setup_from_prior_available_tools(configuration, mo
     revert_cowork.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_codex_only_does_not_configure_desktop(configuration, monkeypatch):
     configure = Mock()
     revert_cowork = Mock(return_value="removed")
@@ -279,6 +289,7 @@ def test_codex_only_does_not_configure_desktop(configuration, monkeypatch):
     revert_cowork.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_self_managed_agent_add_does_not_configure_desktop(configuration, monkeypatch):
     configure = Mock()
     monkeypatch.setattr(desktop_setup, "configure_claude_desktop", configure)
@@ -288,6 +299,7 @@ def test_self_managed_agent_add_does_not_configure_desktop(configuration, monkey
     configure.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_single_managed_setup_passes_catalog_scope_to_desktop(configuration, monkeypatch):
     configure = Mock()
     monkeypatch.setattr(desktop_setup, "configure_claude_desktop", configure)
@@ -312,6 +324,7 @@ def test_single_managed_setup_passes_catalog_scope_to_desktop(configuration, mon
     configure.assert_called_once_with(configuration, parent_schema="main.models")
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_single_managed_claude_configures_cowork(configuration, cowork_plugin, monkeypatch):
     managed = {"enabled_agents": {"claude": {"smart_routing_enabled": True}}}
     servers = [
@@ -351,6 +364,7 @@ def test_single_managed_claude_configures_cowork(configuration, cowork_plugin, m
     assert cowork_routing.is_enabled(configuration)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_single_unmanaged_claude_reconciles_empty_cowork(configuration, monkeypatch):
     configure_cowork = Mock()
     monkeypatch.setattr(desktop_setup, "configure_claude_desktop", lambda *a, **k: None)
@@ -365,6 +379,7 @@ def test_single_unmanaged_claude_reconciles_empty_cowork(configuration, monkeypa
     configure_cowork.assert_called_once_with(configuration, [], sync_plugin=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("flow", ["single", "managed", "selected"])
 def test_desktop_failure_preserves_successful_configure_exit(
     configuration, monkeypatch, capsys, flow
@@ -393,6 +408,7 @@ def test_desktop_failure_preserves_successful_configure_exit(
     assert "Desktop profile is not writable" in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_managed_claude_configures_cowork_after_mcp_and_skill_sync(configuration, monkeypatch):
     servers = [
         {
@@ -424,6 +440,7 @@ def test_managed_claude_configures_cowork_after_mcp_and_skill_sync(configuration
     configure_cowork.assert_called_once_with(configuration, servers, sync_plugin=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("flow", ["single", "managed"])
 @pytest.mark.parametrize("failed_sync", ["mcp", "skills"])
 def test_managed_sync_failure_preserves_existing_cowork(
@@ -482,6 +499,7 @@ def test_managed_sync_failure_preserves_existing_cowork(
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("flow", ["single", "managed"])
 @pytest.mark.parametrize("remove_connectors", [False, True], ids=["replace", "remove"])
 @pytest.mark.parametrize("failure", ["skills", "rate-limit", "discovery-error"])
@@ -576,6 +594,7 @@ def test_reconfigure_preserves_connectors_until_refresh_succeeds(
     assert "skill download unavailable" in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_unmanaged_configure_syncs_user_mcp_servers_to_cowork(configuration, monkeypatch):
     user_servers = [
         {
@@ -600,6 +619,7 @@ def test_unmanaged_configure_syncs_user_mcp_servers_to_cowork(configuration, mon
     configure_cowork.assert_called_once_with(configuration, user_servers, sync_plugin=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_managed_config_without_claude_preserves_cowork(configuration, monkeypatch):
     configuration["last_configured_tools"] = ["codex"]
     revert_cowork = Mock(return_value="removed")

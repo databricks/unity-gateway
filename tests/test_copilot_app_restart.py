@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.agents.desktop import copilot_app
 from ucode.agents.desktop import copilot_app_restart as restart
 
@@ -95,6 +96,7 @@ def _restart(script=None, *, closes_at=None, **system_kwargs):
 
 
 class TestTarget:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_parses_the_extensions_target(self):
         text = json.dumps(
             {"platform": "win32", "pid": 7, "app": "C:\\a\\github.exe", "home": "/h", "log": "/l"}
@@ -104,6 +106,7 @@ class TestTarget:
             "win32", 7, "C:\\a\\github.exe", Path("/h"), Path("/l")
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "text",
         [
@@ -121,12 +124,14 @@ class TestTarget:
 
 
 class TestWaitForIdle:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_idle_app_restarts_after_the_quiet_period(self):
         result, system, _ = _restart()
 
         assert result == "relaunched"
         assert system.calls[0] == ("terminate", 4242, restart.QUIET_S)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_turn_in_any_chat_delays_the_restart_until_that_chat_is_idle(self):
         result, system, _ = _restart(
             {5.0: ("ui-chat", "assistant.turn_start"), 90.0: ("ui-chat", "session.idle")}
@@ -136,6 +141,7 @@ class TestWaitForIdle:
         killed_at = system.calls[0][2]
         assert 90.0 + restart.QUIET_S <= killed_at <= 90.0 + restart.QUIET_S + 1.0
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_chat_that_never_goes_idle_gives_up(self):
         result, system, clock = _restart({1.0: ("chat", "user.message")})
 
@@ -143,6 +149,7 @@ class TestWaitForIdle:
         assert clock.t == pytest.approx(restart.IDLE_TIMEOUT_S, abs=1.0)
         assert system.calls == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_events_that_keep_coming_hold_the_restart_off(self):
         script = {float(t): ("chat", "assistant.streaming_delta") for t in range(0, 400, 5)}
 
@@ -151,12 +158,14 @@ class TestWaitForIdle:
         assert result == "busy"
         assert system.calls == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_app_that_closes_while_waiting_isnt_relaunched(self):
         result, system, _ = _restart({1.0: ("chat", "user.message")}, closes_at=3.0)
 
         assert result == "stopped"
         assert system.calls == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("error", "outcome"),
         [
@@ -175,6 +184,7 @@ class TestWaitForIdle:
 
 
 class TestRestartApp:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_linux_terminates_then_relaunches_with_the_session_environment(self):
         system = FakeSystem(Clock())
 
@@ -186,6 +196,7 @@ class TestRestartApp:
             {"HOME": "/home/u", "DISPLAY": ":0"},
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_failed_relaunch_is_retried_once(self):
         system = FakeSystem(Clock(), launches=(False, True))
         assert restart.restart_app(TARGET, **system.deps()) == "relaunched"
@@ -194,6 +205,7 @@ class TestRestartApp:
         assert restart.restart_app(TARGET, **system.deps()) == "relaunch_failed"
         assert [call[0] for call in system.calls] == ["terminate", "launch", "launch"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_an_app_that_doesnt_exit_is_left_running(self):
         clock = Clock()
         system = FakeSystem(clock, exits=False)
@@ -203,6 +215,7 @@ class TestRestartApp:
         assert [call[0] for call in system.calls] == ["terminate"]
         assert clock.t <= restart.EXIT_TIMEOUT_S + 1
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_macos_quits_the_app_then_opens_it_by_bundle_id(self):
         target = restart.Target("darwin", 4242, "com.github.githubapp", Path("/h"))
         system = FakeSystem(Clock())
@@ -215,6 +228,7 @@ class TestRestartApp:
         )
         assert system.calls[1][1] == ["/usr/bin/open", "-b", "com.github.githubapp"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_macos_falls_back_to_sigterm_when_osascript_fails(self):
         target = restart.Target("darwin", 4242, "com.github.githubapp", Path("/h"))
         system = FakeSystem(Clock(), osascript=False)
@@ -223,6 +237,7 @@ class TestRestartApp:
 
         assert system.calls[1][0] == "terminate"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_windows_closes_the_window_without_f_and_leaves_a_tray_app_running(self):
         target = restart.Target("win32", 4242, "C:\\GitHub\\github.exe", Path("/h"))
         system = FakeSystem(Clock(), exits=False)
@@ -232,6 +247,7 @@ class TestRestartApp:
         assert system.calls == [("run", ["taskkill", "/PID", "4242"])]
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_session_env_keeps_the_users_session_and_drops_the_runtimes():
     env = {
         "HOME": "/h",
@@ -253,6 +269,7 @@ def test_session_env_keeps_the_users_session_and_drops_the_runtimes():
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_main_logs_the_outcome_and_never_raises(tmp_path, monkeypatch):
     log = tmp_path / "app-restart.log"
     target = {"platform": "linux", "pid": 4242, "app": "/a", "home": str(tmp_path), "log": str(log)}
@@ -271,12 +288,14 @@ def test_main_logs_the_outcome_and_never_raises(tmp_path, monkeypatch):
     assert [line.split(" ", 1)[1] for line in lines] == ["relaunched", "failed: x"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_without_a_running_app_the_real_watch_gives_up(tmp_path):
     target = restart.Target("linux", 4242, "/a", tmp_path)
 
     assert restart.restart_when_idle(target) == "not_running"
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_the_cli_command_hands_the_target_to_the_helper(monkeypatch):
     from typer.testing import CliRunner
 
@@ -291,6 +310,7 @@ def test_the_cli_command_hands_the_target_to_the_helper(monkeypatch):
     assert seen == ['{"platform": "linux"}']
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_the_real_watch_reads_the_apps_session_channels(tmp_path):
     from urllib.parse import parse_qs, urlparse
 

@@ -11,9 +11,11 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
+from tests.owners import TestOwner
 from ucode.cli import mcp_proxy_cmd
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize("command", ["ug", "ucode"])
 @pytest.mark.parametrize("workspace_id", [None, "123"])
 def test_proxy_entrypoint_skips_agent_cli(tmp_path, command, workspace_id):
@@ -68,6 +70,7 @@ print(json.dumps({{"calls": calls, "loaded": [name for name in
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_proxy_explicit_workspace_and_profile(monkeypatch):
     from ucode import mcp_proxy_runtime
 
@@ -98,6 +101,7 @@ def test_proxy_explicit_workspace_and_profile(monkeypatch):
     assert calls == [(("https://endpoint", "https://explicit", "explicit"), {"use_pat": True})]
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_proxy_missing_workspace_reports_error(monkeypatch):
     from ucode import mcp_proxy_runtime
 
@@ -110,6 +114,7 @@ def test_proxy_missing_workspace_reports_error(monkeypatch):
     assert result.stdout == ""
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_proxy_drops_the_app_runtimes_trace_exporter_env(monkeypatch):
     import os
 

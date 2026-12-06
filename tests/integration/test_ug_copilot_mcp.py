@@ -7,6 +7,8 @@ from utils.constants import CLAUDE_TEST_MODEL, COPILOT_HEADLESS_FLAGS
 from utils.evidence import copilot_mcp_tool_calls
 from utils.terminal import TerminalProcess
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.copilot]
 
 MCP_SERVICE = "system.ai.web_search"
@@ -21,6 +23,7 @@ def _copilot_mcp_servers(session) -> dict:
     return json.loads(result.stdout)["mcpServers"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_mcp_add_copilot_registers_server_in_copilot_config(live_session, workspace):
     """Scenario: with a disabled server of their own in Copilot's user config, the developer
     configures Copilot, adds `system.ai.web_search` with `ug mcp add --agents copilot`, asks

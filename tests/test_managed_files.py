@@ -17,6 +17,7 @@ import pytest
 import ucode.agents.claude as claude_agent
 import ucode.codex_config as codex_config
 import ucode.config_io as config_io
+from tests.owners import TestOwner
 from ucode import managed_files
 
 _REAL_SUDO_REPLACE = managed_files._sudo_replace
@@ -28,6 +29,7 @@ _REAL_SUDO_NEEDS_PASSWORD = managed_files._sudo_needs_password
 _REAL_CLAUDE_MANAGED_SETTINGS_PATH = claude_agent._managed_settings_path
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_inherited_product_selectors_do_not_change_unit_test_defaults():
     names = (
         "UG_SKIP_OS_SETTINGS",
@@ -41,6 +43,7 @@ def test_inherited_product_selectors_do_not_change_unit_test_defaults():
     assert not present, f"Inherited selectors were not isolated: {present}"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_unit_selector_isolation_with_contaminated_parent_environment():
     env = dict(os.environ)
     for name in ("UG_TEST_SHARD", "UG_TEST_SHARD_REPORT", "PYTEST_ADDOPTS"):
@@ -166,6 +169,7 @@ class _FakeSudoWorkerProcess:
 
 
 class TestClearImmutableStatDenied:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_stat_denied_path_returns_no_flags_without_raising(self, monkeypatch):
         # Regression: `_clear_immutable` ran an unguarded path.exists() inside the sudo write; under a
         # root-locked /etc/codex that raised PermissionError and aborted the write ("without root").
@@ -181,6 +185,7 @@ class TestClearImmutableStatDenied:
 
 
 class TestImmutableFlags:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_macos_flags_are_cleared_and_restored(self, tmp_path, monkeypatch):
         path = tmp_path / "managed.json"
         path.write_text("{}", encoding="utf-8")
@@ -201,6 +206,7 @@ class TestImmutableFlags:
         assert ["/usr/bin/sudo", "chflags", "noschg,nouchg", str(path)] in calls
         assert ["/usr/bin/sudo", "chflags", "schg,uchg", str(path)] in calls
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_linux_flags_are_cleared_and_restored(self, tmp_path, monkeypatch):
         path = tmp_path / "managed.toml"
         path.write_text("", encoding="utf-8")
@@ -223,6 +229,7 @@ class TestImmutableFlags:
 
 
 class TestSudoReplace:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize(
         "body_error", [RuntimeError("setup failed"), KeyboardInterrupt(), SystemExit(2)]
     )
@@ -252,6 +259,7 @@ class TestSudoReplace:
         assert managed_files._managed_write_session_depth == 0
         assert warnings == ["The privileged settings session did not close cleanly."]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_session_reports_cleanup_failure_without_active_exception(self, monkeypatch):
         monkeypatch.setattr(managed_files.subprocess, "Popen", _FakeSudoWorkerProcess)
 
@@ -267,6 +275,7 @@ class TestSudoReplace:
         assert managed_files._managed_write_worker is None
         assert managed_files._managed_write_session_depth == 0
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("timeouts", [1, 2, 3])
     def test_worker_shutdown_is_bounded_and_closes_streams(self, monkeypatch, timeouts):
         monkeypatch.setattr(managed_files.subprocess, "Popen", _FakeSudoWorkerProcess)
@@ -299,6 +308,7 @@ class TestSudoReplace:
         assert process.stdout.closed
         assert process.stderr.closed
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_worker_closes_other_streams_after_broken_stdin(self, monkeypatch):
         monkeypatch.setattr(managed_files.subprocess, "Popen", _FakeSudoWorkerProcess)
         worker = managed_files._SudoReplaceWorker()
@@ -314,6 +324,7 @@ class TestSudoReplace:
         assert worker.stdout.closed
         assert worker.process.stderr.closed
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_session_requests_password_once_across_agent_phases(self, monkeypatch):
         processes: list[_FakeSudoWorkerProcess] = []
         notes: list[str] = []
@@ -334,6 +345,7 @@ class TestSudoReplace:
         assert notes == ["Enter password once to configure machine-wide coding agent settings."]
         assert len(processes) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_session_restarts_worker_after_it_exits(self, tmp_path, monkeypatch):
         processes: list[_FakeSudoWorkerProcess] = []
         notes: list[str] = []
@@ -367,6 +379,7 @@ class TestSudoReplace:
         assert [target for _source, target, _text in processes[1].requests] == [str(second)]
         assert len(notes) == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_reused_worker_still_reports_batch_success(self, monkeypatch):
         successes: list[str] = []
         monkeypatch.setattr(managed_files.subprocess, "Popen", _FakeSudoWorkerProcess)
@@ -385,6 +398,7 @@ class TestSudoReplace:
             "Settings configured for Codex",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_session_shares_one_lazy_sudo_process(self, tmp_path, monkeypatch):
         processes: list[_FakeSudoWorkerProcess] = []
 
@@ -432,6 +446,7 @@ class TestSudoReplace:
         assert all(not Path(source).exists() for source, _target, _text in process.requests)
         assert process.quit_received is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_unchanged_reconcile_starts_no_sudo_process(self, tmp_path, monkeypatch):
         path = tmp_path / "managed.json"
         path.write_text("same", encoding="utf-8")
@@ -458,6 +473,7 @@ class TestSudoReplace:
 
         assert result == "unchanged"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_outside_session_uses_one_sudo_process_and_path_arguments(self, tmp_path, monkeypatch):
         calls: list[tuple[list[str], dict]] = []
         source_path: Path | None = None
@@ -498,6 +514,7 @@ class TestSudoReplace:
         assert kwargs == {"capture_output": True, "text": True, "check": True, "stdin": None}
         assert source_path is not None and not source_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_noninteractive_new_file_is_created_with_sudo_n(self, tmp_path, monkeypatch):
         # The header mod's files are new files; a headless configure creates them with sudo -n.
         path = tmp_path / "register.ts"
@@ -521,6 +538,7 @@ class TestSudoReplace:
         assert "-n" in command
         assert kwargs["stdin"] is subprocess.DEVNULL
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize("denied", [False, True])
     def test_noninteractive_repair_uses_sudo_n_without_session_or_stdin(
         self, tmp_path, monkeypatch, denied
@@ -572,6 +590,7 @@ class TestSudoReplace:
         assert kwargs["check"] is True
         assert all(not source.exists() for source in source_paths)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_rejects_target_outside_fixed_allowlist_before_sudo(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
             managed_files.subprocess,
@@ -587,6 +606,7 @@ class TestSudoReplace:
         with pytest.raises(RuntimeError, match="Refusing unexpected managed-settings target"):
             _REAL_SUDO_REPLACE(tmp_path / "unexpected.json", "content")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_rejects_allowlisted_symlink_before_sudo(self, tmp_path, monkeypatch):
         target = tmp_path / "target.json"
         target.write_text("original", encoding="utf-8")
@@ -612,6 +632,7 @@ class TestSudoReplace:
         with pytest.raises(RuntimeError, match="Refusing to replace symlinked managed settings"):
             _REAL_SUDO_REPLACE(path, "content")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_shell_allowlist_matches_python_targets(self):
         """The shell worker's quoted allowlist must mirror _SUDO_REPLACE_TARGETS exactly."""
         body = managed_files._SUDO_REPLACE_SCRIPT.split("target_is_allowed() {", 1)[1].split(
@@ -627,6 +648,7 @@ class TestSudoReplace:
         }
         assert shell_entries == python_entries
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("os_enum", [managed_files.OS.LINUX, managed_files.OS.MACOS])
     def test_real_managed_path_helpers_are_allowlisted(self, os_enum, monkeypatch):
         """The paths the agent helpers compute must be in the sudo-replace allowlist."""
@@ -653,6 +675,7 @@ class TestWorkspacePolicyWriter:
         monkeypatch.setattr(managed_files.os, "geteuid", lambda: 1000, raising=False)
         return path
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_identical_policy_does_not_invoke_sudo(self, policy_path, monkeypatch):
         policy_path.write_text("installed")
         monkeypatch.setattr(
@@ -662,6 +685,7 @@ class TestWorkspacePolicyWriter:
         )
         managed_files.update_workspace_policy(policy_path, "installed", interactive=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize("desired_text", ["new", None])
     @pytest.mark.parametrize("interactive", [False, True])
     def test_nonroot_launch_never_probes_or_invokes_sudo(
@@ -685,6 +709,7 @@ class TestWorkspacePolicyWriter:
             )
         assert policy_path.read_text() == "old"
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_nonroot_launch_cannot_install_initial_policy(self, policy_path, monkeypatch):
         monkeypatch.setattr(
             managed_files.subprocess,
@@ -695,6 +720,7 @@ class TestWorkspacePolicyWriter:
             managed_files.update_workspace_policy(policy_path, "new", allow_sudo=False)
         assert not policy_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_changed_interactive_policy_uses_existing_prompting_writer(
         self, policy_path, monkeypatch
     ):
@@ -709,6 +735,7 @@ class TestWorkspacePolicyWriter:
         managed_files.update_workspace_policy(policy_path, "new", interactive=True, allow_sudo=True)
         assert calls == [(policy_path, "new")]
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.skipif(sys.platform == "win32", reason="The workspace-policy writer is Unix-only")
     def test_noninteractive_policy_update_uses_sudo_n(self, policy_path, monkeypatch):
         monkeypatch.setattr(managed_files.sys.stdin, "isatty", lambda: False)
@@ -726,6 +753,7 @@ class TestWorkspacePolicyWriter:
         assert policy_path.read_text() == "new"
         assert not Path(calls[0][-2]).exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_failed_privileged_update_leaves_original_file(self, policy_path, monkeypatch):
         policy_path.write_text("old")
 
@@ -737,6 +765,7 @@ class TestWorkspacePolicyWriter:
             managed_files.update_workspace_policy(policy_path, "new", allow_sudo=True)
         assert policy_path.read_text() == "old"
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.skipif(sys.platform == "win32", reason="The workspace-policy writer is Unix-only")
     def test_interactive_policy_removal_may_prompt(self, policy_path, monkeypatch):
         policy_path.write_text("old")
@@ -753,6 +782,7 @@ class TestWorkspacePolicyWriter:
         assert calls[0][0:2] == [managed_files._SUDO, "/bin/sh"]
         assert "remove" in calls[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.skipif(sys.platform == "win32", reason="The workspace-policy writer is Unix-only")
     @pytest.mark.parametrize(("interactive", "timeout"), [(True, None), (False, 30)])
     def test_policy_removal_waits_for_a_password_prompt(
@@ -773,6 +803,7 @@ class TestWorkspacePolicyWriter:
         )
         assert seen["timeout"] == timeout
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.skipif(sys.platform == "win32", reason="The workspace-policy writer is Unix-only")
     def test_failed_policy_update_reports_why_sudo_failed(self, policy_path, monkeypatch):
         policy_path.write_text("old")
@@ -787,6 +818,7 @@ class TestWorkspacePolicyWriter:
             )
         assert "sudo: a password is required" in str(error.value)
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.skipif(sys.platform == "win32", reason="The workspace-policy writer is Unix-only")
     def test_timed_out_policy_update_decodes_sudo_output(self, policy_path, monkeypatch):
         policy_path.write_text("old")
@@ -800,6 +832,7 @@ class TestWorkspacePolicyWriter:
         assert "sudo: still waiting" in str(error.value)
         assert "b'" not in str(error.value)
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.skipif(sys.platform == "win32", reason="The workspace-policy writer is Unix-only")
     def test_policy_removal_compares_the_raw_bytes(self, policy_path, monkeypatch):
         """A BOM or CRLF endings must survive into the copy the script compares before deleting."""
@@ -816,6 +849,7 @@ class TestWorkspacePolicyWriter:
         managed_files.update_workspace_policy(policy_path, None, allow_sudo=True)
         assert seen["source"] == raw
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.skipif(sys.platform == "win32", reason="The workspace-policy writer is Unix-only")
     def test_root_policy_update_does_not_need_sudo(self, policy_path, monkeypatch):
         monkeypatch.setattr(managed_files.os, "geteuid", lambda: 0)
@@ -832,6 +866,7 @@ class TestWorkspacePolicyWriter:
         )
         assert calls[0][0:4] == ["/usr/bin/env", "SUDO_UID=0", "/bin/sh", "-c"]
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_policy_dry_run_never_invokes_sudo(self, policy_path, monkeypatch):
         config_io.set_dry_run(True)
         monkeypatch.setattr(
@@ -842,6 +877,7 @@ class TestWorkspacePolicyWriter:
         managed_files.update_workspace_policy(policy_path, "new", interactive=True, allow_sudo=True)
         assert not policy_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_policy_symlink_is_rejected_before_sudo(self, policy_path, tmp_path, monkeypatch):
         target = tmp_path / "user-file.json"
         target.write_text("user settings")
@@ -878,9 +914,11 @@ class TestWindowsWorkspacePolicyWriter:
         monkeypatch.setattr(managed_files.subprocess_cross_os, "run", run)
         return path
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_path_is_under_program_data(self, policy_path, tmp_path):
         assert policy_path == tmp_path / "ProgramData" / "UnityGateway" / "managed-settings.json"
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_posix_path_is_unchanged_off_windows(self, monkeypatch):
         monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.LINUX)
 
@@ -888,6 +926,7 @@ class TestWindowsWorkspacePolicyWriter:
             "/etc/unitygateway/managed-settings.json"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_elevated_run_installs_replaces_and_removes(self, policy_path, tmp_path):
         managed_files.update_workspace_policy(policy_path, "one")
         assert policy_path.read_text(encoding="utf-8") == "one"
@@ -898,6 +937,7 @@ class TestWindowsWorkspacePolicyWriter:
         managed_files.update_workspace_policy(policy_path, None, allow_sudo=True)
         assert not policy_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_folder_is_given_to_administrators_with_read_for_users(self, policy_path, tmp_path):
         managed_files.update_workspace_policy(policy_path, "one")
 
@@ -917,6 +957,7 @@ class TestWindowsWorkspacePolicyWriter:
             ],
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_unsecured_folder_blocks_the_write(self, policy_path):
         self.returncode = 5
 
@@ -925,6 +966,7 @@ class TestWindowsWorkspacePolicyWriter:
 
         assert not policy_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize("allow_sudo", [False, True])
     @pytest.mark.parametrize("desired_text", ["new", None])
     def test_standard_user_gets_the_admin_hint(
@@ -942,11 +984,13 @@ class TestWindowsWorkspacePolicyWriter:
         assert policy_path.read_text(encoding="utf-8") == "old"
         assert not self.calls
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_elevated_launch_writes_like_root(self, policy_path):
         managed_files.update_workspace_policy(policy_path, "new", allow_sudo=False)
 
         assert policy_path.read_text(encoding="utf-8") == "new"
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_unchanged_policy_needs_no_elevation(self, policy_path, monkeypatch):
         policy_path.parent.mkdir(parents=True)
         policy_path.write_text("same", encoding="utf-8")
@@ -954,6 +998,7 @@ class TestWindowsWorkspacePolicyWriter:
 
         managed_files.update_workspace_policy(policy_path, "same")
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_skip_mode_is_rejected(self, policy_path, monkeypatch):
         monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
 
@@ -962,6 +1007,7 @@ class TestWindowsWorkspacePolicyWriter:
 
         assert not policy_path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_dry_run_writes_nothing(self, policy_path):
         config_io.set_dry_run(True)
 
@@ -970,10 +1016,12 @@ class TestWindowsWorkspacePolicyWriter:
         assert not policy_path.exists()
         assert not self.calls
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_refuses_an_unexpected_target(self, policy_path, tmp_path):
         with pytest.raises(RuntimeError, match="unexpected workspace-policy target"):
             managed_files.update_workspace_policy(tmp_path / "elsewhere.json", "new")
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_refuses_a_linked_folder(self, policy_path, tmp_path):
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir()
@@ -989,6 +1037,7 @@ class TestWindowsWorkspacePolicyWriter:
 class TestWorkspacePolicyAsRoot:
     _real_replace = staticmethod(managed_files._sudo_replace)
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_direct_root_run_points_sudo_uid_at_root(self, tmp_path, monkeypatch):
         """Under `sudo ug configure` SUDO_UID names the caller, but root owns the temp source."""
         path = tmp_path / "unitygateway" / "managed-settings.json"
@@ -1012,6 +1061,7 @@ class TestWorkspacePolicyAsRoot:
         command, _kwargs = calls[0]
         assert command[0:3] == ["/usr/bin/env", "SUDO_UID=0", "/bin/sh"]
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize("interactive", [False, True], ids=["headless", "interactive"])
     def test_agent_settings_writes_point_sudo_uid_at_root_too(
         self, tmp_path, monkeypatch, interactive
@@ -1041,6 +1091,7 @@ class TestWorkspacePolicyAsRoot:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The managed writer is Unix-only")
 class TestManagedWorkerShell:
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize("existing", [False, True])
     def test_real_shell_enforces_workspace_policy_permissions(self, tmp_path, existing):
         source = tmp_path / "source.json"
@@ -1088,6 +1139,7 @@ chown() {
         assert f"0:0 {parent}" in ownership_log.read_text()
         assert len(ownership_log.read_text().splitlines()) >= 2
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize(
         ("changed", "neighbor"), [(False, False), (True, False), (False, True)]
     )
@@ -1128,6 +1180,7 @@ chown() {
             # The emptied folder goes too; one holding anything else stays.
             assert policy_dir.exists() == neighbor
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("failed_step", ["", "metadata", "content", "rename"])
     def test_real_shell_preserves_file_on_failed_step(self, tmp_path, failed_step):
         """Exercise the actual shell protocol without sudo, using only temporary files."""
@@ -1183,6 +1236,7 @@ mv() {
         assert target.stat().st_mode & 0o777 == 0o640
         assert not list(tmp_path.glob(".managed_config.toml.ucode.*"))
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("missing_parents", [0, 1, 2])
     def test_real_shell_creates_missing_file(self, tmp_path, missing_parents):
         """The new-file branch installs content, mode, and (root) ownership from scratch."""
@@ -1247,10 +1301,12 @@ chown() {
 class TestManagedSettingsSkipped:
     """``UG_SKIP_OS_SETTINGS`` opts out of every OS-managed-file operation."""
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     def test_absent_env_does_not_skip(self, monkeypatch):
         monkeypatch.delenv(managed_files.SKIP_OS_SETTINGS_ENV, raising=False)
         assert managed_files.managed_settings_skipped() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     @pytest.mark.parametrize("value", ["1", "true", "TRUE", "Yes", "on", " on "])
     def test_truthy_values_skip(self, monkeypatch, value):
         monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, value)
@@ -1259,11 +1315,13 @@ class TestManagedSettingsSkipped:
         # (the real gate; the autouse fixture otherwise pins support on).
         assert _REAL_MANAGED_FILES_SUPPORTED() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     @pytest.mark.parametrize("value", ["0", "false", "off", "no", ""])
     def test_falsey_values_do_not_skip(self, monkeypatch, value):
         monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, value)
         assert managed_files.managed_settings_skipped() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.RCLAREY)
     def test_skip_prevents_privileged_write(self, monkeypatch):
         monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
         # Use the real gate so skipping short-circuits before sudo (fixture otherwise pins it on).
@@ -1319,9 +1377,11 @@ class TestWindowsManagedWrites:
             parser=tomllib.loads,
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_path_is_under_64_bit_program_files(self, windows, tmp_path):
         assert windows == tmp_path / "Program Files" / "ClaudeCode" / "managed-settings.json"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_reads_file_written_with_a_bom(self, windows):
         # Windows PowerShell 5.1's `Set-Content -Encoding UTF8` prefixes a BOM.
         windows.parent.mkdir(parents=True)
@@ -1329,6 +1389,7 @@ class TestWindowsManagedWrites:
 
         assert json.loads(managed_files.read_managed_file(windows)) == {"apiKeyHelper": "it"}
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("admin", [True, False])
     def test_writes_follow_elevation_not_the_terminal(self, windows, monkeypatch, admin):
         monkeypatch.setattr(managed_files.system_cross_os, "is_admin", lambda: admin)
@@ -1338,6 +1399,7 @@ class TestWindowsManagedWrites:
         assert managed_files.managed_writes_allowed(repair_existing=True) is admin
         assert managed_files._sudo_may_prompt() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_elevated_headless_run_creates_file(self, windows, monkeypatch):
         # Device provisioning runs `ug configure` elevated and without a terminal.
         monkeypatch.setattr(managed_files.system_cross_os, "is_admin", lambda: True)
@@ -1348,6 +1410,7 @@ class TestWindowsManagedWrites:
         assert windows.read_text(encoding="utf-8") == '{"apiKeyHelper": "ug"}\n'
         assert [entry.name for entry in windows.parent.iterdir()] == [windows.name]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_non_admin_update_quits_with_admin_hint(self, windows, monkeypatch):
         windows.parent.mkdir(parents=True)
         windows.write_text('{"apiKeyHelper": "old"}\n', encoding="utf-8")
@@ -1358,6 +1421,7 @@ class TestWindowsManagedWrites:
 
         assert windows.read_text(encoding="utf-8") == '{"apiKeyHelper": "old"}\n'
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_elevated_revert_removes_created_file(self, windows, monkeypatch):
         monkeypatch.setattr(managed_files.system_cross_os, "is_admin", lambda: True)
         self._reconcile(windows, '{"apiKeyHelper": "ug"}\n')
@@ -1369,6 +1433,7 @@ class TestWindowsManagedWrites:
         assert result == "removed"
         assert not windows.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_non_admin_revert_quits_with_admin_hint(self, windows, monkeypatch):
         monkeypatch.setattr(managed_files.system_cross_os, "is_admin", lambda: True)
         self._reconcile(windows, '{"apiKeyHelper": "ug"}\n')
@@ -1381,12 +1446,14 @@ class TestWindowsManagedWrites:
 
         assert windows.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_refuses_unexpected_target(self, windows, tmp_path, monkeypatch):
         monkeypatch.setattr(managed_files.system_cross_os, "is_admin", lambda: True)
 
         with pytest.raises(RuntimeError, match="unexpected managed-settings target"):
             managed_files._windows_replace(tmp_path / "elsewhere.json", "{}")
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_agent_paths(self, windows, monkeypatch):
         monkeypatch.setattr(claude_agent, "current_os", lambda: managed_files.OS.WINDOWS)
         monkeypatch.setattr(codex_config, "current_os", lambda: managed_files.OS.WINDOWS)
@@ -1406,6 +1473,7 @@ class TestWindowsManagedWrites:
         monkeypatch.setattr(managed_files.subprocess_cross_os, "run", run)
         return calls
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_elevated_run_writes_codex_requirements(self, windows, tmp_path, monkeypatch):
         monkeypatch.setattr(managed_files.system_cross_os, "is_admin", lambda: True)
         monkeypatch.setenv("SystemRoot", str(tmp_path / "Windows"))
@@ -1434,6 +1502,7 @@ class TestWindowsManagedWrites:
             ],
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_unsecured_codex_folder_blocks_the_write(self, windows, monkeypatch):
         monkeypatch.setattr(managed_files.system_cross_os, "is_admin", lambda: True)
         self._record_icacls(monkeypatch, returncode=5)
@@ -1444,6 +1513,7 @@ class TestWindowsManagedWrites:
 
         assert not path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.skipif(sys.platform != "win32", reason="needs the real icacls")
     def test_standard_users_can_only_read_secured_codex_folder(self, windows, monkeypatch):
         # The Windows CI lane is elevated, so this runs the real icacls on a temporary ProgramData.
@@ -1472,6 +1542,7 @@ class TestWindowsManagedWrites:
         assert "BUILTIN\\Users:(I)(RX)" in acl
         assert not re.search(r"\\Users:.*\((F|M|W)\)", acl)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_refuses_linked_codex_folder(self, windows, tmp_path, monkeypatch):
         # Standard users can create folders under ProgramData, including links elsewhere.
         monkeypatch.setattr(managed_files.system_cross_os, "is_admin", lambda: True)
@@ -1489,6 +1560,7 @@ class TestWindowsManagedWrites:
 
         assert not any(elsewhere.iterdir())
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_codex_system_config_uses_same_programdata_folder_security(
         self, windows, tmp_path, monkeypatch
     ):
@@ -1511,6 +1583,7 @@ class TestManagedWriteSkippedWarning:
         monkeypatch.setattr(managed_files, "print_warning", captured.append)
         return captured
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_batched_setup_names_the_file_it_could_not_write(self, warnings, tmp_path):
         path = tmp_path / "requirements.toml"
 
@@ -1521,6 +1594,7 @@ class TestManagedWriteSkippedWarning:
             f"{path} wasn't updated: this run has no terminal to approve sudo. Run `ug configure` to update it."
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_dry_run_stays_quiet(self, warnings, monkeypatch, tmp_path):
         monkeypatch.setattr(managed_files, "is_dry_run", lambda: True)
 
@@ -1529,12 +1603,14 @@ class TestManagedWriteSkippedWarning:
 
         assert warnings == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_launches_stay_quiet(self, warnings, tmp_path):
         # Launches reconfigure on every run, outside configure's batch.
         managed_files.warn_managed_write_skipped(tmp_path, {}, {"model_provider": "Databricks"})
 
         assert warnings == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_up_to_date_file_needs_no_warning(self, warnings, tmp_path):
         # Only ug's own User-Agent versions differ, which doesn't change the file's meaning.
         current = {"http_headers": {"User-Agent": "ucode/1.0 codex/0.154.0"}}
@@ -1547,6 +1623,7 @@ class TestManagedWriteSkippedWarning:
 
 
 class TestManagedFileLifecycle:
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_noninteractive_creation_is_blocked(self, tmp_path, backup_dir, monkeypatch):
         path = tmp_path / "managed.json"
         monkeypatch.setattr(managed_files.sys.stdin, "isatty", lambda: False)
@@ -1569,6 +1646,7 @@ class TestManagedFileLifecycle:
         assert not path.exists()
         assert not backup_dir.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_noninteractive_revert_is_blocked(self, tmp_path, backup_dir, monkeypatch):
         path = tmp_path / "managed.json"
         path.write_text('{"enterprise": true}\n', encoding="utf-8")
@@ -1594,6 +1672,7 @@ class TestManagedFileLifecycle:
 
         assert path.read_text(encoding="utf-8") == '{"enterprise": true, "ucode": true}\n'
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_noninteractive_repair_preserves_policy_and_backup(
         self, tmp_path, backup_dir, monkeypatch
     ):
@@ -1630,6 +1709,7 @@ class TestManagedFileLifecycle:
         assert snapshots.original_before_ug == json.loads(original)
         assert snapshots.last_applied_by_ug == json.loads(desired)
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_noninteractive_permission_failure_preserves_file_and_does_not_retry(
         self, tmp_path, backup_dir, monkeypatch
     ):
@@ -1668,6 +1748,7 @@ class TestManagedFileLifecycle:
             "claude", json.loads
         ).original_before_ug == json.loads(original)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_dry_run_does_not_write_or_backup(self, tmp_path, backup_dir, monkeypatch):
         path = tmp_path / "managed.json"
         config_io.set_dry_run(True)
@@ -1687,6 +1768,7 @@ class TestManagedFileLifecycle:
         assert result == "written"
         assert not backup_dir.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_unsupported_platform_skips(self, tmp_path, monkeypatch):
         monkeypatch.setattr(managed_files, "managed_files_supported", lambda: False)
         monkeypatch.setattr(
@@ -1704,6 +1786,7 @@ class TestManagedFileLifecycle:
 
         assert result == "unsupported"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_permission_failure_is_actionable(self, tmp_path, backup_dir, monkeypatch):
         path = tmp_path / "managed.json"
 
@@ -1723,6 +1806,7 @@ class TestManagedFileLifecycle:
             )
         assert (backup_dir / "manifest.json").exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_reconcile_refuses_symlink_target(self, tmp_path, backup_dir, monkeypatch):
         target = tmp_path / "real.json"
         target.write_text("{}", encoding="utf-8")
@@ -1742,6 +1826,7 @@ class TestManagedFileLifecycle:
                 parser=json.loads,
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_reconcile_backs_up_before_write(self, tmp_path, backup_dir, monkeypatch):
         path = tmp_path / "managed.json"
         path.write_text('{"enterprise": true}\n', encoding="utf-8")
@@ -1767,6 +1852,7 @@ class TestManagedFileLifecycle:
         manifest = json.loads((backup_dir / "manifest.json").read_text())
         assert manifest["files"]["claude"]["original_existed"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_snapshots_report_paths_ucode_wrote_to_the_file(
         self, tmp_path, backup_dir, monkeypatch
     ):
@@ -1791,6 +1877,7 @@ class TestManagedFileLifecycle:
         assert snapshots.original_before_ug == {"enterprise": True}
         assert snapshots.last_applied_by_ug == {"enterprise": True, "ucode": True}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_batch_messages_name_all_agents_once(self, tmp_path, backup_dir, monkeypatch):
         notes: list[str] = []
         successes: list[str] = []
@@ -1817,6 +1904,7 @@ class TestManagedFileLifecycle:
         assert notes == ["Enter password to configure settings for Codex and Claude Code."]
         assert successes == ["Settings configured for Codex and Claude Code"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_unchanged_file_never_creates_backup(self, tmp_path, backup_dir, monkeypatch):
         path = tmp_path / "managed.json"
         path.write_text("same", encoding="utf-8")
@@ -1836,6 +1924,7 @@ class TestManagedFileLifecycle:
         assert result == "unchanged"
         assert not backup_dir.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_semantic_noop_with_parser_retains_bytes_without_write(
         self, tmp_path, backup_dir, monkeypatch
     ):
@@ -1858,6 +1947,7 @@ class TestManagedFileLifecycle:
         assert path.read_text() == '{"b": 2, "a": 1}\n'  # exact bytes retained
         assert not backup_dir.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_semantically_different_with_parser_still_writes(
         self, tmp_path, backup_dir, monkeypatch
     ):
@@ -1881,6 +1971,7 @@ class TestManagedFileLifecycle:
         assert result == "written"
         assert json.loads(path.read_text()) == {"a": 2}
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_user_agent_version_only_difference_is_unchanged_without_write(
         self, tmp_path, backup_dir, monkeypatch
     ):
@@ -1903,6 +1994,7 @@ class TestManagedFileLifecycle:
         assert path.read_text() == '{"User-Agent": "ucode/1.0 claude/2.1.288", "a": 1}\n'
         assert not backup_dir.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_user_agent_change_with_another_change_still_writes(
         self, tmp_path, backup_dir, monkeypatch
     ):
@@ -1924,6 +2016,7 @@ class TestManagedFileLifecycle:
         assert result == "written"
         assert json.loads(path.read_text()) == {"User-Agent": "ucode/1.1 claude/2.1.289", "a": 2}
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_version_only_user_agent_difference_is_not_a_conflict(self):
         existing = {"h": {"User-Agent": "ucode/1.0 codex/0.1"}, "a": 1}
         desired = {"h": {"User-Agent": "ucode/1.1 codex/unknown"}, "a": 1}
@@ -1931,6 +2024,7 @@ class TestManagedFileLifecycle:
         assert managed_files.managed_file_conflicts(existing, desired, [["h"], ["a"]]) == []
         assert managed_files.managed_file_conflicts(existing, {**desired, "a": 2}, [["a"]]) == ["a"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         ("value", "masked"),
         [
@@ -1950,6 +2044,7 @@ class TestManagedFileLifecycle:
     def test_mask_user_agent_versions_masks_only_ug_version_tokens(self, value, masked):
         assert managed_files.mask_user_agent_versions(value) == masked
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("user_agent", "token"),
         [
@@ -1967,6 +2062,7 @@ class TestManagedFileLifecycle:
     def test_ug_agent_token_accepts_optional_platform_suffix(self, user_agent, token):
         assert managed_files.ug_agent_token(user_agent, "claude") == token
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "user_agent",
         [
@@ -1982,6 +2078,7 @@ class TestManagedFileLifecycle:
         header = managed_files.mask_user_agent_versions({"h": f"a: 1\nUser-Agent: {user_agent}"})
         assert header == {"h": "a: 1\nUser-Agent: ucode/* claude/*"}
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_mdm_marker_counts_only_for_explicit_configure(self, monkeypatch):
         plain = {"User-Agent": "ucode/1.0 claude/2.2 (macos 15.1; arm64)"}
         mdm = {"User-Agent": "ucode/1.1 claude/2.3 (macos 15.2; arm64; mdm)"}
@@ -1995,6 +2092,7 @@ class TestManagedFileLifecycle:
         assert managed_files.managed_file_conflicts(plain, mdm, [["User-Agent"]]) == ["User-Agent"]
         assert managed_files.managed_file_conflicts(mdm, plain, [["User-Agent"]]) == ["User-Agent"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_ug_upgrade_adding_platform_suffix_is_not_a_conflict(self):
         # A file written by an older ug (no suffix) must not force a sudo rewrite on upgrade.
         existing = {"h": {"User-Agent": "ucode/1.0 codex/0.1"}, "a": 1}
@@ -2004,6 +2102,7 @@ class TestManagedFileLifecycle:
         assert managed_files.managed_file_conflicts(desired, existing, [["h"], ["a"]]) == []
         assert managed_files.managed_file_conflicts(existing, {**desired, "a": 2}, [["a"]]) == ["a"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_verified_check_uses_fingerprint(self, tmp_path):
         path = tmp_path / "managed.json"
         path.write_text("current", encoding="utf-8")
@@ -2014,6 +2113,7 @@ class TestManagedFileLifecycle:
         path.write_text("changed-content", encoding="utf-8")
         assert managed_files.managed_file_is_verified(state, "claude", path) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_revert_restores_exact_original(self, tmp_path, backup_dir, monkeypatch):
         path = tmp_path / "managed.json"
         path.write_text('{"enterprise": true}\n', encoding="utf-8")
@@ -2042,6 +2142,7 @@ class TestManagedFileLifecycle:
         assert path.read_text() == '{"enterprise": true}\n'
         assert json.loads((backup_dir / "manifest.json").read_text())["files"] == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_revert_removes_file_created_by_ucode(self, tmp_path, backup_dir, monkeypatch):
         path = tmp_path / "managed.json"
         monkeypatch.setattr(
@@ -2069,6 +2170,7 @@ class TestManagedFileLifecycle:
         assert result == "removed"
         assert not path.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_revert_preserves_external_changes(self, tmp_path, backup_dir, monkeypatch):
         path = tmp_path / "managed.json"
         path.write_text('{"enterprise": "original"}\n', encoding="utf-8")
@@ -2100,6 +2202,7 @@ class TestManagedFileLifecycle:
         assert result == "ucode entries removed; external changes preserved"
         assert json.loads(path.read_text()) == {"enterprise": "new-policy", "new": True}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_reconcile_retries_exact_mdm_restore_once(self, tmp_path, backup_dir, monkeypatch):
         path = tmp_path / "managed.json"
         path.write_text('{"enterprise": true}\n', encoding="utf-8")
@@ -2124,6 +2227,7 @@ class TestManagedFileLifecycle:
 
         assert calls == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_reconcile_preserves_concurrent_policy_change(self, tmp_path, backup_dir, monkeypatch):
         path = tmp_path / "managed.json"
         path.write_text('{"enterprise": "old"}\n', encoding="utf-8")
@@ -2147,6 +2251,7 @@ class TestManagedFileLifecycle:
 
 
 class TestSemanticEqual:
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         "left,right,expected",
         [
@@ -2173,12 +2278,14 @@ class TestSemanticEqual:
     def test_scalars_and_containers(self, left, right, expected):
         assert managed_files.is_semantically_equal(left, right) is expected
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_nan_floats_compare_equal(self):
         # A config that already holds a NaN must not be rewritten on every launch.
         assert managed_files.is_semantically_equal(float("nan"), float("nan")) is True
         assert managed_files.is_semantically_equal({"x": float("nan")}, {"x": float("nan")}) is True
         assert managed_files.is_semantically_equal(float("nan"), 1.0) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_unwraps_tomlkit_values(self):
         import tomlkit
 
@@ -2190,6 +2297,7 @@ class TestSemanticEqual:
         assert managed_files.is_semantically_equal(doc, {"b": 1, "i": 1, "t": {"k": "v"}}) is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_revert_semantic_noop_preserves_bytes_without_sudo(tmp_path, backup_dir, monkeypatch):
     # An admin who edited ug's owned value to their own leaves nothing for revert to remove; the
     # three-way merge is a semantic no-op and must not shell out to sudo just to reserialize.
@@ -2224,6 +2332,7 @@ def test_revert_semantic_noop_preserves_bytes_without_sudo(tmp_path, backup_dir,
     assert path.read_text() == admin_text  # exact bytes preserved
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 @pytest.mark.parametrize("command", [None, "ug configure", "ug revert"])
 @pytest.mark.parametrize("os_name", ["LINUX", "WINDOWS"])
 @pytest.mark.parametrize(
@@ -2247,6 +2356,7 @@ def test_managed_writes_policy(
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.parametrize("interactive", [False, True])
 def test_sudo_command_derives_prompt_policy(monkeypatch, interactive):
     monkeypatch.setattr(managed_files.sys.stdin, "isatty", lambda: interactive)
@@ -2273,6 +2383,7 @@ class TestPasswordNote:
         monkeypatch.setattr(managed_files.subprocess_cross_os, "run", run)
         return commands
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_passwordless_sudo_suppresses_the_note_and_is_checked_once(self, monkeypatch):
         notes: list[str] = []
         commands = self._fake_sudo(monkeypatch, 0)
@@ -2284,6 +2395,7 @@ class TestPasswordNote:
         assert notes == []
         assert commands == [["/usr/bin/sudo", "-n", "true"]]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_sudo_needing_a_password_still_prints_the_note(self, monkeypatch):
         notes: list[str] = []
         self._fake_sudo(monkeypatch, 1)
@@ -2293,6 +2405,7 @@ class TestPasswordNote:
 
         assert notes == ["Enter password to configure settings for Codex."]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_passwordless_batch_still_reports_success(self, monkeypatch):
         successes: list[str] = []
         self._fake_sudo(monkeypatch, 0)
@@ -2304,6 +2417,7 @@ class TestPasswordNote:
 
         assert successes == ["Settings configured for Codex"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_no_sudo_call_on_windows_or_in_dry_run(self, monkeypatch):
         commands = self._fake_sudo(monkeypatch, 0)
 
@@ -2329,6 +2443,7 @@ class TestPerUserPaths:
         shared.mkdir(parents=True)
         return home, shared
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_reports_paths_in_any_users_home(self, monkeypatch, tmp_path):
         home, shared = self._roots(monkeypatch, tmp_path)
         mine = str(home / ".local" / "bin" / "ug")
@@ -2337,6 +2452,7 @@ class TestPerUserPaths:
 
         assert managed_files.per_user_paths([mine, theirs, ok]) == [mine, theirs]
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_follows_a_shared_symlink_into_a_home(self, monkeypatch, tmp_path):
         home, shared = self._roots(monkeypatch, tmp_path)
         target = home / ".local" / "share" / "ug"
@@ -2347,6 +2463,7 @@ class TestPerUserPaths:
 
         assert managed_files.per_user_paths([str(link)]) == [str(link)]
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_ignores_a_home_of_the_filesystem_root(self, monkeypatch, tmp_path):
         # Some MDM and system jobs run with HOME=/, which would otherwise contain every path.
         _, shared = self._roots(monkeypatch, tmp_path)
@@ -2356,6 +2473,7 @@ class TestPerUserPaths:
 
         assert managed_files.per_user_paths([str(shared / "ug"), theirs]) == [theirs]
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_without_a_profiles_folder_checks_only_home(self, monkeypatch, tmp_path):
         home, _ = self._roots(monkeypatch, tmp_path)
         monkeypatch.setattr(managed_files.system_cross_os, "user_profiles_dir", lambda: None)

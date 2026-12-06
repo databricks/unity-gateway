@@ -6,10 +6,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import launcher
 
 
 class TestExecOrSpawn:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_posix_uses_execvp(self):
         # On POSIX the agent process replaces ucode via execvp — no Popen.
         with (
@@ -21,6 +23,7 @@ class TestExecOrSpawn:
         execvp.assert_called_once_with("claude", ["claude", "--settings", "x"])
         popen.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_windows_spawns_and_waits(self):
         # On Windows there is no real exec; we must spawn + wait so the parent
         # shell does not resume and corrupt the terminal (issue #173).
@@ -38,6 +41,7 @@ class TestExecOrSpawn:
         proc.wait.assert_called_once()
         assert exc.value.code == 0
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_windows_propagates_child_exit_code(self):
         proc = MagicMock()
         proc.wait.return_value = 42
@@ -49,6 +53,7 @@ class TestExecOrSpawn:
                 launcher.exec_or_spawn(["claude.exe"])
         assert exc.value.code == 42
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_windows_passes_prompt_metacharacters_without_a_shell(self):
         proc = MagicMock()
         proc.wait.return_value = 0
@@ -64,6 +69,7 @@ class TestExecOrSpawn:
         popen.assert_called_once_with(argv)
         assert exc.value.code == 0
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_windows_keyboard_interrupt_forwards_sigint(self):
         proc = MagicMock()
         # First wait() is interrupted; after forwarding SIGINT the child exits 130.
@@ -77,6 +83,7 @@ class TestExecOrSpawn:
         proc.send_signal.assert_called_once_with(launcher.signal.SIGINT)
         assert exc.value.code == 130
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_windows_spawns_resolved_npm_shim(self):
         proc = MagicMock()
         proc.wait.return_value = 0

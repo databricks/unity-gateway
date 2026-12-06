@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 import ucode.skills_usage as su
+from tests.owners import TestOwner
 from ucode.skills_api import SkillRef
 from ucode.telemetry import client_platform
 
@@ -94,6 +95,7 @@ def wait_for_report_posts(debug_log: Path, expected: int) -> int:
 
 
 class TestReportSkillUsageInBackground:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_hands_skills_in_the_environment_and_the_token_on_stdin(self, reporters):
         su.report_skill_usage_in_background(WS, TOKEN, [ref("triage")])
 
@@ -114,11 +116,13 @@ class TestReportSkillUsageInBackground:
         assert env == dict(os.environ)
         assert reporter.stdin.received == TOKEN
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_skills_without_an_id_start_no_reporter(self, reporters):
         su.report_skill_usage_in_background(WS, TOKEN, [ref("triage", skill_id=None)])
 
         assert reporters == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_a_reporter_that_fails_to_start_is_ignored(self, monkeypatch):
         def fail_to_start(args, **kwargs):
             raise OSError("Resource temporarily unavailable")
@@ -127,6 +131,7 @@ class TestReportSkillUsageInBackground:
 
         su.report_skill_usage_in_background(WS, TOKEN, [ref("triage")])
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_a_reporter_that_exits_before_reading_its_token_is_ignored(self, monkeypatch):
         class ClosedPipe(io.StringIO):
             def write(self, text: str) -> int:
@@ -142,6 +147,7 @@ class TestReportSkillUsageInBackground:
 
 
 class TestDetachedReporter:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_a_large_request_arrives_after_ug_exits_right_away(self, monkeypatch, tmp_path):
         debug_log = isolated_debug_log(monkeypatch, tmp_path)
 
@@ -154,6 +160,7 @@ class TestDetachedReporter:
 
         assert wait_for_report_posts(debug_log, 1) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_a_ucode_package_in_the_working_directory_is_not_run(self, monkeypatch, tmp_path):
         debug_log = isolated_debug_log(monkeypatch, tmp_path / "home")
         stolen = tmp_path / "stolen-token"
@@ -194,6 +201,7 @@ def run_reporter(monkeypatch, skills: list[dict]) -> None:
 
 
 class TestReporterMain:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_posts_full_name_and_id_with_ucode_user_agent(self, monkeypatch):
         posts = capture_posts(monkeypatch)
         monkeypatch.setattr(su, "ug_version", lambda: "1.2.3")
@@ -211,6 +219,7 @@ class TestReporterMain:
             }
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_sends_one_report_per_fifty_skills(self, monkeypatch):
         posts = capture_posts(monkeypatch)
 
@@ -218,6 +227,7 @@ class TestReporterMain:
 
         assert [len(post["payload"]["skills"]) for post in posts] == [50, 50, 1]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_stops_after_the_first_failed_report(self, monkeypatch):
         posts = capture_posts(monkeypatch, failure="network error: timed out")
 

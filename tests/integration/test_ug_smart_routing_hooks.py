@@ -45,6 +45,8 @@ from utils.request_recorder import (
 )
 from utils.terminal import AgentTerminal
 
+from tests.owners import TestOwner
+
 pytestmark = pytest.mark.harness_latest
 
 SMART_ROUTING_BANNER = "Using Unity Gateway Smart Router."
@@ -282,6 +284,7 @@ def _toggle_with_skill(
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.live
 @pytest.mark.claude
 @pytest.mark.parametrize(
@@ -340,6 +343,7 @@ def test_smart_routing_claude_route_subagent_hook(
     assert row["rationale"] == output["rationale"], row
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.live
 @pytest.mark.codex
 @pytest.mark.parametrize(
@@ -533,6 +537,7 @@ def _assert_claude_not_wrapped(session, transcript: str) -> None:
     assert canary.is_file(), f"routing hooks were not armed: {canary}"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.live
 @pytest.mark.claude
 @pytest.mark.managed_fixture
@@ -612,6 +617,7 @@ def test_smart_router_claude_resumes_same_subagent_with_send_message(
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.live
 @pytest.mark.claude
 @pytest.mark.managed_fixture
@@ -673,6 +679,7 @@ def test_smart_router_routes_claude_subagent_at_launch(
     _assert_claude_not_wrapped(session, transcript)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.live
 @pytest.mark.claude
 @pytest.mark.managed_fixture
@@ -726,6 +733,7 @@ def test_smart_router_skill_turns_claude_subagent_routing_off(
     _assert_claude_not_wrapped(session, transcript)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.live
 @pytest.mark.claude
 @pytest.mark.managed_fixture
@@ -832,6 +840,7 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
     _assert_claude_not_wrapped(session, transcript)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.live
 @pytest.mark.codex
 @pytest.mark.managed_fixture
@@ -872,6 +881,7 @@ def test_smart_router_skill_turns_codex_subagent_routing_off(
     assert "[ROUTE]" not in session.routing_log("codex")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.live
 @pytest.mark.codex
 @pytest.mark.managed_fixture
@@ -940,6 +950,7 @@ def test_smart_router_skill_turns_codex_subagent_routing_back_on(
     assert "[ROUTE]" not in session.routing_log("codex")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.live
 @pytest.mark.codex
 @pytest.mark.managed_fixture
@@ -1017,6 +1028,7 @@ def test_smart_router_managed_default_matches_codex_version_at_launch(
         session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.live
 @pytest.mark.codex
 @pytest.mark.managed_fixture

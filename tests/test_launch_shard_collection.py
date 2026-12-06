@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests import conftest, live_shard
+from tests.owners import TestOwner
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "tests/test_e2e.py::TestOpencodeLaunch"
@@ -77,6 +78,7 @@ def empty_launch_shard(tmp_path):
     pytest.fail("The credential-free launch collection has no empty shard")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_credential_free_launch_shards_cover_the_skipped_cases_once(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTEST_ADDOPTS", "-k no_such_case")
     owned = []
@@ -116,6 +118,7 @@ def test_credential_free_launch_shards_cover_the_skipped_cases_once(tmp_path, mo
     assert proof.returncode == 0, proof.stdout + proof.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "workspace, files",
     [("https://workspace.example", {"tests/test_e2e.py": 1}), ("", {})],
@@ -135,12 +138,14 @@ def test_unexpected_empty_launch_collection_still_fails(tmp_path, monkeypatch, w
     assert json.loads(report.read_text())["owned"] == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("extra", [("-k", "no_such_case"), ("-m", "no_such_marker")])
 def test_empty_launch_shard_does_not_hide_bad_filters(tmp_path, empty_launch_shard, extra):
     result = run_launch_shard(tmp_path / "shard", empty_launch_shard, extra=extra)
     assert result.returncode == pytest.ExitCode.NO_TESTS_COLLECTED, result.stdout + result.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("sharded, report", [(False, True), (True, False)])
 def test_empty_selection_without_a_shard_report_still_fails(
     tmp_path, empty_launch_shard, sharded, report

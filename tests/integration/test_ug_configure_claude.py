@@ -11,12 +11,15 @@ from utils.evidence import FileTask, assert_completed_task_model
 from utils.harness import split_command
 from utils.terminal import AgentTerminal, ConfigureTerminal
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.tui, pytest.mark.claude]
 
 # Bedrock reports the bare Anthropic id, not the us.anthropic.* slug the MPS targets.
 BEDROCK_SONNET_RESPONSE_MODEL = "claude-sonnet-5-5"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.smoke
 def test_ug_configure_claude_databricks(live_session, workspace, desktop_cli_profile):
     """Scenario: configure Databricks Hosted, launch plain ug claude, and open /model.
@@ -81,6 +84,7 @@ def test_ug_configure_claude_databricks(live_session, workspace, desktop_cli_pro
         tui.check_input_and_exit()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.anthropic_mps
 def test_ug_configure_claude_anthropic_mps(
     live_session, workspace, claude_provider, claude_provider_model, desktop_cli_profile
@@ -154,6 +158,7 @@ def test_ug_configure_claude_anthropic_mps(
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_configure_claude_bedrock_mps(
     live_session, claude_bedrock_provider, desktop_cli_profile
 ):
@@ -208,6 +213,7 @@ def test_ug_configure_claude_bedrock_mps(
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.usefixtures("unmanaged_workspace")
 def test_ug_configure_claude_bedrock_mantle_mps(
     live_session, workspace, claude_bedrock_mantle_provider, claude_bedrock_mantle_model
@@ -256,6 +262,7 @@ def test_ug_configure_claude_bedrock_mantle_mps(
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.usefixtures("unmanaged_workspace")
 def test_ug_configure_claude_foundry_mps(
     live_session,
@@ -317,6 +324,7 @@ def test_ug_configure_claude_foundry_mps(
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.usefixtures("unmanaged_workspace")
 def test_ug_configure_claude_custom_foundry_mps(
     live_session,

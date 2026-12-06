@@ -8,10 +8,12 @@ from types import SimpleNamespace
 import pytest
 
 import ucode.os_compatibility.browser_cross_os as browser_cross_os
+from tests.owners import TestOwner
 
 URL = "https://example.cloud.databricks.com/ml/ai-gateway"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
 @pytest.mark.parametrize(("returncode", "expected"), [(0, True), (1, False)])
 def test_opens_with_webbrowser_in_a_child_process(monkeypatch, platform, returncode, expected):
@@ -31,6 +33,7 @@ def test_opens_with_webbrowser_in_a_child_process(monkeypatch, platform, returnc
     assert kwargs["stdin"] is subprocess.DEVNULL
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("error", [OSError("no python"), subprocess.TimeoutExpired("python", 10)])
 def test_reports_failure_when_the_child_cannot_run(monkeypatch, error):
     def run(args, **kwargs):

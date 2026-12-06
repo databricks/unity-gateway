@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from databricks.sdk.errors import AlreadyExists, NotFound
+from tests.owners import TestOwner
 
 from publish import load_bundles, publish_bundle, remote_files
 
@@ -38,6 +39,7 @@ def client(files=None, finalized=True):
     return w
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_create_upload_finalize(tmp_path):
     b = bundle(tmp_path)
     w = client()
@@ -50,6 +52,7 @@ def test_create_upload_finalize(tmp_path):
     w.ai_gateway.finalize_skill.assert_called_once_with(name="skills/acme.skills.guide")
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_idempotent_rerun(tmp_path):
     b = bundle(tmp_path)
     w = client(b.files)
@@ -58,6 +61,7 @@ def test_idempotent_rerun(tmp_path):
     w.ai_gateway.finalize_skill.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_stale_files_require_explicit_prune(tmp_path):
     b = bundle(tmp_path)
     w = client({**b.files, "old.txt": b"old"})
@@ -70,6 +74,7 @@ def test_stale_files_require_explicit_prune(tmp_path):
     w.ai_gateway.delete_skill.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_failed_upload_does_not_finalize_or_prune(tmp_path):
     b = bundle(tmp_path)
     w = client({"old.txt": b"old"})
@@ -80,6 +85,7 @@ def test_failed_upload_does_not_finalize_or_prune(tmp_path):
     w.files.delete.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_recover_unfinalized_identical_bundle(tmp_path):
     b = bundle(tmp_path)
     w = client(b.files, finalized=False)
@@ -87,6 +93,7 @@ def test_recover_unfinalized_identical_bundle(tmp_path):
     w.ai_gateway.finalize_skill.assert_called_once()
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_discovery_and_custom_uc_name(tmp_path):
     b = bundle(
         tmp_path,
@@ -99,6 +106,7 @@ def test_discovery_and_custom_uc_name(tmp_path):
     assert load_bundles(tmp_path, "skills.yaml")[0].target == "acme.skills.custom_name"
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_directory_inputs_need_no_mapping_file(tmp_path):
     bundle(tmp_path)
     (tmp_path / "skills.yaml").unlink()
@@ -108,6 +116,7 @@ def test_directory_inputs_need_no_mapping_file(tmp_path):
     assert bundles[0].target == "acme.skills.guide"
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -126,6 +135,7 @@ def test_directory_inputs_reject_ambiguous_configuration(tmp_path, kwargs):
         load_bundles(tmp_path, **kwargs)
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_duplicate_target_fails_before_publish(tmp_path):
     bundle(tmp_path)
     mapping = (
@@ -137,6 +147,7 @@ def test_duplicate_target_fails_before_publish(tmp_path):
         load_bundles(tmp_path, "skills.yaml")
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize("path", ["../outside", "/tmp/outside"])
 def test_outside_source_rejected(tmp_path, path):
     bundle(tmp_path)
@@ -147,6 +158,7 @@ def test_outside_source_rejected(tmp_path, path):
         load_bundles(tmp_path, "skills.yaml")
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_symlink_rejected(tmp_path):
     bundle(tmp_path)
     (tmp_path / "skills/guide/link").symlink_to(tmp_path / "skills.yaml")
@@ -154,6 +166,7 @@ def test_symlink_rejected(tmp_path):
         load_bundles(tmp_path, "skills.yaml")
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_all_folders_validated_before_publish(tmp_path):
     bundle(tmp_path)
     folder = tmp_path / "skills/bad"
@@ -166,6 +179,7 @@ def test_all_folders_validated_before_publish(tmp_path):
         load_bundles(tmp_path, "skills.yaml")
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_recursive_remote_listing():
     w = MagicMock()
     w.files.list_directory_contents.side_effect = [
@@ -175,6 +189,7 @@ def test_recursive_remote_listing():
     assert remote_files(w, "/Skills/a/b/c") == {"references/guide.md"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_api_cannot_return_paths_outside_bundle():
     w = MagicMock()
     w.files.list_directory_contents.return_value = [
@@ -184,6 +199,7 @@ def test_api_cannot_return_paths_outside_bundle():
         remote_files(w, "/Skills/a/b/c")
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_create_race_does_not_modify_the_other_writers_skill(tmp_path):
     b = bundle(tmp_path)
     w = client()
@@ -197,6 +213,7 @@ def test_create_race_does_not_modify_the_other_writers_skill(tmp_path):
     w.ai_gateway.finalize_skill.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize("finalized", [False, True])
 def test_missing_bundle_directory_recovers_only_unfinalized_skill(tmp_path, finalized):
     b = bundle(tmp_path)
@@ -208,6 +225,7 @@ def test_missing_bundle_directory_recovers_only_unfinalized_skill(tmp_path, fina
     assert w.ai_gateway.finalize_skill.call_count == (0 if finalized else 1)
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize("key", ["skills", "directories"])
 @pytest.mark.parametrize("value", ["", "{}", "bad", "false", "123"])
 def test_null_and_non_list_mapping_entries_have_actionable_errors(tmp_path, key, value):
@@ -218,6 +236,7 @@ def test_null_and_non_list_mapping_entries_have_actionable_errors(tmp_path, key,
         load_bundles(tmp_path, "skills.yaml")
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_missing_nested_directory_is_not_treated_as_empty_bundle(tmp_path):
     b = bundle(tmp_path)
     w = client(finalized=False)

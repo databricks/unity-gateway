@@ -10,6 +10,7 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
+from tests.owners import TestOwner
 from ucode import databricks, mcp, skills_api, skills_download
 from ucode.ui.interactive_picker import (
     CatalogChoice,
@@ -21,6 +22,7 @@ from ucode.ui.interactive_picker import (
 )
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_mcp_listing_retains_metadata_without_extra_requests(monkeypatch):
     calls = []
     pages = iter(
@@ -62,6 +64,7 @@ def test_mcp_listing_retains_metadata_without_extra_requests(monkeypatch):
     assert "page_token=next" in calls[1]
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_streamed_mcp_metadata_is_ready_before_rows_are_emitted(monkeypatch):
     metadata = {}
     emitted = []
@@ -93,6 +96,7 @@ def test_streamed_mcp_metadata_is_ready_before_rows_are_emitted(monkeypatch):
     assert emitted == [("cat.one.tool", "Tool in cat.one"), ("cat.two.tool", "Tool in cat.two")]
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_skill_metadata_survives_parsing_and_choice_construction(tmp_path):
     ref = skills_api._skill_ref(
         {
@@ -116,6 +120,7 @@ def test_skill_metadata_survives_parsing_and_choice_construction(tmp_path):
     assert "Updated: 2026-09-01" in choice.description
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_initial_and_streamed_mcp_choices_have_identical_details(monkeypatch):
     details = {"comment": "Read docs", "created_by": "creator@example.com"}
     initial = mcp.build_mcp_picker_choices(
@@ -154,6 +159,7 @@ def test_initial_and_streamed_mcp_choices_have_identical_details(monkeypatch):
     assert managed.status == "✓ Managed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_details_preserve_fields_and_normalize_dates():
     details = picker_details(
         "cat.sch.tool",
@@ -171,6 +177,7 @@ def test_details_preserve_fields_and_normalize_dates():
     assert "Created by: Not available" in missing
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize(
     "keys, expected",
     [
@@ -211,6 +218,7 @@ def test_browser_keyboard_preserves_selection_and_cancellation(keys, expected):
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_empty_browser_streams_choices_with_details_and_cancels_loader():
     cancel = []
 
@@ -246,6 +254,7 @@ def test_empty_browser_streams_choices_with_details_and_cancels_loader():
     asyncio.run(run())
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize("columns, rows", [(80, 24), (40, 12)])
 def test_rendered_browser_scrolls_details_in_small_terminals(columns, rows):
     """Render the real application and assert terminal contents and saved values."""
@@ -349,6 +358,7 @@ def _install_browser_fixture(tmp_path, *, metastore_id="meta", workspace="https:
     return ref, roots
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_installed_marker_requires_exact_source_at_target_path(tmp_path):
     from dataclasses import replace
 
@@ -376,6 +386,7 @@ def test_installed_marker_requires_exact_source_at_target_path(tmp_path):
     assert skills_download._skill_download_choice(ref, other_roots).status == "✗ Not installed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_installed_marker_requires_files_in_every_target_root(tmp_path):
     ref, roots = _install_browser_fixture(tmp_path)
     (roots[1] / ref.bundle_name / "SKILL.md").unlink()
@@ -384,6 +395,7 @@ def test_installed_marker_requires_files_in_every_target_root(tmp_path):
     assert "installation is incomplete" in choice.description
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_workspace_only_attribution_is_not_shared_across_workspaces(tmp_path):
     ref, roots = _install_browser_fixture(tmp_path, metastore_id=None)
     assert (
@@ -405,6 +417,7 @@ def test_workspace_only_attribution_is_not_shared_across_workspaces(tmp_path):
     assert skills_download._skill_download_choice(ref, roots).status == "✗ Not installed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_skill_loader_reads_attribution_once_for_all_streamed_batches(monkeypatch, tmp_path):
     ref, roots = _install_browser_fixture(tmp_path)
     calls = []
@@ -426,6 +439,7 @@ def test_skill_loader_reads_attribution_once_for_all_streamed_batches(monkeypatc
     assert [choice.status for choice in choices] == ["✓ Installed", "✗ Not installed"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize(
     "keys, expected",
     [

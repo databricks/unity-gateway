@@ -21,6 +21,7 @@ from tests.e2e_cuj.helpers.tui_request_recorder import (
 )
 from tests.integration.utils import request_recorder
 from tests.integration.utils.harness import UserSession
+from tests.owners import TestOwner
 from ucode.smart_routing import route_validation
 
 _MESSAGES_PATH = "/ai-gateway/anthropic/v1/messages"
@@ -63,6 +64,7 @@ def assert_response(response: RecordedResponse):
     assert response.payload["result"] == "ok"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_route_diagnostics_include_every_recorded_prompt_without_disclosing_it(recorder):
     path = "/ai-gateway/routing/v1/routes:select"
     prompts = ["first private prompt", "second private prompt"]
@@ -79,6 +81,7 @@ def test_route_diagnostics_include_every_recorded_prompt_without_disclosing_it(r
         assert prompt not in json.dumps(item)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_records_request_and_response(recorder):
     path = "/test/requests"
     checkpoint = recorder.checkpoint()
@@ -90,6 +93,7 @@ def test_records_request_and_response(recorder):
     assert_response(recorder.response_for(request))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_records_stream_timing_in_protocol_evidence(protocol_session):
     first_received = threading.Event()
 
@@ -136,6 +140,7 @@ def test_records_stream_timing_in_protocol_evidence(protocol_session):
     assert evidence[0]["is_sse"] is True
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_validation_forwarding_records_safe_upstream_timings(recorder):
     path = request_recorder.ROUTE_VALIDATION_PATH
     started = time.monotonic()
@@ -166,6 +171,7 @@ def test_validation_forwarding_records_safe_upstream_timings(recorder):
     assert "synthetic-secret" not in json.dumps(row)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_validation_forwarding_preserves_safe_refused_upstream_evidence():
     with socket.socket() as unavailable:
         unavailable.bind(("127.0.0.1", 0))
@@ -192,6 +198,7 @@ def test_validation_forwarding_preserves_safe_refused_upstream_evidence():
             assert "synthetic-secret" not in json.dumps(timing)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("headers", "expected"),
     [
@@ -207,6 +214,7 @@ def test_request_id_selectors_agree_across_process_boundary(headers, expected):
     assert request_recorder.safe_request_id(headers) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_rejected_inference_reports_tool_setup_without_conversation():
     payload = {
         "model": "glm",
@@ -239,6 +247,7 @@ def test_rejected_inference_reports_tool_setup_without_conversation():
     assert "private-token" not in str(details)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("status", [429, 503])
 def test_overloaded_inference_reports_rate_headers_without_secret_headers(status):
     request = RecordedRequest(1, "POST", "/messages", {}, b'{"model":"glm"}')
@@ -259,6 +268,7 @@ def test_overloaded_inference_reports_rate_headers_without_secret_headers(status
     assert "secret" not in str(details)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_overloaded_response_evidence_includes_allowlisted_headers_and_body():
     response = RecordedResponse(
         429,
@@ -273,6 +283,7 @@ def test_overloaded_response_evidence_includes_allowlisted_headers_and_body():
     assert _PRIVATE not in str(request_recorder._overload_details(private))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_overload_diagnostics_never_archive_free_text_credentials():
     response = RecordedResponse(
         429,
@@ -294,11 +305,13 @@ def test_overload_diagnostics_never_archive_free_text_credentials():
     assert "rate_limit_error" in evidence["body"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_overload_diagnostics_do_not_fail_on_malformed_compression():
     response = RecordedResponse(429, {"content-encoding": "gzip"}, b"not-gzip")
     assert request_recorder._overload_details(response)["body"] == "<invalid response omitted>"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("code_key", ["code", "error_code"])
 @pytest.mark.parametrize("encoding", ["text", "exact_text", "object", "json_object", "json_error"])
 def test_bad_request_diagnostics_classify_validation_without_archiving_text(code_key, encoding):
@@ -368,6 +381,7 @@ def _configured_session(recorder, tmp_path, commands):
     return Session()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_configures_isolated_session_state_for_recorder(recorder, tmp_path, monkeypatch):
     commands = []
     monkeypatch.setattr(recorder_module, "WORKSPACE_POLICY_PATH", tmp_path / "absent.json")
@@ -395,6 +409,7 @@ def test_configures_isolated_session_state_for_recorder(recorder, tmp_path, monk
     assert json.loads((tmp_path / ".ucode/refresh_ts.json").read_text()) == refresh
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 @pytest.mark.skipif(sys.platform == "win32", reason="CUJs run on Linux")
 def test_retargets_an_installed_policy_to_the_recorder(recorder, tmp_path, monkeypatch):
     policy = tmp_path / "managed-settings.json"
@@ -481,6 +496,7 @@ def _sse(block_type="tool_use", stop_reason="tool_use"):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize(
     "body,media_type,encoding,status,state,types,reasons",
     [
@@ -743,6 +759,7 @@ def test_claude_protocol_projects_only_safe_response_metadata(
     assert _PRIVATE not in json.dumps(rows)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_protocol_keeps_history_and_pending_without_waiting():
     response = (200, {"Content-Type": "application/json"}, json.dumps(_message()).encode())
     release = threading.Event()
@@ -787,6 +804,7 @@ def protocol_session(tmp_path):
     return UserSession(tmp_path / "session", tmp_path, Path(sys.executable), tmp_path / "artifacts")
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("fail", [False, True])
 def test_claude_protocol_context_records_history_after_exit(protocol_session, fail):
     response = (200, {"Content-Type": "application/json"}, json.dumps(_message()).encode())
@@ -811,6 +829,7 @@ def test_claude_protocol_context_records_history_after_exit(protocol_session, fa
     assert all(row["state"] == "complete" for row in rows)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("outlives_drain", [False, True])
 def test_claude_protocol_context_snapshots_after_existing_drain(
     protocol_session, monkeypatch, outlives_drain
@@ -847,6 +866,7 @@ def test_claude_protocol_context_snapshots_after_existing_drain(
         pending.result(timeout=5)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_protocol_context_records_early_failure(protocol_session):
     failure = AssertionError("configure failed")
     with pytest.raises(AssertionError) as caught:
@@ -860,6 +880,7 @@ def test_claude_protocol_context_records_early_failure(protocol_session):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_protocol_context_preserves_failure_when_record_write_fails(protocol_session):
     path = protocol_session.artifacts / "claude-response-protocol.json"
     path.mkdir()
@@ -879,6 +900,7 @@ def test_claude_protocol_context_preserves_failure_when_record_write_fails(proto
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_protocol_context_does_not_suppress_write_failure_in_ambient_except(
     protocol_session,
 ):
@@ -933,6 +955,7 @@ def _start_held_request(recorder):
     return thread, bodies
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_teardown_waits_for_in_flight_forward_before_closing_client(held_upstream):
     endpoint, release = held_upstream
     recorder = TuiRequestRecorder(endpoint).__enter__()
@@ -946,6 +969,7 @@ def test_teardown_waits_for_in_flight_forward_before_closing_client(held_upstrea
     assert recorder._client.is_closed
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_teardown_leaves_client_open_for_forward_that_outlives_drain(held_upstream, monkeypatch):
     # Closing the client under a still-streaming forward frees its socket descriptor while the
     # forward's TLS reader keeps using that number; a reused descriptor then corrupts another

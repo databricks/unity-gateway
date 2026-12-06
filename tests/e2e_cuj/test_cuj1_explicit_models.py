@@ -13,6 +13,7 @@ from tests.integration.utils.evidence import FileTask, fresh_id
 from tests.integration.utils.model_discovery import claude_desktop_model_id
 from tests.integration.utils.sql import query_count, resolve_trace_table, resolve_warehouse_id
 from tests.integration.utils.terminal import AgentTerminal
+from tests.owners import TestOwner
 
 from .base import BaseCujTest
 from .helpers.constants import (
@@ -391,6 +392,7 @@ MANAGED_WORKSPACE_URL = "https://dbc-135c115c-c255.cloud.databricks.com"
 class TestCujManagedConfiguration(BaseCujTest):
     WORKSPACE_URL = MANAGED_WORKSPACE_URL
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_cuj_managed_configuration(self, cuj):
         """Scenario: configure a fresh session against the published two-agent policy.
 
@@ -470,6 +472,7 @@ class TestCujManagedConfiguration(BaseCujTest):
 class TestCujManagedClaude(BaseCujTest):
     WORKSPACE_URL = MANAGED_WORKSPACE_URL
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_cuj_managed_claude(self, cuj):
         """Scenario: configure managed Claude and complete default and alias TUI tasks.
 
@@ -617,6 +620,7 @@ class TestCujManagedClaude(BaseCujTest):
 class TestCujManagedCodex(BaseCujTest):
     WORKSPACE_URL = MANAGED_WORKSPACE_URL
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_cuj_managed_codex(self, cuj):
         """Scenario: configure managed Codex and complete default and explicit model TUI tasks.
 
@@ -723,6 +727,7 @@ class TestCujManagedCodex(BaseCujTest):
 class TestCujManagedTracing(BaseCujTest):
     WORKSPACE_URL = MANAGED_WORKSPACE_URL
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_cuj_managed_tracing(self, cuj):
         """Scenario: configure both managed agents and run uniquely marked tasks.
 

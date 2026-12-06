@@ -27,6 +27,7 @@ from pathlib import Path
 import anyio
 import pytest
 
+from tests.owners import TestOwner
 from ucode import mcp_proxy, mcp_proxy_daemon, mcp_proxy_runtime
 
 GATEWAY_SIGN_IN_URL = "https://component.example/mcp-service-login?name=main.default.exa&o=1"
@@ -402,6 +403,7 @@ print(bearer)
     return helper, observations
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("error", [OSError, ValueError])
 def test_backend_diagnostics_do_not_break_when_output_is_unavailable(error):
     class Unavailable:
@@ -411,6 +413,7 @@ def test_backend_diagnostics_do_not_break_when_output_is_unavailable(error):
     mcp_proxy_daemon._log_diagnostic(Unavailable(), "synthetic-session", "session_start", {})
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_backend_diagnostics_do_not_block_session_when_output_stalls():
     entered = threading.Event()
     release = threading.Event()
@@ -441,6 +444,7 @@ def test_backend_diagnostics_do_not_block_session_when_output_stalls():
         writer.close()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_transport_diagnostics_rotate_with_one_size_capped_backup(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_proxy_daemon, "_TRACE_LOG_MAX_BYTES", 1024)
     backend = tmp_path / "backend.log"
@@ -464,6 +468,7 @@ def test_transport_diagnostics_rotate_with_one_size_capped_backup(tmp_path, monk
         assert all(p.stat().st_mode & 0o077 == 0 for p in logs)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_backend_diagnostics_bound_the_queue_and_report_drops(monkeypatch):
     entered, release, reported = threading.Event(), threading.Event(), threading.Event()
     lines = []
@@ -506,6 +511,7 @@ def test_backend_diagnostics_bound_the_queue_and_report_drops(monkeypatch):
     assert sum(event["dropped_count"] for event in drops) == 2
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_shutdown_flushes_a_trailing_dropped_count(tmp_path):
     path = tmp_path / "transport.log"
     writer = mcp_proxy_daemon._DiagnosticWriter(mcp_proxy_daemon._trace_logger(path))
@@ -521,6 +527,7 @@ def test_shutdown_flushes_a_trailing_dropped_count(tmp_path):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_diagnostic_readiness_waits_for_the_failed_session_end(tmp_path):
     path = tmp_path / "backend.log"
     events = [
@@ -562,6 +569,7 @@ def test_diagnostic_readiness_waits_for_the_failed_session_end(tmp_path):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_diagnostic_readiness_waits_for_both_concurrent_requests(tmp_path):
     path = tmp_path / "backend.log"
     events = [
@@ -597,6 +605,7 @@ def test_diagnostic_readiness_waits_for_both_concurrent_requests(tmp_path):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_backend_logs_session_scoped_transport_events_without_secrets(clients, peer, tmp_path):
     good = clients(peer[0] + "/mcp")
     good.initialize()
@@ -625,6 +634,7 @@ def test_backend_logs_session_scoped_transport_events_without_secrets(clients, p
     assert "sensitive-query" not in text + backend_text
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_backend_fetches_external_bearer_for_each_request(clients, peer, bearer_helper):
     helper, observations = bearer_helper
     argv = [sys.executable, str(helper), str(observations)]
@@ -643,6 +653,7 @@ def test_backend_fetches_external_bearer_for_each_request(clients, peer, bearer_
     assert second["authorization"] in minted
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.skipif(os.name != "nt", reason="Windows console visibility")
 @pytest.mark.parametrize("has_pythonw", [True, False], ids=["pythonw-present", "pythonw-absent"])
 def test_backend_has_no_visible_windows_console(
@@ -726,6 +737,7 @@ else:
     assert second["authorization"] in minted
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_concurrent_agents_share_backend_with_distinct_sessions(clients, peer, tmp_path):
     url, sessions = peer
     first = clients(url + "/first", header="X-Agent: first", profile="one")
@@ -770,6 +782,7 @@ def test_concurrent_agents_share_backend_with_distinct_sessions(clients, peer, t
     assert second.call("still alive", 3)["value"] == "still alive"
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_default_schema_server_count_initializes_within_startup_budget(clients, peer, tmp_path):
     """Catch proxy overhead when a client checks 17 default-sized servers in sequence."""
     url, _ = peer
@@ -781,6 +794,7 @@ def test_default_schema_server_count_initializes_within_startup_budget(clients, 
     assert elapsed < 15, f"17 MCP servers initialized in {elapsed:.1f}s"
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_explicit_user_agent_takes_precedence_over_client_info(clients, peer):
     url, sessions = peer
     client = clients(url + "/mcp", header="uSeR-aGeNt: custom/1")
@@ -790,6 +804,7 @@ def test_explicit_user_agent_takes_precedence_over_client_info(clients, peer):
     assert sessions.user_agents[session] == ["custom/1", "custom/1"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_different_credential_environments_use_separate_backends(clients, peer, tmp_path):
     url, _ = peer
     first = clients(url + "/mcp", bearer="credential-one")
@@ -801,6 +816,7 @@ def test_different_credential_environments_use_separate_backends(clients, peer, 
     assert len(_endpoints(tmp_path)) == 2
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize("reset", [False, True], ids=["eof", "reset"])
 def test_backend_disconnect_reports_reconnect(reset):
     with socket.socket() as listener:
@@ -826,6 +842,7 @@ def test_backend_disconnect_reports_reconnect(reset):
                     os.close(write_fd)
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_gateway_sign_in_challenge_reaches_the_agent(clients, peer):
     client = clients(peer[0] + "/needs-sign-in")
     client.send(
@@ -852,6 +869,7 @@ def test_gateway_sign_in_challenge_reaches_the_agent(clients, peer):
     assert other.call("still-serving")["value"] == "still-serving"
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_gateway_denial_of_a_notification_keeps_the_session(clients, peer):
     client = clients(peer[0] + "/connection-deleted")
     client.initialize()
@@ -863,6 +881,7 @@ def test_gateway_denial_of_a_notification_keeps_the_session(clients, peer):
     assert client.process.returncode == 0, client.process.stderr.read()
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_backend_crash_fails_session_and_next_agent_restarts(clients, peer, tmp_path):
     url, _ = peer
     first = clients(url + "/mcp")
@@ -878,6 +897,7 @@ def test_backend_crash_fails_session_and_next_agent_restarts(clients, peer, tmp_
     assert replacement["pid"] != metadata["pid"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_workspace_selectors_are_isolated_on_the_same_host(clients, peer, tmp_path):
     host, _ = peer
     first = clients(host + "/mcp", workspace=host, workspace_id="101")
@@ -893,6 +913,7 @@ def test_workspace_selectors_are_isolated_on_the_same_host(clients, peer, tmp_pa
     assert len(_endpoints(tmp_path)) == 2
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_private_endpoint_rejects_unauthenticated_local_connections(clients, peer, tmp_path):
     first = clients(peer[0] + "/mcp")
     first.initialize()
@@ -907,6 +928,7 @@ def test_private_endpoint_rejects_unauthenticated_local_connections(clients, pee
         assert path.parent.stat().st_mode & 0o077 == 0
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_diagnostics_are_opt_in_and_isolate_shared_backends(clients, peer, tmp_path):
     url = peer[0] + "/mcp"
     ordinary = clients(url, diagnostics=False)
@@ -928,6 +950,7 @@ def test_diagnostics_are_opt_in_and_isolate_shared_backends(clients, peer, tmp_p
     assert not list(ordinary_endpoint.parent.glob("transport.log*"))
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_backend_exits_after_last_client_disconnects(tmp_path):
     directory = tmp_path / "idle-backend"
     directory.mkdir()
@@ -953,6 +976,7 @@ def test_backend_exits_after_last_client_disconnects(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_idle_backend_waits_for_queued_session_end(tmp_path, monkeypatch):
     directory = tmp_path / "idle-backend"
     directory.mkdir()
@@ -1007,6 +1031,7 @@ def test_idle_backend_waits_for_queued_session_end(tmp_path, monkeypatch):
     assert any('"event":"session_end"' in line for line in lines)
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_pat_tokens_are_scoped_to_each_session(monkeypatch):
     # Replace only credential resolution: production providers and auth hooks run.
     monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
@@ -1037,6 +1062,7 @@ def test_pat_tokens_are_scoped_to_each_session(monkeypatch):
     assert "DATABRICKS_BEARER" not in os.environ
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_login_output_reaches_only_its_own_client():
     async def scenario():
         accepted = asyncio.Queue()
@@ -1081,12 +1107,14 @@ def test_login_output_reaches_only_its_own_client():
     asyncio.run(scenario())
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 @pytest.mark.parametrize("contents", ["not JSON", "[]", '{"protocol":1,"port":-1}'])
 def test_invalid_endpoint_metadata_is_recoverable(tmp_path, contents):
     (tmp_path / "endpoint.json").write_text(contents)
     assert mcp_proxy_runtime._connect(tmp_path) is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_runtime_directory_cannot_be_a_symlink(tmp_path):
     destination = tmp_path / "private"
     destination.mkdir(mode=0o700)
@@ -1096,6 +1124,7 @@ def test_runtime_directory_cannot_be_a_symlink(tmp_path):
         mcp_proxy_runtime.private_directory(link)
 
 
+@pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
 def test_bad_session_does_not_stop_other_agents(clients, peer):
     good = clients(peer[0] + "/mcp")
     good.initialize()

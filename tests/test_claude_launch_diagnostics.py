@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from tests import test_e2e
+from tests.owners import TestOwner
 from ucode.agents import claude
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
 
@@ -37,6 +38,7 @@ def _invoke_launch(tmp_path, monkeypatch, token):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     ("inherited", "expected"),
     [
@@ -67,6 +69,7 @@ def test_launch_request_tags_preserve_valid_inherited_tags(
     assert tags == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_refusal_is_failure_with_correlated_redacted_native_diagnostics(tmp_path, monkeypatch):
     monkeypatch.delenv(AI_GATEWAY_REQUEST_TAGS_ENV_VAR, raising=False)
     token = 'synthetic"secret\\token'
@@ -92,11 +95,13 @@ def test_refusal_is_failure_with_correlated_redacted_native_diagnostics(tmp_path
     assert "<redacted>" in message
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_successful_launch_still_requires_nonempty_output(tmp_path, monkeypatch):
     _prepare_launch(monkeypatch, "print('hello')")
     _invoke_launch(tmp_path, monkeypatch, "synthetic-token")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_empty_output_is_still_a_failure(tmp_path, monkeypatch):
     _prepare_launch(monkeypatch, "pass")
     with pytest.raises(pytest.fail.Exception) as error:
@@ -104,6 +109,7 @@ def test_empty_output_is_still_a_failure(tmp_path, monkeypatch):
     assert "rc=0" in str(error.value) and "ug_ci_case=" in str(error.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_forced_refusal_appears_redacted_in_pytest_log(tmp_path):
     script = tmp_path / "test_refusal.py"
     script.write_text(
@@ -129,6 +135,7 @@ def test_refusal(tmp_path, monkeypatch):
     assert "<redacted>" in output and "simulated-credential" not in output
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_timeout_keeps_partial_streams_and_retry_marker(tmp_path, monkeypatch):
     _prepare_launch(monkeypatch, "print('unused')")
 

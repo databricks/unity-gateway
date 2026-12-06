@@ -1,5 +1,51 @@
 # Test suites and user journeys
 
+## Test ownership
+
+Declare an owner on every pytest test function/method:
+
+```python
+import pytest
+
+from tests.owners import TestOwner
+
+
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
+def test_example():
+    assert 1 + 1 == 2
+```
+
+`tests/owners.py` lists all repository collaborators as stable GitHub-login values.
+Initial assignments use the collaborator responsible for most Git-blamed lines in each
+test, falling back to the file’s collaborator attribution when necessary. These are
+maintenance assignments that owners can update, rather than a claim of sole authorship.
+The plugin validates exactly one correctly typed marker before collection filters
+(including skips, quarantine and shards), so new unowned tests fail collection.
+Parametrized cases inherit their test function’s owner. Do not add another owner at
+class or module scope; the static check requires an explicit marker on each test.
+The standard pytest markers and decorators are unchanged; `validate_test_owner(test_owner: TestOwner)` provides the
+shared typed validation contract.
+
+`uv run python -m tests.owners` statically scans every maintained pytest source file,
+including standalone suites omitted from default collection. It parses source without
+importing tests or contacting workspaces, checks async and conditional definitions,
+and excludes nested synthetic examples, dependencies and benchmark task inputs.
+The CI **Checks** job runs this command for PRs and merge groups; the required
+aggregate **test** job depends on Checks, so an unowned test blocks merging even
+when its suite cannot run on that platform or lacks credentials.
+
+The root conftest and standalone integration, CUJ, connector-behavior and publish-skills
+entrypoints load the same plugin, including `--confcutdir` runs. Native Claude tests
+inherit the root plugin. Synthetic test source used to test other plugins does not
+automatically load ownership validation. Benchmark task verifiers and deliberately
+broken example applications under `bench/terminal_bench/tasks/` are task inputs,
+not maintained pytest suites, and retain their original standalone runtime.
+
+`test_owners.py` checks missing, invalid and duplicate owners, class inheritance,
+parametrization, and validation before deselection. This is local collection coverage;
+it does not establish live agent or workspace coverage.
+
+
 Host test workflows use `.github/actions/setup-test-tools` to select Node, uv, and the
 Databricks CLI with explicit inputs. Integration jobs load it from the workflow revision;
 container images install tools separately. Workflow contracts check pins, setup order,

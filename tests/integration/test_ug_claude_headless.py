@@ -6,6 +6,8 @@ import pytest
 from utils.constants import CLAUDE_TEST_MODEL
 from utils.evidence import FileTask, assert_completed_task_model
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.claude]
 
 # The filtered Bedrock runtime MPS declares this inference profile; Bedrock reports the
@@ -14,6 +16,7 @@ BEDROCK_RUNTIME_OPUS_MODEL = "us.anthropic.claude-opus-5-5"
 BEDROCK_OPUS_RESPONSE_MODEL = "claude-opus-5-5"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.smoke
 def test_ug_claude_headless_prompt_argument(live_session, workspace):
     """Scenario: configure claude and submit a headless prompt via argument.
@@ -50,6 +53,7 @@ def test_ug_claude_headless_prompt_argument(live_session, workspace):
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_claude_headless_prompt_stdin(live_session, workspace):
     """Scenario: configure claude and submit a headless prompt via stdin.
 
@@ -85,6 +89,7 @@ def test_ug_claude_headless_prompt_stdin(live_session, workspace):
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_claude_headless_prompt_after_separator(live_session, workspace):
     """Scenario: configure claude and submit a headless prompt via after separator.
 
@@ -120,6 +125,7 @@ def test_ug_claude_headless_prompt_after_separator(live_session, workspace):
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.TT_LE)
 @pytest.mark.usefixtures("unmanaged_workspace")
 def test_ug_claude_headless_fresh_workspace(live_session, workspace):
     """Scenario: launch Claude headlessly against an unmanaged workspace from fresh state.
@@ -153,6 +159,7 @@ def test_ug_claude_headless_fresh_workspace(live_session, workspace):
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.usefixtures("unmanaged_workspace")
 def test_ug_claude_fresh_foundry_mps(
     live_session, workspace, claude_foundry_provider, claude_foundry_provider_model
@@ -193,6 +200,7 @@ def test_ug_claude_fresh_foundry_mps(
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize("model_form", ["separate", "equals"])
 @pytest.mark.parametrize("model_owner", ["ug", "claude"])
 def test_ug_claude_headless_explicit_model_bypasses_routing(
@@ -238,6 +246,7 @@ def test_ug_claude_headless_explicit_model_bypasses_routing(
     session.assert_not_routed()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_claude_preserves_caller_settings_and_hook(live_session, workspace):
     """Scenario: a launcher passes a settings path containing spaces to ug claude.
 
@@ -290,6 +299,7 @@ def test_ug_claude_preserves_caller_settings_and_hook(live_session, workspace):
     assert settings.read_text() == content
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_ug_claude_reports_unsupported_short_model_option(live_session, workspace):
     """Scenario: pass -m to the selected Claude version, which does not support it.
 
@@ -314,6 +324,7 @@ def test_ug_claude_reports_unsupported_short_model_option(live_session, workspac
     assert "unknown option '-m'" in actual.stderr
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_claude_headless_allow_all_bedrock_provider(
     live_session, workspace, claude_bedrock_allow_all_provider, claude_bedrock_allow_all_model
 ):
@@ -384,6 +395,7 @@ def _run_bedrock_provider_headless(session, workspace, provider, model):
     return task
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_claude_headless_bedrock_runtime_opus(live_session, workspace, claude_bedrock_provider):
     """Scenario: launch Claude through the Bedrock runtime MPS (UC service-credential auth) that
     declares Sonnet 5.5 and Opus 5.5, pinning the Opus 5.5 inference profile.

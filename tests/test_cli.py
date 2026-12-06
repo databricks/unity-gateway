@@ -31,6 +31,7 @@ import ucode.managed_files as managed_files
 import ucode.metrics as metrics_mod
 import ucode.state as state_mod
 from tests.conftest import metric_observations
+from tests.owners import TestOwner
 from ucode import agents, tls
 from ucode.agents import copilot as copilot_agent
 from ucode.cli import app
@@ -84,6 +85,7 @@ def no_state_writes(monkeypatch):
     monkeypatch.setattr("ucode.agents.claude._managed_settings_path", MagicMock(return_value=None))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_state_write_mock_does_not_leak_to_cowork_controls():
     env = dict(os.environ)
     for name in ("UG_TEST_SHARD", "UG_TEST_SHARD_REPORT", "PYTEST_ADDOPTS"):
@@ -152,18 +154,21 @@ MINIMAL_STATE = {
 
 
 class TestHelp:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_no_args_shows_help(self):
         result = runner.invoke(app, [])
         # no_args_is_help=True exits with code 0 or 2 depending on typer version
         assert result.exit_code in (0, 2)
         assert "Usage:" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_help_lists_all_agent_subcommands(self):
         result = runner.invoke(app, ["--help"])
         assert result.exit_code == 0
         for tool in TOOLS:
             assert tool in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_help_groups_commands_by_workflow(self):
         result = runner.invoke(app, ["--help"])
         # Rich substitutes rounded box corners for square ones on legacy Windows
@@ -207,6 +212,7 @@ class TestHelp:
         ):
             assert command not in output
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_managed_authoring_commands_are_removed(self):
         # Authoring moved to the Unity Gateway API/UI, so `ug setup` and `ug publish` no longer exist.
         assert runner.invoke(app, ["setup"]).exit_code != 0
@@ -215,6 +221,7 @@ class TestHelp:
         # `ug export` (read-only) stays.
         assert runner.invoke(app, ["export", "--help"]).exit_code == 0
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("prog_name", ["ug", "ucode"])
     def test_help_uses_invoked_name_for_alias(self, prog_name):
         result = runner.invoke(app, ["--help"], prog_name=prog_name)
@@ -226,6 +233,7 @@ class TestHelp:
         assert "`ucode` remains supported as an alias" not in output
         assert "With no subcommand" not in output
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("tool", TOOLS)
     def test_subcommand_help(self, tool):
         result = runner.invoke(app, [tool, "--help"])
@@ -236,6 +244,7 @@ class TestHelp:
             assert "--model-location" in output
             assert "--parent" not in output
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_codex_help_shows_smart_routing_flags(self):
         result = runner.invoke(app, ["codex", "--help"])
         assert result.exit_code == 0, result.output
@@ -243,6 +252,7 @@ class TestHelp:
         assert "--enable-smart-routing" in flat
         assert "--disable-smart-routing" in flat
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_codex_command_list_entry_keeps_short_help(self):
         result = runner.invoke(app, ["--help"])
         assert result.exit_code == 0, result.output
@@ -250,6 +260,7 @@ class TestHelp:
         assert "Launch Codex via Databricks." in output
         assert "Claude Code harness" not in output
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("launch_args", "expected"),
         [
@@ -275,6 +286,7 @@ class TestHelp:
             expected is not None or smart_routing_config.known_version()
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_codex_enable_smart_routing_still_toggles_the_session(self):
         with (
             patch("ucode.cli._toggle_current_smart_routing_session", return_value=True) as toggle,
@@ -286,6 +298,7 @@ class TestHelp:
         toggle.assert_called_once_with(True, None, agent="codex", feedback_collected=False)
         launch.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     @pytest.mark.parametrize(("args", "expected"), [([], False), (["--mdm"], True)])
     def test_configure_forwards_mdm_flag(self, monkeypatch, args, expected):
         requests = []
@@ -298,6 +311,7 @@ class TestHelp:
         runner.invoke(app, ["configure", *args])
         assert requests == [expected, None]
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_configure_restores_an_inherited_mdm_os(self, monkeypatch):
         monkeypatch.setenv("MDM_OS", "Mac")
         monkeypatch.setattr(
@@ -306,6 +320,7 @@ class TestHelp:
         runner.invoke(app, ["configure", "--mdm"])
         assert os.environ["MDM_OS"] == "Mac"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_configure_help_lists_agents_flag(self):
         result = runner.invoke(app, ["configure", "--help"])
         assert result.exit_code == 0
@@ -320,6 +335,7 @@ class TestHelp:
         assert "--workspaces" not in output
         assert "--profiles" not in output
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_usage_help_is_budget_only(self):
         result = runner.invoke(app, ["usage", "--help"])
         output = _strip_ansi(result.output)
@@ -333,6 +349,7 @@ class TestHelp:
 
 
 class TestUsage:
+    @pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
     @pytest.mark.parametrize(
         ("arguments", "show_all"),
         [([], False), (["--all"], True)],
@@ -349,6 +366,7 @@ class TestUsage:
 
 
 class TestWeb:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_opens_gateway_page_for_configured_workspace(self, monkeypatch):
         opened = MagicMock(return_value=True)
         monkeypatch.setattr(
@@ -362,6 +380,7 @@ class TestWeb:
         opened.assert_called_once_with("https://example.cloud.databricks.com/ml/ai-gateway")
         assert "https://example.cloud.databricks.com/ml/ai-gateway" in _strip_ansi(result.output)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_prints_url_when_no_browser_opens(self, monkeypatch):
         monkeypatch.setattr(
             cli_mod, "load_state", lambda: {"workspace": "https://example.cloud.databricks.com"}
@@ -373,6 +392,7 @@ class TestWeb:
         assert result.exit_code == 0, result.output
         assert "Open the URL above manually" in _strip_ansi(result.output)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_requires_configured_workspace(self, monkeypatch):
         opened = MagicMock()
         monkeypatch.setattr(cli_mod, "load_state", lambda: {})
@@ -386,6 +406,7 @@ class TestWeb:
 
 
 class TestProjectScripts:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_ug_and_ucode_are_equivalent_entry_points(self):
         scripts = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())[
             "project"
@@ -415,6 +436,7 @@ class TestUpgrade:
     def _requirement(distribution: str) -> str:
         return f"{distribution} @ git+https://github.com/databricks/unity-gateway"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("prog_name", ["ug", "ucode"])
     def test_before_cutover_upgrades_ucode_normally_without_verification(self, prog_name):
         with (
@@ -435,6 +457,7 @@ class TestUpgrade:
         ]
         assert "ucode upgraded" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("prog_name", ["ug", "ucode"])
     def test_cutover_migrates_legacy_distribution_and_verifies_commands(self, prog_name):
         git_url = "git+https://github.com/databricks/unity-gateway"
@@ -486,6 +509,7 @@ class TestUpgrade:
         ]
         assert "Migrated to `unity-gateway`" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("prog_name", ["ug", "ucode"])
     def test_after_cutover_upgrades_unity_gateway_normally_without_verification(self, prog_name):
         with (
@@ -510,6 +534,7 @@ class TestUpgrade:
         )
         assert "unity-gateway upgraded" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_unrelated_legacy_upgrade_failure_does_not_uninstall_ucode(self):
         failure = subprocess.CompletedProcess(
             [], 7, stdout="", stderr="Could not resolve host: github.com"
@@ -531,6 +556,7 @@ class TestUpgrade:
         assert "left unchanged" in result.output
         assert "ERROR 1" not in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_cutover_install_failure_has_recovery_command(self):
         rename_failure = subprocess.CompletedProcess(
             [],
@@ -555,6 +581,7 @@ class TestUpgrade:
             r"\s+", " ", result.output
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_post_migration_verification_failure_is_actionable(self):
         rename_failure = subprocess.CompletedProcess(
             [],
@@ -575,6 +602,7 @@ class TestUpgrade:
         assert result.exit_code == 1
         assert "`ug` is not available on PATH" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_missing_uv_is_actionable(self):
         with (
             patch("ucode.cli._installed_cli_distribution", return_value="ucode"),
@@ -585,6 +613,7 @@ class TestUpgrade:
         assert result.exit_code == 1
         assert "uv" in result.output.lower()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_installed_distribution_prefers_unity_gateway(self):
         with patch("ucode.cli.metadata.version", return_value="1.0.0") as package_version:
             from ucode.cli import _installed_cli_distribution
@@ -593,6 +622,7 @@ class TestUpgrade:
 
         package_version.assert_called_once_with("unity-gateway")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_installed_distribution_falls_back_to_ucode(self):
         def package_version(distribution_name: str) -> str:
             if distribution_name == "unity-gateway":
@@ -604,12 +634,14 @@ class TestUpgrade:
 
             assert _installed_cli_distribution() == "ucode"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_source_checkout_without_metadata_uses_current_distribution(self):
         with patch("ucode.cli.metadata.version", side_effect=metadata.PackageNotFoundError):
             assert cli_mod._installed_cli_distribution() == "unity-gateway"
 
 
 class TestVersion:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     @pytest.mark.parametrize("flag", ["--version", "-V"])
     def test_prints_version_and_exits(self, flag):
         result = runner.invoke(app, [flag])
@@ -618,6 +650,7 @@ class TestVersion:
         # real string like "0.1.0" / "0.1.0+2.g93986a8" or the "unknown" fallback.
         assert _strip_ansi(result.output).strip() != ""
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_matches_telemetry_version(self):
         from ucode.telemetry import ug_version
 
@@ -724,6 +757,7 @@ def _version_routing_env(version: str, agent: str) -> dict[str, str | None]:
     return {key: expanded.get(key) for key in ROUTING_ENV_KEYS}
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_bare_launch_preserves_preset_until_agent_selection(monkeypatch):
     monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
@@ -746,6 +780,7 @@ _NOTICE_VISIBILITY_CASES = [
 
 
 class TestSubcommandRouting:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("tool", TOOLS)
     def test_subcommand_calls_correct_tool(self, tool):
         patches = _patch_launch(tool)
@@ -765,11 +800,13 @@ class TestSubcommandRouting:
         called_tool = mock_launch.call_args[0][0]
         assert called_tool == tool
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_no_agent_flag(self):
         """--agent flag must no longer exist."""
         result = runner.invoke(app, ["--agent", "claude"])
         assert result.exit_code != 0
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_workspace_flag_sets_current_workspace(self):
         """--workspace targets that workspace (normalized) before launch."""
         patches = _patch_launch("claude")
@@ -791,6 +828,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         mock_set.assert_called_once_with("https://eng-ml-inference.staging.cloud.databricks.com")
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_no_workspace_flag_leaves_current_workspace(self):
         """Without --workspace, launch never reassigns the current workspace."""
         patches = _patch_launch("claude")
@@ -809,6 +847,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         mock_set.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize("tool", ["claude", "codex"])
     @pytest.mark.parametrize(
         ("launch_env", "expected_version"),
@@ -874,6 +913,7 @@ class TestSubcommandRouting:
         assert mock_launch.call_args.args[1].args == []
         assert _routing_env() == env_before
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("tool, subcommand", [("codex", "app"), ("claude", "update")])
     def test_native_subcommand_suppresses_inherited_smart_routing(
         self, monkeypatch, tool, subcommand
@@ -893,6 +933,7 @@ class TestSubcommandRouting:
         assert observed == [None]
         assert os.environ[cli_mod.smart_routing_v2.ENABLE_SMART_ROUTING_ENV_VAR] == "1"
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize(
         ("launch_args", "routed"),
         [
@@ -928,6 +969,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert observed == ["1" if routed else None]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize("marked", [True, False])
     def test_marked_codex_app_server_keeps_inherited_smart_routing(self, monkeypatch, marked):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
@@ -957,6 +999,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert observed == ["1" if marked else None]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("tool, subcommand", [("codex", "app"), ("claude", "update")])
     def test_native_subcommand_suppresses_inherited_subagent_routing(
         self, monkeypatch, tool, subcommand
@@ -976,6 +1019,7 @@ class TestSubcommandRouting:
         assert observed == [None]
         assert os.environ[cli_mod.smart_routing_v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_claude_enable_smart_routing_forwards_positional_prompt_to_v2(self):
         captured = []
 
@@ -995,6 +1039,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert captured == [("1", ["fix the parser"])]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("args", "forwarded", "has_separator"),
         [
@@ -1019,6 +1064,7 @@ class TestSubcommandRouting:
         assert ctx.args == forwarded
         assert cli_mod._has_explicit_prompt(ctx) is has_separator
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("tool", ["codex", "claude"])
     @pytest.mark.parametrize(
         ("tool_args", "explicit_prompt", "model", "provider", "expected"),
@@ -1043,6 +1089,7 @@ class TestSubcommandRouting:
 
         assert options.launch_smart_routing is expected
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize(
         ("tool_args", "expected"),
         [
@@ -1062,6 +1109,7 @@ class TestSubcommandRouting:
 
         assert options.launch_smart_routing is expected
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(("tool", "expected"), [("claude", True), ("codex", True)])
     def test_provider_routing_is_supported_for_claude_and_codex(self, tool, expected):
         options = cli_mod._launch_options(
@@ -1075,6 +1123,7 @@ class TestSubcommandRouting:
 
         assert options.launch_smart_routing is expected
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize(
         ("tool", "tool_args", "model"),
         [
@@ -1109,6 +1158,7 @@ class TestSubcommandRouting:
 
         assert options.launch_smart_routing is expected
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("tool_args", "expected"),
         [
@@ -1136,6 +1186,7 @@ class TestSubcommandRouting:
 
         assert options.launch_smart_routing is expected
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_managed_claude_smart_routing_remains_enabled_on_windows(self, monkeypatch):
         monkeypatch.setattr(cli_mod.os, "name", "nt")
         managed = {
@@ -1148,6 +1199,7 @@ class TestSubcommandRouting:
         assert cli_mod._managed_smart_routing_enabled(managed, "claude") is True
         assert cli_mod._managed_smart_routing_enabled(managed, "codex") is True
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize("tool", ["claude", "codex"])
     @pytest.mark.parametrize(
         ("launch_args", "launch_env", "expected_version", "routed_tools"),
@@ -1252,6 +1304,7 @@ class TestSubcommandRouting:
         assert observed == [(tool in routed_tools, expected_env)]
         assert _routing_env() == env_before
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("bare", [False, True])
     @pytest.mark.parametrize(
         ("version", "legacy_flag", "enabled", "disabled"),
@@ -1298,6 +1351,7 @@ class TestSubcommandRouting:
             assert observed == [enabled, False]
             assert smart_routing_config.selected_version() == ""
 
+    @pytest.mark.owner(test_owner=TestOwner.JJ27)
     @pytest.mark.parametrize(
         "installed_version", ["0.156.0", "0.164.0", "0.170.0", "0.171.0-alpha.12"]
     )
@@ -1399,6 +1453,7 @@ class TestSubcommandRouting:
             assert version == installed_version
         assert _routing_env() == env_before
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         ("tool", "launch_args", "launch_env", "managed_routing", "warned", "routed"),
         [
@@ -1484,6 +1539,7 @@ class TestSubcommandRouting:
         assert observed == [routed]
         assert any("one-time hook review" in note for note in notes) is routed
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize(
         "tool,model",
         [("claude", "claude-opus-5-5"), ("codex", "gpt-6.2-astra")],
@@ -1521,6 +1577,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert observed == [routed]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "native_args",
         [
@@ -1541,6 +1598,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is False
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("subcommand", ["exec", "review", "app"])
     def test_codex_model_before_subcommand_does_not_enable_routing(self, monkeypatch, subcommand):
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ORCH_V0)
@@ -1553,6 +1611,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is False
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "launch_args",
         [
@@ -1570,6 +1629,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is True
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_bare_launch_keeps_a_known_version_over_managed_smart_routing(self, monkeypatch):
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ONLY_V0)
         managed = {"enabled_agents": {"claude": {"smart_routing_enabled": True}}}
@@ -1584,6 +1644,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert observed == [_version_routing_env(smart_routing_config.SUBAGENT_ONLY_V0, "claude")]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("command", ["antigravity", "agy"])
     def test_antigravity_commands_launch_with_provider_and_model(self, command):
         with patch("ucode.cli._launch_tool") as mock_launch:
@@ -1599,12 +1660,14 @@ class TestSubcommandRouting:
         assert kwargs["provider"] == "c.s.svc"
         assert kwargs["model"] == "gemini-3.8-flash"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_agy_alias_is_hidden_from_help(self):
         result = runner.invoke(app, ["--help"])
 
         assert "antigravity" in result.output
         assert " agy " not in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_codex_refresh_is_consumed_by_ucode(self):
         with patch("ucode.cli._launch_tool") as mock_launch:
             result = runner.invoke(app, ["codex", "--refresh"])
@@ -1612,6 +1675,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert mock_launch.call_args.kwargs["refresh"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("smart_routing", ["0", "1"])
     def test_codex_forwarded_model_is_not_printed_in_launch_summary(
         self, monkeypatch, smart_routing
@@ -1647,6 +1711,7 @@ class TestSubcommandRouting:
         assert "Model: system.ai.gpt-5-6-luna" not in output
         assert mock_launch.call_args.args[2] == forwarded_args
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_unmanaged_claude_launch_with_saved_provider_keeps_native_defaults(self):
         with _launch_policy_patches(None, persisted_provider="main.default.anthropic") as calls:
             result = runner.invoke(app, ["claude"])
@@ -1660,6 +1725,7 @@ class TestSubcommandRouting:
         calls["resolve_model"].assert_not_called()
         calls["launch"].assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_unmanaged_claude_launch_lists_gateway_catalog(self):
         with _launch_policy_patches(None) as calls:
             result = runner.invoke(app, ["claude"])
@@ -1675,6 +1741,7 @@ class TestSubcommandRouting:
         assert "_claude_launch_default_model" not in launch_state
         calls["resolve_model"].assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         "version,args,internal_flag,personal_auto",
         [
@@ -1724,6 +1791,7 @@ class TestSubcommandRouting:
         assert calls["list_catalog"].call_count == (0 if personal_auto else 1)
         calls["launch"].assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_personal_auto_launch_keeps_reconfigured_shared_files_alias_free(
         self, tmp_path, monkeypatch
     ):
@@ -1776,6 +1844,7 @@ class TestSubcommandRouting:
             assert "modelPicker" not in settings
             assert not any(key.startswith("ug-auto") for key in settings.get("modelOverrides", {}))
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_unmanaged_claude_launch_falls_back_to_native_discovery(self):
         with _launch_policy_patches(None) as calls:
             calls["list_catalog"].return_value = db_mod.AnthropicModelCatalog(
@@ -1789,6 +1858,7 @@ class TestSubcommandRouting:
         assert "_claude_launch_picker_models" not in calls["launch"].call_args.args[1]
         calls["launch"].assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_claude_model_location_replaces_builtin_models(self):
         with _launch_policy_patches(None) as calls:
             result = runner.invoke(app, ["claude", "--model-location", "main.default"])
@@ -1814,6 +1884,7 @@ class TestSubcommandRouting:
         assert calls["launch"].call_args.args[2] == []
         assert os.environ["ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY"] == "1"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_claude_model_location_preserves_explicit_model(self):
         with _launch_policy_patches(None) as calls:
             result = runner.invoke(
@@ -1835,6 +1906,7 @@ class TestSubcommandRouting:
         assert "_claude_launch_custom_model" not in calls["launch"].call_args.args[1]
         assert calls["launch"].call_args.args[2] == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("option", "value", "source"),
         [
@@ -1862,6 +1934,7 @@ class TestSubcommandRouting:
         calls["configure"].assert_not_called()
         calls["launch"].assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_claude_provider_replaces_builtin_models(self):
         catalog = db_mod.AnthropicModelCatalog(
             model_ids=[
@@ -1893,6 +1966,7 @@ class TestSubcommandRouting:
         assert calls["launch"].call_args.args[2] == []
         assert os.environ["ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY"] == "1"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_claude_relayed_provider_keeps_native_picker(self):
         with _launch_policy_patches(None) as calls:
             calls["resolve_provider"].return_value = (None, None, True)
@@ -1904,6 +1978,7 @@ class TestSubcommandRouting:
         assert calls["configure"].call_args.kwargs["relayed"] is True
         assert "_claude_launch_default_model" not in calls["launch"].call_args.args[1]
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_claude_launch_uses_saved_model_location(self):
         with _launch_policy_patches(None) as calls:
             calls["state"]["model_locations"] = {"claude": "main.saved"}
@@ -1915,6 +1990,7 @@ class TestSubcommandRouting:
         )
         assert calls["configure"].call_args.kwargs["parent_schema"] == "main.saved"
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_explicit_model_location_overrides_saved_location(self):
         with _launch_policy_patches(None) as calls:
             calls["state"]["model_locations"] = {"claude": "main.saved"}
@@ -1923,6 +1999,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert calls["configure"].call_args.kwargs["parent_schema"] == "main.flag"
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_explicit_provider_overrides_saved_location(self):
         with _launch_policy_patches(None) as calls:
             calls["state"]["model_locations"] = {"claude": "main.saved"}
@@ -1932,6 +2009,7 @@ class TestSubcommandRouting:
         assert calls["configure"].call_args.kwargs["parent_schema"] is None
         assert calls["configure"].call_args.kwargs["provider"] == "main.default.anthropic"
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_explicit_model_location_overrides_saved_provider(self):
         with _launch_policy_patches(None, persisted_provider="main.default.anthropic") as calls:
             result = runner.invoke(app, ["claude", "--model-location", "main.flag"])
@@ -1940,6 +2018,7 @@ class TestSubcommandRouting:
         assert calls["configure"].call_args.kwargs["parent_schema"] == "main.flag"
         assert calls["configure"].call_args.kwargs["provider"] is None
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_saved_model_location_is_ignored_under_managed_config(self):
         managed = {"enabled_agents": {"claude": {"model_config": {}}}}
         with _launch_policy_patches(managed) as calls:
@@ -1949,6 +2028,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert calls["configure"].call_args.kwargs["parent_schema"] is None
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_codex_model_location_is_forwarded(self):
         with patch("ucode.cli._launch_tool") as mock_launch:
             result = runner.invoke(app, ["codex", "--model-location", "main.default"])
@@ -1957,6 +2037,7 @@ class TestSubcommandRouting:
         assert mock_launch.call_args.kwargs["parent_schema"] == "main.default"
         assert mock_launch.call_args.args[1].args == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("tool", ["claude", "codex", "copilot"])
     def test_provider_and_model_location_are_mutually_exclusive(self, tool):
         with _launch_policy_patches(None) as calls:
@@ -1969,6 +2050,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 1
         assert "--provider and --model-location cannot be used together" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilot_launch_uses_saved_model_location(self):
         with _launch_policy_patches(None) as calls:
             calls["state"]["model_locations"] = {"copilot": "main.saved"}
@@ -1978,6 +2060,7 @@ class TestSubcommandRouting:
         launch_state = calls["launch"].call_args.args[1]
         assert launch_state[copilot_agent.LAUNCH_MODEL_LOCATION_KEY] == "main.saved"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilot_explicit_provider_overrides_saved_location(self):
         with _launch_policy_patches(None) as calls:
             calls["state"]["available_tools"] = ["copilot"]
@@ -1989,6 +2072,7 @@ class TestSubcommandRouting:
         assert launch_state[copilot_agent.LAUNCH_PROVIDER_SERVICE_KEY] == "main.default.openai"
         assert copilot_agent.LAUNCH_MODEL_LOCATION_KEY not in launch_state
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilot_explicit_model_location_overrides_saved_provider(self):
         with _launch_policy_patches(None, persisted_provider="main.default.openai") as calls:
             result = runner.invoke(app, ["copilot", "--model-location", "main.flag"])
@@ -1998,6 +2082,7 @@ class TestSubcommandRouting:
         assert launch_state[copilot_agent.LAUNCH_MODEL_LOCATION_KEY] == "main.flag"
         assert copilot_agent.LAUNCH_PROVIDER_SERVICE_KEY not in launch_state
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilot_saved_model_location_is_ignored_under_managed_config(self):
         managed = {"enabled_agents": {"copilot": {"model_config": {}}}}
         with _launch_policy_patches(managed) as calls:
@@ -2007,6 +2092,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert copilot_agent.LAUNCH_MODEL_LOCATION_KEY not in calls["launch"].call_args.args[1]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("tool", ["claude", "codex", "copilot"])
     def test_invalid_model_location_is_rejected(self, tool):
         with _launch_policy_patches(None):
@@ -2015,6 +2101,7 @@ class TestSubcommandRouting:
         assert result.exit_code == 1
         assert "--model-location must be `<catalog>.<schema>`." in _strip_ansi(result.output)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("tool", ["codex", "claude"])
     def test_disable_smart_routing_is_consumed_by_ug(self, tool):
         routing_during_launch = []
@@ -2037,6 +2124,7 @@ class TestSubcommandRouting:
         assert mock_launch.call_args.args[1].args == []
         assert routing_during_launch == [False]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_legacy_opt_in_migrates_both_agents(self):
         from ucode.cli import _migrate_legacy_smart_routing
 
@@ -2051,6 +2139,7 @@ class TestSubcommandRouting:
         disable_codex.assert_called_once_with(state)
         disable_claude.assert_called_once_with(state)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_claude_v2_skips_legacy_prelaunch_routing(self, monkeypatch):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
         state = {
@@ -2076,6 +2165,7 @@ class TestSubcommandRouting:
         assert mock_configure.call_args.kwargs["route_root_model"] is None
         assert mock_launch.call_args.kwargs["options"].launch_smart_routing is True
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_claude_v2_first_prompt_hook_is_disabled_without_flag(self, monkeypatch):
         monkeypatch.delenv("ENABLE_SMART_ROUTING_V2", raising=False)
         # A stub module keeps this check importable where the POSIX-only PTY module is not.
@@ -2130,6 +2220,7 @@ class TestSubcommandRouting:
         assert json.loads(result.output) == routed
         return mock_token, mock_route
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(("version", "show_notice"), _NOTICE_VISIBILITY_CASES)
     def test_codex_subagent_hook_resolves_notice_visibility(self, version, show_notice):
         from ucode.smart_routing import codex_routing
@@ -2172,6 +2263,7 @@ class TestSubcommandRouting:
         assert ("systemMessage" in output) is show_notice
         assert ("permissionDecisionReason" in hook) is show_notice
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(("version", "show_notice"), _NOTICE_VISIBILITY_CASES)
     @pytest.mark.parametrize("agent", ["claude", "codex"])
     def test_record_subagent_hook_respects_notice_visibility(self, version, show_notice, agent):
@@ -2195,6 +2287,7 @@ class TestSubcommandRouting:
         else:
             assert result.output == ""
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_codex_subagent_hook_reuses_fresh_oauth_token(self, monkeypatch):
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
         token = _jwt(time.time() + 300)
@@ -2204,6 +2297,7 @@ class TestSubcommandRouting:
         mock_token.assert_not_called()
         assert mock_route.call_args.kwargs["token"] == token
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_codex_subagent_hook_refreshes_near_expiry_oauth_token(self, monkeypatch):
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
 
@@ -2214,6 +2308,7 @@ class TestSubcommandRouting:
         mock_token.assert_called_once_with("https://example.com", "my-profile", force_refresh=True)
         assert mock_route.call_args.kwargs["token"] == "fresh-token"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_codex_subagent_hook_refreshes_opaque_oauth_token(self, monkeypatch):
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
 
@@ -2222,6 +2317,7 @@ class TestSubcommandRouting:
         mock_token.assert_called_once_with("https://example.com", "my-profile", force_refresh=True)
         assert mock_route.call_args.kwargs["token"] == "fresh-token"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_codex_subagent_hook_reuses_bearer(self):
         mock_token, mock_route = self._invoke_codex_subagent_hook(
             {"DATABRICKS_BEARER": "pat-token", "OAUTH_TOKEN": "opaque-token"}
@@ -2230,6 +2326,7 @@ class TestSubcommandRouting:
         mock_token.assert_not_called()
         assert mock_route.call_args.kwargs["token"] == "pat-token"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_claude_v2_subagent_hook_uses_v2_router(self, monkeypatch):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
         routed = {
@@ -2267,6 +2364,7 @@ class TestSubcommandRouting:
         mock_v2_route.assert_called_once()
         assert mock_v2_route.call_args.kwargs["hook_output"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("enabled", [False, True])
     def test_claude_mod_route_respects_session_controls(self, tmp_path, monkeypatch, enabled):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
@@ -2318,6 +2416,7 @@ class TestSubcommandRouting:
             assert result.output == ""
             route.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     @pytest.mark.parametrize(
         "validation",
         [
@@ -2355,6 +2454,7 @@ class TestSubcommandRouting:
         assert result.output == json.dumps(validation)
         assert session_log.read_records("claude", "s1", session_log.ROUTE_VALIDATION_TYPE) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_claude_mod_route_refreshes_through_custom_oauth_client(self, monkeypatch):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
         monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
@@ -2406,6 +2506,7 @@ class TestSubcommandRouting:
 
 
 class TestManagedConfigLaunchSourceGuard:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("tool", "option", "value"),
         [
@@ -2424,6 +2525,7 @@ class TestManagedConfigLaunchSourceGuard:
         assert "`--provider` or `--model-location` is not allowed" in _strip_ansi(result.output)
         calls["launch"].assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_fresh_state_still_rejects_provider_under_managed_config(self):
         with (
             _launch_policy_patches({}) as calls,
@@ -2441,6 +2543,7 @@ class TestManagedConfigLaunchSourceGuard:
         mock_configure.assert_called_once_with("claude", MINIMAL_STATE, provider=None)
         calls["launch"].assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_persisted_provider_is_not_mistaken_for_an_explicit_option(self):
         with _launch_policy_patches({}, persisted_provider="main.default.provider") as calls:
             result = runner.invoke(app, ["claude"])
@@ -2453,6 +2556,7 @@ class TestManagedConfigLaunchSourceGuard:
         calls["launch"].assert_called_once()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     ("args", "services", "old_codex", "expected"),
     [
@@ -2577,6 +2681,7 @@ def test_codex_managed_model_service_launch(monkeypatch, args, services, old_cod
     assert ("Running without smart routing." in output) is ("warning" in expected)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     ("provider_source", "relay_services"),
     [("saved", ["main.team.mixed"]), ("saved", []), ("explicit", []), ("managed", [])],
@@ -2617,6 +2722,7 @@ def test_codex_explicit_model_with_configured_provider(provider_source, relay_se
     assert lookup.called == (provider_source == "saved")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("location", ["main.team", "system.ai"])
 @pytest.mark.parametrize("saved_location", [False, True])
 def test_codex_location_uses_explicitly_selected_seat_service(location, saved_location):
@@ -2646,6 +2752,7 @@ def test_codex_location_uses_explicitly_selected_seat_service(location, saved_lo
 
 
 class TestManagedClaudeModelDiscovery:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("with_defaults", [False, True])
     def test_managed_static_models_do_not_enable_discovery(self, with_defaults):
         managed = {
@@ -2665,6 +2772,7 @@ class TestManagedClaudeModelDiscovery:
         assert calls["configure"].call_args.kwargs["picker_catalog"] is None
         assert "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY" not in os.environ
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("needs_relay", [True, False])
     def test_managed_static_model_services_launch_relayed_when_one_is_relay_backed(
         self, needs_relay
@@ -2758,6 +2866,7 @@ class TestManagedClaudeModelDiscovery:
             "resolve_model": resolve_model,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("managed", "expected_provider", "expected_parent", "expected_picker"),
         [
@@ -2815,6 +2924,7 @@ class TestManagedClaudeModelDiscovery:
             )
         assert os.environ["ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY"] == "1"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         "model_args",
         [
@@ -2849,6 +2959,7 @@ class TestManagedClaudeModelDiscovery:
         assert calls["launch"].call_args.args[1]["_claude_launch_picker_models"] == picker.model_ids
         assert calls["launch"].call_args.kwargs["options"].user_pinned_model == explicit_model
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("with_overall_default", "with_family_default"),
         [(True, False), (False, True), (True, True)],
@@ -2883,6 +2994,7 @@ class TestManagedClaudeModelDiscovery:
         )
         assert set(configured["picker_catalog"].model_ids) == {sonnet, haiku}
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_relayed_managed_defaults_keep_native_picker(self, monkeypatch):
         calls = self._invoke(monkeypatch, self.MPS_CONFIG, relayed=True)
 
@@ -2891,6 +3003,7 @@ class TestManagedClaudeModelDiscovery:
         assert calls["configure"].call_args.kwargs["picker_catalog"] is None
         assert "_claude_launch_picker_models" not in calls["launch"].call_args.args[1]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("managed", [MPS_WITHOUT_DEFAULTS_CONFIG, MPS_CONFIG])
     def test_managed_mps_catalog_error_blocks_launch(self, monkeypatch, managed):
         calls = self._invoke(
@@ -2907,6 +3020,7 @@ class TestManagedClaudeModelDiscovery:
         calls["configure"].assert_not_called()
         calls["launch"].assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_saved_provider_scoped_catalog_for_routed_launch(self, monkeypatch):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
         calls = self._invoke(monkeypatch, None)
@@ -2919,6 +3033,7 @@ class TestManagedClaudeModelDiscovery:
         assert calls["configure"].call_args.kwargs["picker_catalog"] is calls["picker_catalog"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_claude_discovery_changes_do_not_break_other_managed_providers():
     managed = {
         "enabled_agents": {
@@ -2933,6 +3048,7 @@ def test_claude_discovery_changes_do_not_break_other_managed_providers():
 
 
 class TestManagedCodexModelSource:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("model_config", "expected_provider", "expected_parent"),
         [
@@ -2979,18 +3095,21 @@ class TestClaudeModelFlag:
     """`ucode claude --model <id>` pins the id into the family aliases so the gateway resolves any
     Databricks model id, instead of Claude Code's own --model flag rejecting non-catalog ids."""
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_model_threads_through_to_launch(self):
         with patch("ucode.cli._launch_tool") as mock_launch:
             result = runner.invoke(app, ["claude", "--model", "cat.schema.claude-opus-5"])
         assert result.exit_code == 0, result.output
         assert mock_launch.call_args.kwargs["model"] == "cat.schema.claude-opus-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_refresh_threads_through_to_launch(self):
         with patch("ucode.cli._launch_tool") as mock_launch:
             result = runner.invoke(app, ["claude", "--refresh"])
         assert result.exit_code == 0, result.output
         assert mock_launch.call_args.kwargs["refresh"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         "forwarded_args",
         [
@@ -3029,6 +3148,7 @@ class TestClaudeModelFlag:
         assert "Model: system.ai.claude-opus-4-8" not in output
         assert mock_launch.call_args.args[2] == forwarded_args
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_model_is_launch_scoped_for_claude(self, monkeypatch):
         monkeypatch.delenv("ENABLE_SMART_ROUTING_V2", raising=False)
         with (
@@ -3050,6 +3170,7 @@ class TestClaudeModelFlag:
             mock_launch.call_args.kwargs["options"].user_pinned_model == "cat.schema.claude-opus-5"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_explicit_model_clears_managed_default_route_root(self):
         managed = {
             "enabled_agents": {
@@ -3069,6 +3190,7 @@ class TestClaudeModelFlag:
             == "system.ai.claude-opus-4-8"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("model", "expected_model"),
         [
@@ -3126,6 +3248,7 @@ class TestClaudeModelFlag:
             assert settings["env"][key] == value
         assert json.loads(settings_path.read_text()) == original_settings
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_v2_model_sets_transient_launch_override(self, monkeypatch):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
         state = {**MINIMAL_STATE, "claude_models": {"opus": "system.ai.claude-opus-4-8"}}
@@ -3177,6 +3300,7 @@ class TestClaudeModelFlag:
         result = runner.invoke(app, argv)
         return result, mock_configure, mock_launch
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_model_and_provider_now_pin_the_launch_tier(self, monkeypatch):
         # --model under a provider is no longer rejected: a family alias resolves to that tier's
         # declared target and is threaded as route_root_model (ANTHROPIC_MODEL), not custom_model.
@@ -3189,6 +3313,7 @@ class TestClaudeModelFlag:
         assert mock_configure.call_args.kwargs["route_root_model"] == "claude-haiku-4-5"
         assert mock_configure.call_args.kwargs["custom_model"] is None
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_provider_without_sonnet_pins_next_tier(self, monkeypatch):
         # No --model, sonnet not offered: pin the next preferred allowed tier (haiku here) rather
         # than dead-ending on Claude Code's sonnet default, which this service doesn't allow.
@@ -3200,6 +3325,7 @@ class TestClaudeModelFlag:
         assert result.exit_code == 0, result.output
         assert mock_configure.call_args.kwargs["route_root_model"] == "claude-haiku-4-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("explicit_model", [None, "backup-coding"])
     def test_provider_with_custom_deployment_pins_launch_model(self, monkeypatch, explicit_model):
         argv = ["claude", "--provider", "cat.schema.svc"]
@@ -3214,6 +3340,7 @@ class TestClaudeModelFlag:
             explicit_model or "team-coding"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_provider_with_opus_still_defaults_to_sonnet(self, monkeypatch):
         # No --model: pin sonnet (Claude Code's default tier) whenever the service allows it, even
         # when opus is on offer — we always pin an allowed target instead of deferring to the default.
@@ -3225,6 +3352,7 @@ class TestClaudeModelFlag:
         assert result.exit_code == 0, result.output
         assert mock_configure.call_args.kwargs["route_root_model"] == "claude-sonnet-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_model_family_not_offered_by_provider_errors(self, monkeypatch):
         result, _, _ = self._provider_launch(
             monkeypatch,
@@ -3234,6 +3362,7 @@ class TestClaudeModelFlag:
         assert result.exit_code == 1
         assert "does not offer a 'opus' model" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_model_forwarded_to_claude_for_relayed_provider(self, monkeypatch):
         # Relayed = a subscription: --model rides Claude Code's own flag, not gateway env.
         result, mock_configure, mock_launch = self._provider_launch(
@@ -3248,6 +3377,7 @@ class TestClaudeModelFlag:
         assert mock_configure.call_args.kwargs["custom_model"] is None
         assert "ignored" not in _strip_ansi(result.output)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_relayed_provider_without_model_forwards_nothing(self, monkeypatch):
         # No --model on an allow_all relay: nothing to forward.
         result, _, mock_launch = self._provider_launch(
@@ -3259,6 +3389,7 @@ class TestClaudeModelFlag:
         assert result.exit_code == 0, result.output
         assert mock_launch.call_args.args[2] == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_relayed_allowlist_resolves_model_to_declared_target(self, monkeypatch):
         # Curated relay: --model resolves to the declared id, which is what gets forwarded.
         result, _, mock_launch = self._provider_launch(
@@ -3270,6 +3401,7 @@ class TestClaudeModelFlag:
         assert result.exit_code == 0, result.output
         assert mock_launch.call_args.args[2] == ["--model", "claude-opus-4-8"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_relayed_allowlist_auto_picks_preferred_tier_without_model(self, monkeypatch):
         # Curated relay, no --model: forward the preferred allowed tier (sonnet), not the (maybe
         # forbidden) default. Same resolution as the non-relayed path.
@@ -3282,6 +3414,7 @@ class TestClaudeModelFlag:
         assert result.exit_code == 0, result.output
         assert mock_launch.call_args.args[2] == ["--model", "claude-sonnet-5"]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_relayed_allowlist_rejects_unavailable_family(self, monkeypatch):
         result, _, _ = self._provider_launch(
             monkeypatch,
@@ -3292,6 +3425,7 @@ class TestClaudeModelFlag:
         assert result.exit_code == 1
         assert "does not offer a 'opus' model" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_provider_sets_transient_claude_launch_marker(self):
         state = dict(MINIMAL_STATE)
         with (
@@ -3316,6 +3450,7 @@ class TestClaudeModelFlag:
         assert result.exit_code == 0, result.output
         assert mock_launch.call_args.args[1]["_claude_launch_provider"] == "main.default.anthropic"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_provider_sets_transient_codex_launch_marker(self):
         state = dict(MINIMAL_STATE)
         with (
@@ -3333,6 +3468,7 @@ class TestClaudeModelFlag:
         assert result.exit_code == 0, result.output
         assert mock_launch.call_args.args[1]["_codex_launch_provider"] == "main.default.openai"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_provider_sets_transient_copilot_launch_marker(self):
         state = dict(MINIMAL_STATE, available_tools=["copilot"])
         with (
@@ -3366,6 +3502,7 @@ class TestClaudeModelFlag:
         launch_state = mock_launch.call_args.args[1]
         assert launch_state[copilot_agent.LAUNCH_PROVIDER_SERVICE_KEY] == "main.default.openai"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_model_location_sets_transient_codex_launch_marker(self):
         state = dict(MINIMAL_STATE)
         with (
@@ -3383,6 +3520,7 @@ class TestClaudeModelFlag:
         assert result.exit_code == 0, result.output
         assert mock_launch.call_args.args[1]["_codex_launch_parent_schema"] == "main.default"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_model_location_sets_transient_copilot_launch_marker(self):
         state = dict(MINIMAL_STATE, available_tools=["copilot"])
         with (
@@ -3421,11 +3559,13 @@ class TestGeminiProviderLaunch:
         monkeypatch.setattr("ucode.cli.launch_agent", mock_launch)
         return runner.invoke(app, ["gemini", "--provider", "cat.schema.svc"])
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_does_not_print_resolved_target_model(self, monkeypatch):
         result = self._launch(monkeypatch, lambda t, s, p: (None, None, False))
         assert result.exit_code == 0, result.output
         assert "Model:" not in _strip_ansi(result.output)
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_skips_resolve_provider_models(self, monkeypatch):
         # Gemini resolves its own target, so the claude-family lookup must not run (no double fetch).
         mock_rpm = MagicMock(return_value=(None, None, False))
@@ -3435,16 +3575,19 @@ class TestGeminiProviderLaunch:
 
 
 class TestMcpSubcommands:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_web_search_subcommand_help(self):
         result = runner.invoke(app, ["mcp", "web-search", "--help"])
         assert result.exit_code == 0
         assert "Usage:" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_mcp_group_lists_web_search(self):
         result = runner.invoke(app, ["mcp", "--help"])
         assert result.exit_code == 0
         assert "web-search" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_bare_mcp_shows_group_help(self, monkeypatch):
         # `ug mcp` with no subcommand shows the group help (commands list), not the listing.
         monkeypatch.setattr(
@@ -3457,6 +3600,7 @@ class TestMcpSubcommands:
         assert "list" in result.output
         assert "add" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_mcp_list_runs_the_lister(self, monkeypatch):
         calls: list[set[str] | None] = []
         monkeypatch.setattr(cli_mod, "list_mcp_command", lambda agents=None: calls.append(agents))
@@ -3464,6 +3608,7 @@ class TestMcpSubcommands:
         assert result.exit_code == 0, result.output
         assert calls == [None]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_mcp_list_forwards_agents_option(self, monkeypatch):
         calls: list[set[str] | None] = []
         monkeypatch.setattr(cli_mod, "list_mcp_command", lambda agents=None: calls.append(agents))
@@ -3471,6 +3616,7 @@ class TestMcpSubcommands:
         assert result.exit_code == 0, result.output
         assert calls == [{"claude", "codex"}]
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_mcp_add_syncs_claude_cowork(self):
         with (
             patch("ucode.cli.add_mcp_command") as mock_add,
@@ -3482,6 +3628,7 @@ class TestMcpSubcommands:
         mock_add.assert_called_once_with(location=None, services={"system.ai.github"}, agents=None)
         mock_sync.assert_called_once_with()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_mcp_remove_syncs_claude_cowork(self):
         with (
             patch("ucode.cli.remove_mcp_command") as mock_remove,
@@ -3498,6 +3645,7 @@ class TestMcpSubcommands:
 class TestAuthTokenCommand:
     """`ucode auth-token` is the cross-platform apiKeyHelper (#116)."""
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("selector", [None, "unsupported_v99"])
     @pytest.mark.parametrize("browser_login", [False, True])
     def test_prints_only_the_token_to_stdout(self, monkeypatch, selector, browser_login):
@@ -3519,6 +3667,7 @@ class TestAuthTokenCommand:
         )
         assert dict(os.environ) == previous
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_host_and_profile_override_state(self):
         with (
             patch("ucode.cli.load_state", return_value={"workspace": "https://saved"}),
@@ -3532,6 +3681,7 @@ class TestAuthTokenCommand:
             "https://override", "prod", force_refresh=False, browser_login=False
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_force_refresh_is_forwarded(self):
         with (
             patch("ucode.cli.load_state", return_value={"workspace": "https://ws"}),
@@ -3541,6 +3691,7 @@ class TestAuthTokenCommand:
         assert result.exit_code == 0
         fetch.assert_called_once_with("https://ws", None, force_refresh=True, browser_login=False)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_errors_without_workspace(self):
         with patch("ucode.cli.load_state", return_value={}):
             result = runner.invoke(app, ["auth-token"])
@@ -3548,10 +3699,12 @@ class TestAuthTokenCommand:
         # The error goes to stderr, never stdout.
         assert result.stdout == ""
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_hidden_from_top_level_help(self):
         result = runner.invoke(app, ["--help"])
         assert "auth-token" not in _strip_ansi(result.output)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_use_pat_emits_resolved_pat(self, monkeypatch):
         # --use-pat reads the profile's static PAT, exports it as
         # DATABRICKS_BEARER, and get_databricks_token returns it directly.
@@ -3568,6 +3721,7 @@ class TestAuthTokenCommand:
         assert result.exit_code == 0
         assert result.stdout == "dapi-pat\n"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_use_pat_ignores_empty_bearer_env(self, monkeypatch):
         # A stray empty DATABRICKS_BEARER must not shadow the PAT and force the
         # OAuth path (the regression that motivated ensure_pat_bearer).
@@ -3584,6 +3738,7 @@ class TestAuthTokenCommand:
         assert result.exit_code == 0
         assert result.stdout == "dapi-pat\n"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_use_pat_fails_closed_without_pat(self, monkeypatch):
         # --use-pat with no resolvable PAT must error, NOT fall through to OAuth
         # (which can't serve a PAT-only profile and yields a misleading message).
@@ -3599,6 +3754,7 @@ class TestAuthTokenCommand:
         fetch.assert_not_called()
         assert result.stdout == ""
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_use_pat_honors_non_empty_bearer_env(self, monkeypatch):
         # A real pre-set bearer (CI escape hatch) wins over the profile PAT.
         monkeypatch.setenv("DATABRICKS_BEARER", "ci-bearer")
@@ -3616,6 +3772,7 @@ class TestAuthTokenCommand:
 
 
 class TestOtelHeadersCommand:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_explicit_profile_refreshes_headers_and_keeps_diagnostics_off_stdout(self):
         def token(workspace, profile, *, force_refresh):
             assert (workspace, profile, force_refresh) == (
@@ -3649,6 +3806,7 @@ class TestOtelHeadersCommand:
                 assert json.loads(result.stdout) == {"Authorization": f"Bearer {expected}"}
                 assert "Authentication diagnostic" in result.stderr
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_failed_refresh_emits_no_header_or_token(self):
         with (
             patch("ucode.cli.load_state", return_value={}),
@@ -3671,6 +3829,7 @@ class TestOtelHeadersCommand:
         assert result.stdout == ""
         assert "Reauthenticate with Databricks CLI" in result.stderr
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_prints_only_the_authorization_header_json(self):
         with (
             patch("ucode.cli.load_state", return_value={"workspace": "https://ws"}),
@@ -3682,6 +3841,7 @@ class TestOtelHeadersCommand:
         assert result.stdout == '{"Authorization": "Bearer tok-123"}\n'
         fetch.assert_called_once_with("https://ws", None, force_refresh=False)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_errors_without_workspace(self):
         with patch("ucode.cli.load_state", return_value={}):
             result = runner.invoke(app, ["otel-headers"])
@@ -3705,6 +3865,7 @@ class TestStatus:
         ):
             yield
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_points_to_ug_mcp_list_with_counts(self):
         # status is a high-level overview: it shows a per-agent MCP count and points to the
         # detail command, rather than surfacing each agent's raw `<agent> mcp list` command.
@@ -3725,6 +3886,7 @@ class TestStatus:
         ]
         assert len({len(line) for line in panel_tops}) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_shows_mcp_server_counts_configured_by_ucode(self):
         state = {
             **MINIMAL_STATE,
@@ -3753,6 +3915,7 @@ class TestStatus:
         assert "github-mcp" not in result.output
         assert "databricks-sql" not in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_mcp_count_includes_managed_servers_and_dedupes(self):
         # The count folds in workspace-managed servers (matching `ug mcp list`) and dedupes a
         # server present in both lists by name, so it isn't counted twice.
@@ -3800,6 +3963,7 @@ class TestStatus:
         # The managed file adds os-only-mcp; managed-mcp remains deduplicated by name.
         assert "MCP servers: 4" in output
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_status_treats_available_tools_as_configured_agents(self):
         state = {
             **MINIMAL_STATE,
@@ -3830,6 +3994,7 @@ class TestStatus:
         assert "https://example.databricks.com/ai-gateway/anthropic" not in result.output
         assert "https://example.databricks.com/ai-gateway/gemini" not in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_status_shows_effective_managed_models_and_tracing(self, monkeypatch):
         managed = {
             "enabled_agents": {
@@ -3861,6 +4026,7 @@ class TestStatus:
         assert "Default model: system.ai.claude-opus-4-8" in output
         assert "Tracing: enabled" in output
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_status_shows_copilot_vscode_turned_off_by_managed_config(self, monkeypatch):
         state = {
             **MINIMAL_STATE,
@@ -3879,6 +4045,7 @@ class TestStatus:
             assert result.exit_code == 0, result.output
             assert ("VS Code: off (workspace-managed)" in output) is shown
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_status_shows_the_copilot_app_row_and_its_warnings(self, monkeypatch):
         from ucode.agents.desktop.setup import CopilotAppStatus
 
@@ -3908,6 +4075,7 @@ class TestStatus:
         assert "their turns fail without it" in output
         assert seen[0]["workspace"] == state["workspace"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_status_shows_a_pending_copilot_app_removal_after_revert(self):
         with (
             patch("ucode.cli.load_state", return_value={}),
@@ -3923,6 +4091,7 @@ class TestStatus:
         assert "GitHub Copilot app" in output
         assert "removal pending: soon" in output
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_status_labels_self_configured_setup(self, monkeypatch):
         with (
             patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
@@ -3939,6 +4108,7 @@ class TestStatus:
 
 
 class TestStatusLiveModels:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_refreshes_models_with_the_saved_profile_without_persisting(self):
         state = {
             **MINIMAL_STATE,
@@ -3976,6 +4146,7 @@ class TestStatusLiveModels:
         legacy_gemini.assert_not_called()
         save.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_labels_cached_fallback_when_live_auth_fails(self):
         state = {**MINIMAL_STATE, "profile": "explicit-profile"}
         with patch("ucode.cli.get_databricks_token", side_effect=RuntimeError("expired login")):
@@ -3986,6 +4157,7 @@ class TestStatusLiveModels:
 
 
 class TestStatusLiveManagedConfig:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_refreshes_with_saved_profile_without_persisting(self):
         state = {**MINIMAL_STATE, "profile": "explicit-profile"}
         raw = {"enabled_agents": []}
@@ -4005,6 +4177,7 @@ class TestStatusLiveManagedConfig:
         normalize.assert_called_once_with(raw)
         save.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_labels_cached_fallback_when_live_auth_fails(self):
         state = {**MINIMAL_STATE, "profile": "explicit-profile"}
         cached = {"enabled_agents": {"claude": {}}}
@@ -4023,6 +4196,7 @@ class TestSkillsEntrypoint:
         with patch("ucode.cli.install_databricks_cli") as mock_install:
             yield mock_install
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_first_run_configures_shows_help_and_create_note(self, _stub_install_cli):
         from ucode.databricks import SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION
 
@@ -4040,6 +4214,7 @@ class TestSkillsEntrypoint:
         for command in ("list", "add", "remove"):
             assert command in output
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_already_configured_omits_create_note(self):
         with patch("ucode.cli.configure_bare_skills_mcp_command", return_value=False):
             result = runner.invoke(app, ["skills"])
@@ -4049,6 +4224,7 @@ class TestSkillsEntrypoint:
         assert "To create a skill" not in output
         assert "Usage:" in output
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_subcommand_skips_entrypoint_configuration(self):
         with (
             patch("ucode.cli.configure_bare_skills_mcp_command") as mock_conf,
@@ -4069,6 +4245,7 @@ class TestSkillsAddCommand:
         with patch("ucode.cli.install_databricks_cli") as mock_install:
             yield mock_install
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_requires_skills_mcp_cli_floor(self, _stub_install_cli):
         from ucode.databricks import SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION
 
@@ -4077,36 +4254,42 @@ class TestSkillsAddCommand:
         assert result.exit_code == 0, result.output
         _stub_install_cli.assert_called_once_with(minimum=SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_mcp_flag_unions_locations(self):
         with patch("ucode.cli.add_skills_command") as mock_add:
             result = runner.invoke(app, ["skills", "add", "--location", "a.b", "--via", "mcp"])
         assert result.exit_code == 0, result.output
         mock_add.assert_called_once_with(["a.b"], agents=None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_comma_location_yields_multiple_schemas(self):
         with patch("ucode.cli.add_skills_command") as mock_add:
             result = runner.invoke(app, ["skills", "add", "--location", "a.b, c.d", "--via", "mcp"])
         assert result.exit_code == 0, result.output
         mock_add.assert_called_once_with(["a.b", "c.d"], agents=None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_default_mode_dispatches_download(self):
         with patch("ucode.cli.configure_location_skills_download_command") as mock_download:
             result = runner.invoke(app, ["skills", "add", "--location", "a.b", "--path", "/tmp/s"])
         assert result.exit_code == 0, result.output
         mock_download.assert_called_once_with(["a.b"], path="/tmp/s")
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_skills_download_fully_qualified_across_schemas(self):
         with patch("ucode.cli.configure_selected_skills_download_command") as mock_download:
             result = runner.invoke(app, ["skills", "add", "--names", "a.b.s1, c.d.s2"])
         assert result.exit_code == 0, result.output
         mock_download.assert_called_once_with(["a.b.s1", "c.d.s2"], None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_skills_thread_path_through(self):
         with patch("ucode.cli.configure_selected_skills_download_command") as mock_download:
             result = runner.invoke(app, ["skills", "add", "--names", "a.b.s1", "--path", "/tmp/s"])
         assert result.exit_code == 0, result.output
         mock_download.assert_called_once_with(["a.b.s1"], "/tmp/s")
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_skills_with_location_exit_1(self):
         with patch("ucode.cli.configure_selected_skills_download_command") as mock_download:
             result = runner.invoke(app, ["skills", "add", "--location", "a.b", "--names", "a.b.s1"])
@@ -4114,6 +4297,7 @@ class TestSkillsAddCommand:
         assert "--names takes fully-qualified names; drop --location" in _strip_ansi(result.output)
         mock_download.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize("skill", ["a.b", "a..s1", "a.b.c.d", "leaf"])
     def test_non_fully_qualified_skill_exit_1(self, skill):
         with patch("ucode.cli.configure_selected_skills_download_command") as mock_download:
@@ -4122,6 +4306,7 @@ class TestSkillsAddCommand:
         assert "must be fully-qualified" in _strip_ansi(result.output)
         mock_download.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_without_location_non_interactive_exit_1(self):
         with (
             patch("ucode.cli._stdin_is_interactive", return_value=False),
@@ -4136,6 +4321,7 @@ class TestSkillsAddCommand:
         mock_download.assert_not_called()
         mock_picker.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_no_args_interactive_opens_picker(self):
         with (
             patch("ucode.cli._stdin_is_interactive", return_value=True),
@@ -4145,6 +4331,7 @@ class TestSkillsAddCommand:
         assert result.exit_code == 0, result.output
         mock_picker.assert_called_once_with(path=None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_interactive_picker_passes_path(self):
         with (
             patch("ucode.cli._stdin_is_interactive", return_value=True),
@@ -4154,6 +4341,7 @@ class TestSkillsAddCommand:
         assert result.exit_code == 0, result.output
         mock_picker.assert_called_once_with(path="/tmp/s")
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_mcp_no_location_interactive_opens_schema_picker(self):
         with (
             patch("ucode.cli._stdin_is_interactive", return_value=True),
@@ -4165,6 +4353,7 @@ class TestSkillsAddCommand:
         mock_picker.assert_called_once_with(agents=None)
         mock_download.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_mcp_no_location_non_interactive_exit_1(self):
         with (
             patch("ucode.cli._stdin_is_interactive", return_value=False),
@@ -4175,6 +4364,7 @@ class TestSkillsAddCommand:
         assert "--location is required" in _strip_ansi(result.output)
         mock_picker.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_mcp_picker_with_agents_forwards_scope(self):
         with (
             patch("ucode.cli._stdin_is_interactive", return_value=True),
@@ -4190,6 +4380,7 @@ class TestSkillsAddCommand:
         configure.assert_called_once_with(["claude", "codex"])
         mock_picker.assert_called_once_with(agents={"claude", "codex"})
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_skills_bypass_picker_even_when_interactive(self):
         with (
             patch("ucode.cli._stdin_is_interactive", return_value=True),
@@ -4201,6 +4392,7 @@ class TestSkillsAddCommand:
         mock_picker.assert_not_called()
         mock_download.assert_called_once_with(["a.b.s1"], None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_skill_with_mcp_exit_1(self):
         with (
             patch("ucode.cli.add_skills_command") as mock_add,
@@ -4212,6 +4404,7 @@ class TestSkillsAddCommand:
         mock_add.assert_not_called()
         mock_download.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_path_with_mcp_exit_1(self):
         with patch("ucode.cli.add_skills_command") as mock_add:
             result = runner.invoke(
@@ -4221,6 +4414,7 @@ class TestSkillsAddCommand:
         assert "--path" in _strip_ansi(result.output)
         mock_add.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_malformed_location_exit_1(self):
         with patch("ucode.cli.add_skills_command") as mock_add:
             result = runner.invoke(app, ["skills", "add", "--location", "a.b.c", "--via", "mcp"])
@@ -4228,6 +4422,7 @@ class TestSkillsAddCommand:
         assert "--location" in _strip_ansi(result.output)
         mock_add.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_agents_scope_delegates_to_helper_and_forwards_returned_scope(self):
         with (
             patch(
@@ -4244,6 +4439,7 @@ class TestSkillsAddCommand:
         configure.assert_called_once_with(["claude", "codex"])
         mock_add.assert_called_once_with(["a.b"], agents={"claude", "codex"})
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_empty_agents_folds_to_global_scope(self):
         with (
             patch("ucode.cli._configure_agents_for_mcp") as configure,
@@ -4258,6 +4454,7 @@ class TestSkillsAddCommand:
         configure.assert_not_called()
         mock_add.assert_called_once_with(["a.b"], agents=None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_agents_is_rejected_for_download_mode(self):
         with patch("ucode.cli.configure_location_skills_download_command") as mock_download:
             result = runner.invoke(
@@ -4270,6 +4467,7 @@ class TestSkillsAddCommand:
 
 
 class TestConfigureAgentsForMcp:
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_records_mcp_clients_without_configuring_models(self):
         with (
             patch("ucode.cli.load_state", return_value={"workspace": "https://ws"}),
@@ -4283,6 +4481,7 @@ class TestConfigureAgentsForMcp:
         mock_cfg.assert_not_called()
         assert mock_save.call_args.args[0]["mcp_clients"] == ["claude", "codex"]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_all_configured_skips_bootstrap(self):
         with (
             patch("ucode.cli.load_state", return_value={"workspace": "https://ws"}),
@@ -4294,6 +4493,7 @@ class TestConfigureAgentsForMcp:
         assert scope == {"claude", "codex"}
         mock_cfg.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_workspace_entries_select_workspace_without_bootstrap(self):
         entries = [("https://ws", None)]
         with (
@@ -4308,6 +4508,7 @@ class TestConfigureAgentsForMcp:
         mock_switch.assert_called_once_with("https://ws")
         mock_cfg.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_known_workspace_with_ready_agents_switches_without_bootstrap(self):
         entries = [("https://ws", None)]
         with (
@@ -4325,6 +4526,7 @@ class TestConfigureAgentsForMcp:
         mock_cfg.assert_not_called()
         mock_states.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_cursor_on_unseen_workspace_is_mcp_only(self):
         entries = [("https://ws", None)]
         with (
@@ -4341,6 +4543,7 @@ class TestConfigureAgentsForMcp:
         mock_prompt.assert_not_called()
         mock_states.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_missing_mcp_only_cli_errors_instead_of_prompting(self):
         with (
             patch("ucode.cli.load_state", return_value={}),
@@ -4352,6 +4555,7 @@ class TestConfigureAgentsForMcp:
 
         mock_prompt.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_other_clients_without_cli_still_fail_before_prompt(self):
         with (
             patch("ucode.cli.load_state", return_value={}),
@@ -4365,6 +4569,7 @@ class TestConfigureAgentsForMcp:
 
 
 class TestMcpAddWorkspace:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_workspace_flag_forwarded_to_agent_setup(self):
         with (
             patch("ucode.cli._configure_agents_for_mcp", return_value={"cursor"}) as configure,
@@ -4388,6 +4593,7 @@ class TestMcpAddWorkspace:
         configure.assert_called_once_with(["cursor"], [("https://ws", None)])
         mock_add.assert_called_once_with(location=None, services={"a.b.c"}, agents={"cursor"})
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_ug_workspace_env_used_when_no_flag(self, monkeypatch):
         monkeypatch.setenv("UG_WORKSPACE", "https://ws")
         with (
@@ -4399,6 +4605,7 @@ class TestMcpAddWorkspace:
         assert result.exit_code == 0, result.output
         configure.assert_called_once_with(["cursor"], [("https://ws", None)])
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_new_workspace_without_agents_explains_selection(self):
         with patch("ucode.cli.add_mcp_command") as mock_add:
             result = runner.invoke(
@@ -4409,6 +4616,7 @@ class TestMcpAddWorkspace:
         assert "Pass --agents to select" in _strip_ansi(result.output)
         mock_add.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_workspace_and_profile_together_exit_1(self):
         with patch("ucode.cli.add_mcp_command") as mock_add:
             result = runner.invoke(
@@ -4440,6 +4648,7 @@ class TestMcpAddWorkspaceState:
     def _save_workspace(workspace: str, **extra) -> None:
         real_save_state({"workspace": workspace, "available_tools": ["codex"], **extra})
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("agent", ["claude", "codex"])
     def test_explicit_config_writable_client_needs_no_cli(self, agent):
         from ucode.mcp import setup_mcp_clients
@@ -4473,6 +4682,7 @@ class TestMcpAddWorkspaceState:
         assert selected == [[agent]]
         assert load_state()["mcp_clients"] == [agent]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_first_mcp_add_selects_its_workspace(self):
         from ucode.state import load_full_state
 
@@ -4490,6 +4700,7 @@ class TestMcpAddWorkspaceState:
         add_mcp.assert_called_once()
         assert load_full_state()["current_workspace"] == self.WS_B
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_mcp_add_preserves_selected_workspace_id_without_workspace_flag(self):
         from ucode.state import current_workspace_key, load_full_state
 
@@ -4508,6 +4719,7 @@ class TestMcpAddWorkspaceState:
         assert current_workspace_key(full) == key
         assert full["workspaces"][key]["mcp_clients"] == ["codex"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_profile_used_for_auth_when_workspace_already_ready(self):
         from ucode.mcp import setup_mcp_clients
         from ucode.state import load_state
@@ -4536,6 +4748,7 @@ class TestMcpAddWorkspaceState:
         mock_auth.assert_called_once_with(self.WS_A, "NEW")
         assert load_state()["profile"] == "NEW"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_new_profile_drops_saved_pat_mode(self):
         from ucode.state import load_state
 
@@ -4548,6 +4761,7 @@ class TestMcpAddWorkspaceState:
         assert state["profile"] == "NEW"
         assert "use_pat" not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_second_workspace_add_requires_explicit_workspace_switch(self):
         from ucode.state import load_full_state
 
@@ -4585,6 +4799,7 @@ class TestMcpAddWorkspaceState:
         assert full["workspaces"][self.WS_A] == before
         assert self.WS_B not in full["workspaces"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("use_env", [False, True])
     def test_second_workspace_without_agents_uses_its_existing_mcp_clients(
         self, monkeypatch, use_env
@@ -4612,6 +4827,7 @@ class TestMcpAddWorkspaceState:
         assert load_full_state()["current_workspace"] == self.WS_A
         assert load_full_state()["workspaces"][self.WS_B]["mcp_clients"] == ["codex"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_failed_setup_with_no_previous_workspace_clears_current(self):
         from ucode.state import load_full_state
 
@@ -4624,6 +4840,7 @@ class TestMcpAddWorkspaceState:
 
         assert load_full_state()["current_workspace"] is None
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize(
         ("error", "exit_code"), [(RuntimeError("boom"), 1), (KeyboardInterrupt(), 130)]
     )
@@ -4650,6 +4867,7 @@ class TestMcpAddWorkspaceState:
 class TestMcpAddRootWorkspace:
     """`ug --workspace <url> mcp add ...` is forwarded rather than silently ignored."""
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_root_workspace_forwarded_to_agent_setup(self):
         with (
             patch("ucode.cli._configure_agents_for_mcp", return_value={"codex"}) as configure,
@@ -4672,6 +4890,7 @@ class TestMcpAddRootWorkspace:
         assert result.exit_code == 0, result.output
         configure.assert_called_once_with(["codex"], [("https://ws", None)])
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_same_workspace_in_both_positions_is_accepted(self):
         with (
             patch("ucode.cli._configure_agents_for_mcp", return_value={"codex"}) as configure,
@@ -4694,6 +4913,7 @@ class TestMcpAddRootWorkspace:
         assert result.exit_code == 0, result.output
         configure.assert_called_once_with(["codex"], [("https://ws", None)])
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("extra", "message"),
         [
@@ -4719,6 +4939,7 @@ class TestSkillsRemoveCommand:
         with patch("ucode.cli.install_databricks_cli") as mock_install:
             yield mock_install
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_requires_skills_mcp_cli_floor(self, _stub_install_cli):
         from ucode.databricks import SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION
 
@@ -4727,6 +4948,7 @@ class TestSkillsRemoveCommand:
         assert result.exit_code == 0, result.output
         _stub_install_cli.assert_called_once_with(minimum=SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_mcp_remove_no_location_interactive_opens_picker(self):
         with (
             patch("ucode.cli._stdin_is_interactive", return_value=True),
@@ -4737,6 +4959,7 @@ class TestSkillsRemoveCommand:
         assert result.exit_code == 0, result.output
         remove.assert_called_once_with(agents=None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_mcp_remove_forwards_agent_scope(self):
         with (
             patch("ucode.cli._stdin_is_interactive", return_value=True),
@@ -4749,30 +4972,35 @@ class TestSkillsRemoveCommand:
         assert result.exit_code == 0, result.output
         remove.assert_called_once_with(agents={"claude", "codex"})
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_location_routes_to_download_remove(self):
         with patch("ucode.cli.remove_downloaded_skills_command") as mock_remove:
             result = runner.invoke(app, ["skills", "remove", "--location", "a.b, c.d"])
         assert result.exit_code == 0, result.output
         mock_remove.assert_called_once_with(["a.b", "c.d"], path=None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_location_with_path_narrows_base(self):
         with patch("ucode.cli.remove_downloaded_skills_command") as mock_remove:
             result = runner.invoke(app, ["skills", "remove", "--location", "a.b", "--path", "/abs"])
         assert result.exit_code == 0, result.output
         mock_remove.assert_called_once_with(["a.b"], path="/abs")
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_skills_routes_to_download_remove_by_name(self):
         with patch("ucode.cli.remove_downloaded_skills_command") as mock_remove:
             result = runner.invoke(app, ["skills", "remove", "--names", "a.b.s1, c.d.s2"])
         assert result.exit_code == 0, result.output
         mock_remove.assert_called_once_with([], ["a.b.s1", "c.d.s2"], path=None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_skills_with_path(self):
         with patch("ucode.cli.remove_downloaded_skills_command") as mock_remove:
             result = runner.invoke(app, ["skills", "remove", "--names", "a.b.s1", "--path", "/abs"])
         assert result.exit_code == 0, result.output
         mock_remove.assert_called_once_with([], ["a.b.s1"], path="/abs")
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_skills_with_location_exit_1(self):
         with patch("ucode.cli.remove_downloaded_skills_command") as mock_remove:
             result = runner.invoke(
@@ -4782,6 +5010,7 @@ class TestSkillsRemoveCommand:
         assert "--names takes fully-qualified names; drop --location" in _strip_ansi(result.output)
         mock_remove.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     @pytest.mark.parametrize("skill", ["a.b", "a..s1", "a.b.c.d", "leaf"])
     def test_non_fully_qualified_skill_exit_1(self, skill):
         with patch("ucode.cli.remove_downloaded_skills_command") as mock_remove:
@@ -4790,6 +5019,7 @@ class TestSkillsRemoveCommand:
         assert "must be fully-qualified" in _strip_ansi(result.output)
         mock_remove.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_no_args_interactive_opens_picker(self):
         with (
             patch("ucode.cli._stdin_is_interactive", return_value=True),
@@ -4799,6 +5029,7 @@ class TestSkillsRemoveCommand:
         assert result.exit_code == 0, result.output
         mock_remove.assert_called_once_with([], path=None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_no_args_non_interactive_exit_1(self):
         with (
             patch("ucode.cli._stdin_is_interactive", return_value=False),
@@ -4809,6 +5040,7 @@ class TestSkillsRemoveCommand:
         assert "--location or --names is required" in _strip_ansi(result.output)
         mock_remove.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_path_without_location_exit_1(self):
         with patch("ucode.cli.remove_downloaded_skills_command") as mock_remove:
             result = runner.invoke(app, ["skills", "remove", "--path", "/abs"])
@@ -4816,6 +5048,7 @@ class TestSkillsRemoveCommand:
         assert "--path is only supported with --location or --names" in _strip_ansi(result.output)
         mock_remove.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_agents_without_mcp_exit_1(self):
         with patch("ucode.cli.remove_downloaded_skills_command") as mock_remove:
             result = runner.invoke(app, ["skills", "remove", "--agents", "claude"])
@@ -4823,6 +5056,7 @@ class TestSkillsRemoveCommand:
         assert "--agents is only supported with --via mcp" in _strip_ansi(result.output)
         mock_remove.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_mcp_with_location_routes_to_location_removal(self):
         with patch("ucode.cli.remove_skills_locations_command") as remove:
             result = runner.invoke(
@@ -4831,6 +5065,7 @@ class TestSkillsRemoveCommand:
         assert result.exit_code == 0, result.output
         remove.assert_called_once_with(["a.b", "c.d"], agents=None)
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_mcp_with_location_forwards_agent_scope(self):
         with patch("ucode.cli.remove_skills_locations_command") as remove:
             result = runner.invoke(
@@ -4849,6 +5084,7 @@ class TestSkillsRemoveCommand:
         assert result.exit_code == 0, result.output
         remove.assert_called_once_with(["a.b"], agents={"claude", "codex"})
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_mcp_no_location_non_interactive_exit_1(self):
         with (
             patch("ucode.cli._stdin_is_interactive", return_value=False),
@@ -4861,6 +5097,7 @@ class TestSkillsRemoveCommand:
         remove.assert_not_called()
         remove_locations.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_mcp_malformed_location_exit_1(self):
         with patch("ucode.cli.remove_skills_locations_command") as remove:
             result = runner.invoke(app, ["skills", "remove", "--via", "mcp", "--location", "a.b.c"])
@@ -4868,6 +5105,7 @@ class TestSkillsRemoveCommand:
         assert "--location" in _strip_ansi(result.output)
         remove.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_mcp_with_path_exit_1(self):
         with patch("ucode.cli.remove_skills_locations_command") as remove:
             result = runner.invoke(app, ["skills", "remove", "--via", "mcp", "--path", "/abs"])
@@ -4875,6 +5113,7 @@ class TestSkillsRemoveCommand:
         assert "--path" in _strip_ansi(result.output)
         remove.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_mcp_with_skills_exit_1(self):
         with patch("ucode.cli.remove_skills_locations_command") as remove:
             result = runner.invoke(app, ["skills", "remove", "--via", "mcp", "--names", "a.b.s1"])
@@ -4907,6 +5146,7 @@ class TestManagedSkills:
             result = runner.invoke(app, ["claude"])
         return result, state, mock_dl
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_launch_does_not_reconcile_managed_skills(self, monkeypatch):
         # Skills are reconciled at `ug configure`; the launch path must not re-fetch them, so a
         # managed config's `names` never triggers per-launch get_skill calls.
@@ -4919,6 +5159,7 @@ class TestManagedSkills:
         assert result.exit_code == 0, result.output
         mock_dl.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_configure_passes_managed_to_reconcile(self):
         with patch("ucode.cli.reconcile_managed_skills", return_value=([], [])) as mock_dl:
             from ucode import cli
@@ -4927,6 +5168,7 @@ class TestManagedSkills:
 
         mock_dl.assert_called_once_with({"skills": {"names": ["a.b.c"]}})
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_no_managed_config_reconciles_empty(self):
         # No managed config still reconciles, so a prior workspace's managed skills are removed.
         with patch("ucode.cli.reconcile_managed_skills", return_value=([], [])) as mock_dl:
@@ -4936,6 +5178,7 @@ class TestManagedSkills:
 
         mock_dl.assert_called_once_with({})
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_failure_never_blocks_configure(self):
         # A RuntimeError (auth/discovery) or OSError (disk) must not abort configure.
         for exc in (RuntimeError("no auth"), OSError("read-only file system")):
@@ -4957,6 +5200,7 @@ class TestStatusSkillsSection:
         ):
             return runner.invoke(app, ["status"])
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_shows_zero_when_no_skills(self):
         result = self._run(MINIMAL_STATE)
         assert result.exit_code == 0, result.output
@@ -4964,6 +5208,7 @@ class TestStatusSkillsSection:
         assert "Skills: 0" in flat
         assert "Skills MCP" not in flat
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_shows_one_combined_count_per_agent(self):
         result = self._run(MINIMAL_STATE, counts={"claude": 4, "codex": 3, "gemini": 2})
         assert result.exit_code == 0, result.output
@@ -4972,6 +5217,7 @@ class TestStatusSkillsSection:
         assert "Skills: 3" in flat
         assert "Skills: 2" in flat
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_only_configured_agents_show_a_skills_count(self):
         state = {**MINIMAL_STATE, "available_tools": ["claude"]}
         result = self._run(state, counts={"claude": 1})
@@ -4980,6 +5226,7 @@ class TestStatusSkillsSection:
         assert "Skills: 1" in flat
         assert flat.count("Skills:") == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_skills_entry_absent_from_per_client_mcp_lines(self):
         state = {
             **MINIMAL_STATE,
@@ -5029,12 +5276,14 @@ class TestAntigravityAllowAllProviderModel:
         )
         return state, asked
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_asks_for_a_start_model_when_the_service_declares_none(self, monkeypatch):
         state, asked = self._run(monkeypatch, {"targets": [], "allow_all_targets": True})
 
         assert state["antigravity_provider_model"] == "gemini-4-argon"
         assert asked and "Antigravity CLI" in asked[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize(
         "service",
         [
@@ -5050,6 +5299,7 @@ class TestAntigravityAllowAllProviderModel:
         assert asked == []
         assert "antigravity_provider_model" not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_cancelling_the_prompt_stops_configure(self, monkeypatch):
         with pytest.raises(KeyboardInterrupt):
             self._run(monkeypatch, {"targets": [], "allow_all_targets": True}, answer=None)
@@ -5063,6 +5313,7 @@ class TestRevert:
         with patch("ucode.agents.desktop.setup.revert_desktop", return_value="unchanged"):
             yield
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_invalid_routing_config_does_not_block_revert(self, monkeypatch):
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "unsupported_v99")
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
@@ -5074,6 +5325,7 @@ class TestRevert:
         revert.assert_called_once_with()
         assert dict(os.environ) == previous
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_failed_copilot_session_sweep_does_not_stop_revert(self):
         cleared: list[bool] = []
 
@@ -5094,6 +5346,7 @@ class TestRevert:
         assert "Could not remove leftover Copilot session files" in _strip_ansi(result.output)
         assert cleared == [True]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("existed", [False, True])
     def test_antigravity_revert_keeps_skills_entries_added_after_configure(
         self, existed, monkeypatch, tmp_path
@@ -5123,6 +5376,7 @@ class TestRevert:
         assert json.loads(skills.read_text()) == {"entries": expected}
         assert "Antigravity CLI config: restored" in _strip_ansi(result.output)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_antigravity_revert_deletes_skills_file_it_created(self, monkeypatch, tmp_path):
         from ucode.agents import antigravity
 
@@ -5139,6 +5393,7 @@ class TestRevert:
         assert result.exit_code == 0, result.output
         assert not antigravity.AGY_SKILLS_CONFIG_PATH.exists()
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_reverts_mcp_configs_before_clearing_state(self):
         state = {
             **MINIMAL_STATE,
@@ -5165,6 +5420,7 @@ class TestRevert:
         assert cleared == [True]
         assert "Claude Code MCP config: restored" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_desktop_revert_failure_is_actionable(self):
         with (
             patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
@@ -5183,6 +5439,7 @@ class TestRevert:
         assert "ug state retained" in result.output
         assert "Fix the Claude Desktop error and run ug revert again" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_skipped_desktop_mdm_revert_still_completes(self):
         with (
             patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
@@ -5200,6 +5457,7 @@ class TestRevert:
         clear_state.assert_called_once_with()
         assert "Claude Desktop profile: skipped" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_vscode_revert_failure_is_reported_and_the_rest_still_reverts(self):
         with (
             patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
@@ -5222,6 +5480,7 @@ class TestRevert:
         assert restore_file.called
         clear_state.assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("result", ["removed", "not set up", "failed: x"])
     def test_reports_the_copilot_app(self, result):
         with (
@@ -5244,6 +5503,7 @@ class TestRevert:
         assert "keep the Databricks models" not in output
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("args", [[], ["claude"], ["codex"]])
 def test_unknown_routing_config_does_not_block_launch(monkeypatch, args):
     monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "unsupported_v99")
@@ -5267,6 +5527,7 @@ def test_unknown_routing_config_does_not_block_launch(monkeypatch, args):
 
 
 class TestOtelProxyCommand:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_reuses_cli_proxy_and_auth_for_the_configured_workspace(self):
         workspace = "https://configured.example"
         real_save_state({"workspace": workspace, "profile": "saved-profile"})
@@ -5286,6 +5547,7 @@ class TestOtelProxyCommand:
         token.assert_called_once_with(workspace, "saved-profile", force_refresh=True)
         server.serve_forever.assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_model_service_relay_reuses_existing_relay(self):
         workspace = "https://configured.example"
         real_save_state({"workspace": workspace, "profile": "saved-profile"})
@@ -5328,6 +5590,7 @@ class TestOtelProxyCommand:
             start.side_effect = OSError("occupied")
             assert runner.invoke(app, cmd).exit_code == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_relay_port_also_starts_the_codex_relay_proxy(self):
         workspace = "https://configured.example"
         real_save_state({"workspace": workspace, "profile": "saved-profile"})
@@ -5358,12 +5621,14 @@ class TestOtelProxyCommand:
 
 
 class TestDoctorCommand:
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_invokes_doctor(self):
         with patch("ucode.doctor.doctor", return_value=0) as mock_doctor:
             result = runner.invoke(app, ["doctor"])
         assert result.exit_code == 0, result.output
         mock_doctor.assert_called_once_with()
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_reports_runtime_error(self):
         with patch("ucode.doctor.doctor", side_effect=RuntimeError("boom")):
             result = runner.invoke(app, ["doctor"])
@@ -5376,6 +5641,7 @@ class TestCopilotLaunchModel:
         "enabled_agents": {"copilot": {"model_config": {"default_model": "system.ai.gpt-5-4"}}}
     }
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_managed_default_is_the_launch_model(self):
         with _launch_policy_patches(self.MANAGED) as calls:
             result = runner.invoke(app, ["copilot"])
@@ -5383,6 +5649,7 @@ class TestCopilotLaunchModel:
         assert result.exit_code == 0, result.output
         assert calls["launch"].call_args.kwargs["options"].launch_model == "system.ai.gpt-5-4"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "model_source",
         [
@@ -5402,6 +5669,7 @@ class TestCopilotLaunchModel:
         assert result.exit_code == 0, result.output
         assert calls["launch"].call_args.kwargs["options"].launch_model == "gpt-5-4"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("model_config", "expected_provider", "expected_location"),
         [
@@ -5428,11 +5696,13 @@ class TestCopilotLaunchModel:
         assert launch_state.get(copilot_agent.LAUNCH_PROVIDER_SERVICE_KEY) == expected_provider
         assert launch_state.get(copilot_agent.LAUNCH_MODEL_LOCATION_KEY) == expected_location
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_managed_default_still_discovers_the_catalog(self):
         assert not cli_mod._skip_model_discovery(
             self.MANAGED, "copilot", provider=None, managed_parent_schema=None, family_defaults=None
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("managed", "provider", "parent_schema"),
         [
@@ -5460,6 +5730,7 @@ class TestCopilotLaunchModel:
 
 
 class TestOpenCodeModelFlag:
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("flag", ["--model", "-m"])
     def test_model_option_threads_to_config_and_launch(self, flag):
         with _launch_policy_patches(None) as calls:
@@ -5472,6 +5743,7 @@ class TestOpenCodeModelFlag:
             == "databricks-claude-sonnet-4"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_native_model_is_forwarded_alongside_owned_option(self):
         native = "openrouter/anthropic/claude-sonnet"
         with _launch_policy_patches(None) as calls:
@@ -5497,6 +5769,7 @@ class TestOpenCodeModelFlag:
             == "databricks-claude-sonnet-4"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_unknown_model_fails_before_native_launch(self):
         from ucode.agents import launch
 
@@ -5511,6 +5784,7 @@ class TestOpenCodeModelFlag:
         assert "not configured" in _strip_ansi(result.output)
         popen.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         "args",
         [
@@ -5528,6 +5802,7 @@ class TestOpenCodeModelFlag:
         calls["configure"].assert_not_called()
         calls["launch"].assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_model_after_separator_is_prompt_text(self):
         with _launch_policy_patches(None) as calls:
             result = runner.invoke(app, ["opencode", "run", "--", "--", "--model", "literal"])
@@ -5539,6 +5814,7 @@ class TestOpenCodeModelFlag:
 
 
 class TestAutoConfigureOnFirstRun:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("tool", list(cli_mod.TOOL_SPECS))
     @pytest.mark.parametrize("has_workspace", [False, True])
     def test_launch_autoconfigures_without_test_prompt(self, tool, has_workspace):
@@ -5573,6 +5849,7 @@ class TestAutoConfigureOnFirstRun:
         mock_launch.assert_called_once()
         assert mock_launch.call_args.args[:2] == (tool, configured_state)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_triggers_when_no_workspace(self):
         """Auto-configure runs when state has no workspace."""
         empty_state = {}
@@ -5599,6 +5876,7 @@ class TestAutoConfigureOnFirstRun:
         mock_bootstrap.assert_called_once_with("claude", skip_cli_version_check=False)
         mock_auto.assert_called_once_with("claude", provider=None)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_triggers_when_tool_not_in_available_tools(self):
         """Auto-configure runs when workspace exists but the tool wasn't configured."""
         state_without_tool = {**MINIMAL_STATE, "available_tools": ["codex"]}
@@ -5657,6 +5935,7 @@ class TestAutoConfigureOnFirstRun:
             calls["configure"].side_effect = agents.configure_tool
             yield policy, calls
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("args", "signed_in", "relay", "model_config"),
         [
@@ -5783,6 +6062,7 @@ class TestAutoConfigureOnFirstRun:
             assert [m["slug"] for m in catalog["models"] if m["visibility"] == "list"] == listed
         assert set(calls["launch"].call_args.args[1]["available_tools"]) == {"claude", "codex"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("preconfigured", [False, True])
     @pytest.mark.parametrize("args", [[], ["--model", "main.team.seat"], ["--", "exec", "hello"]])
     def test_signed_out_configure_allows_login_without_reconfiguring(
@@ -5872,6 +6152,7 @@ class TestAutoConfigureOnFirstRun:
                     assert catalog.read_bytes() == catalog_before
                     assert ("Run `codex login`" in result.output) is (not signed_in)
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         "error",
         [subprocess.CalledProcessError(1, "codex"), subprocess.TimeoutExpired("codex", 300)],
@@ -5913,6 +6194,7 @@ class TestAutoConfigureOnFirstRun:
         proxy.assert_not_called()
         run_codex.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_first_codex_launch_requires_an_available_gateway_model(self, codex_first_run):
         policy, calls = codex_first_run
         calls["state"]["codex_models"] = []
@@ -5924,6 +6206,7 @@ class TestAutoConfigureOnFirstRun:
         assert not policy.exists()
         calls["launch"].assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("filename", ["managed_config.toml", "requirements.toml"])
     def test_first_codex_seat_launch_respects_existing_policy(self, codex_first_run, filename):
         managed_path, calls = codex_first_run
@@ -5945,6 +6228,7 @@ class TestAutoConfigureOnFirstRun:
         assert calls["state"]["available_tools"] == ["claude"]
         calls["launch"].assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_first_run_configures_through_launch_provider(self):
         """A default-gateway first-run setup would write the managed auth keys that a relayed
         provider's launch then refuses to start over."""
@@ -5960,6 +6244,7 @@ class TestAutoConfigureOnFirstRun:
         mock_auto.assert_called_once_with("claude", provider="main.default.relay")
         assert calls["configure"].call_args.kwargs["relayed"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_launch_registers_managed_mcp_and_records_policy(self):
         managed = {
             "enabled_agents": {"claude": {}},
@@ -5987,6 +6272,7 @@ class TestAutoConfigureOnFirstRun:
             == save.call_args.args[0][cli_mod.MANAGED_MCP_RECONCILE_KEY]
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_workspace_switch_invalidates_cached_mcp_success(self):
         managed = {
             "enabled_agents": {"claude": {}},
@@ -6031,6 +6317,7 @@ class TestAutoConfigureOnFirstRun:
 
         assert calls == [a, b, a]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize(
         "error", [OSError("write failed"), subprocess.TimeoutExpired("claude mcp remove", 30)]
     )
@@ -6048,6 +6335,7 @@ class TestAutoConfigureOnFirstRun:
         assert "run `ug configure`" in result.output.replace("\n", "")
         calls["launch"].assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_codex_machine_mcp_conflict_blocks_launch_reconcile(self):
         from ucode.mcp import ManagedMcpNativeConflict
 
@@ -6093,6 +6381,7 @@ class TestAutoConfigureOnFirstRun:
                 cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
             assert reconcile.call_count == 4
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize(
         "managed",
         [None, {"enabled_agents": {"codex": {}}, "mcp_servers": {}}],
@@ -6118,6 +6407,7 @@ class TestAutoConfigureOnFirstRun:
             cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
         reconcile.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("managed", [None, {"mcp_servers": {}}])
     def test_known_codex_conflict_clears_after_confirmed_absence_and_machine_removal(self, managed):
         state = {
@@ -6135,6 +6425,7 @@ class TestAutoConfigureOnFirstRun:
         assert cli_mod.MANAGED_MCP_RETRY_KEY not in state
         save.assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_known_codex_conflict_blocks_on_unreadable_machine_settings(self):
         from ucode.mcp import ManagedMcpNativeConflict
 
@@ -6154,6 +6445,7 @@ class TestAutoConfigureOnFirstRun:
             cli_mod._reconcile_managed_mcp_on_launch(state, None, "codex")
         assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["partial_conflict"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_partial_machine_conflict_backs_off_other_agents_but_rechecks_codex(self):
         from ucode.mcp import ManagedMcpNativeConflict
 
@@ -6208,6 +6500,7 @@ class TestAutoConfigureOnFirstRun:
             assert cli_mod.MANAGED_MCP_RETRY_KEY not in state
             assert reconcile.call_count == 7
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_newly_installed_managed_agent_gets_mcp_on_next_launch(self):
         managed = {
             "enabled_agents": {"claude": {}, "codex": {}},
@@ -6230,6 +6523,7 @@ class TestAutoConfigureOnFirstRun:
             call(managed, {"claude", "codex"}, user_only=True, launch_agent="claude"),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_existing_user_and_policy_change_reconcile(self):
         state = {
             "workspace": "https://ws.example.com",
@@ -6252,6 +6546,7 @@ class TestAutoConfigureOnFirstRun:
             cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
         assert reconcile.call_count == 2
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_removed_policy_clears_user_fallback(self):
         state = {
             "workspace": "https://ws.example.com",
@@ -6268,6 +6563,7 @@ class TestAutoConfigureOnFirstRun:
         reconcile.assert_called_once_with({}, set(), user_only=True, launch_agent="claude")
         assert state["managed_mcp_servers"] == []
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_unconfirmed_absence_preserves_mcp_after_failed_policy_read(self):
         existing = [{"name": "system-ai-web_search", "clients": ["claude"]}]
         state = {
@@ -6282,6 +6578,7 @@ class TestAutoConfigureOnFirstRun:
             cli_mod._reconcile_managed_mcp_on_launch(state, None, "claude")
         reconcile.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_managed_launch_runs_mcp_setup_before_agent(self):
         managed = {
             "enabled_agents": {"claude": {}},
@@ -6296,6 +6593,7 @@ class TestAutoConfigureOnFirstRun:
         register.assert_called_once_with(calls["state"], managed, "claude")
         calls["launch"].assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_workspace_mcp_cleanup_precedes_destination_restore(self):
         events = []
         with (
@@ -6313,6 +6611,7 @@ class TestAutoConfigureOnFirstRun:
         assert result.exit_code == 0, result.output
         assert events == ["remove old", "configure destination"]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_self_managed_launch_preserves_managed_mcp_registrations(self):
         managed = {
             "enabled_agents": {"claude": {}},
@@ -6332,6 +6631,7 @@ class TestAutoConfigureOnFirstRun:
         cleanup.assert_called_once_with(calls["state"])
         calls["launch"].assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_skip_preflight_does_not_discover_mcp_servers(self):
         managed = {
             "enabled_agents": {"claude": {}},
@@ -6348,6 +6648,7 @@ class TestAutoConfigureOnFirstRun:
         cleanup.assert_called_once_with(calls["state"])
         calls["launch"].assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("error", [TypeError("bad config"), KeyError("missing key")])
     def test_workspace_cleanup_programming_errors_propagate(self, error):
         with (
@@ -6358,6 +6659,7 @@ class TestAutoConfigureOnFirstRun:
         assert isinstance(result.exception, type(error))
         calls["launch"].assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize(
         "error",
         [
@@ -6404,6 +6706,7 @@ class TestAutoConfigureOnFirstRun:
         assert cli_mod.MANAGED_MCP_RECONCILE_KEY not in state
         assert str(error) in warning.call_args.args[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("error", [TypeError("bad client"), KeyError("missing key")])
     def test_launch_mcp_programming_error_is_not_retried_as_network_failure(self, error):
         managed = {
@@ -6421,6 +6724,7 @@ class TestAutoConfigureOnFirstRun:
                 cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
         save.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_launch_mcp_state_save_failure_reports_registration_success(self):
         managed = {
             "enabled_agents": {"claude": {}},
@@ -6440,6 +6744,7 @@ class TestAutoConfigureOnFirstRun:
         assert "Registered workspace MCP servers" in warning.call_args.args[0]
         assert cli_mod.MANAGED_MCP_RETRY_KEY not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         ("manifest", "expected_provider"),
         [(None, "main.default.relay"), ({"claude": {}}, None)],
@@ -6459,6 +6764,7 @@ class TestAutoConfigureOnFirstRun:
 
         mock_configure.assert_called_once_with("claude", MINIMAL_STATE, provider=expected_provider)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_skipped_when_already_configured(self):
         """Auto-configure is skipped when workspace and tool are already set up."""
         with (
@@ -6482,6 +6788,7 @@ class TestAutoConfigureOnFirstRun:
         mock_bootstrap.assert_called_once_with("claude", skip_cli_version_check=False)
         mock_auto.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.MAX_ROZEN_OSS_DB)
     def test_skip_preflight_bypasses_cli_version_check(self):
         """`--skip-preflight` tells bootstrap to skip the CLI minimum-version gate,
         so a public-preview `databricks` (e.g. v0.299.2) isn't a false positive."""
@@ -6504,6 +6811,7 @@ class TestAutoConfigureOnFirstRun:
         mock_bootstrap.assert_called_once_with("claude", skip_cli_version_check=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 @pytest.mark.parametrize(
     ("tool", "expected"),
     [
@@ -6521,6 +6829,7 @@ def test_launch_title(tool, expected):
     assert _launch_title(tool) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_cursor_launch_uses_unity_gateway_branding():
     with (
         patch("ucode.cli.shutil.which", return_value="/usr/local/bin/cursor-agent"),
@@ -6533,6 +6842,7 @@ def test_cursor_launch_uses_unity_gateway_branding():
     assert "Unity Gateway with Cursor" in result.output
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.parametrize(
     "names,expected",
     [
@@ -6549,6 +6859,7 @@ def test_configured_summary(names, expected):
     assert _configured_summary(names) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_print_managed_summary_counts_registered_mcps_and_skills():
     # The `ug configure` completion panel counts the MCP servers reconcile registered this run and
     # the managed skills ug wrote to disk, not the admin's raw selector (AIGTWY-4789).
@@ -6568,6 +6879,7 @@ def test_print_managed_summary_counts_registered_mcps_and_skills():
 
 
 class TestConfigureAgentFlag:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_no_flag_calls_configure_all(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6578,6 +6890,7 @@ class TestConfigureAgentFlag:
         assert result.exit_code == 0, result.output
         mock_cfg.assert_called_once_with(offer_optional_setup=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_optional_setup_installs_ai_tools_and_configures_mcp(self):
         import ucode.cli as cli_mod
 
@@ -6614,6 +6927,7 @@ class TestConfigureAgentFlag:
             configured_state, configured_state["mcp_servers"], sync_plugin=True
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_cowork_sync_merges_user_and_managed_mcp_servers(self):
         import ucode.cli as cli_mod
 
@@ -6647,6 +6961,7 @@ class TestConfigureAgentFlag:
             state, [*state["mcp_servers"], *managed], sync_plugin=True
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_cowork_sync_loads_managed_mcp_servers_when_not_supplied(self):
         import ucode.cli as cli_mod
 
@@ -6674,6 +6989,7 @@ class TestConfigureAgentFlag:
         mock_code.assert_called_once_with(managed)
         mock_configure.assert_called_once_with(state, managed, sync_plugin=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_cowork_sync_preserves_explicit_empty_managed_mcp_state(self):
         import ucode.cli as cli_mod
 
@@ -6695,6 +7011,7 @@ class TestConfigureAgentFlag:
         mock_code.assert_called_once_with([])
         mock_configure.assert_called_once_with(state, [], sync_plugin=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("mcp_clients", [[], ["codex"], ["claude"]])
     def test_cowork_sync_skips_when_claude_is_not_configured(self, mcp_clients):
         import ucode.cli as cli_mod
@@ -6718,6 +7035,7 @@ class TestConfigureAgentFlag:
         else:
             mock_code.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_optional_setup_decline_does_nothing(self):
         import ucode.cli as cli_mod
 
@@ -6735,6 +7053,7 @@ class TestConfigureAgentFlag:
         mock_install.assert_not_called()
         mock_mcp.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_agents_flag_skips_mcp_prompt(self):
         # Flag-driven (non-interactive) runs must stay scriptable: no MCP prompt.
         with (
@@ -6745,6 +7064,7 @@ class TestConfigureAgentFlag:
             result = runner.invoke(app, ["configure", "--agents", "claude,codex"])
         assert result.exit_code == 0, result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_agents_flag_calls_configure_with_tools(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6758,6 +7078,7 @@ class TestConfigureAgentFlag:
             selected_tools=["claude", "codex"],
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_agents_flag_normalizes_aliases_and_dedupes(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6770,6 +7091,7 @@ class TestConfigureAgentFlag:
             selected_tools=["claude", "codex"],
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_workspace_flag_calls_configure_with_workspace(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6786,6 +7108,7 @@ class TestConfigureAgentFlag:
             workspaces=[("https://first.databricks.com", None)],
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_agents_and_workspace_flags_call_configure_with_both(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6802,6 +7125,7 @@ class TestConfigureAgentFlag:
             workspaces=[("https://first.com", None)],
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_agent_and_workspace_flags_call_configure_with_both(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6816,6 +7140,7 @@ class TestConfigureAgentFlag:
         mock_install.assert_called_once_with("claude", strict=True)
         mock_cfg.assert_called_once_with("claude", workspaces=[("https://first.com", None)])
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_deprecated_workspaces_alias_forwards_single_workspace(self):
         # `--workspaces` is a hidden alias of `--workspace` and takes one URL.
         with (
@@ -6829,6 +7154,7 @@ class TestConfigureAgentFlag:
             workspaces=[("https://first.databricks.com", None)],
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_workspace_and_workspaces_are_mutually_exclusive(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6848,6 +7174,7 @@ class TestConfigureAgentFlag:
         assert "not both" in _strip_ansi(result.output)
         mock_cfg.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_agent_flag_calls_configure_with_tool(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6859,18 +7186,21 @@ class TestConfigureAgentFlag:
         mock_install.assert_called_once_with("claude", strict=True)
         mock_cfg.assert_called_once_with("claude")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("flag", ["--enable-fable", "--disable-fable"])
     def test_fable_toggles_removed(self, flag):
         result = runner.invoke(app, ["configure", flag])
         assert result.exit_code == 2
         assert "No such option" in _strip_ansi(result.output)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_removed_configure_options_hidden_from_help(self):
         result = runner.invoke(app, ["configure", "--help"])
         assert result.exit_code == 0
         for flag in ("--enable-fable", "--disable-fable", "--skip-upgrade", "--skip-unavailable"):
             assert flag not in _strip_ansi(result.output)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_skip_upgrade_flag_is_noop(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6884,6 +7214,7 @@ class TestConfigureAgentFlag:
         assert result.exit_code == 0, result.output
         mock_cfg.assert_called_once_with(offer_optional_setup=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_disable_databricks_ai_tools_forwards_false_and_skips_prompt(self):
         # An explicit flag suppresses the interactive prompt and forwards the choice.
         with (
@@ -6898,6 +7229,7 @@ class TestConfigureAgentFlag:
         assert result.exit_code == 0, result.output
         mock_cfg.assert_called_once_with(databricks_ai_tools_enabled=False)
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize(
         ("flag", "expected"),
         [("--enable-server-side-web-search", True), ("--disable-server-side-web-search", False)],
@@ -6914,6 +7246,7 @@ class TestConfigureAgentFlag:
             selected_tools=["claude"], claude_server_side_web_search=expected
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_enable_databricks_ai_tools_with_agents_forwards_true(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6929,6 +7262,7 @@ class TestConfigureAgentFlag:
             databricks_ai_tools_enabled=True,
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_skip_upgrade_flag_with_agent_is_noop(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6939,6 +7273,7 @@ class TestConfigureAgentFlag:
         assert result.exit_code == 0, result.output
         mock_install.assert_called_once_with("claude", strict=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_skip_upgrade_flag_with_agents_is_noop(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6951,6 +7286,7 @@ class TestConfigureAgentFlag:
             selected_tools=["claude", "codex"],
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_agent_flag_normalizes_alias(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6961,6 +7297,7 @@ class TestConfigureAgentFlag:
         assert result.exit_code == 0, result.output
         mock_cfg.assert_called_once_with("claude")
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_agent_flag_rejects_unknown(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6971,6 +7308,7 @@ class TestConfigureAgentFlag:
         assert result.exit_code != 0
         mock_cfg.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_agents_flag_rejects_unknown(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6985,6 +7323,7 @@ class TestConfigureAgentFlag:
         )
         mock_cfg.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_agents_flag_rejects_empty_list(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -6995,6 +7334,7 @@ class TestConfigureAgentFlag:
         assert result.exit_code != 0
         mock_cfg.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_agent_and_agents_flags_are_mutually_exclusive(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -7005,6 +7345,7 @@ class TestConfigureAgentFlag:
         assert result.exit_code != 0
         mock_cfg.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_workspace_flag_rejects_comma_separated_list(self):
         # `--workspace` takes a single URL; the old comma-list syntax is rejected
         # with an actionable error instead of being treated as one bad URL.
@@ -7023,6 +7364,7 @@ class TestConfigureAgentFlag:
 
 
 class TestConfigureMcpFlag:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_mcp_with_agents_configures_then_registers_services(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -7042,6 +7384,7 @@ class TestConfigureMcpFlag:
         mock_mcp.assert_called_once_with(services={"system.ai.slack", "system.ai.github"})
         mock_sync.assert_called_once_with()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_mcp_only_configures_workspace_without_agent_picker(self):
         # `--mcp` with no --agents (e.g. Cursor): configure the workspace directly,
         # never the interactive agent picker, then register the MCP service.
@@ -7073,6 +7416,7 @@ class TestConfigureMcpFlag:
         mock_mcp.assert_called_once_with(services={"system.ai.slack"})
         mock_sync.assert_called_once_with()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize("flag", [True, False])
     @pytest.mark.parametrize("extra", [["--mcp", "system.ai.slack"], ["--agents", "cursor"]])
     def test_mcp_only_and_cursor_paths_forward_server_side_web_search(self, flag, extra):
@@ -7091,6 +7435,7 @@ class TestConfigureMcpFlag:
         assert result.exit_code == 0, result.output
         assert mock_shared.call_args.kwargs["claude_server_side_web_search"] is flag
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_mcp_rejects_bare_short_name(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -7113,6 +7458,7 @@ class TestConfigureAgentsSelection:
         # the managed-branch test overrides this.
         monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda state, **_k: (None, False))
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_workspace_configuration_uses_one_command_scoped_managed_write_session(
         self, monkeypatch
     ):
@@ -7142,6 +7488,7 @@ class TestConfigureAgentsSelection:
         )
         assert events == ["enter", "configure", "exit"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize(("keys", "expected"), [(" \r", ["codex"]), ("\r", [])])
     def test_interactive_picker_installs_only_checked_agents(self, monkeypatch, keys, expected):
         state = {**MINIMAL_STATE, "available_tools": []}
@@ -7176,6 +7523,7 @@ class TestConfigureAgentsSelection:
         assert installed == expected
         assert configured == ([expected] if expected else [])
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_selected_tools_skip_picker(self, monkeypatch):
         import ucode.cli as cli_mod
 
@@ -7234,6 +7582,7 @@ class TestConfigureAgentsSelection:
         monkeypatch.setattr(cli_mod, "prompt_for_text", lambda *a, **k: next(texts))
         return state, saved, asked
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_picker_saves_custom_model_location_and_clears_provider(self, monkeypatch):
         state, saved, asked = self._picker(
             monkeypatch, "claude", services=(["a.b.mps"], None), answers=["location"]
@@ -7246,6 +7595,7 @@ class TestConfigureAgentsSelection:
         assert cli_mod.get_provider_service(result, "claude") is None
         assert saved
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_picker_offers_location_when_provider_feature_unavailable(self, monkeypatch):
         state, _saved, asked = self._picker(
             monkeypatch,
@@ -7260,6 +7610,7 @@ class TestConfigureAgentsSelection:
         assert asked == [["databricks", "location"]]
         assert cli_mod.get_model_location(result, "codex") == "main.models"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_picker_offers_location_for_copilot(self, monkeypatch):
         state, _saved, asked = self._picker(
             monkeypatch, "copilot", services=(["a.b.mps"], None), answers=["location"]
@@ -7271,6 +7622,7 @@ class TestConfigureAgentsSelection:
         assert cli_mod.get_model_location(result, "copilot") == "main.models"
         assert cli_mod.get_provider_service(result, "copilot") is None
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_picker_reprompts_until_location_is_valid(self, monkeypatch):
         state, _saved, _asked = self._picker(
             monkeypatch,
@@ -7284,6 +7636,7 @@ class TestConfigureAgentsSelection:
 
         assert cli_mod.get_model_location(result, "claude") == "main.models"
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_picker_cancelled_location_prompt_exits_without_saving(self, monkeypatch):
         state, saved, _asked = self._picker(
             monkeypatch, "claude", services=(["a.b.mps"], None), answers=["location"]
@@ -7295,6 +7648,7 @@ class TestConfigureAgentsSelection:
 
         assert saved == []
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_picker_databricks_and_mps_clear_saved_location(self, monkeypatch):
         state, _saved, _asked = self._picker(
             monkeypatch, "claude", services=(["a.b.mps"], None), answers=["databricks"]
@@ -7312,6 +7666,7 @@ class TestConfigureAgentsSelection:
         assert cli_mod.get_model_location(result, "claude") is None
         assert cli_mod.get_provider_service(result, "claude") == "a.b.mps"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_picker_shows_service_labels(self, monkeypatch):
         state, _saved, _asked = self._picker(
             monkeypatch, "copilot", services=([], None), answers=[]
@@ -7333,6 +7688,7 @@ class TestConfigureAgentsSelection:
         assert shown[1] == [("a.b.seats", label)]
         assert cli_mod.get_provider_service(result, "copilot") == "a.b.seats"
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_picker_gemini_has_no_custom_location(self, monkeypatch):
         state, _saved, asked = self._picker(
             monkeypatch, "gemini", services=(["a.b.g"], None), answers=["databricks"]
@@ -7342,6 +7698,7 @@ class TestConfigureAgentsSelection:
 
         assert asked == [["databricks", "mps"]]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_provider_picker_gated_by_interactive_path(self, monkeypatch):
         import ucode.cli as cli_mod
 
@@ -7373,6 +7730,7 @@ class TestConfigureAgentsSelection:
         cli_mod.configure_workspace_command()
         assert picked_for == ["claude"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_managed_config_applies_all_enabled_and_skips_selection(self, monkeypatch):
         # A managed config means the admin dictates the agents, so `ug configure` applies it to every
         # enabled+available agent and does NOT prompt the developer to pick.
@@ -7410,6 +7768,7 @@ class TestConfigureAgentsSelection:
         assert installed == ["claude", "codex"]
         assert configured == ["claude", "codex"]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_managed_summary_separates_configured_and_failed_agents(self, capsys, monkeypatch):
         # An enabled agent that failed to configure is listed under "Failed to configure",
         # not as a configured coding agent.
@@ -7425,6 +7784,7 @@ class TestConfigureAgentsSelection:
         assert "Coding Agents:" in out and "Claude Code" in out
         assert "Failed to configure:" in out and "Codex" in out
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_managed_summary_names_everything_copilot_sets_up(self, capsys, monkeypatch):
         import ucode.cli as cli_mod
 
@@ -7437,6 +7797,7 @@ class TestConfigureAgentsSelection:
         assert "GitHub Copilot (CLI, VS Code and app)" in out
         assert "GitHub Copilot CLI" not in out
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         ("model_config", "expected_provider", "expected_parent"),
         [
@@ -7486,6 +7847,7 @@ class TestConfigureAgentsSelection:
             {"claude": expected_parent} if expected_parent else None
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_single_claude_agent_passes_managed_uc_parent_directly(self, monkeypatch):
         state = {**MINIMAL_STATE, "provider_services": {"claude": "main.default.developer"}}
         managed = {
@@ -7507,6 +7869,7 @@ class TestConfigureAgentsSelection:
             "claude", state, parent_schema="main.models", provider=None, with_vscode=True
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_managed_codex_parent_is_passed_to_generic_configure(self, monkeypatch):
         state = {
             **MINIMAL_STATE,
@@ -7538,6 +7901,7 @@ class TestConfigureAgentsSelection:
 
         assert configured[0]["parent_schemas"] == {"codex": "main.models"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_single_codex_agent_passes_managed_parent_directly(self, monkeypatch):
         state = {
             **MINIMAL_STATE,
@@ -7568,6 +7932,7 @@ class TestConfigureAgentsSelection:
         )
         install_ai_tools.assert_called_once_with(["codex"], state, force_refresh=False)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_managed_copilot_parent_is_passed_to_generic_configure(self, monkeypatch):
         state = {
             **MINIMAL_STATE,
@@ -7601,6 +7966,7 @@ class TestConfigureAgentsSelection:
 
         assert configured[0]["parent_schemas"] == {"copilot": "main.models"}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_single_copilot_agent_passes_managed_parent_directly(self, monkeypatch):
         state = {
             **MINIMAL_STATE,
@@ -7639,6 +8005,7 @@ class TestConfigureAgentsSelection:
         managed_skills.assert_called_once_with(managed)
         install_ai_tools.assert_called_once_with(["copilot"], state, force_refresh=False)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("apply_managed", [True, False])
     def test_single_copilot_agent_refreshes_ai_tools_only_without_its_fresh_policy_read(
         self, monkeypatch, apply_managed
@@ -7660,6 +8027,7 @@ class TestConfigureAgentsSelection:
             ["copilot"], state, force_refresh=not apply_managed
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_single_codex_switch_reconciles_managed_mcps_before_restoring_saved_entries(
         self, monkeypatch
     ):
@@ -7690,6 +8058,7 @@ class TestConfigureAgentsSelection:
 
         assert calls == ["managed", "skills", ("https://a.com", "https://b.com")]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_managed_config_fails_when_no_enabled_agent_is_available(self, monkeypatch):
         import ucode.cli as cli_mod
 
@@ -7710,6 +8079,7 @@ class TestConfigureAgentsSelection:
         with pytest.raises(RuntimeError, match="None of the coding agents enabled"):
             cli_mod.configure_workspace_command(workspaces=[("https://w.com", None)])
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_budget_only_managed_config_uses_requested_agents(self, monkeypatch):
         import ucode.cli as cli_mod
 
@@ -7738,6 +8108,7 @@ class TestConfigureAgentsSelection:
         )
         assert configured == ["claude"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_managed_config_registers_mcp_servers_after_configuring_agents(self, monkeypatch):
         # The managed branch registers the config's MCP servers for the enabled agents once they are
         # configured — after the per-agent configure loop, so the agents' MCP configs already exist.
@@ -7775,6 +8146,7 @@ class TestConfigureAgentsSelection:
         # Skills reconcile runs at configure too, after the MCP registration.
         assert order == ["configure:claude", "configure:codex", "mcp", "skills"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_managed_configure_accumulates_available_tools_for_all_agents(self, monkeypatch):
         # Regression: each agent is configured from a fresh copy of `state`, and
         # configure_selected_tools persists available_tools from that copy. Without carrying the
@@ -7813,6 +8185,7 @@ class TestConfigureAgentsSelection:
         assert cli_mod.configure_workspace_command(workspaces=[("https://w.com", None)]) == 0
         assert seen["available"] == ["claude", "codex"]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_configure_managed_mcp_servers_scopes_to_enabled_mcp_clients(self, monkeypatch):
         import ucode.cli as cli_mod
 
@@ -7831,6 +8204,7 @@ class TestConfigureAgentsSelection:
         assert seen["agents"] == {"claude", "codex"}
         assert notes and "x-y-z" in notes[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_configure_managed_mcp_servers_warns_and_continues_on_failure(self, monkeypatch):
         import ucode.cli as cli_mod
 
@@ -7845,6 +8219,7 @@ class TestConfigureAgentsSelection:
         cli_mod._configure_managed_mcp_servers({"enabled_agents": {"claude": {}}})
         assert warned and "boom" in warned[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_configure_managed_mcp_servers_skips_gracefully_on_rate_limit(self, monkeypatch):
         # A 429 during MCP discovery is an info note (bypass), not a scary warning, and never aborts
         # configure. Existing servers are left untouched (reconcile raised before touching them).
@@ -7869,6 +8244,7 @@ class TestConfigureAgentsSelection:
         assert warned == []  # not surfaced as a failure
         assert notes and "rate-limited" in notes[0].lower() and "429" in notes[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_unmanaged_workspace_reconciles_managed_mcp_servers(self, monkeypatch):
         # Switching to a workspace with no managed config must still run the MCP reconcile (with a
         # None managed config) so servers a prior managed workspace registered are unregistered,
@@ -7899,6 +8275,7 @@ class TestConfigureAgentsSelection:
         assert calls == [None]
         cowork_sync.assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_configures_available_subset_by_default(self, monkeypatch):
         """A workspace with no OpenAI models still configures claude and pi."""
         import ucode.cli as cli_mod
@@ -7935,6 +8312,7 @@ class TestConfigureAgentsSelection:
         assert installed == ["claude", "pi"]
         assert any("Codex" in msg for msg in warnings)
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     @pytest.mark.parametrize("flags", [[], ["--skip-unavailable"]])
     def test_configure_fails_when_none_available(self, monkeypatch, flags):
         import ucode.cli as cli_mod
@@ -7956,6 +8334,7 @@ class TestConfigureAgentsSelection:
         assert result.exit_code == 1
         assert "No coding agents are available" in _strip_ansi(result.output)
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_picker_selected_profile_flows_to_configure_shared_state(self, monkeypatch):
         """Picker's (host, profile) tuple must reach configure_shared_state's
         `profile` kwarg, otherwise downstream --profile calls fall back to
@@ -7997,6 +8376,7 @@ class TestConfigureAgentsSelection:
         assert cli_mod.configure_workspace_command() == 0
         assert captured["profile"] == "picked-profile"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_multiple_workspaces_rejected(self):
         import ucode.cli as cli_mod
 
@@ -8016,6 +8396,7 @@ class TestParseProfileOption:
         monkeypatch.setattr(cli_mod, "list_profile_entries", lambda **kw: entries)
         return cli_mod
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_resolves_profile_to_workspace_entry(self, monkeypatch):
         cli_mod = self._patch_profiles(
             monkeypatch,
@@ -8029,6 +8410,7 @@ class TestParseProfileOption:
             ("https://first.databricks.com", "DEFAULT"),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize("workspace", [None, "https://first.databricks.com"])
     def test_comma_separated_list_raises(self, monkeypatch, workspace):
         cli_mod = self._patch_profiles(
@@ -8038,6 +8420,7 @@ class TestParseProfileOption:
         with pytest.raises(RuntimeError, match="single Databricks CLI profile"):
             cli_mod._parse_profile_option("DEFAULT,second", workspace=workspace)
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_unknown_profile_raises_with_available_names(self, monkeypatch):
         cli_mod = self._patch_profiles(
             monkeypatch,
@@ -8046,12 +8429,14 @@ class TestParseProfileOption:
         with pytest.raises(RuntimeError, match=r"'missing' was not found.*DEFAULT"):
             cli_mod._parse_profile_option("missing")
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize("workspace", [None, "https://target.databricks.com"])
     def test_profile_without_host_raises(self, monkeypatch, workspace):
         cli_mod = self._patch_profiles(monkeypatch, [{"name": "DEFAULT", "auth_type": "pat"}])
         with pytest.raises(RuntimeError, match="no host configured"):
             cli_mod._parse_profile_option("DEFAULT", workspace=workspace)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_profile_workspace_id_selects_the_workspace_on_a_shared_host(self, monkeypatch):
         import ucode.workspace as workspace_mod
 
@@ -8071,6 +8456,7 @@ class TestParseProfileOption:
             ("https://acme.cloud.databricks.com?w=111", "acme"),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_profile_workspace_id_on_a_single_workspace_host_is_ignored(self, monkeypatch):
         import ucode.workspace as workspace_mod
 
@@ -8081,6 +8467,7 @@ class TestParseProfileOption:
         monkeypatch.setattr(workspace_mod, "host_type", lambda host: "workspace")
         assert cli_mod._parse_profile_option("ws") == [("https://dbc-1.cloud.databricks.com", "ws")]
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_explicit_workspace_preserves_selector_and_selects_auth_profile(self, monkeypatch):
         import ucode.workspace as workspace_mod
 
@@ -8093,12 +8480,14 @@ class TestParseProfileOption:
             " acme ", workspace="https://acme.cloud.databricks.com/?o=222"
         ) == [("https://acme.cloud.databricks.com?w=222", "acme")]
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_explicit_workspace_can_name_a_new_login_profile(self, monkeypatch):
         cli_mod = self._patch_profiles(monkeypatch, [])
         assert cli_mod._parse_profile_option(
             "new-profile", workspace="https://target.databricks.com/"
         ) == [("https://target.databricks.com", "new-profile")]
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize("use_pat,target_id", [(False, "111"), (True, "111"), (False, "222")])
     def test_pat_profile_allows_its_workspace_or_oauth(self, monkeypatch, use_pat, target_id):
         import ucode.workspace as workspace_mod
@@ -8113,6 +8502,7 @@ class TestParseProfileOption:
             "ci", workspace=f"{shared}?o={target_id}", use_pat=use_pat
         ) == [(f"{shared}?w={target_id}", "ci")]
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize(
         ("profile", "workspace", "reason"),
         [
@@ -8131,6 +8521,7 @@ class TestParseProfileOption:
 
 
 class TestParseWorkspaceOptionSelectors:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_bare_url_is_unchanged(self, monkeypatch):
         import ucode.cli as cli_mod
         import ucode.workspace as workspace_mod
@@ -8140,6 +8531,7 @@ class TestParseWorkspaceOptionSelectors:
             ("https://first.databricks.com", None)
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_selector_on_a_shared_host(self, monkeypatch):
         import ucode.cli as cli_mod
         import ucode.workspace as workspace_mod
@@ -8155,6 +8547,7 @@ class TestConfigureProfilesFlag:
         {"name": "DEFAULT", "host": "https://first.databricks.com", "auth_type": "pat"}
     ]
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_profiles_flag_resolves_workspaces(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -8170,6 +8563,7 @@ class TestConfigureProfilesFlag:
             workspaces=[("https://first.databricks.com", "DEFAULT")],
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_ug_workspace_env_skips_workspace_prompt(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -8185,6 +8579,7 @@ class TestConfigureProfilesFlag:
             workspaces=[("https://env.databricks.com", None)],
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_explicit_profile_overrides_ug_workspace_env(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -8201,6 +8596,7 @@ class TestConfigureProfilesFlag:
             workspaces=[("https://first.databricks.com", "DEFAULT")],
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_explicit_workspace_overrides_ug_workspace_env(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -8216,6 +8612,7 @@ class TestConfigureProfilesFlag:
             workspaces=[("https://explicit.databricks.com", None)],
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_deprecated_profiles_alias_resolves_single_profile(self):
         # `--profiles` is a hidden alias of `--profile` and takes one profile.
         with (
@@ -8230,6 +8627,7 @@ class TestConfigureProfilesFlag:
             workspaces=[("https://first.databricks.com", "DEFAULT")],
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_profile_and_profiles_are_mutually_exclusive(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -8242,6 +8640,7 @@ class TestConfigureProfilesFlag:
         assert "not both" in _strip_ansi(result.output)
         mock_cfg.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_profiles_flag_with_agents(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -8258,6 +8657,7 @@ class TestConfigureProfilesFlag:
             workspaces=[("https://first.databricks.com", "DEFAULT")],
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_profiles_flag_with_agent(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -8272,6 +8672,7 @@ class TestConfigureProfilesFlag:
             workspaces=[("https://first.databricks.com", "DEFAULT")],
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_use_pat_forwarded_and_skip_validate_ignored(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -8298,6 +8699,7 @@ class TestConfigureProfilesFlag:
             use_pat=True,
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_use_pat_requires_profiles(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -8311,6 +8713,7 @@ class TestConfigureProfilesFlag:
         assert "--use-pat requires --profile" in _strip_ansi(result.output)
         mock_cfg.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_skip_unavailable_accepted_without_agents(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -8321,6 +8724,7 @@ class TestConfigureProfilesFlag:
         assert result.exit_code == 0, result.output
         mock_cfg.assert_called_once_with(offer_optional_setup=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_skip_unavailable_is_not_forwarded_with_agents(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -8341,6 +8745,7 @@ class TestConfigureProfilesFlag:
         assert "skip_unavailable" not in mock_cfg.call_args.kwargs
         assert mock_cfg.call_args.kwargs["selected_tools"] == ["claude", "codex", "pi"]
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_skip_unavailable_absent_by_default(self):
         with (
             patch("ucode.cli.install_databricks_cli"),
@@ -8350,6 +8755,7 @@ class TestConfigureProfilesFlag:
         assert result.exit_code == 0, result.output
         assert "skip_unavailable" not in mock_cfg.call_args.kwargs
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize("scope", [None, "--user", "--global"])
     @pytest.mark.parametrize("use_pat", [False, True])
     def test_explicit_workspace_uses_selected_profile_for_auth(self, scope, use_pat):
@@ -8383,6 +8789,7 @@ class TestConfigureProfilesFlag:
         ]
         assert mock_cfg.call_args.kwargs.get("use_pat", False) is use_pat
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize("scope", [None, "--user", "--global"])
     @pytest.mark.parametrize("use_pat", [False, True])
     def test_mismatched_profile_host_fails_before_authentication(self, scope, use_pat):
@@ -8416,6 +8823,7 @@ class TestConfigureProfilesFlag:
         pat.assert_not_called()
         configure.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize("scope", [None, "--user", "--global"])
     def test_pat_workspace_mismatch_stops_before_authentication(self, monkeypatch, scope):
         from ucode import published_agent_config
@@ -8450,6 +8858,7 @@ class TestConfigureProfilesFlag:
         sign_in.assert_not_called()
         configure.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_unreadable_profiles_stop_configure_before_login(self, monkeypatch):
         calls = []
 
@@ -8468,6 +8877,7 @@ class TestConfigureProfilesFlag:
         assert "Could not read Databricks profiles" in _strip_ansi(result.output)
         assert calls and all(cmd[1:3] == ["auth", "profiles"] for cmd in calls)
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize("workspace_flag", ["--workspace", "--workspaces"])
     @pytest.mark.parametrize("profile_flag", ["--profile", "--profiles"])
     def test_workspace_and_profile_aliases_can_be_combined(self, workspace_flag, profile_flag):
@@ -8507,12 +8917,14 @@ class TestConfigureScopeFlags:
             result = runner.invoke(app, [*(args or TestConfigureScopeFlags.ARGS), *extra])
         return result, mock_cfg
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_default_is_global_and_not_persisted(self):
         result, _ = self._configure()
         assert result.exit_code == 0, result.output
         assert managed_files.config_scope() == "global"
         assert "config_scope" not in cli_mod.load_full_state()
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_user_flag_sets_and_persists_scope(self):
         result, mock_cfg = self._configure(["--user"])
         assert result.exit_code == 0, result.output
@@ -8520,6 +8932,7 @@ class TestConfigureScopeFlags:
         assert cli_mod.load_full_state()["config_scope"] == "user"
         assert "user_scope" not in mock_cfg.call_args.kwargs
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_global_flag_overrides_saved_user_scope(self):
         self._configure(["--user"])
         result, _ = self._configure(["--global"])
@@ -8527,6 +8940,7 @@ class TestConfigureScopeFlags:
         assert managed_files.config_scope() == "global"
         assert cli_mod.load_full_state()["config_scope"] == "global"
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_configure_without_flag_resets_saved_user_scope(self):
         self._configure(["--user"])
         result, _ = self._configure()
@@ -8534,6 +8948,7 @@ class TestConfigureScopeFlags:
         assert managed_files.config_scope() == "global"
         assert cli_mod.load_full_state()["config_scope"] == "global"
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_managed_file_refuses_before_any_agent_is_configured(self, tmp_path):
         codex_managed = tmp_path / "managed_config.toml"
         codex_managed.write_text("x", encoding="utf-8")
@@ -8579,6 +8994,7 @@ class TestConfigureScopeFlags:
             )
             yield
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize("agent_args", [["--agent", "claude"], ["--agent", "gemini"]])
     def test_managed_config_blocks_user_scope_before_agent_setup(self, agent_args):
         with (
@@ -8598,6 +9014,7 @@ class TestConfigureScopeFlags:
         mock_selected.assert_not_called()
         assert "config_scope" not in cli_mod.load_full_state()
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_managed_config_blocks_user_scope_for_agents_list(self):
         with (
             self._single_agent_env({"enabled_agents": {}}),
@@ -8610,6 +9027,7 @@ class TestConfigureScopeFlags:
         mock_selected.assert_not_called()
         assert "config_scope" not in cli_mod.load_full_state()
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize(
         "feature_disabled", [False, True], ids=["no_config", "feature_disabled"]
     )
@@ -8635,6 +9053,7 @@ class TestConfigureScopeFlags:
         mock_single.assert_called_once()
         assert cli_mod.load_full_state()["config_scope"] == "user"
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_global_scope_proceeds_with_managed_config(self):
         with (
             self._single_agent_env({"enabled_agents": {}}),
@@ -8658,6 +9077,7 @@ class TestConfigureScopeFlags:
         mock_single.assert_called_once()
         assert "config_scope" not in cli_mod.load_full_state()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("signed_in", [True, False], ids=["signed_in", "signed_out"])
     def test_global_scope_keeps_gateway_auth_for_a_relay_backed_static_list(self, signed_in):
         # A relay is per-user, so a signed-in administrator's `--global` run must not go relayed:
@@ -8704,6 +9124,7 @@ class TestConfigureScopeFlags:
         assert result.exit_code == 0, _strip_ansi(result.output)
         assert relayed_calls == [False]
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     @pytest.mark.parametrize("managed", [True, False], ids=["managed_config", "picker"])
     def test_workspace_paths_refuse_before_configuring(self, tmp_path, managed):
         claude_managed = tmp_path / "managed-settings.json"
@@ -8734,6 +9155,7 @@ class TestConfigureScopeFlags:
         mock_install.assert_not_called()
         mock_selected.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_global_flag_is_machine_wide_only_for_the_run(self):
         seen: list = []
         with (
@@ -8748,6 +9170,7 @@ class TestConfigureScopeFlags:
         assert seen == [True, False]
         assert managed_files.machine_wide_only() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize(
         ("extra", "expected"),
         [
@@ -8771,6 +9194,7 @@ class TestConfigureScopeFlags:
                 assert mock_cfg.call_args.kwargs[key] == value
         assert ("writes only machine-wide settings" in output) == (extra[1] != "codex")
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_global_flag_is_a_noop_when_managed_config_enables_only_per_user_agents(self):
         managed_files.set_machine_wide_only(True)
         with (
@@ -8793,6 +9217,7 @@ class TestConfigureScopeFlags:
         mock_selected.assert_not_called()
         mock_mcp.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize(
         ("extra", "message"),
         [
@@ -8808,6 +9233,7 @@ class TestConfigureScopeFlags:
         mock_cfg.assert_not_called()
         assert managed_files.machine_wide_only() is False
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize(
         ("ug", "per_user", "message"),
         [
@@ -8827,6 +9253,7 @@ class TestConfigureScopeFlags:
             assert path in output
         mock_cfg.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_global_flag_accepts_a_shared_installation(self, monkeypatch):
         monkeypatch.setattr(cli_mod, "_require_shared_installation", _REAL_REQUIRE_SHARED)
         monkeypatch.setattr(cli_mod, "ug_binary", lambda: "/usr/local/bin/ug")
@@ -8837,6 +9264,7 @@ class TestConfigureScopeFlags:
         assert checked == ["/usr/local/bin/ug", sys.executable]
         mock_cfg.assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_default_run_allows_a_per_user_installation(self, monkeypatch):
         monkeypatch.setattr(cli_mod, "_require_shared_installation", _REAL_REQUIRE_SHARED)
         monkeypatch.setattr(cli_mod, "per_user_paths", lambda paths: list(paths))
@@ -8844,6 +9272,7 @@ class TestConfigureScopeFlags:
         assert result.exit_code == 0, result.output
         mock_cfg.assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_global_flag_rejects_skip_os_settings(self, monkeypatch):
         monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
         result, mock_cfg = self._configure(["--global"])
@@ -8851,6 +9280,7 @@ class TestConfigureScopeFlags:
         assert "Unset UG_SKIP_OS_SETTINGS" in " ".join(_strip_ansi(result.output).split())
         mock_cfg.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     @pytest.mark.parametrize("managed", [True, False], ids=["managed_config", "picker"])
     def test_global_flag_fails_after_every_agent_and_mcp_setup(self, managed):
         # An agent failing under --global must not stop the others or the MCP reconcile; the run
@@ -8890,6 +9320,7 @@ class TestConfigureScopeFlags:
         assert attempted == ["claude", "codex"]
         mock_mcp.assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_global_flag_skips_per_user_setup(self):
         managed_files.set_machine_wide_only(True)
         with (
@@ -8929,6 +9360,7 @@ class TestConfigureScopeFlags:
         mock_desktop.assert_not_called()
         mock_cowork.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_flags_are_mutually_exclusive(self):
         result, mock_cfg = self._configure(["--global", "--user"])
         assert result.exit_code == 1
@@ -8936,18 +9368,21 @@ class TestConfigureScopeFlags:
         mock_cfg.assert_not_called()
         assert "config_scope" not in cli_mod.load_full_state()
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_dry_run_applies_but_does_not_persist(self):
         result, _ = self._configure(["--user", "--dry-run"])
         assert result.exit_code == 0, result.output
         assert managed_files.config_scope() == "user"
         assert "config_scope" not in cli_mod.load_full_state()
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_saved_scope_applies_to_other_commands(self):
         self._configure(["--user"])
         managed_files.set_config_scope("global")
         runner.invoke(app, ["agents", "--help"])
         assert managed_files.config_scope() == "user"
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_revert_does_not_apply_saved_user_scope(self):
         self._configure(["--user"])
         managed_files.set_config_scope("global")
@@ -8989,6 +9424,7 @@ class TestConfigureSharedStateUsePat:
         monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
         return cli_mod, logins, ensures, saved
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     @pytest.mark.parametrize("global_desktop", [False, True])
     def test_use_pat_exports_bearer_and_skips_login(self, monkeypatch, global_desktop):
         import os as os_mod
@@ -9008,6 +9444,7 @@ class TestConfigureSharedStateUsePat:
         assert state["use_pat"] is True
         assert saved and saved[-1]["use_pat"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
     def test_named_profile_login_preserves_profile_and_saves_explicit_workspace(self, monkeypatch):
         import ucode.workspace as workspace_mod
 
@@ -9037,6 +9474,7 @@ class TestConfigureSharedStateUsePat:
         assert saved[-1]["workspace_id"] == "222"
         assert saved[-1]["profile"] == "mine"
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_happy_path_prints_success_without_model_service_detail(self, monkeypatch, capsys):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
 
@@ -9046,6 +9484,7 @@ class TestConfigureSharedStateUsePat:
         assert "Unity Gateway connected" in output
         assert "Model service:" not in output
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         ("responses", "expected_model_service"),
         [
@@ -9089,6 +9528,7 @@ class TestConfigureSharedStateUsePat:
         assert "V2" not in output
         assert "V3" not in output
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         ("responses", "error_match"),
         [
@@ -9129,6 +9569,7 @@ class TestConfigureSharedStateUsePat:
         assert "v2" not in message.lower()
         assert "v3" not in message.lower()
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_second_configure_in_process_does_not_reprobe_the_gateway(self, monkeypatch):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
         calls: list[str] = []
@@ -9147,6 +9588,7 @@ class TestConfigureSharedStateUsePat:
 
         assert len(calls) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_use_pat_without_pat_profile_raises(self, monkeypatch):
         cli_mod, logins, _, _ = self._stub_deps(monkeypatch, pat_token=None)
 
@@ -9156,12 +9598,14 @@ class TestConfigureSharedStateUsePat:
             )
         assert logins == []
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_use_pat_without_profile_raises(self, monkeypatch):
         cli_mod, _, _, _ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
 
         with pytest.raises(RuntimeError, match="requires a Databricks CLI profile"):
             cli_mod.configure_shared_state(self.WS, force_login=True, use_pat=True)
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_launch_inherits_persisted_use_pat(self, monkeypatch):
         # A launch re-run passes use_pat=None; the persisted mode for the same
         # workspace must apply so no OAuth login is forced.
@@ -9176,6 +9620,7 @@ class TestConfigureSharedStateUsePat:
         assert logins == []
         assert state["use_pat"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_reconfigure_without_flag_clears_use_pat(self, monkeypatch):
         cli_mod, logins, _, _ = self._stub_deps(
             monkeypatch,
@@ -9190,6 +9635,7 @@ class TestConfigureSharedStateUsePat:
         assert logins == [(self.WS, "DEFAULT")]
         assert "use_pat" not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_uc_models_used_without_legacy_fallback(self, monkeypatch):
         # When model-services returns models, they're used and the legacy
         # per-family discovery is never consulted.
@@ -9219,6 +9665,7 @@ class TestConfigureSharedStateUsePat:
         assert legacy_called == []
         assert "uc_enabled" not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_codex_only_configure_persists_discovered_oss_models(self, monkeypatch):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
         monkeypatch.setattr(
@@ -9257,6 +9704,7 @@ class TestConfigureSharedStateUsePat:
         )
         return cli_mod
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_fable_discovered_without_opt_in(self, monkeypatch):
         cli_mod = self._stub_with_fable(monkeypatch)
 
@@ -9272,6 +9720,7 @@ class TestConfigureSharedStateUsePat:
         ]
         assert "fable_enabled" not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     @pytest.mark.parametrize("legacy_enabled", [False, True])
     def test_legacy_fable_toggle_is_discarded(self, monkeypatch, legacy_enabled):
         cli_mod, *_ = self._stub_deps(
@@ -9294,6 +9743,7 @@ class TestConfigureSharedStateUsePat:
         assert state["claude_models"]["fable"] == "system.ai.claude-fable-5"
         assert "fable_enabled" not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_ai_tools_disable_persists(self, monkeypatch):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
         state = cli_mod.configure_shared_state(
@@ -9301,6 +9751,7 @@ class TestConfigureSharedStateUsePat:
         )
         assert state["databricks_ai_tools_enabled"] is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_ai_tools_enable_persists_explicit_true(self, monkeypatch):
         # We ask explicitly, so store the on choice too (not just absent-default).
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
@@ -9311,6 +9762,7 @@ class TestConfigureSharedStateUsePat:
 
     WS_B = "https://other.databricks.com"
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize(
         ("source", "destination", "flag", "expected"),
         [
@@ -9340,6 +9792,7 @@ class TestConfigureSharedStateUsePat:
 
         assert state.get(key) is expected
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_server_side_web_search_saved_and_kept_when_flag_omitted(self, monkeypatch):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
         state = cli_mod.configure_shared_state(
@@ -9363,11 +9816,13 @@ class TestConfigureSharedStateUsePat:
         )
         assert off["claude_server_side_web_search"] is False
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_ai_tools_off_by_default_no_flag(self, monkeypatch):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
         state = cli_mod.configure_shared_state(self.WS, profile="DEFAULT")
         assert state["databricks_ai_tools_enabled"] is False
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_ai_tools_prior_enable_not_carried_forward(self, monkeypatch):
         # A stale True from the opt-out era is not treated as a standing opt-in.
         cli_mod, *_ = self._stub_deps(
@@ -9382,6 +9837,7 @@ class TestConfigureSharedStateUsePat:
         state = cli_mod.configure_shared_state(self.WS, profile="DEFAULT")
         assert state["databricks_ai_tools_enabled"] is False
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_falls_back_to_legacy_when_uc_empty(self, monkeypatch):
         # No UC model-services: each family falls back to the legacy listing.
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
@@ -9468,6 +9924,7 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
             server.server_close()
             thread.join()
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_probe_failure_raises_without_waiting_for_listing(self, monkeypatch):
         cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
         listing_started = threading.Event()
@@ -9508,6 +9965,7 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
             for thread in listing_threads:
                 thread.join(self.WAIT_SECONDS)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_listing_error_propagates_after_successful_probe(self, monkeypatch):
         cli_mod, _, _, saved = TestConfigureSharedStateUsePat._stub_deps(
             monkeypatch, pat_token=None
@@ -9522,6 +9980,7 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
             cli_mod.configure_shared_state(self.WS, profile="DEFAULT", tools=["claude"])
         assert saved == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_skip_model_discovery_overlaps_web_search_listing_with_probe(
         self, monkeypatch, fresh_pooled_client
     ):
@@ -9547,6 +10006,7 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
             assert request["authorization"] == "Bearer token"
             assert request["accept"] == "application/json"
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_skip_model_discovery_without_claude_never_lists_models(
         self, monkeypatch, fresh_pooled_client
     ):
@@ -9564,6 +10024,7 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
         assert "parent=" not in server.requests[0]["path"]
         assert "web_search_model" not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_overlapped_listing_composes_with_process_caches(
         self, monkeypatch, fresh_pooled_client
     ):
@@ -9591,6 +10052,7 @@ class TestConfigureNoLongerValidates:
     def _no_managed_config(self, monkeypatch):
         monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda state, **_k: (None, False))
 
+    @pytest.mark.owner(test_owner=TestOwner.BBQIU)
     def test_configure_completes_without_probe(self, monkeypatch):
         import ucode.cli as cli_mod
 
@@ -9637,6 +10099,7 @@ class TestConfigureSharedStateMcpCleanup:
         monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], None))
         monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_switch_reconciles_source_managed_fallback_without_losing_destination_choices(
         self, monkeypatch
     ):
@@ -9693,6 +10156,7 @@ class TestConfigureSharedStateMcpCleanup:
         cli_mod._restore_mcp_after_workspace_switch(source, switched)
         assert changes == [([managed], [], ["claude"]), ([], [selected], ["claude"])]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("via_global", [False, True])
     @pytest.mark.parametrize("same_name", [False, True])
     @pytest.mark.parametrize("same_host", [False, True])
@@ -9793,6 +10257,7 @@ class TestConfigureSharedStateMcpCleanup:
         cli_mod._configure_workspace_command(selected_tools=["codex"], workspaces=[(b_key, None)])
         assert actual == {b_entry["name"]: {"url": b_entry["url"]}}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_workspace_switch_continues_after_skills_cleanup_timeout(self, monkeypatch, capsys):
         from ucode import mcp
         from ucode import state as state_mod
@@ -9838,6 +10303,7 @@ class TestConfigureSharedStateMcpCleanup:
         assert "Failed to remove stale MCP entries from Claude Code" in output
         assert "left over from previously-configured workspaces" not in output
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_purges_residue_when_workspace_changes(self, monkeypatch):
         import ucode.cli as cli_mod
 
@@ -9858,6 +10324,7 @@ class TestConfigureSharedStateMcpCleanup:
         _, called_workspace = purge_calls[0]
         assert called_workspace == "https://new.databricks.com"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_skips_purge_when_workspace_unchanged(self, monkeypatch):
         import ucode.cli as cli_mod
 
@@ -9895,6 +10362,7 @@ class TestConfigureSharedStateSkipDiscovery:
         monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
         monkeypatch.setattr(cli_mod, "save_state", lambda s: None)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         ("uc_models", "reason", "expected"),
         [
@@ -10071,6 +10539,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
             saved["gateway_verified"] = verified
         return saved
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_warm_launch_makes_no_gateway_request(self, gateways):
         gateway = gateways()
         real_save_state(self._saved(workspace=gateway.url, web_search_model=None))
@@ -10098,6 +10567,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert warm["web_search_model"] == "system.ai.gpt-5"
         assert warm["gateway_verified"]["at"] == recorded_at
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_warm_codex_launch_makes_no_gateway_request(self, gateways):
         """Codex has no web-search listing, so its cold launch sends only the probe."""
         gateway = gateways()
@@ -10115,6 +10585,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
         self._configure(gateway.url, **kwargs)
         assert gateway.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_warm_launch_with_model_discovery_probes_and_discovers(self, gateways):
         """Full discovery never skips the probe, whatever the saved record says."""
         gateway = gateways()
@@ -10127,6 +10598,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert state["claude_models"] == {"opus": "system.ai.claude-opus-4-8"}
         assert state["gateway_verified"]["profile"] == "DEFAULT"
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     @pytest.mark.parametrize(
         "verified",
         [
@@ -10160,6 +10632,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert len(gateway.probes()) == 1
         assert state["gateway_verified"]["version"] == cli_mod.ug_version()
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     @pytest.mark.parametrize("auth", ["pat", "external_bearer"])
     def test_pat_and_external_bearer_always_probe_live(self, gateways, monkeypatch, auth):
         """Their auth validation never calls the workspace, so a fresh record is not trusted."""
@@ -10180,6 +10653,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert len(gateway.probes()) == 2
         assert state["gateway_verified"] == record
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_custom_oauth_change_reprobes(self, gateways, monkeypatch):
         gateway = gateways()
         real_save_state(self._saved(workspace=gateway.url))
@@ -10210,6 +10684,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
             self._configure(gateway.url, custom_oauth=oauth, **kwargs)
             assert len(gateway.probes()) == index
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     @pytest.mark.parametrize("switch", ["other-host", "other-workspace-id"])
     def test_workspace_switch_probes_despite_fresh_verification(self, gateways, switch):
         gateway = gateways()
@@ -10231,6 +10706,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert state["workspace"] == gateway.url
         assert state.get("workspace_id") == ("99" if switch == "other-workspace-id" else None)
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_missing_web_search_model_probes_and_discovers(self, gateways):
         gateway = gateways()
         real_save_state(
@@ -10244,6 +10720,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert len(gateway.requests) == 2
         assert state["web_search_model"] == "system.ai.gpt-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     @pytest.mark.parametrize(
         "probe_pages",
         [[(200, {})], [(200, {"next_page_token": "more"}), (500, "second page unavailable")]],
@@ -10264,6 +10741,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert "gateway_verified" not in saved_block
         assert saved_block["user_setting"] == "preserved"
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     @pytest.mark.parametrize("switch", [False, True], ids=["same-workspace", "workspace-switch"])
     def test_unreachable_probe_clears_saved_record_and_forces_reprobe(self, gateways, switch):
         gateway = gateways()
@@ -10304,6 +10782,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
 class TestWarmClaudeLaunchGatewayVerification:
     """Two warm `ug claude` launches: the first probes and records, the second sends no request."""
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_second_claude_launch_makes_no_gateway_request(self, gateways, monkeypatch):
         gateway = gateways()
         real_save_state(
@@ -10343,6 +10822,7 @@ class TestWarmClaudeLaunchGatewayVerification:
 class TestExplicitConfigureGatewayVerification:
     """`ug configure` always probes, even when a fresh record for the workspace exists."""
 
+    @pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
     def test_configure_command_probes_despite_a_fresh_record(self, gateways, monkeypatch):
         gateway = gateways()
         real_save_state(
@@ -10420,6 +10900,7 @@ class TestConfigureSharedStateCopilotCatalog:
         monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], reason))
         return cli_mod.configure_shared_state(self.WS, tools=["copilot"])
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_saves_the_classified_catalog(self, monkeypatch):
         state = self._configure(
             monkeypatch,
@@ -10431,6 +10912,7 @@ class TestConfigureSharedStateCopilotCatalog:
             "system.ai.gpt-5-4",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_saves_the_anthropic_route_catalog_with_its_limits(self, monkeypatch):
         import ucode.cli as cli_mod
         import ucode.databricks as db_mod
@@ -10460,6 +10942,7 @@ class TestConfigureSharedStateCopilotCatalog:
         ]
         assert state["copilot_catalog"]["limits"] == {"system.ai.gpt-6-luna": [922_000, 128_000]}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_failed_listing_keeps_the_saved_catalog(self, monkeypatch, capsys):
         saved = {"models": ["system.ai.gpt-5-4"], "discovered_at": "2026-10-01T00:00:00+00:00"}
 
@@ -10469,6 +10952,7 @@ class TestConfigureSharedStateCopilotCatalog:
         assert state["_discovery_reasons"]["copilot"] == "HTTP 503"
         assert "Copilot model discovery failed (HTTP 503)" in capsys.readouterr().out
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_failed_listing_after_a_workspace_switch_drops_the_other_workspace_catalog(
         self, monkeypatch
     ):
@@ -10480,6 +10964,7 @@ class TestConfigureSharedStateCopilotCatalog:
 
         assert "copilot_catalog" not in state
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_failed_listing_after_a_workspace_switch_keeps_that_workspace_catalog(
         self, monkeypatch
     ):
@@ -10534,6 +11019,7 @@ class TestConfigureSharedStateSkipPreflight:
         monkeypatch.setattr(cli_mod, "save_state", lambda s: saved.append(dict(s)))
         return cli_mod, saved
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_skips_auth_gateway_and_discovery_but_persists(self, monkeypatch):
         cli_mod, saved = self._stub(monkeypatch)
         monkeypatch.setattr(
@@ -10551,6 +11037,7 @@ class TestConfigureSharedStateSkipPreflight:
         assert state["codex_models"] == ["databricks-gpt-5"]
         assert saved and saved[-1]["base_urls"] == {"codex": "u/codex"}
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_configure_switch_seeds_delivery_for_existing_user(self, monkeypatch):
         cli_mod, _ = self._stub(monkeypatch)
         old = "https://old.databricks.com"
@@ -10573,6 +11060,7 @@ class TestConfigureSharedStateSkipPreflight:
 
         assert seeded == [(old, [server])]
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_same_workspace_legacy_key_does_not_seed_delivery(self, monkeypatch):
         from ucode.ui import normalize_workspace_url
 
@@ -10593,6 +11081,7 @@ class TestConfigureSharedStateSkipPreflight:
 
         assert seeded == []
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     def test_resolves_profile_locally_when_missing(self, monkeypatch):
         cli_mod, _ = self._stub(monkeypatch)
         monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": self.WS})
@@ -10602,6 +11091,7 @@ class TestConfigureSharedStateSkipPreflight:
         # find_profile_name_for_host is a local ~/.databrickscfg lookup (no network).
         assert state["profile"] == "resolved"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_shared_host_key_saves_the_workspace_id(self, monkeypatch):
         cli_mod, saved = self._stub(monkeypatch)
         monkeypatch.setattr(cli_mod, "load_state", lambda: {})
@@ -10616,6 +11106,7 @@ class TestConfigureSharedStateSkipPreflight:
         assert state["profile"] == "p-111"
         assert saved[-1]["workspace_id"] == "111"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_reconfigure_with_the_bare_host_keeps_the_saved_workspace(self, monkeypatch):
         cli_mod, _ = self._stub(monkeypatch)
         shared = "https://acme.cloud.databricks.com"
@@ -10631,6 +11122,7 @@ class TestConfigureSharedStateSkipPreflight:
         assert state["workspace_id"] == "111"
         assert state["use_pat"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_bare_host_from_another_host_keeps_the_saved_workspace(self, monkeypatch):
         from ucode import state as state_mod
 
@@ -10661,6 +11153,7 @@ class TestConfigureSharedStateSkipPreflight:
         assert state["workspace_id"] == "111"
         assert saved[-1]["workspace_id"] == "111"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_switching_workspaces_on_one_host_purges_previous_mcp_entries(self, monkeypatch):
         cli_mod, _ = self._stub(monkeypatch)
         shared = "https://acme.cloud.databricks.com"
@@ -10679,6 +11172,7 @@ class TestConfigureSharedStateSkipPreflight:
 
         assert purges == [{}]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_explicit_selector_never_falls_back_to_the_saved_workspace(self, monkeypatch):
         import ucode.workspace as workspace_mod
 
@@ -10696,6 +11190,7 @@ class TestConfigureSharedStateSkipPreflight:
             cli_mod.configure_shared_state(f"{shared}/?o=222", profile="acme", skip_preflight=True)
         assert saved == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_classic_reconfigure_never_gains_a_workspace_id(self, monkeypatch):
         cli_mod, saved = self._stub(monkeypatch)
         monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": self.WS})
@@ -10730,6 +11225,7 @@ class TestSkipPreflightFlag:
             patch("ucode.cli.launch_agent"),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     @pytest.mark.parametrize("tool", LAUNCH_TOOLS)
     def test_flag_sets_skip_preflight_true(self, tool):
         cfg = MagicMock(return_value=MINIMAL_STATE)
@@ -10740,6 +11236,7 @@ class TestSkipPreflightFlag:
         assert result.exit_code == 0, result.output
         assert cfg.call_args.kwargs["skip_preflight"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.EDWINHE03)
     @pytest.mark.parametrize("tool", ["codex", "gemini"])
     def test_absent_flag_defaults_false(self, tool):
         cfg = MagicMock(return_value=MINIMAL_STATE)
@@ -10755,6 +11252,7 @@ class TestDeniedMachineWorkspaceSwitch:
     INSTALLED = "https://installed.example.com"
     SELECTED = "https://selected.example.com"
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_mdm_guidance_replaces_unrecognized_spec_upgrade_hint(self):
         reason = (
             "Your managed configuration has an unrecognized spec_version ('v2'); "
@@ -10764,6 +11262,7 @@ class TestDeniedMachineWorkspaceSwitch:
         assert "Update the provisioning script's `UG_REF`" in guidance
         assert "`ug upgrade`" not in guidance
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_incompatible_spec_restores_installed_workspace(self, monkeypatch):
         import ucode.managed_config as mc_mod
         from ucode.managed_config import load_managed_configuration, save_managed_state
@@ -10786,6 +11285,7 @@ class TestDeniedMachineWorkspaceSwitch:
             "default_agent": "CODING_AGENT_CLAUDE_CODE"
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("other_agent", [False, True])
     def test_incompatible_spec_restores_previous_selection_without_machine_policy(
         self, monkeypatch, other_agent
@@ -10816,6 +11316,7 @@ class TestDeniedMachineWorkspaceSwitch:
 
         assert load_state()["workspace"] == self.INSTALLED
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("mdm", [True, False])
     def test_global_configure_exits_nonzero_on_incompatible_spec(self, monkeypatch, mdm):
         import ucode.managed_config as mc_mod
@@ -10850,6 +11351,7 @@ class TestDeniedMachineWorkspaceSwitch:
             assert "Run `ug upgrade`" in _strip_ansi(result.output)
         configure.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_mdm_published_fetch_gets_installer_ref_guidance(self, monkeypatch):
         import ucode.managed_config as mc_mod
         from ucode import published_agent_config as pub_mod
@@ -10886,6 +11388,7 @@ class TestDeniedMachineWorkspaceSwitch:
         assert "Update the provisioning script's `UG_REF`" in _strip_ansi(result.output)
         assert "Run `ug upgrade`" not in _strip_ansi(result.output)
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_user_configure_other_agent_rejects_newer_spec(self, monkeypatch):
         import ucode.managed_config as mc_mod
 
@@ -10910,6 +11413,7 @@ class TestDeniedMachineWorkspaceSwitch:
         assert "needs a newer Unity Gateway" in _strip_ansi(result.output)
         configure.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize("published", [True, False], ids=["replace", "remove"])
     def test_denied_switch_keeps_the_saved_workspace_on_the_installed_one(
         self, monkeypatch, published
@@ -10940,6 +11444,7 @@ class TestDeniedMachineWorkspaceSwitch:
 
 
 class TestUnrelatedConfigureFailure:
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_other_errors_leave_the_saved_workspace_alone(self, monkeypatch):
         """Only a denied policy install moves the selection back to the installed workspace."""
         from ucode.managed_config import save_managed_state
@@ -10961,6 +11466,7 @@ class TestUnrelatedConfigureFailure:
 
 
 class TestDryRunAdoptsInstalledWorkspace:
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_dry_run_launch_state_uses_the_installed_workspace(self):
         """A dry run saves nothing, so the adopted workspace is carried for that run."""
         from ucode.managed_config import save_managed_state
@@ -10976,6 +11482,7 @@ class TestDryRunAdoptsInstalledWorkspace:
 
 
 class TestPickerOnSharedHosts:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_picked_profile_keeps_its_workspace(self, monkeypatch):
         import ucode.workspace as workspace_mod
 
@@ -10997,6 +11504,7 @@ class TestPickerOnSharedHosts:
             "b",
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_typed_url_is_resolved(self, monkeypatch):
         import ucode.workspace as workspace_mod
 
@@ -11012,6 +11520,7 @@ class TestPickerOnSharedHosts:
             None,
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_classic_pick_is_unchanged(self, monkeypatch):
         import ucode.workspace as workspace_mod
 
@@ -11024,6 +11533,7 @@ class TestPickerOnSharedHosts:
         monkeypatch.setattr(cli_mod, "list_profile_entries", lambda: [{"name": "p"}])
         assert cli_mod._prompt_for_configuration() == ("https://first.databricks.com", "p")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_profiles_are_listed_once(self, monkeypatch):
         import ucode.workspace as workspace_mod
 
@@ -11050,6 +11560,7 @@ class TestPickerOnSharedHosts:
 
 
 class TestLaunchWorkspaceStateOnSharedHosts:
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_explicit_same_workspace_does_not_seed_delivery_for_legacy_key(self):
         saved = {"workspace": "https://old.databricks.com/", "managed_mcp_servers": []}
         with (
@@ -11062,6 +11573,7 @@ class TestLaunchWorkspaceStateOnSharedHosts:
             cli_mod._launch_workspace_state("https://old.databricks.com")
         seed.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_launch_switch_seeds_delivery_for_existing_user(self, monkeypatch):
         import ucode.state as state_mod
 
@@ -11074,6 +11586,7 @@ class TestLaunchWorkspaceStateOnSharedHosts:
 
         assert state_mod.load_user_mcp_delivery() == (old, [server])
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_launch_selector_saves_the_workspace_key(self, monkeypatch):
         import ucode.workspace as workspace_mod
 
@@ -11082,6 +11595,7 @@ class TestLaunchWorkspaceStateOnSharedHosts:
         assert state["workspace"] == "https://acme.cloud.databricks.com"
         assert state["workspace_id"] == "111"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_launch_with_the_bare_host_keeps_the_saved_workspace(self):
         import ucode.state as state_mod
 
@@ -11106,6 +11620,7 @@ class TestLaunchWorkspaceStateOnSharedHosts:
         assert state["workspace_id"] == "111"
         assert state_mod.load_full_state()[state_mod.CURRENT_WORKSPACE_KEY] == f"{shared}?w=111"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_policy_for_another_workspace_on_the_same_host_refuses_the_launch(self, monkeypatch):
         """A policy installed for one workspace of a shared host doesn't admit its siblings."""
         import ucode.workspace as workspace_mod
@@ -11120,6 +11635,7 @@ class TestLaunchWorkspaceStateOnSharedHosts:
 
 
 class TestConfigureOtherAgentReadsPolicyOnly:
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize(("tool", "forced"), [("opencode", False), ("claude", True)])
     def test_only_claude_and_codex_force_the_policy_read(self, monkeypatch, tool, forced):
         """As on main, other agents only read the policy, so they never prompt for sudo."""
@@ -11150,6 +11666,7 @@ class TestConfigureOtherAgentReadsPolicyOnly:
 
 
 class TestConfigureOtherAgentOnAnotherWorkspacesMachine:
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_other_agent_configure_keeps_the_machine_workspace(self, monkeypatch):
         """It can't switch the machine, so it fails early and leaves the selection on A."""
         from ucode.managed_config import save_managed_state
@@ -11180,6 +11697,7 @@ class TestInstalledMachineWorkspace:
 
     # Every agent takes the same `_launch_tool` path, so Claude stands in for the agents next to
     # the bare launch.
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize("tool", [None, "claude"])
     @pytest.mark.parametrize("dry_run", [False, True])
     def test_foreign_workspace_flag_fails_before_setup(self, monkeypatch, tool, dry_run):
@@ -11217,6 +11735,7 @@ class TestInstalledMachineWorkspace:
         assert self.SELECTED in output
         assert "IT team or an administrator" in output
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_stale_saved_workspace_switches_to_installed_and_sets_up_again(self):
         """An admin switched the machine since this user configured: follow it, don't refuse."""
         from ucode.managed_config import save_managed_state
@@ -11236,6 +11755,7 @@ class TestInstalledMachineWorkspace:
         # The other workspace's saved setup is kept, only no longer selected.
         assert load_full_state()["workspaces"][self.SELECTED]["available_tools"] == ["claude"]
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_stale_saved_workspace_dry_run_uses_installed_without_saving(self):
         from ucode.managed_config import save_managed_state
         from ucode.state import load_state
@@ -11252,6 +11772,7 @@ class TestInstalledMachineWorkspace:
         assert "available_tools" not in state
         assert load_state()["workspace"] == self.SELECTED
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_bare_launch_without_user_workspace_uses_installed_workspace(self, monkeypatch):
         from ucode.managed_config import save_managed_state
 
@@ -11295,15 +11816,18 @@ class TestRejectDisabledAgent:
 
         cli_mod._reject_disabled_agent(managed, tool)
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_raises_naming_the_enabled_agents(self):
         managed = {"enabled_agents": {"claude": {}, "opencode": {}}}
         with pytest.raises(RuntimeError, match="doesn't enable Gemini CLI") as exc:
             self._reject(managed, "gemini")
         assert "Claude Code, OpenCode" in str(exc.value)
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_allows_an_enabled_agent(self):
         self._reject({"enabled_agents": {"claude": {}}}, "claude")
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("managed", [None, {}, {"budget_policy": {}}])
     def test_a_config_naming_no_agents_blocks_nothing(self, managed):
         # No managed config, or one that only sets a budget policy, expresses no opinion on agents.
@@ -11319,18 +11843,21 @@ class TestFetchManagedConfig:
 
         return cli_mod._fetch_managed_config(state)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_fetches_fresh_when_enabled(self, monkeypatch):
         monkeypatch.setattr(
             "ucode.cli.refresh_managed_config", lambda state: ({"enabled_agents": {}}, False)
         )
         assert self._fetch({"workspace": "https://w"}) == ({"enabled_agents": {}}, False)
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_feature_disabled_returns_none_and_the_flag(self, monkeypatch):
         monkeypatch.setattr("ucode.cli.refresh_managed_config", lambda state: (None, True))
         assert self._fetch({"workspace": "https://w"}) == (None, True)
 
 
 class TestManagedConfigDecidesDiscoveryFromFreshRead:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_a_removed_model_list_no_longer_skips_discovery(self, monkeypatch):
         """The sweep decision must come from the fetched config, not the cached one.
 
@@ -11394,6 +11921,7 @@ class TestBareUcode:
         result = runner.invoke(app, args or [])
         return result, launched
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_launches_the_managed_default_agent(self, monkeypatch):
         result, launched = self._run(monkeypatch, managed=self.MANAGED)
         assert result.exit_code == 0, result.output
@@ -11401,6 +11929,7 @@ class TestBareUcode:
         assert "paved" not in result.output  # no policy set in this config
         assert "Claude Code" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_bare_launch_skips_recommendation_without_smart_defaults(self, monkeypatch):
         monkeypatch.setattr("ucode.cli.get_databricks_token", lambda *args: "token")
         monkeypatch.setattr(
@@ -11412,12 +11941,14 @@ class TestBareUcode:
         assert launched[0][0] == "claude"
         assert launched[0][1]["recommendation"] is None
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_falls_back_to_the_first_enabled_agent(self, monkeypatch):
         managed = {"enabled_agents": {"opencode": {}}}
         result, launched = self._run(monkeypatch, managed=managed)
         assert result.exit_code == 0, result.output
         assert launched[0][0] == "opencode"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_launch_banner_is_abridged_not_the_full_box(self, monkeypatch):
         managed = {
             "default_agent": "claude",
@@ -11435,6 +11966,7 @@ class TestBareUcode:
         assert "system.ai.slack" not in result.output
         assert "main.default.my_skill" not in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_launch_banner_omits_default_agent_when_a_tier_overrides(self, monkeypatch):
         # A budget tier can launch a different agent than the config's default; the banner must not
         # then call it "the default agent" (the tier note in _launch_tool explains the swap).
@@ -11448,6 +11980,7 @@ class TestBareUcode:
         assert "launching OpenCode" in result.output
         assert "as the default agent" not in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_no_config_points_the_dev_at_configure(self, monkeypatch):
         # With no managed config a developer can still set up locally, so the guidance points at
         # `ug configure` (not the removed authoring commands).
@@ -11459,6 +11992,7 @@ class TestBareUcode:
         assert "ug setup" not in flat
         assert "ug publish" not in flat
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_feature_disabled_guides_without_managed_mention(self, monkeypatch):
         result, launched = self._run(
             monkeypatch, managed=None, coding_agent_config_feature_disabled=True
@@ -11468,6 +12002,7 @@ class TestBareUcode:
         assert "ug configure" in result.output
         assert "managed" not in result.output.lower()
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_dry_run_uses_the_cache_and_does_not_fetch(self, monkeypatch):
         monkeypatch.setattr("ucode.cli.install_databricks_cli", lambda *a, **k: None)
         monkeypatch.setattr("ucode.cli.apply_pat_environment", lambda *a, **k: None)
@@ -11486,6 +12021,7 @@ class TestBareUcode:
         # The config bare `ucode` already read is handed down, so the launch path does not refetch.
         assert launched[0][1]["managed"] == self.MANAGED
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_dry_run_with_no_cached_config_does_not_crash(self, monkeypatch):
         # --dry-run doesn't fetch, so the feature-disabled flag is never assigned by the fetch path.
         # With no cached config it must still be well-defined (defaults False) rather than raising
@@ -11505,6 +12041,7 @@ class TestBareUcode:
         result = runner.invoke(app, ["--dry-run"])
         assert result.exit_code == 0, result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_skip_preflight_still_resolves_an_agent_from_the_managed_config(self, monkeypatch):
         # --skip-preflight is now only about auth/gateway re-validation, decoupled from managed
         # config, so bare `ucode --skip-preflight` still fetches the config and picks its agent.
@@ -11528,6 +12065,7 @@ class TestBareUcode:
         assert seen["tool"] == "claude"
         assert seen["skip_preflight"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_subcommands_still_work(self, monkeypatch):
         # The callback runs for every invocation, so it must not intercept `ucode status`.
         monkeypatch.setattr(
@@ -11581,6 +12119,7 @@ class TestBudgetRecommendationAtLaunch:
             result = runner.invoke(app, [tool] if tool else [])
         return result, calls, cfg
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("tool", [None, "claude"])
     @pytest.mark.parametrize(
         ("reason", "warnings"), [(None, 0), ("HTTP 404 Not Found", 0), ("timed out", 1)]
@@ -11600,6 +12139,7 @@ class TestBudgetRecommendationAtLaunch:
         assert cfg.call_args.args[2] == "system.ai.claude-opus-4-8"
         assert result.output.count("Could not check your budget") == warnings
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_bare_launch_reuses_recommended_agent_and_model(self, monkeypatch):
         """The new checked flag must preserve an existing successful agent/model override."""
         managed = {
@@ -11618,11 +12158,13 @@ class TestBudgetRecommendationAtLaunch:
         assert cfg.call_args.args[0] == "codex"
         assert cfg.call_args.args[2] == "system.ai.gpt-5-2"
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_not_checked_without_a_managed_config(self, monkeypatch):
         result, calls, _ = self._launch(monkeypatch, managed=None)
         assert result.exit_code == 0, result.output
         assert calls == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         "managed",
         [
@@ -11639,6 +12181,7 @@ class TestBudgetRecommendationAtLaunch:
         assert result.exit_code == 0, result.output
         assert calls == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_wire_smart_defaults_reach_recommendation(self, monkeypatch):
         raw = {
             "enabled_agents": [
@@ -11660,6 +12203,7 @@ class TestBudgetRecommendationAtLaunch:
         assert result.exit_code == 0, result.output
         assert calls == [MINIMAL_STATE["workspace"]]
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_the_recommended_agent_gets_the_recommended_model(self, monkeypatch):
         managed = {
             "enabled_agents": {
@@ -11674,6 +12218,7 @@ class TestBudgetRecommendationAtLaunch:
         )
         assert cfg.call_args.args[2] == "system.ai.claude-haiku-4-5"
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_budget_pick_is_launch_only_and_managed_inputs_match_configure(self):
         managed = {
             "enabled_agents": {
@@ -11703,6 +12248,7 @@ class TestBudgetRecommendationAtLaunch:
         assert options.launch_model == "system.ai.claude-haiku-4-5"
         assert options.user_pinned_model is None
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_budget_pick_equal_to_default_needs_no_launch_model(self):
         managed = {
             "enabled_agents": {
@@ -11716,6 +12262,7 @@ class TestBudgetRecommendationAtLaunch:
         assert result.exit_code == 0, result.output
         assert calls["launch"].call_args.kwargs["options"].launch_model is None
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_budget_pick_starts_on_its_picker_row(self):
         """A pick matching a `[1m]` family row starts on that row, so Claude adds no duplicate."""
         managed = {
@@ -11742,6 +12289,7 @@ class TestBudgetRecommendationAtLaunch:
         options = calls["launch"].call_args.kwargs["options"]
         assert options.launch_model == "system.ai.claude-sonnet-4-6[1m]"
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_passes_configured_claude_defaults_to_writer(self, monkeypatch):
         managed = {
             "enabled_agents": {
@@ -11762,6 +12310,7 @@ class TestBudgetRecommendationAtLaunch:
             "sonnet": "system.ai.claude-sonnet-4-6"
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_another_agent_keeps_its_own_model_and_is_told_why(self, monkeypatch):
         # A tier's model belongs to the tier's agent; pinning it on claude would land a Kimi id in
         # ANTHROPIC_MODEL, which the Anthropic-dialect endpoint cannot serve.
@@ -11786,6 +12335,7 @@ class TestBudgetRecommendationAtLaunch:
         assert cfg.call_args.args[2] == "system.ai.claude-opus-4-8"
         assert "recommends OpenCode" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_a_failed_read_does_not_block_the_launch(self, monkeypatch):
         result, _calls, _cfg = self._launch(
             monkeypatch,
@@ -11796,6 +12346,7 @@ class TestBudgetRecommendationAtLaunch:
         assert result.exit_code == 0, result.output
         assert "Could not check your budget" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_a_404_is_silently_ignored(self, monkeypatch):
         result, _calls, _cfg = self._launch(
             monkeypatch,
@@ -11810,6 +12361,7 @@ class TestBudgetRecommendationAtLaunch:
         assert "Could not check your budget" not in result.output
         assert "FEATURE_DISABLED" not in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_a_token_failure_does_not_block_the_launch(self, monkeypatch):
         # Auth can lapse between the config refresh and the budget check.
         state = dict(MINIMAL_STATE)
@@ -11835,6 +12387,7 @@ class TestBudgetRecommendationAtLaunch:
         assert result.exit_code == 0, result.output
         assert "Could not check your budget" in result.output
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_shows_the_budget_bar(self, monkeypatch):
         result, _calls, _cfg = self._launch(
             monkeypatch,
@@ -11868,6 +12421,7 @@ class TestMcpProxyCmdForwardsUsePat:
         result = runner.invoke(app, args)
         return result, captured
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_flag_forwards_use_pat_true(self, monkeypatch):
         result, captured = self._invoke(
             monkeypatch, flag=True, state={"workspace": "https://x", "profile": "p"}
@@ -11875,6 +12429,7 @@ class TestMcpProxyCmdForwardsUsePat:
         assert result.exit_code == 0, result.output
         assert captured["kwargs"]["use_pat"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_saved_use_pat_state_forwards_true(self, monkeypatch):
         # A workspace configured with --use-pat persists use_pat=True; the proxy
         # honors it without the flag being repeated.
@@ -11884,6 +12439,7 @@ class TestMcpProxyCmdForwardsUsePat:
         assert result.exit_code == 0, result.output
         assert captured["kwargs"]["use_pat"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_no_flag_and_no_state_forwards_false(self, monkeypatch):
         result, captured = self._invoke(monkeypatch, flag=False, state={"workspace": "https://x"})
         assert result.exit_code == 0, result.output
@@ -11916,18 +12472,21 @@ class TestForcedLoginWithExternalBearer:
             cli_mod.configure_shared_state("https://ws.cloud.databricks.com", force_login=True)
         return calls
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_bearer_command_skips_the_interactive_login(self, monkeypatch):
         monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", "/opt/broker/mint.sh")
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
 
         assert self._run(monkeypatch) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_static_bearer_skips_the_interactive_login(self, monkeypatch):
         monkeypatch.setenv("DATABRICKS_BEARER", "ci-bearer")
         monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
 
         assert self._run(monkeypatch) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     def test_still_logs_in_when_nothing_external_is_set(self, monkeypatch):
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
         monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
@@ -11951,6 +12510,7 @@ class TestChildStdoutLaunch:
 
         monkeypatch.setattr(runner, "isolation", isolation)
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize("separator", [[], ["--"]], ids=["direct", "separator"])
     @pytest.mark.parametrize(
         ("tool", "tool_args", "display"),
@@ -12039,6 +12599,7 @@ class TestChildStdoutLaunch:
         assert calls["launch"].call_args.args[0] == tool
         assert calls["launch"].call_args.args[2] == tool_args
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize("separator", [[], ["--"]], ids=["direct", "separator"])
     @pytest.mark.parametrize(
         ("tool", "tool_args"),
@@ -12074,6 +12635,7 @@ class TestChildStdoutLaunch:
         assert "Agent setup failed" in stderr
         calls["launch"].assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize(
         ("tool", "tool_args", "display"),
         [
@@ -12103,18 +12665,22 @@ class TestChildStdoutLaunch:
         calls["launch"].assert_called_once()
         assert calls["launch"].call_args.args[2] == tool_args
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_app_server_subcommand_owns_stdout(self):
         assert cli_mod._child_owns_stdout("codex", ["app-server", "--listen", "stdio://"]) is True
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_other_codex_launches_keep_stdout(self):
         assert cli_mod._child_owns_stdout("codex", []) is False
         assert cli_mod._child_owns_stdout("codex", ["--", "exec"]) is False
         assert cli_mod._child_owns_stdout("codex", ["--model=exec"]) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_other_agent_commands_keep_stdout(self):
         assert cli_mod._child_owns_stdout("claude", ["app-server"]) is False
         assert cli_mod._child_owns_stdout("gemini", []) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("tool_args", "expected"),
         [
@@ -12128,6 +12694,7 @@ class TestChildStdoutLaunch:
     def test_copilot_prompt_mode_owns_stdout(self, tool_args, expected):
         assert cli_mod._child_owns_stdout("copilot", tool_args) is expected
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize(
         "option",
         [
@@ -12145,6 +12712,7 @@ class TestChildStdoutLaunch:
     def test_codex_boolean_options_before_exec(self, option):
         assert cli_mod._child_owns_stdout("codex", [option, "exec", "hello"])
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize(
         "option",
         [
@@ -12175,6 +12743,7 @@ class TestChildStdoutLaunch:
         assert cli_mod._child_owns_stdout("codex", [option, "exec", "--", "app-server"])
         assert cli_mod._child_owns_stdout("codex", [option, "example", "--", "exec"]) is False
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     @pytest.mark.parametrize(
         ("tool_args", "expected"),
         [
@@ -12189,6 +12758,7 @@ class TestChildStdoutLaunch:
     def test_codex_token_membership_does_not_parse_options(self, tool_args, expected):
         assert cli_mod._child_owns_stdout("codex", tool_args) is expected
 
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_redirect_rebinds_stdout_without_touching_the_descriptor(self, capfd):
         real_stdout = sys.stdout
         try:
@@ -12240,6 +12810,7 @@ class TestHeadlessConfigureModelSource:
     def _invoke(self, *args: str):
         return runner.invoke(app, ["configure", "--workspace", "https://w.com", *args])
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_model_location_replaces_saved_provider_single_agent(self, monkeypatch):
         state, saved, configure = self._base_patches(
             monkeypatch, "claude", saved_source={"provider_services": {"claude": "old.mps.name"}}
@@ -12254,6 +12825,7 @@ class TestHeadlessConfigureModelSource:
             "claude", state, parent_schema="main.models", provider=None, with_vscode=True
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize("tool", ["claude", "gemini"])
     def test_provider_replaces_saved_model_location_single_agent(self, monkeypatch, tool):
         state, saved, configure = self._base_patches(
@@ -12269,6 +12841,7 @@ class TestHeadlessConfigureModelSource:
             tool, state, parent_schema=None, provider="main.default.mps", with_vscode=True
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_failed_provider_keeps_the_saved_source(self, monkeypatch):
         """A provider that fails to resolve must not replace the source that works."""
         _state, saved, configure = self._base_patches(
@@ -12284,6 +12857,7 @@ class TestHeadlessConfigureModelSource:
             cli_mod.get_provider_service(s, "claude") == "main.default.nope" for s in saved
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_model_location_and_provider_together_rejected(self):
         result = self._invoke(
             "--agent", "claude", "--model-location", "main.models", "--provider", "main.default.mps"
@@ -12291,6 +12865,7 @@ class TestHeadlessConfigureModelSource:
         assert result.exit_code != 0
         assert "--model-location and --provider cannot be combined" in _strip_ansi(result.output)
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize(
         ("flag", "value"),
         [("--model-location", "main.models"), ("--provider", "main.default.anthropic")],
@@ -12300,6 +12875,7 @@ class TestHeadlessConfigureModelSource:
         assert result.exit_code != 0
         assert f"{flag} requires --agent or --agents" in _strip_ansi(result.output)
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize(
         ("flag", "value", "message"),
         [
@@ -12317,6 +12893,7 @@ class TestHeadlessConfigureModelSource:
         assert message in _strip_ansi(result.output)
         install.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize(
         ("flag", "value"),
         [("--model-location", "main.models"), ("--provider", "main.default.anthropic")],
@@ -12340,6 +12917,7 @@ class TestHeadlessConfigureModelSource:
         assert saved == []
         configure.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_agents_managed_config_rejects_source_flags(self, monkeypatch):
         managed = {"enabled_agents": {"claude": {"model_config": {}}}}
         state = {**MINIMAL_STATE, "available_tools": []}
@@ -12354,6 +12932,7 @@ class TestHeadlessConfigureModelSource:
         )
         assert calls == []
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_managed_config_without_agents_accepts_source_flags(self, monkeypatch):
         """A config that enables no agents doesn't control the source, on both paths."""
         empty_managed = {"enabled_agents": {}}
@@ -12385,6 +12964,7 @@ class TestHeadlessConfigureModelSource:
         assert calls[0]["parent_schemas"] == {"claude": "main.models"}
         assert cli_mod.get_model_location(saved[-1], "claude") == "main.models"
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize(
         ("agent_args", "flag", "value", "unsupported"),
         [
@@ -12414,6 +12994,7 @@ class TestHeadlessConfigureModelSource:
         install_tool.assert_not_called()
         workspaces.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     @pytest.mark.parametrize(
         ("flag", "value", "kwarg", "expected"),
         [
@@ -12443,6 +13024,7 @@ class TestHeadlessConfigureModelSource:
             else:
                 assert cli_mod.get_provider_service(saved[-1], tool) == expected
 
+    @pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
     def test_agents_failed_agent_keeps_its_saved_source(self, monkeypatch):
         state = {
             **MINIMAL_STATE,
@@ -12480,6 +13062,7 @@ class TestHeadlessConfigureModelSource:
         "targets": [],
     }
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("flag", ["--agent", "--agents"])
     def test_seat_relay_provider_configures_copilot_without_its_catalog(self, monkeypatch, flag):
         self._stub_copilot_service(monkeypatch, self.SEAT_SERVICE)
@@ -12500,6 +13083,7 @@ class TestHeadlessConfigureModelSource:
         else:
             assert calls[0]["providers"] == {"copilot": self.SEAT_MPS}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("flag", ["--agent", "--agents"])
     def test_unusable_seat_relay_provider_fails_before_configuring(self, monkeypatch, flag):
         reason = "this version of ug can't route GitHub Copilot through yet"
@@ -12519,6 +13103,7 @@ class TestHeadlessConfigureModelSource:
         else:
             assert calls == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_failed_seat_relay_lookup_is_reported_not_taken_for_another_service(
         self, monkeypatch
     ):
@@ -12566,6 +13151,7 @@ class TestLaunchWithManagedFilePicker:
         ):
             yield
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_launch_uses_the_picker_owners_models(self, monkeypatch):
         monkeypatch.delenv("ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY", raising=False)
         discovered = {"opus": "system.ai.claude-opus-5-5", "fable": "system.ai.claude-fable-5-1"}
@@ -12585,6 +13171,7 @@ class TestLaunchWithManagedFilePicker:
 
         assert state_mod._without_managed_overlay(launch_state)["claude_models"] == discovered
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     @pytest.mark.parametrize(
         "args",
         [["--provider", "bedrock"], ["--model-location", "main.default"]],
@@ -12615,6 +13202,7 @@ class TestAutoCleanupLifecycle:
         native.write_text(json.dumps({"model": "ug-auto-old", "theme": "dark"}))
         return private, native
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize(
         "args", [["--agent", "codex"], ["--agents", "codex"], ["--user", "--agent", "codex"]]
     )
@@ -12630,6 +13218,7 @@ class TestAutoCleanupLifecycle:
         assert json.loads(private.read_text()) == {"modelOverrides": {}, "other": True}
         assert json.loads(native.read_text()) == {"model": "team.models.main", "theme": "dark"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
     @pytest.mark.parametrize("mode", ["exact", "dry_run"])
     def test_eligible_and_dry_configure_preserve_auto(self, monkeypatch, mode):
         private, native = self._seed()
@@ -12650,6 +13239,7 @@ class TestAutoCleanupLifecycle:
         assert result.exit_code == 0, result.output
         assert [private.read_bytes(), native.read_bytes()] == before
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     @pytest.mark.parametrize("restore_backup", [False, True])
     def test_revert_cleans_untracked_and_restored_aliases_and_keeps_native_target(
         self, restore_backup
@@ -12697,6 +13287,7 @@ class TestAutoCleanupLifecycle:
         assert json.loads(private.read_text()) == expected
         clear.assert_called_once()
 
+    @pytest.mark.owner(test_owner=TestOwner.SUNISHSHETH2009)
     def test_cleanup_failure_retains_state(self):
         self._seed()
         with (
@@ -12715,6 +13306,7 @@ class TestAutoCleanupLifecycle:
         assert "Cannot remove Claude Auto settings" in result.output
         clear.assert_not_called()
 
+    @pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
     @pytest.mark.parametrize("restored", ["deleted", "allowed", "denied"])
     @pytest.mark.parametrize("has_workspace", [False, True])
     def test_revert_retry_keeps_target_after_source_mapping_is_restored_away(
@@ -12810,6 +13402,7 @@ class TestCopilotSeatRuntime:
         result = CliRunner().invoke(cli_mod.app, args)
         return result, seen, pinned
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_runs_the_runtime_with_vscodes_arguments(self, monkeypatch):
         result, seen, pinned = self._run(
             monkeypatch,
@@ -12841,6 +13434,7 @@ class TestCopilotSeatRuntime:
         # The runtime owns stdout.
         assert "not for VS Code" not in result.stdout
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_looks_the_runtime_up_again_from_the_code_command(self, monkeypatch):
         from ucode.agents import vscode
 
@@ -12864,6 +13458,7 @@ class TestCopilotSeatRuntime:
 
         assert seen["runtime"] == "/old/copilot-runtime@/vscode/bin/code"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_needs_a_configured_workspace(self, monkeypatch):
         result, seen, _pinned = self._run(
             monkeypatch,
@@ -12874,6 +13469,7 @@ class TestCopilotSeatRuntime:
         assert result.exit_code == 1
         assert seen == {}
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("state", "args"),
         [
@@ -12907,6 +13503,7 @@ class TestCopilotSeatRuntime:
         assert seen == {} and pinned == []
         assert "ug configure --agents copilot" in result.stderr
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_accepts_the_same_workspace_and_profile(self, monkeypatch):
         result, seen, _pinned = self._run(
             monkeypatch,
@@ -13027,6 +13624,7 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
             "token_calls": token_calls,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_unmanaged_picker_catalog_starts_during_configure_and_feeds_it(
         self, monkeypatch, metrics_recorder
     ):
@@ -13043,6 +13641,7 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
             calls["configure"].call_args.kwargs["picker_catalog"].model_ids
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_scoped_picker_catalog_starts_during_configure(self, monkeypatch):
         managed = {
             "enabled_agents": {
@@ -13055,6 +13654,7 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
         assert len(calls["catalog_calls"]) == 1
         assert calls["catalog_calls"][0][2] == {"parent_schema": "main.default"}
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_speculated_fetch_is_reported_as_the_launchs_cache_miss(
         self, monkeypatch, metrics_recorder
     ):
@@ -13108,6 +13708,7 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
         assert labels["token_source"] == "cli"
         assert value >= 100
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     @pytest.mark.parametrize(
         "configure_returns",
         [
@@ -13135,6 +13736,7 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
             "workspace", MINIMAL_STATE["workspace"]
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_speculative_catalog_error_refetches_with_live_token(
         self, monkeypatch, metrics_recorder
     ):
@@ -13153,6 +13755,7 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
         assert labels["operation"] == metrics_mod.MODELS_LIST_OPERATION
         assert labels["continued_with_fallback"] is True
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_speculative_token_failure_falls_back_to_the_serial_fetch(
         self, monkeypatch, metrics_recorder
     ):
@@ -13178,6 +13781,7 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
             calls["configure"].call_args.kwargs["picker_catalog"].model_ids
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_expected_login_miss_falls_back_without_an_error_report(
         self, monkeypatch, metrics_recorder
     ):
@@ -13200,6 +13804,7 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
             calls["configure"].call_args.kwargs["picker_catalog"].model_ids
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_persistent_403_makes_exactly_one_request(self, monkeypatch):
         """A non-auth catalog failure would fail a live-token fetch the same way, so the
         speculative result is kept instead of doubling the request on every launch."""
@@ -13210,6 +13815,7 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
         assert calls["result"].exit_code == 0, calls["result"].output
         assert len(calls["catalog_calls"]) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_auto_picker_starts_no_unmanaged_catalog(self, monkeypatch):
         monkeypatch.setattr(cli_mod.smart_routing_config, "auto_mode_enabled", lambda: True)
         monkeypatch.setattr(cli_mod, "_routes_launch", lambda *a, **k: True)
@@ -13221,6 +13827,7 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
         assert calls["result"].exit_code == 0, calls["result"].output
         assert calls["catalog_calls"] == []
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_relayed_provider_launch_starts_no_catalog(self, monkeypatch):
         calls = self._invoke_with_overlapped_catalog(
             monkeypatch,
@@ -13233,6 +13840,7 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
         assert calls["result"].exit_code == 0, calls["result"].output
         assert calls["catalog_calls"] == []
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_catalog_error_still_fails_the_launch(self, monkeypatch):
         managed = {
             "enabled_agents": {
@@ -13256,6 +13864,7 @@ class TestSpeculativePickerCatalogJoin:
     """The speculation's join drops the result unless the launch identity and the catalog
     scope it started with still match; None sends that caller to the serial fetch."""
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     def test_result_requires_the_started_scope(self, monkeypatch):
         monkeypatch.setattr(cli_mod, "fetch_databricks_token_untimed", lambda *_a, **_k: "token")
         catalog_calls: list[tuple[str, dict]] = []

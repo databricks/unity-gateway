@@ -28,6 +28,7 @@ import pytest
 
 from tests.conftest import e2e_state_for
 from tests.e2e_diagnostics import sanitize
+from tests.owners import TestOwner
 from tests.pi_timeout_diagnostics import run_pi
 from ucode.agents.request_tags import request_tags_header_value
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
@@ -203,11 +204,13 @@ def _launchable_model_items(models: dict) -> list[tuple[str, str]]:
 
 
 class TestDatabricksAuth:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_has_valid_auth(self, e2e_workspace):
         assert has_valid_databricks_auth(e2e_workspace), (
             "No valid Databricks auth found. Run `databricks auth login` first."
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_get_token_returns_non_empty_string(self, e2e_token):
         assert isinstance(e2e_token, str) and len(e2e_token) > 10
 
@@ -218,9 +221,11 @@ class TestDatabricksAuth:
 
 
 class TestUnityGateway:
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_probe_unity_gateway_capabilities_does_not_raise(self, e2e_workspace, e2e_token):
         probe_unity_gateway_capabilities(e2e_workspace, e2e_token)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_workspace_hostname_resolves(self, e2e_workspace):
         hostname = workspace_hostname(e2e_workspace)
         assert "." in hostname
@@ -232,15 +237,18 @@ class TestUnityGateway:
 
 
 class TestModelDiscovery:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_fetch_claude_models_returns_dict(self, e2e_workspace, e2e_token):
         models = fetch_unity_gateway_claude_models(e2e_workspace, e2e_token)
         assert isinstance(models, dict)
         assert models, "No Claude models found — is the Anthropic route enabled on this workspace?"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_fetch_gemini_models_returns_list(self, e2e_workspace, e2e_token):
         models = fetch_gemini_models(e2e_workspace, e2e_token)
         assert isinstance(models, list)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_fetch_codex_models_returns_list(self, e2e_workspace, e2e_token):
         models = fetch_codex_models(e2e_workspace, e2e_token)
         assert isinstance(models, list)
@@ -252,6 +260,7 @@ class TestModelDiscovery:
 
 
 class TestModelProviderServicesDiscovery:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_list_returns_services_or_skips_when_feature_off(self, e2e_workspace, e2e_token):
         services, reason = list_model_provider_services(e2e_workspace, e2e_token)
         if is_model_provider_feature_unavailable(reason):
@@ -263,6 +272,7 @@ class TestModelProviderServicesDiscovery:
             # Names are stripped of the `model-provider-services/` API prefix.
             assert svc["name"] and "/" not in svc["name"]
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_tool_filter_matches_provider_type(self, e2e_workspace, e2e_token):
         services, reason = list_model_provider_services(e2e_workspace, e2e_token)
         if is_model_provider_feature_unavailable(reason):
@@ -286,12 +296,15 @@ class TestModelProviderServicesDiscovery:
 
 
 class TestUrlBuilders:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_codex_url_contains_workspace(self, e2e_workspace):
         assert e2e_workspace in build_tool_base_url("codex", e2e_workspace)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_claude_url_contains_workspace(self, e2e_workspace):
         assert e2e_workspace in build_tool_base_url("claude", e2e_workspace)
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_shared_base_urls_all_tools(self, e2e_workspace):
         urls = build_shared_base_urls(e2e_workspace)
         for tool in ("codex", "claude", "gemini", "opencode", "copilot", "pi"):
@@ -304,6 +317,7 @@ class TestUrlBuilders:
 
 
 class TestStateRoundTrip:
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_configure_shared_state_and_reload(
         self, tmp_path, monkeypatch, e2e_state, e2e_workspace
     ):
@@ -362,6 +376,7 @@ class TestConfigureSubset:
 
         return codex_dir / "ucode.config.toml"
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_only_picks_codex_writes_only_codex_config(self, tmp_path, monkeypatch, e2e_workspace):
         """User selects only codex → only codex's config file is written and
         state['available_tools'] contains exactly ['codex']."""
@@ -396,6 +411,7 @@ class TestConfigureSubset:
         state = load_state()
         assert state["available_tools"] == ["codex"]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_rerun_with_different_pick_preserves_previous(
         self, tmp_path, monkeypatch, e2e_workspace
     ):
@@ -434,6 +450,7 @@ class TestConfigureSubset:
         assert cli_mod.configure_workspace_command() == 0
         assert set(load_state()["available_tools"]) == {"codex", "claude"}
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_empty_pick_returns_zero_and_writes_nothing(self, tmp_path, monkeypatch, e2e_workspace):
         """User unchecks everything in the picker → no config files are
         written and the command exits 0."""
@@ -621,6 +638,7 @@ def _fail_on_catalog_error(model_case) -> None:
 class TestCodexLaunch:
     """Run codex against every available codex model."""
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_launch_codex_per_model(
         self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace
     ):
@@ -672,6 +690,7 @@ class TestCodexLaunch:
                 f"stdout={result.stdout[-500:]!r} stderr={result.stderr[-1500:]!r}"
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)
     @pytest.mark.skipif(sys.platform != "win32", reason="Windows ProgramData config.toml check")
     def test_windows_programdata_config_toml_loaded_by_codex(self):
         """Verify Windows Codex reads ``%ProgramData%\\OpenAI\\Codex\\config.toml`` with no user config."""
@@ -703,6 +722,7 @@ class TestCodexLaunch:
 class TestClaudeLaunch:
     """Run claude against every available claude model (sonnet, opus, haiku)."""
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_launch_claude_per_model(
         self,
         model_case,
@@ -813,6 +833,7 @@ def _configure_opencode_minimal_thinking(config_path: Path) -> None:
 class TestGeminiLaunch:
     """Run the real Gemini CLI against every available gemini model."""
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_launch_gemini_per_model(
         self,
         model_case,
@@ -885,6 +906,7 @@ class TestGeminiLaunch:
 class TestGeminiFreshInstall:
     """Verify Gemini works from ucode env without writing user settings.json."""
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_does_not_write_settings_json_for_auth(
         self, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
     ):
@@ -923,6 +945,7 @@ class TestOpencodeLaunch:
                 out.append((provider, model))
         return out
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_launch_opencode_per_model(
         self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
     ):
@@ -987,6 +1010,7 @@ class TestOpencodeLaunch:
                 f"stdout={result.stdout[:300]!r} stderr={result.stderr[:300]!r}"
             )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_launch_deepseek_v4_pro(
         self, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
     ):
@@ -1036,6 +1060,7 @@ class TestOpencodeLaunch:
             f"stdout={result.stdout[:300]!r} stderr={result.stderr[:500]!r}"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_recovers_from_rejected_initial_token(
         self, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
     ):
@@ -1103,6 +1128,7 @@ class TestCopilotLaunch:
             out.append(("codex", model))
         return out
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_incompatible_models_are_skipped(self):
         state = {
             "codex_models": [
@@ -1126,6 +1152,7 @@ class TestCopilotLaunch:
             ("codex", "databricks-gpt-5-6"),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_launch_copilot_per_model(
         self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
     ):
@@ -1196,6 +1223,7 @@ class TestPiLaunch:
                 out.append(("gemini", model))
         return out
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_incompatible_models_are_skipped(self):
         state = {
             "codex_models": [
@@ -1208,6 +1236,7 @@ class TestPiLaunch:
         }
         assert self._all_models(state) == [("codex", "databricks-gpt-5-4")]
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_launch_pi_per_model(
         self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
     ):
@@ -1280,6 +1309,7 @@ def _first_codex_model(e2e_state: dict) -> str:
     return models[0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_web_search_supports_astra():
     state = {"codex_models": ["databricks-gpt-6-astra", "databricks-gpt-5-4"]}
     assert _first_codex_model(state) == "databricks-gpt-6-astra"
@@ -1289,6 +1319,7 @@ class TestWebSearchResponsesApi:
     """Hit the real Databricks Codex (Responses API) endpoint with native
     web_search and assert the model returns non-empty text."""
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_call_responses_api_returns_text(self, monkeypatch, e2e_state, e2e_workspace):
         from ucode import mcp_web_search
 
@@ -1310,6 +1341,7 @@ class TestWebSearchMcpSubprocess:
     """Drive the `ucode mcp web-search` subprocess over stdio and assert the
     full MCP protocol works end-to-end with a real workspace."""
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_subprocess_initialize_list_and_call(self, e2e_state, e2e_workspace):
         if not shutil.which("ucode"):
             pytest.skip("`ucode` binary is not on PATH")
@@ -1408,6 +1440,7 @@ class TestGeminiAuthRecovery:
     """Gemini uses get_databricks_token() at launch — verify it reauths and
     recovers when the first token fetch returns empty."""
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_recovers_when_initial_token_empty(
         self, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
     ):

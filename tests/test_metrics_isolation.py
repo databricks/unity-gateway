@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import metrics
 from ucode.metrics import exporter
 from ucode.metrics.exporter import start_exporter
@@ -19,6 +20,7 @@ from ucode.os_compatibility import subprocess_cross_os
 HOST = "https://workspace.example.invalid"
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_contended_recorder_drops_observations_without_blocking_command(metrics_recorder):
     finished = threading.Event()
     results = []
@@ -44,6 +46,7 @@ def test_contended_recorder_drops_observations_without_blocking_command(metrics_
         caller.join(timeout=2)
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 @pytest.mark.parametrize("stalled_at", ["spawn", "pipe"])
 def test_stalled_uploader_does_not_block_handoff_or_exit(metrics_recorder, monkeypatch, stalled_at):
     entered = threading.Event()
@@ -102,6 +105,7 @@ def test_stalled_uploader_does_not_block_handoff_or_exit(metrics_recorder, monke
     assert not metrics_recorder.thread.is_alive()
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_process_exits_while_export_worker_is_stalled():
     # A subprocess proves Python itself does not join the worker during shutdown.
     code = """
@@ -130,6 +134,7 @@ print('command completed')
     assert result.stderr == ""
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 @pytest.mark.parametrize("fault", ["clock", "thread"])
 def test_initialization_failure_leaves_command_uninstrumented(monkeypatch, fault):
     monkeypatch.setattr(metrics, "_runtime", None)
@@ -153,6 +158,7 @@ def test_initialization_failure_leaves_command_uninstrumented(monkeypatch, fault
     metrics.finish()
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 @pytest.mark.parametrize("fault_at", ["setup", "cleanup"])
 @pytest.mark.parametrize("raises", [False, True])
 def test_timing_failure_preserves_result_and_original_error(
@@ -181,6 +187,7 @@ def test_timing_failure_preserves_result_and_original_error(
     assert metrics._scope.get() is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_failed_process_creation_is_isolated_and_worker_can_export_again(
     metrics_recorder, monkeypatch
 ):

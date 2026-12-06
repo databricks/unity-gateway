@@ -6,8 +6,10 @@ import sys
 import pytest
 
 from scripts import repro_claude_relayed as repro
+from tests.owners import TestOwner
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_build_prompt_adds_requested_large_input_payload():
     prompt = repro.build_prompt(response_lines=10, attempt=1, input_kib=128)
 
@@ -16,6 +18,7 @@ def test_build_prompt_adds_requested_large_input_payload():
     assert "Produce exactly 10 lines" in prompt
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_build_artifact_prompt_targets_write_tool_path(tmp_path):
     artifact = tmp_path / "design.md"
     prompt = repro.build_artifact_prompt(artifact, sections=25, attempt=2)
@@ -26,6 +29,7 @@ def test_build_artifact_prompt_targets_write_tool_path(tmp_path):
     assert "ARTIFACT_TEST_DONE" in prompt
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_select_ucode_profile_persists_explicit_matching_choice(monkeypatch):
     state = {"available_tools": ["claude"]}
     selected = []
@@ -47,6 +51,7 @@ def test_select_ucode_profile_persists_explicit_matching_choice(monkeypatch):
     assert saved[0]["available_tools"] == ["claude"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_select_ucode_profile_rejects_host_mismatch(monkeypatch):
     monkeypatch.setattr(
         repro,
@@ -58,6 +63,7 @@ def test_select_ucode_profile_rejects_host_mismatch(monkeypatch):
         repro.select_ucode_profile("https://workspace.example.com", "wrong")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_build_command_exercises_stream_json_through_ucode(tmp_path):
     debug = tmp_path / "debug.log"
     command = repro.build_command(
@@ -79,6 +85,7 @@ def test_build_command_exercises_stream_json_through_ucode(tmp_path):
     assert command[-2:] == ["--tools", ""]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_build_command_enables_write_tool_for_artifact(tmp_path):
     command = repro.build_command(
         ["ucode"],
@@ -94,6 +101,7 @@ def test_build_command_enables_write_tool_for_artifact(tmp_path):
     assert command[-2:] == ["--tools", "Write"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_classify_output_finds_recovered_claude_retry_and_proxy_failure():
     stdout = json.dumps({"type": "result", "is_error": True}) + "\n"
     stderr = "\n".join(
@@ -118,6 +126,7 @@ def test_classify_output_finds_recovered_claude_retry_and_proxy_failure():
     assert statuses == [200, 503]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_classify_output_ignores_expected_hello_probe_401():
     stderr = "\n".join(
         [
@@ -135,6 +144,7 @@ def test_classify_output_ignores_expected_hello_probe_401():
     assert statuses == [401, 200]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_classify_output_flags_long_zero_byte_message_disconnect():
     stderr = "\n".join(
         [
@@ -150,6 +160,7 @@ def test_classify_output_flags_long_zero_byte_message_disconnect():
     assert markers == {"proxy_zero_byte_client_disconnect": 1}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_run_attempt_captures_diagnostics_and_exit_zero(tmp_path):
     fake = tmp_path / "fake.py"
     fake.write_text(

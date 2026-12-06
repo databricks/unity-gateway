@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 
+from tests.owners import TestOwner
 from ucode import gateway_proxy, metrics
 
 
@@ -202,6 +203,7 @@ def _running_otel_proxy(gateway: _FakeGateway, token_provider=None):
 
 
 class TestRelayedProxyEndToEnd:
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("diagnostics", [False, True])
     @pytest.mark.parametrize("retry", [False, True])
     def test_transport_diagnostics_over_socket(
@@ -248,6 +250,7 @@ class TestRelayedProxyEndToEnd:
             for event in transport
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_forwards_request_with_swap_header_and_passthrough(self, make_gateway):
         # The whole relayed data-plane over real sockets: the proxy injects a fresh
         # swap token, passes the caller's Anthropic OAuth + the MPS routing header
@@ -274,6 +277,7 @@ class TestRelayedProxyEndToEnd:
         assert req.header("Databricks-Model-Provider-Service") == "main.mcao.anthropic-mps"
         assert req.body == b'{"model":"claude","stream":true}'
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_streams_sse_chunks_back_in_order(self, make_gateway):
         # A relayed model turn streams SSE; the proxy must relay chunks through
         # rather than buffering the whole response. Assert the client receives the
@@ -292,6 +296,7 @@ class TestRelayedProxyEndToEnd:
                     body = b"".join(resp.iter_raw())
         assert body == b"".join(chunks)
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_upstream_401_triggers_refresh_and_relays_over_socket(self, make_gateway):
         # A 401 may be a stale swap token, so the proxy force-refreshes and retries
         # once; when the retry still 401s it's genuinely the Anthropic layer and the
@@ -314,6 +319,7 @@ class TestRelayedProxyEndToEnd:
 
 
 class TestOtelProxyEndToEnd:
+    @pytest.mark.owner(test_owner=TestOwner.TT_LE)
     def test_otlp_body_forwards_with_token_in_authorization(self, make_gateway):
         # The OTLP seam: a protobuf body (no JSON model) forwards under
         # /ai-gateway/otel/ with the provider's token in Authorization and no relay
@@ -348,6 +354,7 @@ class TestOtelProxyEndToEnd:
         assert response.startswith(b"HTTP/"), response
         return int(response.split(b" ", 2)[1])
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "path",
         [
@@ -368,6 +375,7 @@ class TestOtelProxyEndToEnd:
         assert status == 404
         assert gw.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize("method", ["GET", "DELETE", "PUT"])
     def test_refuses_methods_other_than_post(self, make_gateway, method):
         gw = make_gateway()
@@ -379,6 +387,7 @@ class TestOtelProxyEndToEnd:
         assert status == 405
         assert gw.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     @pytest.mark.parametrize(
         "extra_header",
         [
@@ -400,6 +409,7 @@ class TestOtelProxyEndToEnd:
         assert status == 403
         assert gw.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_accepts_localhost_host_name(self, make_gateway):
         gw = make_gateway()
         with _running_otel_proxy(gw) as proxy_url:
@@ -447,6 +457,7 @@ _SESSION_SECRET = "session-secret"
 
 
 class TestGatewayAuthProxyEndToEnd:
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_swaps_session_secret_for_fresh_token_and_adds_headers(self, make_gateway):
         gw = make_gateway()
         with _running_gateway_auth_proxy(
@@ -472,6 +483,7 @@ class TestGatewayAuthProxyEndToEnd:
         assert req.header("X-Tag") == "t"
         assert req.body == b'{"model":"m"}'
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_adds_per_request_headers_from_the_request_over_the_session_ones(self, make_gateway):
         gw = make_gateway()
 
@@ -500,6 +512,7 @@ class TestGatewayAuthProxyEndToEnd:
         assert main.header("thread-id") == "session-wide"
         assert sub.names.count("thread-id") == main.names.count("thread-id") == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_a_per_request_header_replaces_a_session_one_of_another_case(self, make_gateway):
         gw = make_gateway()
         with _running_gateway_auth_proxy(
@@ -518,6 +531,7 @@ class TestGatewayAuthProxyEndToEnd:
         assert request.names.count("thread-id") == 1
         assert request.header("session-id") == "s-1"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_forwards_the_request_when_the_per_request_headers_fail(self, make_gateway):
         gw = make_gateway()
 
@@ -537,6 +551,7 @@ class TestGatewayAuthProxyEndToEnd:
         assert gw.requests[-1].header("session-id") == "s-1"
         assert gw.requests[-1].body == b'{"model":"m"}'
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_drops_configured_fields_from_chat_completions_only(self, make_gateway):
         gw = make_gateway()
         body = b'{"model":"gpt-4o-mini","reasoning_effort":"medium","messages":[]}'
@@ -554,6 +569,7 @@ class TestGatewayAuthProxyEndToEnd:
         assert json.loads(chat.body) == {"model": "gpt-4o-mini", "messages": []}
         assert responses.body == body
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilot_session_rewords_a_context_overflow(self, make_gateway, metrics_recorder):
         from ucode.agents import copilot
 
@@ -584,6 +600,7 @@ class TestGatewayAuthProxyEndToEnd:
         assert errors[0]["http_status_code"] == 400
         assert errors[0]["error_code"] == "http_400"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilot_session_rewords_a_compressed_context_overflow(self, make_gateway):
         from ucode.agents import copilot
 
@@ -604,6 +621,7 @@ class TestGatewayAuthProxyEndToEnd:
         assert "Content-Encoding" not in resp.headers
         assert resp.content == overflow.replace(b"Input", b"prompt is too long: Input")
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_copilot_session_relays_a_body_it_cannot_decode_as_it_is(self, make_gateway):
         from ucode.agents import copilot
 
@@ -624,6 +642,7 @@ class TestGatewayAuthProxyEndToEnd:
         assert resp.headers["Content-Encoding"] == "br"
         assert raw == body
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("status", "chunks"),
         [
@@ -648,6 +667,7 @@ class TestGatewayAuthProxyEndToEnd:
         assert resp.status_code == status
         assert resp.content == b"".join(chunks)
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_accepts_secret_in_x_api_key_and_does_not_forward_it(self, make_gateway):
         gw = make_gateway()
         with _running_gateway_auth_proxy(gw, _counting_token("dbx-token")) as proxy_url:
@@ -663,6 +683,7 @@ class TestGatewayAuthProxyEndToEnd:
         assert req.header("x-api-key") is None
         assert req.header("Authorization") == "Bearer dbx-token"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_forwards_traces_and_drops_metrics_on_allowed_otel_paths(self, make_gateway):
         gw = make_gateway()
         traces, metrics = "/ai-gateway/otel/v1/traces", "/ai-gateway/otel/v1/metrics"
@@ -693,6 +714,7 @@ class TestGatewayAuthProxyEndToEnd:
         assert gw.requests[0].header("x-api-key") is None
         assert gw.requests[0].body == b"\x0a\x00"
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize("credential", [None, "Bearer wrong", "Basic session-secret"])
     def test_rejects_missing_or_wrong_secret_without_forwarding(self, make_gateway, credential):
         gw = make_gateway()
@@ -707,6 +729,7 @@ class TestGatewayAuthProxyEndToEnd:
         assert resp.status_code == 401
         assert gw.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_antigravity_session_rewrites_model_and_body_with_fresh_token(self, make_gateway):
         from ucode.agents import antigravity
 
@@ -743,6 +766,7 @@ class TestGatewayAuthProxyEndToEnd:
             "generationConfig": {"thinkingConfig": {"thinkingBudget": 0}}
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
     def test_antigravity_session_reaches_only_the_gemini_route(self, make_gateway):
         gw = make_gateway()
         with _running_gateway_auth_proxy(
@@ -757,6 +781,7 @@ class TestGatewayAuthProxyEndToEnd:
         assert resp.status_code == 404
         assert gw.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         "path",
         [
@@ -779,6 +804,7 @@ class TestGatewayAuthProxyEndToEnd:
         assert resp.status_code == 404
         assert gw.requests == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     def test_expired_token_is_refreshed_and_request_retried(self, make_gateway):
         # The session outlives the token: the gateway rejects the first one, the proxy
         # mints a new one and the same request succeeds without the agent restarting.
@@ -804,6 +830,7 @@ class TestGatewayAuthProxyEndToEnd:
             "Bearer fresh-token",
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XI_DB)
     @pytest.mark.parametrize(
         ("path", "expected_error"),
         [

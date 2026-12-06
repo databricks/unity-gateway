@@ -10,6 +10,8 @@ from utils.evidence import (
     copilot_selected_models,
 )
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.copilot]
 
 
@@ -41,6 +43,7 @@ def _run_task(session, provider, *model_args):
     return task, result
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 @pytest.mark.anthropic_mps
 def test_ug_copilot_runs_a_task_through_an_anthropic_provider(
     live_session, workspace, claude_provider, claude_provider_model
@@ -65,6 +68,7 @@ def test_ug_copilot_runs_a_task_through_an_anthropic_provider(
     assert_no_session_registry_left(session)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_runs_a_task_through_an_openai_provider(
     live_session, workspace, codex_provider, codex_provider_model
 ):
@@ -88,6 +92,7 @@ def test_ug_copilot_runs_a_task_through_an_openai_provider(
     assert_no_session_registry_left(session)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_runs_a_task_through_an_azure_openai_provider(
     live_session, workspace, codex_azure_provider, codex_azure_provider_model
 ):
@@ -112,6 +117,7 @@ def test_ug_copilot_runs_a_task_through_an_azure_openai_provider(
     assert_no_session_registry_left(session)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_runs_a_task_through_a_microsoft_foundry_provider(
     live_session, workspace, codex_foundry_provider, codex_foundry_provider_model
 ):
@@ -138,6 +144,7 @@ def test_ug_copilot_runs_a_task_through_a_microsoft_foundry_provider(
     assert_no_session_registry_left(session)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_allow_all_bedrock_provider_runs_the_named_model(
     live_session, workspace, claude_bedrock_allow_all_provider, claude_bedrock_allow_all_model
 ):
@@ -160,6 +167,7 @@ def test_ug_copilot_allow_all_bedrock_provider_runs_the_named_model(
     assert_no_session_registry_left(session)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_refuses_a_subscription_relay_provider(
     live_session, workspace, claude_relayed_provider
 ):

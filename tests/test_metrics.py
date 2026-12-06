@@ -17,6 +17,7 @@ from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportM
 from opentelemetry.sdk.metrics.export import AggregationTemporality
 
 from tests.conftest import metric_observations as observations
+from tests.owners import TestOwner
 from ucode import databricks, metrics, workspace
 from ucode.metrics import exporter
 from ucode.metrics.exporter import start_exporter
@@ -24,6 +25,7 @@ from ucode.metrics.exporter import start_exporter
 HOST = "https://dbc-test.cloud.databricks.com"
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_bounds_buffer_and_drops_oldest(metrics_recorder):
     for n in range(1500):
         metrics.record("http_request_duration_ms", n, api_operation="models_list")
@@ -32,6 +34,7 @@ def test_bounds_buffer_and_drops_oldest(metrics_recorder):
     assert metrics_recorder.pending[-1][2] == 1499
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_concurrent_observations_keep_individual_labels(metrics_recorder):
     def emit(i):
         with metrics.measure("databricks_token_fetch_duration_ms", token_source="cli"):
@@ -46,6 +49,7 @@ def test_concurrent_observations_keep_individual_labels(metrics_recorder):
     assert sum(attrs["in_process_cache_hit"] for attrs in labels) == 25
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_awaited_duration_override_replaces_the_measured_duration(metrics_recorder):
     with metrics.measure("databricks_token_fetch_duration_ms", token_source="cli"):
         metrics.record_awaited_duration("databricks_token_fetch_duration_ms", 4321)
@@ -55,6 +59,7 @@ def test_awaited_duration_override_replaces_the_measured_duration(metrics_record
     assert "awaited_duration_ms" not in attrs
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 def test_awaited_duration_targets_the_named_measurement_when_nested(metrics_recorder):
     with metrics.measure("databricks_token_fetch_duration_ms", token_source="cli"):
         with metrics.measure("http_request_duration_ms", api_operation="models_list"):
@@ -70,6 +75,7 @@ def test_awaited_duration_targets_the_named_measurement_when_nested(metrics_reco
     assert "awaited_duration_ms" not in outer_attrs
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_workspace_handoffs_do_not_mix_tokens_or_selected_ids(metrics_recorder, monkeypatch):
     shared = "https://shared.cloud.databricks.com"
     workspace.activate(shared, "111")
@@ -91,6 +97,7 @@ def test_workspace_handoffs_do_not_mix_tokens_or_selected_ids(metrics_recorder, 
         workspace.activate(None, None)
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_no_credentials_means_no_upload_or_login(monkeypatch):
     upload = Mock(side_effect=AssertionError("unbound telemetry must not upload"))
     login = Mock(side_effect=AssertionError("telemetry must not acquire credentials"))
@@ -102,6 +109,7 @@ def test_no_credentials_means_no_upload_or_login(monkeypatch):
     login.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_startup_includes_login_and_stops_once_at_handoff(metrics_recorder, monkeypatch):
     ticks = iter([12.0, 12.0])
     metrics_recorder.started = 2.0
@@ -123,6 +131,7 @@ def test_startup_includes_login_and_stops_once_at_handoff(metrics_recorder, monk
     assert metrics_recorder.phase == "agent_session"
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_failed_startup_is_flushed_with_its_duration(metrics_recorder, monkeypatch):
     metrics.start_agent("codex")
     metrics.failure("databricks_token_fetch", RuntimeError("credential failed"))
@@ -137,6 +146,7 @@ def test_failed_startup_is_flushed_with_its_duration(metrics_recorder, monkeypat
     assert errors[0]["operation"] == "databricks_token_fetch"
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_periodic_export_uses_60_seconds_and_stops(monkeypatch):
     buffer = exporter.ExportBuffer()
     buffer.receive(
@@ -193,6 +203,7 @@ def reporter_pipe():
             child.stdin.close()
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_reporter_replacement_closes_pipe_under_lock_but_spawns_outside(
     metrics_recorder, reporter_pipe, monkeypatch
 ):
@@ -230,6 +241,7 @@ def fill_pipe(child):
             return
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_busy_reporter_keeps_queue_bounded_without_more_children(metrics_recorder, reporter_pipe):
     child, _ = reporter_pipe
     fill_pipe(child)
@@ -241,6 +253,7 @@ def test_busy_reporter_keeps_queue_bounded_without_more_children(metrics_recorde
     assert len(metrics_recorder.pending) == 1000
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 @pytest.mark.parametrize("busy", ["pipe", "lock"])
 def test_shutdown_drops_tail_without_waiting_for_busy_export(metrics_recorder, reporter_pipe, busy):
     child, _ = reporter_pipe
@@ -269,6 +282,7 @@ def test_shutdown_drops_tail_without_waiting_for_busy_export(metrics_recorder, r
         worker.join(timeout=2)
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_shutdown_failure_preserves_command_exception(metrics_recorder, monkeypatch):
     metrics.start_agent("codex")
     original = RuntimeError("command failed")
@@ -287,6 +301,7 @@ def test_shutdown_failure_preserves_command_exception(metrics_recorder, monkeypa
     assert metrics_recorder.stop.is_set()
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_export_failure_does_not_change_command_result(metrics_recorder, monkeypatch):
     metrics.bind(HOST, "not-a-real-token")
     metrics.record("ug_usage_duration_ms", 10)
@@ -302,6 +317,7 @@ def test_export_failure_does_not_change_command_result(metrics_recorder, monkeyp
     assert observations(metrics_recorder, "ug_usage_duration_ms")[0][0] == 10
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
@@ -319,6 +335,7 @@ def test_error_classification_preserves_failure_cause(metrics_recorder, error, e
     assert observations(metrics_recorder, "ug_cli_error")[0][1]["error_code"] == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_error_reporting_failure_preserves_original_exception(metrics_recorder):
     class UnprintableError(RuntimeError):
         def __str__(self):
@@ -338,6 +355,7 @@ def test_error_reporting_failure_preserves_original_exception(metrics_recorder):
     assert calls == ["called"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_error_reporting_failure_preserves_returned_result(metrics_recorder):
     class UnprintableReason(str):
         def __str__(self):
@@ -355,6 +373,7 @@ def test_error_reporting_failure_preserves_returned_result(metrics_recorder):
     assert calls == ["called"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_error_reporting_survives_concurrent_shutdown(metrics_recorder):
     entered = threading.Event()
     resume = threading.Event()
@@ -387,6 +406,7 @@ def test_error_reporting_survives_concurrent_shutdown(metrics_recorder):
     assert metrics._runtime is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_final_error_is_not_duplicated_when_wrapped(metrics_recorder):
     @metrics.timed("databricks_token_fetch_duration_ms")
     def fetch():
@@ -405,6 +425,7 @@ def test_final_error_is_not_duplicated_when_wrapped(metrics_recorder):
     assert "secret" not in json.dumps(list(metrics_recorder.pending))
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 @pytest.mark.parametrize("phase", ["startup", "command", "agent_session"])
 def test_errors_cover_every_phase_with_recovery_labels(metrics_recorder, phase):
     metrics_recorder.phase = phase
@@ -416,6 +437,7 @@ def test_errors_cover_every_phase_with_recovery_labels(metrics_recorder, phase):
     assert attrs["continued_with_fallback"] is True
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_recovered_function_records_returned_error(metrics_recorder):
     @metrics.timed(
         "coding_agent_config_fetch_duration_ms", reason_result=True, continued_with_fallback=True
@@ -438,6 +460,7 @@ def metric_data(data):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_sdk_aggregates_histograms_and_delta_counters_without_empty_metrics():
     result = exporter.aggregate(
         [
@@ -469,6 +492,7 @@ def test_sdk_aggregates_histograms_and_delta_counters_without_empty_metrics():
     assert {"ug_version", "os", "arch"} <= set(resource)
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_sdk_preserves_individual_labels_and_excludes_unknown_attributes():
     result = exporter.aggregate(
         [
@@ -481,6 +505,7 @@ def test_sdk_preserves_individual_labels_and_excludes_unknown_attributes():
     assert all(set(p.attributes) == {"show_all"} for p in points)
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_standard_exporter_wire_format_and_workspace_headers(monkeypatch):
     import requests
 
@@ -522,6 +547,7 @@ def test_standard_exporter_wire_format_and_workspace_headers(monkeypatch):
     assert metric.histogram.data_points[0].count == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_exporter_stops_after_disabled_endpoint(monkeypatch):
     import requests
 
@@ -546,6 +572,7 @@ def test_exporter_stops_after_disabled_endpoint(monkeypatch):
     assert len(calls) == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_recording_does_not_import_sdk_or_http_client(monkeypatch):
     monkeypatch.setenv("UG_ENABLE_METRICS_EXPORT", "1")
     code = "from ucode import metrics; metrics.begin('usage'); metrics.record('ug_usage_duration_ms', 1); import sys; print('opentelemetry.sdk' in sys.modules); print('requests' in sys.modules)"
@@ -556,6 +583,7 @@ def test_recording_does_not_import_sdk_or_http_client(monkeypatch):
     assert result.stdout == "False\nFalse\n"
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_subagent_trigger_is_scoped(metrics_recorder):
     assert metrics.routing_trigger() == "first_prompt"
     with metrics.subagent_routing():
@@ -563,6 +591,7 @@ def test_subagent_trigger_is_scoped(metrics_recorder):
     assert metrics.routing_trigger() == "first_prompt"
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_detached_handoff_keeps_token_off_argv_and_does_not_wait(
     metrics_recorder, monkeypatch, reporter_pipe
 ):
@@ -596,6 +625,7 @@ def test_detached_handoff_keeps_token_off_argv_and_does_not_wait(
     assert batch["observations"] == [("ug_usage_duration_ms", 10, {"command": "usage"})]
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 @pytest.mark.parametrize("value", ["0", "false", "invalid"])
 def test_export_disabled_creates_no_buffer_thread_or_uploader(monkeypatch, value):
     monkeypatch.setattr(metrics, "_runtime", None)
@@ -618,6 +648,7 @@ def test_export_disabled_creates_no_buffer_thread_or_uploader(monkeypatch, value
     upload.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 @pytest.mark.parametrize("value", [None, "1", "true"])
 def test_export_enabled_collects_and_hands_off_metrics(monkeypatch, reporter_pipe, value):
     monkeypatch.setattr(metrics, "_runtime", None)
@@ -660,6 +691,7 @@ def test_export_enabled_collects_and_hands_off_metrics(monkeypatch, reporter_pip
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_collection_uses_ug_flag_independently_of_global_otel_setting(monkeypatch):
     monkeypatch.setattr(metrics, "_runtime", None)
     monkeypatch.setenv("UG_ENABLE_METRICS_EXPORT", "1")
@@ -676,6 +708,7 @@ def test_collection_uses_ug_flag_independently_of_global_otel_setting(monkeypatc
         runtime.thread.join(timeout=2)
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_interactive_dependency_prompt_is_visible_through_nested_installer(metrics_recorder):
     with metrics.measure("dependency_setup_duration_ms", interactive_wait=False):
         with metrics.measure("dependency_install_duration_ms", dependency="codex"):
@@ -683,6 +716,7 @@ def test_interactive_dependency_prompt_is_visible_through_nested_installer(metri
     assert observations(metrics_recorder, "dependency_setup_duration_ms")[0][1]["interactive_wait"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ROHITA5L)
 def test_partial_pipe_writes_preserve_complete_batches(
     metrics_recorder, reporter_pipe, monkeypatch
 ):
@@ -765,6 +799,7 @@ def test_partial_pipe_writes_preserve_complete_batches(
     assert [row[1] for row in batch["observations"]] == list(range(1000))
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_final_network_failure_clears_previous_http_status(metrics_recorder):
     with metrics.measure(metrics.CODING_AGENT_CONFIG_FETCH_DURATION_MS):
         metrics.annotate(http_status_code=503)

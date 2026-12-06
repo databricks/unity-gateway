@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import managed_files
 from ucode.agents import LaunchOptions, claude
 from ucode.managed_files import CLAUDE_HEADER_MOD_FILES, CLAUDE_HEADER_MOD_ROOTS, OS
@@ -59,6 +60,7 @@ def _managed_env(tmp_path, monkeypatch, managed_doc=None):
     return managed_path, root, writes
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("routing", ["0", "1"], ids=["routing-off", "routing-on"])
 def test_configure_installs_and_enables_mod_then_stays_put(tmp_path, monkeypatch, routing):
     managed_path, root, writes = _managed_env(tmp_path, monkeypatch)
@@ -92,6 +94,7 @@ def test_configure_installs_and_enables_mod_then_stays_put(tmp_path, monkeypatch
     assert len(writes) == count  # unchanged files are never rewritten through sudo
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_launch_never_installs_or_enables_the_mod(tmp_path, monkeypatch):
     managed_path, root, writes = _managed_env(tmp_path, monkeypatch)
     monkeypatch.setattr(claude, "_explicit_configure", False)
@@ -111,6 +114,7 @@ def test_launch_never_installs_or_enables_the_mod(tmp_path, monkeypatch):
     assert not claude.header_mod_active()
 
 
+@pytest.mark.owner(test_owner=TestOwner.BILLIAM_WANG)
 def test_launch_leaves_a_stale_mod_alone_and_reads_it_as_inactive(tmp_path, monkeypatch):
     managed_path, root, writes = _managed_env(tmp_path, monkeypatch)
     state = {"workspace": WS, "codex_models": []}
@@ -134,6 +138,7 @@ def test_launch_leaves_a_stale_mod_alone_and_reads_it_as_inactive(tmp_path, monk
     assert claude.header_mod_active()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_admin_prepend_list_is_kept_and_revert_restores_it(tmp_path, monkeypatch):
     managed_path, _root, _writes = _managed_env(
         tmp_path, monkeypatch, {"prependPlugins": ["acme-guard@acme"]}
@@ -150,6 +155,7 @@ def test_admin_prepend_list_is_kept_and_revert_restores_it(tmp_path, monkeypatch
     assert json.loads(managed_path.read_text()) == {"prependPlugins": ["acme-guard@acme"]}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_mod_entries_never_count_as_conflicts():
     existing = {"prependPlugins": ["acme-guard@acme"], "enabledPlugins": {"x@y": True}}
     desired = claude._enable_header_mod(copy.deepcopy(existing), CLAUDE_HEADER_MOD_ROOTS[OS.LINUX])
@@ -158,6 +164,7 @@ def test_mod_entries_never_count_as_conflicts():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_mod_files_are_on_the_sudo_allowlist():
     for os_family, root in CLAUDE_HEADER_MOD_ROOTS.items():
         files = set(claude.managed_mod_files(root))
@@ -165,6 +172,7 @@ def test_mod_files_are_on_the_sudo_allowlist():
         assert files <= managed_files._SUDO_REPLACE_TARGETS[os_family]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_unreadable_mod_folder_reads_as_inactive(tmp_path, monkeypatch):
     # A folder the user can't enter (an earlier install under umask 027) must warn, not crash.
     monkeypatch.setattr(claude, "claude_header_mod_root", lambda: tmp_path)
@@ -179,6 +187,7 @@ def test_unreadable_mod_folder_reads_as_inactive(tmp_path, monkeypatch):
     assert claude.header_mod_active() is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_non_utf8_managed_settings_read_as_inactive(tmp_path, monkeypatch):
     managed = tmp_path / "managed.json"
     managed.write_bytes("{}".encode("utf-16"))
@@ -187,6 +196,7 @@ def test_non_utf8_managed_settings_read_as_inactive(tmp_path, monkeypatch):
     assert claude.header_mod_active() is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_failed_install_never_enables_a_missing_plugin(tmp_path, monkeypatch):
     managed_path, root, _writes = _managed_env(tmp_path, monkeypatch)
     write = managed_files._sudo_replace
@@ -205,6 +215,7 @@ def test_failed_install_never_enables_a_missing_plugin(tmp_path, monkeypatch):
     assert not claude.header_mod_active()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_revert_removes_the_mod_files_and_folders(tmp_path, monkeypatch):
     _managed_path, root, _writes = _managed_env(tmp_path, monkeypatch)
     claude.write_tool_config({"workspace": WS, "codex_models": []}, "databricks-claude-sonnet-4")
@@ -216,6 +227,7 @@ def test_revert_removes_the_mod_files_and_folders(tmp_path, monkeypatch):
     assert not root.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_revert_keeps_the_guard_when_an_admin_extended_the_list(tmp_path, monkeypatch):
     managed_path, _root, _writes = _managed_env(tmp_path, monkeypatch)
     claude.write_tool_config({"workspace": WS, "codex_models": []}, "databricks-claude-sonnet-4")
@@ -233,6 +245,7 @@ def test_revert_keeps_the_guard_when_an_admin_extended_the_list(tmp_path, monkey
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_header_mod_active_needs_every_file(tmp_path, monkeypatch):
     _managed_path, root, _writes = _managed_env(tmp_path, monkeypatch)
     claude.write_tool_config({"workspace": WS, "codex_models": []}, "databricks-claude-sonnet-4")
@@ -248,6 +261,7 @@ def _headless(monkeypatch):
     monkeypatch.setattr(managed_files.sys.stdin, "isatty", lambda: False)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_headless_configure_installs_and_enables_beside_an_existing_managed_file(
     tmp_path, monkeypatch
 ):
@@ -268,6 +282,7 @@ def test_headless_configure_installs_and_enables_beside_an_existing_managed_file
     assert claude.header_mod_active()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_headless_configure_skips_the_mod_without_a_managed_file(tmp_path, monkeypatch):
     # Headless sudo only repairs a managed file in place, so there would be nothing to enable it in.
     managed_path, root, writes = _managed_env(tmp_path, monkeypatch)
@@ -280,6 +295,7 @@ def test_headless_configure_skips_the_mod_without_a_managed_file(tmp_path, monke
     assert writes == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_headless_configure_without_passwordless_sudo_points_at_a_terminal(
     tmp_path, monkeypatch, capsys
 ):
@@ -309,6 +325,7 @@ def windows(tmp_path, monkeypatch):
     return tmp_path / "Program Files" / "ClaudeCode" / "ucode-plugins"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_windows_installs_and_removes_the_mod_beside_the_managed_file(windows, monkeypatch):
     assert managed_files.claude_header_mod_root() == windows
     files = claude.managed_mod_files(windows)
@@ -324,6 +341,7 @@ def test_windows_installs_and_removes_the_mod_beside_the_managed_file(windows, m
     assert managed_files.claude_header_mod_root() is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_windows_writes_only_the_mod_files_and_needs_an_administrator(windows, monkeypatch):
     with pytest.raises(RuntimeError, match="unexpected managed-settings target"):
         managed_files._windows_replace(windows / "other.json", "{}")
@@ -337,6 +355,7 @@ def test_windows_writes_only_the_mod_files_and_needs_an_administrator(windows, m
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_header_mod_active_accepts_another_installers_copy_without_ug_files(tmp_path, monkeypatch):
     # TODO: remove with the special case once other installers use ug to update managed settings.
     _managed_path, root, _writes = _managed_env(
@@ -347,6 +366,7 @@ def test_header_mod_active_accepts_another_installers_copy_without_ug_files(tmp_
     assert not claude.header_mod_active(require_current=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_header_mod_active_rejects_retargeted_marketplace_with_current_files(tmp_path, monkeypatch):
     managed_path, root, _writes = _managed_env(tmp_path, monkeypatch, {})
     claude.write_tool_config({"workspace": WS, "codex_models": []}, "databricks-claude-sonnet-4")
@@ -361,6 +381,7 @@ def test_header_mod_active_rejects_retargeted_marketplace_with_current_files(tmp
     assert not claude.header_mod_active(require_current=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_header_mod_active_rejects_disabled_absent_or_unrelated_plugins(tmp_path, monkeypatch):
     managed_path, _root, _writes = _managed_env(
         tmp_path, monkeypatch, {"enabledPlugins": {"ug-headers@other-managed": False}}
@@ -378,6 +399,7 @@ def test_header_mod_active_rejects_disabled_absent_or_unrelated_plugins(tmp_path
         assert not claude.header_mod_active(require_current=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("installed", "routed"),
     [
@@ -452,6 +474,7 @@ def test_routed_launch_warns_without_current_managed_mods_and_keeps_launching(
     assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
 @pytest.mark.parametrize("managed_run", [False, True], ids=["merge", "managed-run"])
 def test_launch_warns_when_ug_headers_cannot_reach_claude(monkeypatch, managed_run):
     warnings: list[str] = []
@@ -469,6 +492,7 @@ def test_launch_warns_when_ug_headers_cannot_reach_claude(monkeypatch, managed_r
         assert "Run `ug configure`" in warnings[0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.DMAKWANA)
 def test_launch_without_ug_headers_or_with_an_active_mod_says_nothing(monkeypatch):
     warnings: list[str] = []
     monkeypatch.setattr(claude, "print_warning", warnings.append)
@@ -481,6 +505,7 @@ def test_launch_without_ug_headers_or_with_an_active_mod_says_nothing(monkeypatc
     assert warnings == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("flag", "workspace", "relayed", "version", "current_mod", "expected"),
     [
@@ -535,6 +560,7 @@ def test_cache_boundary_launch_guard(
         mod_check.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("routing", [False, True])
 def test_launch_keeps_cache_base_for_plain_launch_and_routing_fallback(
     tmp_path, monkeypatch, routing
@@ -586,6 +612,7 @@ def test_launch_keeps_cache_base_for_plain_launch_and_routing_fallback(
     assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 @pytest.mark.parametrize("skip_mode", ["published", "env"])
 def test_managed_mod_checks_still_find_installed_mods_when_writes_are_skipped(
     tmp_path, monkeypatch, skip_mode
@@ -615,6 +642,7 @@ def test_managed_mod_checks_still_find_installed_mods_when_writes_are_skipped(
     assert claude.header_mod_active(require_current=True) is True
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 @pytest.mark.parametrize("stale", [False, True], ids=["current-recipe", "stale-recipe"])
 def test_published_agent_config_routed_launch_checks_recipe_mod_only(tmp_path, monkeypatch, stale):
     managed_path = tmp_path / "managed-settings.json"
@@ -659,6 +687,7 @@ def test_published_agent_config_routed_launch_checks_recipe_mod_only(tmp_path, m
         warning.assert_not_called()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("policy", ["1", "0"])
 def test_cache_boundary_preserves_nonessential_traffic_policy(monkeypatch, policy):
     monkeypatch.setenv("UG_CLAUDE_GPT_CACHE_BOUNDARY", "1")

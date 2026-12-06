@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from tests.integration.utils import provider_catalog as catalog
+from tests.owners import TestOwner
 
 
 def _page(*ids, has_more=False, last_id=None):
@@ -19,12 +20,14 @@ def _page(*ids, has_more=False, last_id=None):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_anthropic_provider_page_preserves_ids_and_labels():
     page = catalog.parse_anthropic_provider_page(_page("claude-a", "claude-b"))
     assert page.models == (("claude-a", "claude-a"), ("claude-b", "claude-b"))
     assert page.has_more is False
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "payload",
     [
@@ -46,6 +49,7 @@ def test_anthropic_provider_page_rejects_invalid_evidence(payload):
         catalog.parse_anthropic_provider_page(payload)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_codex_provider_catalog_selects_only_list_visible_models():
     payload = {
         "models": [
@@ -57,6 +61,7 @@ def test_codex_provider_catalog_selects_only_list_visible_models():
     assert catalog.parse_codex_provider_catalog(payload) == ("gpt-a", "gpt-b")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "payload",
     [
@@ -76,6 +81,7 @@ def test_codex_provider_catalog_rejects_invalid_evidence(payload):
         catalog.parse_codex_provider_catalog(payload)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_anthropic_provider_fetch_paginates_and_rejects_cross_page_duplicates(monkeypatch):
     requests = []
     pages = iter([_page("a", has_more=True, last_id="a"), _page("b")])
@@ -100,6 +106,7 @@ def test_anthropic_provider_fetch_paginates_and_rejects_cross_page_duplicates(mo
         catalog.fetch_anthropic_provider_catalog("https://workspace", "token", "c.s.mps")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_anthropic_provider_fetch_rejects_repeated_cursor(monkeypatch):
     pages = iter(
         [_page("a", has_more=True, last_id="cursor"), _page("b", has_more=True, last_id="cursor")]
@@ -109,6 +116,7 @@ def test_anthropic_provider_fetch_rejects_repeated_cursor(monkeypatch):
         catalog.fetch_anthropic_provider_catalog("https://workspace", "token", "c.s.mps")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_anthropic_provider_fetch_has_a_page_bound(monkeypatch):
     pages = iter(_page(str(i), has_more=True, last_id=str(i)) for i in range(20))
     monkeypatch.setattr(catalog, "_get_json", lambda *args: next(pages))
@@ -116,6 +124,7 @@ def test_anthropic_provider_fetch_has_a_page_bound(monkeypatch):
         catalog.fetch_anthropic_provider_catalog("https://workspace", "token", "c.s.mps")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_codex_provider_fetch_is_a_scoped_bounded_metadata_get(monkeypatch):
     payload = {"models": [{"slug": "gpt-a", "visibility": "list"}]}
 
@@ -136,6 +145,7 @@ def test_codex_provider_fetch_is_a_scoped_bounded_metadata_get(monkeypatch):
     assert result.model_ids == ("gpt-a",)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("ids", [["c.s.codex"], ["c.s.claude", "c.s.codex"]])
 def test_codex_parent_fetch_uses_parent_scope_and_retains_exact_api_catalog(monkeypatch, ids):
     def get_json(url, headers):
@@ -150,6 +160,7 @@ def test_codex_parent_fetch_uses_parent_scope_and_retains_exact_api_catalog(monk
     assert result.model_ids == tuple(ids)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize("status", [401, 403, 404, 500])
 def test_provider_fetch_does_not_hide_http_failures(monkeypatch, status):
     def urlopen(request, timeout):
@@ -170,6 +181,7 @@ class TestTlsEofRetry:
         def getcode(self):
             return 200
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize("wrapped", [False, True])
     def test_tls_eof_is_retried_then_succeeds(self, monkeypatch, wrapped):
         sleeps = self._configure(monkeypatch)
@@ -191,6 +203,7 @@ class TestTlsEofRetry:
         assert calls[0][1] == 30
         assert sleeps == [2]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_attempts_are_capped_at_three(self, monkeypatch):
         sleeps = self._configure(monkeypatch)
         calls = []
@@ -205,6 +218,7 @@ class TestTlsEofRetry:
         assert len(calls) == 3
         assert sleeps == [2, 4]
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     @pytest.mark.parametrize(
         "error",
         [
@@ -226,6 +240,7 @@ class TestTlsEofRetry:
             catalog.fetch_codex_provider_catalog("https://workspace", "token", "c.s.mps")
         assert len(calls) == 1
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_http_errors_are_not_retried(self, monkeypatch):
         sleeps = self._configure(monkeypatch)
         calls = []
@@ -240,6 +255,7 @@ class TestTlsEofRetry:
         assert len(calls) == 1
         assert sleeps == []
 
+    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
     def test_tls_eof_during_get_body_read_can_be_retried(self, monkeypatch, capsys):
         sleeps = self._configure(monkeypatch)
         responses = []

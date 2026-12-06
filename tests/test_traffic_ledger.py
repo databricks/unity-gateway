@@ -9,8 +9,10 @@ import pytest
 
 from tests.integration.utils import traffic_ledger as ledger
 from tests.integration.utils.harness import UserSession
+from tests.owners import TestOwner
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_native_ledger_deduplicates_usage_and_does_not_copy_content():
     context = {
         "type": "turn_context",
@@ -60,6 +62,7 @@ def test_native_ledger_deduplicates_usage_and_does_not_copy_content():
     assert "private" not in repr(result) and "session-1" not in repr(result)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_duplicate_claude_response_keeps_latest_usage_counts():
     model = "claude-haiku-4-5-20251001"
     records = [
@@ -82,6 +85,7 @@ def test_duplicate_claude_response_keeps_latest_usage_counts():
     assert result["responses"][0]["timestamp"] == "2026-11-25T00:00:02Z"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_claude_native_usage_records_model_tokens_and_timestamp():
     model = "claude-haiku-4-5-20251001"
     record = {
@@ -112,6 +116,7 @@ def test_staging_claude_native_usage_records_model_tokens_and_timestamp():
     assert "private" not in repr(result)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_lane_preserves_partial_unmapped_evidence(tmp_path):
     case = tmp_path / "artifacts/case"
     case.mkdir(parents=True)
@@ -124,6 +129,7 @@ def test_staging_lane_preserves_partial_unmapped_evidence(tmp_path):
     assert json.loads((tmp_path / "model-ledger.json").read_text()) == result
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_desktop_ledger_records_only_recent_native_usage(tmp_path):
     sessions = tmp_path / "sessions"
     new = sessions / "new/projects/session/new.jsonl"
@@ -155,6 +161,7 @@ def test_staging_desktop_ledger_records_only_recent_native_usage(tmp_path):
     assert "private" not in repr(result)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_desktop_cli_writes_unmapped_evidence_when_configuration_missing(tmp_path):
     output = tmp_path / "output"
     output.mkdir()
@@ -182,6 +189,7 @@ def test_staging_desktop_cli_writes_unmapped_evidence_when_configuration_missing
     assert evidence["responses"] == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_desktop_missing_sessions_are_not_reported_as_zero_usage(tmp_path):
     result = ledger.staging_desktop_usage(
         tmp_path / "missing", since="2026-11-25T00:00:01Z", model="claude-haiku-4-5-20251001"
@@ -190,6 +198,7 @@ def test_staging_desktop_missing_sessions_are_not_reported_as_zero_usage(tmp_pat
     assert result["responses"] == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_desktop_no_response_is_unmapped(tmp_path):
     session = tmp_path / "one/projects/session/data.jsonl"
     session.parent.mkdir(parents=True)
@@ -200,6 +209,7 @@ def test_staging_desktop_no_response_is_unmapped(tmp_path):
     assert result["coverage"] == "unmapped"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_staging_case_ledger_uses_requested_provider_model(tmp_path, monkeypatch):
     monkeypatch.setenv("UG_INTEGRATION_CLAUDE_PROVIDER_MODEL", "claude-haiku-4-5-20251001")
     project = tmp_path / "project"
@@ -228,6 +238,7 @@ def test_staging_case_ledger_uses_requested_provider_model(tmp_path, monkeypatch
     assert result["responses"][0]["model"] == "claude-haiku-4-5-20251001"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_case_ledger_reads_real_native_rollout_without_copying_prompts(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
@@ -256,6 +267,7 @@ def test_case_ledger_reads_real_native_rollout_without_copying_prompts(tmp_path)
     assert "private-content" not in json.dumps(result)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_duplicate_response_with_different_models_is_unmapped():
     sessions = {
         "first": [
@@ -294,6 +306,7 @@ def test_duplicate_response_with_different_models_is_unmapped():
     assert result["coverage"] == "unmapped"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_secondary_workspace_claude_model_stays_visible_to_basic_guard(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
@@ -321,6 +334,7 @@ def test_secondary_workspace_claude_model_stays_visible_to_basic_guard(tmp_path)
     assert result["responses"][0]["reported_model"] == "system.ai.claude-opus-5-5[1m]"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_conflicting_models_for_one_turn_are_unmapped():
     sessions = {
         "file": [
@@ -347,6 +361,7 @@ def test_conflicting_models_for_one_turn_are_unmapped():
     assert result["coverage"] == "unmapped"
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_missing_turn_id_cannot_inherit_an_unidentified_context():
     sessions = {
         "file": [
@@ -368,11 +383,13 @@ def test_missing_turn_id_cannot_inherit_an_unidentified_context():
     assert result["coverage"] == "unmapped" and result["responses"][0]["model"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_no_native_responses_stays_partial_not_complete():
     result = ledger.native_usage({}, {}, workspace="managed-primary", known_models=set())
     assert result["coverage"] == "partial" and result["responses"] == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_native_ledger_marks_missing_model_and_workspace_unmapped():
     usage = {
         "timestamp": "2026-11-25T00:00:01Z",
@@ -392,6 +409,7 @@ def test_native_ledger_marks_missing_model_and_workspace_unmapped():
     assert result["responses"][0]["workspace"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("lane", "observed", "accepted"),
     [
@@ -417,6 +435,7 @@ def test_model_guard_uses_current_fixture_sets(lane, observed, accepted):
             )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("lane", "reported", "accepted"),
     [
@@ -442,6 +461,7 @@ def test_basic_lanes_reject_observed_cross_model_use(lane, reported, accepted):
             ledger.check_model_separation([event], **kwargs)
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_basic_guard_rejects_conflicting_reported_and_canonical_models():
     event = {
         "model": "system.ai.gpt-6-sol",
@@ -457,6 +477,7 @@ def test_basic_guard_rejects_conflicting_reported_and_canonical_models():
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_model_sets_follow_current_desktop_and_smart_fixtures(tmp_path):
     def write_fixture(name, model):
         (tmp_path / f"{name}.json").write_text(
@@ -486,6 +507,7 @@ def test_model_sets_follow_current_desktop_and_smart_fixtures(tmp_path):
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_smart_lane_rejects_missing_model_coverage(tmp_path):
     case = tmp_path / "artifacts/case"
     case.mkdir(parents=True)
@@ -501,6 +523,7 @@ def test_smart_lane_rejects_missing_model_coverage(tmp_path):
         ledger.finish_lane(tmp_path, lane="smart")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_lane_guard_cli_fails_on_cross_model_response(tmp_path):
     case = tmp_path / "artifacts/case"
     case.mkdir(parents=True)
@@ -524,6 +547,7 @@ def test_lane_guard_cli_fails_on_cross_model_response(tmp_path):
     assert (tmp_path / "model-ledger.json").is_file()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_basic_lane_allows_unknown_workspace_but_rejects_unknown_model_coverage(tmp_path):
     case = tmp_path / "artifacts/case"
     case.mkdir(parents=True)
@@ -541,6 +565,7 @@ def test_basic_lane_allows_unknown_workspace_but_rejects_unknown_model_coverage(
         ledger.finish_lane(tmp_path, lane="basic-claude")
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_lane_ledger_retains_partial_rows_when_one_case_is_unmapped(tmp_path):
     case = tmp_path / "artifacts/case"
     case.mkdir(parents=True)
@@ -558,6 +583,7 @@ def test_lane_ledger_retains_partial_rows_when_one_case_is_unmapped(tmp_path):
     assert saved["coverage"] == "unmapped" and len(saved["responses"]) == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_lane_ledger_keeps_evidence_when_cross_model_guard_fails(tmp_path):
     case = tmp_path / "artifacts/case"
     case.mkdir(parents=True)
@@ -576,6 +602,7 @@ def test_lane_ledger_keeps_evidence_when_cross_model_guard_fails(tmp_path):
     assert saved["coverage"] == "partial" and len(saved["responses"]) == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_model_guard_rejects_empty_and_unmapped_evidence():
     for events in ([], [{"model": None, "workspace": None}]):
         with pytest.raises(ValueError):
@@ -587,6 +614,7 @@ def test_model_guard_rejects_empty_and_unmapped_evidence():
             )
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_codex_native_catalog_slug_maps_to_its_model_service():
     context = {
         "type": "turn_context",
@@ -612,6 +640,7 @@ def test_codex_native_catalog_slug_maps_to_its_model_service():
     assert result["responses"][0]["reported_model"] == "gpt-6.1-sol"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_native_slug_match_must_be_unambiguous():
     known = {"system.ai.gpt-6-1-sol", "system.ai.gpt-6.1-sol"}
     assert ledger.canonical_model("gpt-6.1-sol", known) == "system.ai.gpt-6.1-sol"
@@ -620,6 +649,7 @@ def test_native_slug_match_must_be_unambiguous():
     assert ledger.canonical_model("gpt-6.2-sol", known) is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_unmapped_lane_error_names_the_unmapped_case(tmp_path):
     for name, coverage in (("mapped_case", "partial"), ("unmapped_case", "unmapped")):
         case = tmp_path / "artifacts" / name

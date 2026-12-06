@@ -7,6 +7,7 @@ import uuid
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.smart_routing import claude_routing, routing, session_log, v2
 
 
@@ -28,6 +29,7 @@ def write(payload, decision, task="inspect parser"):
     session_log.append_decision("claude", payload, task, decision, "requested", routing_ms=840)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_record_shape(log_dir, decision):
     payload = {
         "session_id": "s1",
@@ -65,6 +67,7 @@ def test_record_shape(log_dir, decision):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_preview_first_nonblank_line_truncated(log_dir, decision):
     task = "\n  \n  " + "x" * 161 + "  \nsecond line"
     write({"session_id": "s1"}, decision, task)
@@ -74,6 +77,7 @@ def test_preview_first_nonblank_line_truncated(log_dir, decision):
     assert record["tool_use_id"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("session_id", ["../escape", "a" * 129, "a/b", "é"])
 def test_unsafe_ids_are_hashed(log_dir, decision, session_id):
     write({"session_id": session_id}, decision)
@@ -82,12 +86,14 @@ def test_unsafe_ids_are_hashed(log_dir, decision, session_id):
     assert json.loads((log_dir / filename).read_text())["session_id"] == session_id
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("session_id", [None, "", 123, []])
 def test_missing_ids_do_not_write(log_dir, decision, session_id):
     write({"session_id": session_id}, decision)
     assert not log_dir.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
 def test_private_permissions(log_dir, decision):
     write({"session_id": "s1"}, decision)
@@ -95,6 +101,7 @@ def test_private_permissions(log_dir, decision):
     assert stat.S_IMODE((log_dir / "claude-s1.jsonl").stat().st_mode) == 0o600
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_retention_only_on_new_file(log_dir, decision):
     write({"session_id": "s1"}, decision)
     old = log_dir / "old.jsonl"
@@ -111,6 +118,7 @@ def test_retention_only_on_new_file(log_dir, decision):
     assert len((log_dir / "claude-s1.jsonl").read_text().splitlines()) == 2
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("failure", ["mkdir", "open", "lock"])
 def test_filesystem_errors_are_nonfatal(log_dir, decision, monkeypatch, failure):
     def fail(*args, **kwargs):
@@ -131,6 +139,7 @@ def test_filesystem_errors_are_nonfatal(log_dir, decision, monkeypatch, failure)
         assert not path.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_claude_subagent_audit_writes_one_timed_record(log_dir, tmp_path, decision, monkeypatch):
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     monkeypatch.setattr(
@@ -159,6 +168,7 @@ def test_claude_subagent_audit_writes_one_timed_record(log_dir, tmp_path, decisi
     assert json.loads((tmp_path / "decisions.jsonl").read_text())["requested_model"] == "selected"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_no_session_record_without_audit_or_route(log_dir, decision, monkeypatch):
     monkeypatch.setattr(
         v2, "_request_claude_routing_decision", lambda *args, **kwargs: (decision, None)
@@ -174,6 +184,7 @@ def test_no_session_record_without_audit_or_route(log_dir, decision, monkeypatch
     assert not log_dir.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_clear_routing_artifacts_removes_session_logs(log_dir, decision, tmp_path, monkeypatch):
     monkeypatch.setattr(claude_routing, "CANARY_PATH", tmp_path / "canary.json")
     monkeypatch.setattr(claude_routing, "AUDIT_PATH", tmp_path / "audit.jsonl")
@@ -201,6 +212,7 @@ def box(*lines):
     return ["┌" + "─" * 75 + "┐", *(f"│ {line:<73} │" for line in lines), "└" + "─" * 75 + "┘"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_render_table_formats_age_and_collapses_whitespace():
     lines = session_log.render_table([listed()], now=1000.0 + 7200).splitlines()
     assert lines[2:-1] == box(
@@ -209,11 +221,13 @@ def test_render_table_formats_age_and_collapses_whitespace():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_render_table_with_no_listable_records_is_boxed_empty_message():
     text = session_log.render_table([{"v": 1, "type": "decision"}])
     assert text.splitlines() == box("No routed subagents recorded this session yet.")
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_render_table_shrinks_task_column_to_fit_the_box():
     long = listed(prompt={"preview": "t" * 200}, selected_model="system.ai.gpt-5-6-sol")
     lines = session_log.render_table([long], now=1000.0).splitlines()
@@ -225,6 +239,7 @@ def test_render_table_shrinks_task_column_to_fit_the_box():
     assert lines[4] == f"│ abcd1234  just now  {'t' * 30}…  gpt-5-6-sol  5 ms    │"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_render_table_truncates_model_only_after_task_hits_its_minimum():
     wide = listed(prompt={"preview": "t" * 200}, selected_model="m" * 80)
     lines = session_log.render_table([wide], now=1000.0).splitlines()
@@ -233,6 +248,7 @@ def test_render_table_truncates_model_only_after_task_hits_its_minimum():
     assert f"  {'t' * 11}…  " in lines[4]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_render_detail_exact_boxed_layout_with_hanging_indent():
     record = {
         "decision_id": "e789d49a" + "0" * 24,
@@ -267,6 +283,7 @@ def test_render_detail_exact_boxed_layout_with_hanging_indent():
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_routing_card_box_is_unchanged():
     assert routing.format_subagent_message("m", "why", subagent_name="s").splitlines() == box(
         "Using Unity Gateway Smart Router - Subagent",
@@ -276,6 +293,7 @@ def test_routing_card_box_is_unchanged():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_session_logs_are_isolated_from_the_real_home(tmp_path):
     assert session_log.LOG_DIR.is_relative_to(tmp_path)
 
@@ -294,6 +312,7 @@ def _detail_record(**overrides):
     return {**record, **overrides}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("at", [10**400, float("inf"), float("nan")])
 def test_render_detail_shows_unknown_age_for_out_of_range_timestamps(at):
     assert "Routing decision abcdef01 · ?" in session_log.render_detail(
@@ -301,6 +320,7 @@ def test_render_detail_shows_unknown_age_for_out_of_range_timestamps(at):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_render_detail_collapses_whitespace_in_preview_and_rationale():
     out = session_log.render_detail(
         _detail_record(prompt={"preview": "line one\n\tline two"}, rationale="because\nreasons"),
@@ -311,6 +331,7 @@ def test_render_detail_collapses_whitespace_in_preview_and_rationale():
     assert "because reasons" in out
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_render_detail_keeps_the_label_for_an_empty_value():
     out = session_log.render_detail(_detail_record(prompt={"preview": "   "}), now=2_000.0)
     assert "Prompt preview:" in out

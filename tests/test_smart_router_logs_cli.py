@@ -8,6 +8,7 @@ import uuid
 import pytest
 from typer.testing import CliRunner
 
+from tests.owners import TestOwner
 from ucode import cli
 from ucode.smart_routing import routing, session_log
 
@@ -41,6 +42,7 @@ def read_overviews(session="s1"):
     return json.loads(result.output)["decisions"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_overview_shape_and_order(log_dir):
     write(payload(), task="first task")
     write(payload(), task="second task")
@@ -65,12 +67,14 @@ def test_overview_shape_and_order(log_dir):
     assert overviews[0]["at"] <= overviews[1]["at"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_empty_task_has_null_preview(log_dir):
     write(payload(), task="")
     (overview,) = read_overviews()
     assert overview["preview"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_malformed_foreign_and_unknown_type_lines_skipped(log_dir):
     path = log_dir / "claude-s1.jsonl"
     log_dir.mkdir()
@@ -97,10 +101,12 @@ def test_malformed_foreign_and_unknown_type_lines_skipped(log_dir):
     assert overviews[0]["preview"] == "kept"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_missing_session_returns_empty_list(log_dir):
     assert read_overviews(session="absent") == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_unreadable_log_returns_error_envelope(log_dir):
     """A log that exists but cannot be read must not be reported as empty history."""
     (log_dir / "claude-s1.jsonl").mkdir(parents=True)
@@ -112,6 +118,7 @@ def test_unreadable_log_returns_error_envelope(log_dir):
     assert "claude-s1.jsonl" in document["error"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("harness", ["claude", "codex", "cowork"])
 def test_decision_hit_returns_full_record(log_dir, harness):
     assignment = "Inspect the parser. " * 30 + "\nPrivate assignment footer."
@@ -147,6 +154,7 @@ def test_decision_hit_returns_full_record(log_dir, harness):
     assert "Private assignment footer" not in result.output
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_decision_miss_exits_1(log_dir):
     write(payload())
     result = runner.invoke(cli.app, ["smart-router-logs", "--session", "s1", "--decision", "nope"])
@@ -181,11 +189,13 @@ def table(*args):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_harness_defaults_to_claude(log_dir):
     write_codex()
     assert read_overviews(session="c1") == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_codex_harness_reads_codex_log_as_json(log_dir):
     write_codex()
     result = runner.invoke(cli.app, ["smart-router-logs", "--session", "c1", "--harness", "codex"])
@@ -193,6 +203,7 @@ def test_codex_harness_reads_codex_log_as_json(log_dir):
     assert [o["preview"] for o in json.loads(result.output)["decisions"]] == ["inspect parser"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_table_shows_header_and_row_with_stripped_model_prefix(log_dir):
     write_codex()
     result = table()
@@ -209,6 +220,7 @@ def test_table_shows_header_and_row_with_stripped_model_prefix(log_dir):
     assert "1234 ms" in lines[3]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_table_caps_rows_and_truncates_task(log_dir):
     for index in range(25):
         write_codex(task=f"task {index} " + "x" * 200)
@@ -221,6 +233,7 @@ def test_table_caps_rows_and_truncates_task(log_dir):
     assert all("…" in line for line in lines[3:23])
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_table_empty_message(log_dir):
     result = table()
     assert result.exit_code == 0
@@ -231,6 +244,7 @@ def test_table_empty_message(log_dir):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_table_error_is_one_plain_line(log_dir):
     (log_dir / "codex-c1.jsonl").mkdir(parents=True)
     result = table()
@@ -239,12 +253,14 @@ def test_table_error_is_one_plain_line(log_dir):
     assert len(result.output.splitlines()) == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_unknown_harness_rejected(log_dir):
     result = runner.invoke(cli.app, ["smart-router-logs", "--session", "s1", "--harness", "gemini"])
     assert result.exit_code == 1
     assert "unknown harness" in json.loads(result.output)["error"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_table_has_id_column_and_hint(log_dir):
     write_codex()
     decision_id = json.loads((log_dir / "codex-c1.jsonl").read_text())["decision_id"]
@@ -257,6 +273,7 @@ def detail(query):
     return table("--decision", query)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_detail_renders_all_fields_and_marks_selected(log_dir):
     session_log.append_decision(
         "codex",
@@ -292,6 +309,7 @@ def test_detail_renders_all_fields_and_marks_selected(log_dir):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_detail_handles_missing_rationale_candidates_and_route_agent(log_dir):
     log_dir.mkdir()
     record = {
@@ -331,6 +349,7 @@ def valid_record(decision_id, **overrides):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_detail_rejects_record_the_claude_view_rejects(log_dir):
     log_dir.mkdir()
     bad = valid_record("abcd1234", prompt={"preview": 7})
@@ -340,6 +359,7 @@ def test_detail_rejects_record_the_claude_view_rejects(log_dir):
     assert result.output == "error: Could not load this routing decision.\n"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_detail_prefix_matching(log_dir):
     log_dir.mkdir()
     ids = ["abcd1111" + "0" * 24, "abcd2222" + "0" * 24, "ffff3333" + "0" * 24]
@@ -357,6 +377,7 @@ def test_detail_prefix_matching(log_dir):
     assert len(missing.output.splitlines()) == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_json_decision_still_requires_exact_id(log_dir):
     write_codex()
     decision_id = json.loads((log_dir / "codex-c1.jsonl").read_text())["decision_id"]
@@ -376,6 +397,7 @@ def test_json_decision_still_requires_exact_id(log_dir):
     assert json.loads(result.output) == {"v": 1, "error": "decision not found"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_markdown_list_and_detail_preserve_recorded_text_as_literal_content(log_dir):
     log_dir.mkdir()
     record = valid_record(
@@ -410,6 +432,7 @@ def test_markdown_list_and_detail_preserve_recorded_text_as_literal_content(log_
     assert "decision not found" in missing.output
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_markdown_logs_do_not_create_latex_delimiters_in_recorded_text(log_dir):
     log_dir.mkdir()
     prompt = (
@@ -431,6 +454,7 @@ def test_markdown_logs_do_not_create_latex_delimiters_in_recorded_text(log_dir):
             assert record["rationale"] in html.unescape(result.output)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_markdown_validation_keeps_model_reasons_and_omits_internal_diagnostics(log_dir):
     check = {
         "routing_disabled": True,
@@ -458,6 +482,7 @@ def test_markdown_validation_keeps_model_reasons_and_omits_internal_diagnostics(
     assert "internal-request-details" not in listed.output + detail.output
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_table_lists_the_same_rows_as_the_claude_pane(log_dir):
     log_dir.mkdir()
     records = [
@@ -478,6 +503,7 @@ def test_table_lists_the_same_rows_as_the_claude_pane(log_dir):
     assert "(prompt not recorded)" not in lines[5]  # whitespace is truthy, as in the Claude pane
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_detail_shows_placeholder_for_non_string_or_missing_preview(log_dir):
     log_dir.mkdir()
     (log_dir / "codex-c1.jsonl").write_text(
@@ -486,6 +512,7 @@ def test_detail_shows_placeholder_for_non_string_or_missing_preview(log_dir):
     assert "Prompt preview:  (prompt not recorded)" in lines_of(detail("abcd1234").output)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_terminal_escapes_never_reach_the_output(log_dir):
     log_dir.mkdir()
     esc = "\x1b[31mred\x1b]0;title\x07\x9b2J"
@@ -506,6 +533,7 @@ def test_terminal_escapes_never_reach_the_output(log_dir):
     assert "task…" in "\n".join(lines_of(detail("abcd1234").output))
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_oversized_number_and_escaped_id_do_not_break_the_table(log_dir):
     log_dir.mkdir()
     records = [
@@ -521,6 +549,7 @@ def test_oversized_number_and_escaped_id_do_not_break_the_table(log_dir):
     assert "\x1b" not in result.output
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize("from_stdin", [False, True])
 @pytest.mark.parametrize(
     "check",
@@ -580,6 +609,7 @@ def test_record_route_validation_lists_it_beside_decisions(log_dir, tmp_path, ch
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_timeout_diagnostics_stay_out_of_user_facing_router_logs(log_dir):
     session_log.append_route_validation(
         "codex",
@@ -638,6 +668,7 @@ def test_timeout_diagnostics_stay_out_of_user_facing_router_logs(log_dir):
     assert "test-id" not in detail.output
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 def test_codex_route_validation_is_listed_under_the_codex_harness_only(log_dir):
     session_log.append_route_validation(
         "codex",
@@ -655,6 +686,7 @@ def test_codex_route_validation_is_listed_under_the_codex_harness_only(log_dir):
     assert json.loads(claude.output)["route_validations"] == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize("content", [None, "not json", "[]"])
 def test_record_route_validation_reports_an_unreadable_result(log_dir, tmp_path, content):
     result_file = tmp_path / "env.validation.json"
@@ -689,6 +721,7 @@ STARTUP_FAILED = {
 ROUTING_ON_UNSUPPORTED = {**STARTUP_UNSUPPORTED, "routing_disabled": False}
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize(
     ("check", "task"),
     [
@@ -712,6 +745,7 @@ def test_codex_validation_rows_list_in_the_table(log_dir, check, task):
     assert cells[-3:] == [task, "—", f"{check['validation_ms']} ms"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize(
     ("reason", "expected_reason"),
     [

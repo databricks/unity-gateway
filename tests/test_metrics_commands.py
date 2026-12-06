@@ -5,10 +5,12 @@ from urllib.error import HTTPError
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import cli, metrics
 from ucode.smart_routing import routing
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_usage_duration_includes_output_and_preserves_all_label(metrics_recorder, monkeypatch):
     monkeypatch.setattr(cli, "install_databricks_cli", lambda: None)
     output = Mock()
@@ -19,6 +21,7 @@ def test_usage_duration_includes_output_and_preserves_all_label(metrics_recorder
     assert row["show_all"] is True
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_usage_failure_is_counted_once(metrics_recorder, monkeypatch):
     monkeypatch.setattr(cli, "install_databricks_cli", lambda: None)
     monkeypatch.setattr(cli, "usage_report", Mock(side_effect=RuntimeError("HTTP 403 private")))
@@ -30,6 +33,7 @@ def test_usage_failure_is_counted_once(metrics_recorder, monkeypatch):
     assert any(n == "ug_usage_duration_ms" for _, n, _, _ in metrics_recorder.pending)
 
 
+@pytest.mark.owner(test_owner=TestOwner.POOJABHAT0)
 def test_subagent_routing_http_failure_records_fallback_without_prompt(
     metrics_recorder, monkeypatch
 ):

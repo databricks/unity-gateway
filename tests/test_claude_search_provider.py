@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.agents import LaunchOptions, claude
 from ucode.config_io import write_json_file
 from ucode.mcp_web_search import AUTOMATIC_PROVIDER, MANAGED_ENTRY_FLAG, PROVIDER_ENV
@@ -81,6 +82,7 @@ def _exchange(entry, *, provider="external", call=False):
     return [json.loads(line) for line in result.stdout.splitlines()]
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_external_launch_uses_current_helper_and_preserves_configuration(search_config):
     before = claude.claude_code_config_path().read_bytes()
     before_state = copy.deepcopy(search_config.state)
@@ -96,6 +98,7 @@ def test_external_launch_uses_current_helper_and_preserves_configuration(search_
     assert search_config.state == before_state
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_concurrent_standalone_and_custom_helpers_remain_available(search_config):
     external = _override(claude._external_web_search_args(search_config.state, []))
     standalone = {
@@ -116,6 +119,7 @@ def test_concurrent_standalone_and_custom_helpers_remain_available(search_config
         assert response[1]["result"]["tools"][0]["name"] == "web_search"
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_capabilities_are_machine_readable_without_auth(search_config):
     result = subprocess.run(
         [sys.executable, "-m", "ucode.cli", "mcp", "web-search", "--capabilities"],
@@ -134,6 +138,7 @@ def test_capabilities_are_machine_readable_without_auth(search_config):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("mode", ["fresh", "disabled", "strict", "standalone"])
 def test_no_override_when_generated_server_is_absent_or_excluded(search_config, monkeypatch, mode):
     args = ["-p", "hello"]
@@ -153,6 +158,7 @@ def test_no_override_when_generated_server_is_absent_or_excluded(search_config, 
     assert claude.claude_code_config_path().read_bytes() == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "mode", ["edited", "no_state", "unknown_command", "extra_env", "bad_config", "bad_servers"]
 )
@@ -182,6 +188,7 @@ def test_unknown_ownership_fails_without_changes(search_config, mode):
     assert claude.claude_code_config_path().read_bytes() == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "scope", ["project", "ancestor", "local", "managed", "exclusive", "policy", "env", "caller"]
 )
@@ -211,6 +218,7 @@ def test_conflicting_scope_is_preserved(search_config, scope):
     assert all(path.read_bytes() == data for path, data in before.items())
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("style", ["separate", "equals", "separator"])
 def test_caller_mcp_config_and_prompt_arguments_survive(search_config, style):
     caller = json.dumps({"mcpServers": {"web-search": {"command": "isaac-search"}}})
@@ -229,6 +237,7 @@ def test_caller_mcp_config_and_prompt_arguments_survive(search_config, style):
         assert result[-2:] == ["-p", "hello"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("routing", ["off", "on", "fallback", "relayed"])
 def test_launch_paths_receive_external_override(search_config, monkeypatch, routing):
     calls = []
@@ -257,6 +266,7 @@ def test_launch_paths_receive_external_override(search_config, monkeypatch, rout
     assert _override(calls[0])["env"][PROVIDER_ENV] == "external"
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("has_model", [True, False])
 def test_external_configuration_preserves_saved_entry_and_ownership(
     search_config, monkeypatch, has_model
@@ -282,6 +292,7 @@ def test_external_configuration_preserves_saved_entry_and_ownership(
     assert PROVIDER_ENV not in claude.CLAUDE_SETTINGS_PATH.read_text()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_standalone_refresh_preserves_custom_user_entry(search_config, monkeypatch):
     monkeypatch.delenv(PROVIDER_ENV)
     search_config.config["mcpServers"]["web_search"]["command"] = "custom"
@@ -295,6 +306,7 @@ def test_standalone_refresh_preserves_custom_user_entry(search_config, monkeypat
     assert claude.claude_code_config_path().read_bytes() == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_standalone_without_search_model_preserves_ownership_for_external_launch(
     search_config, monkeypatch, capsys
 ):
@@ -334,6 +346,7 @@ def test_standalone_without_search_model_preserves_ownership_for_external_launch
     assert "Preserving web_search" not in output
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_standalone_refresh_recovers_after_search_models_return(search_config, monkeypatch, capsys):
     """Scenario: a known generated registration outlives temporary missing search models.
 
@@ -381,6 +394,7 @@ def test_standalone_refresh_recovers_after_search_models_return(search_config, m
     assert "Preserving web_search" not in capsys.readouterr().out
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_stale_shared_state_preserves_new_registration_and_falls_back(
     search_config, monkeypatch, capsys
 ):
@@ -416,12 +430,14 @@ def test_stale_shared_state_preserves_new_registration_and_falls_back(
     assert claude.claude_code_config_path().read_bytes() == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_automatic_selection_uses_verified_override(search_config, monkeypatch):
     monkeypatch.setenv(PROVIDER_ENV, AUTOMATIC_PROVIDER)
     entry = _override(claude._external_web_search_args(search_config.state, []))
     assert _exchange(entry)[1]["result"]["tools"] == []
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize("provider", ["external", AUTOMATIC_PROVIDER])
 @pytest.mark.parametrize("scope", ["alias", "strict", "project"])
 def test_only_verified_override_suppresses_marked_helpers(
@@ -463,6 +479,7 @@ def test_only_verified_override_suppresses_marked_helpers(
     assert claude.claude_code_config_path().read_bytes() == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_repeated_caller_mcp_options_keep_override_in_last_group(search_config):
     first = json.dumps({"mcpServers": {"one": {"command": "custom"}}})
     last = json.dumps({"mcpServers": {"two": {"command": "custom"}}})
@@ -473,6 +490,7 @@ def test_repeated_caller_mcp_options_keep_override_in_last_group(search_config):
     assert result[4:] == args[3:]
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_invalid_selection_fails_before_configuration(search_config, monkeypatch):
     monkeypatch.setenv(PROVIDER_ENV, "unknown")
     before = claude.claude_code_config_path().read_bytes()

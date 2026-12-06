@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import claude_config as desktop_config
 from ucode.os_compatibility import subprocess_cross_os
@@ -65,6 +66,7 @@ def _read(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_render_profile_uses_exact_owned_fields_and_full_model_ids(tmp_path: Path) -> None:
     profile = desktop.render_profile(
         model_ids=("databricks/anthropic/claude-sonnet-4", "openai/gpt-oss-120b"),
@@ -101,6 +103,7 @@ def test_render_profile_uses_exact_owned_fields_and_full_model_ids(tmp_path: Pat
     assert "inferenceGatewayCustomHeaders" not in profile
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_render_profile_accepts_custom_headers(tmp_path: Path) -> None:
     profile = desktop.render_profile(
         model_ids=("system.ai.claude-opus-5-5",),
@@ -115,6 +118,7 @@ def test_render_profile_accepts_custom_headers(tmp_path: Path) -> None:
     assert profile["inferenceModels"] == [{"name": "system.ai.claude-opus-5-5"}]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_render_profile_uses_refreshing_otel_helper_without_storing_credentials(tmp_path):
     profile = desktop.render_profile(
         model_ids=("system.ai.claude-sonnet-5",),
@@ -134,6 +138,7 @@ def test_render_profile_uses_refreshing_otel_helper_without_storing_credentials(
     assert "Authorization" not in json.dumps(profile)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_otel_helper_returns_current_headers_on_each_invocation(tmp_path):
     helper = tmp_path / (
         "headers with spaces.cmd" if sys.platform == "win32" else "headers with spaces.sh"
@@ -179,6 +184,7 @@ def test_native_otel_helper_returns_current_headers_on_each_invocation(tmp_path)
     assert "component-token" not in helper.read_text()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_posix_otel_helper_preserves_literal_shell_arguments(tmp_path):
     arguments = ["spaces & $HOME; 'quoted'", "line\nbreak", "100% !value!"]
     command = [str(tmp_path / "python with spaces"), "otel-headers", *arguments]
@@ -187,6 +193,7 @@ def test_posix_otel_helper_preserves_literal_shell_arguments(tmp_path):
     assert shlex.split(helper.removeprefix("#!/bin/sh\nexec ")) == command
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_otel_helper_preserves_arguments_and_child_failure(tmp_path):
     windows = sys.platform == "win32"
     helper = tmp_path / ("headers with spaces.cmd" if windows else "headers with spaces.sh")
@@ -251,6 +258,7 @@ def test_native_otel_helper_preserves_arguments_and_child_failure(tmp_path):
     assert result.stderr == "Refresh failed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_windows_otel_helper_quotes_all_args_and_disables_expansion():
     assert desktop_config.render_otel_helper(
         [r"C:\Program Files\Python!\python.exe", "--profile", "a&b|c<d>e^f(ghi)%NAME%!"],
@@ -261,6 +269,7 @@ def test_windows_otel_helper_quotes_all_args_and_disables_expansion():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_windows_otel_helper_escapes_trailing_backslashes():
     helper = desktop_config.render_otel_helper(
         ["python.exe", "--profile", "profile\\", "C:\\dir\\\\", "last"], windows=True
@@ -271,12 +280,14 @@ def test_windows_otel_helper_escapes_trailing_backslashes():
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("argument", ['bad" & exit', "bad\rline", "bad\nline", "bad\0value"])
 def test_windows_otel_helper_rejects_unsafe_batch_arguments(argument):
     with pytest.raises(desktop.ClaudeDesktopError, match="invalid characters"):
         desktop_config.render_otel_helper(["python.exe", argument], windows=True)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_render_profile_names_the_claude_model_behind_gateway_ids(tmp_path):
     model_ids = ["system.ai.claude-opus-5-5", "custom-model", "system.ai.claude-opus-5-5"]
     behaves_as = {model_ids[0]: "claude-opus-5-5", "not-listed": "claude-haiku-4-5"}
@@ -298,6 +309,7 @@ def test_render_profile_names_the_claude_model_behind_gateway_ids(tmp_path):
     assert profile["inferenceModels"] == [opus, {"name": "custom-model"}, opus]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_render_profile_uses_catalog_labels_without_changing_routing_ids(tmp_path):
     model_ids = ["system.ai.claude-sonnet-5", "custom/claude-opus-5", "claude-haiku-4-5"]
     model_ids.append(model_ids[0])
@@ -327,6 +339,7 @@ def test_render_profile_uses_catalog_labels_without_changing_routing_ids(tmp_pat
     assert profile["inferenceModels"][0]["labelOverride"] == "Claude Sonnet 5 — Fast"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_render_profile_preserves_model_order_duplicates_and_literal_helper_args(tmp_path):
     model_ids = ["model-b", "model-a", "model-b"]
     helper_args = ["auth-helper", "--profile", "profile with spaces"]
@@ -356,6 +369,7 @@ def test_render_profile_preserves_model_order_duplicates_and_literal_helper_args
     assert profile["inferenceCustomHeaders"] == {"x-team": "aig"}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_configure_registers_reserved_profile_without_comment(tmp_path, directory):
     result = _configure(tmp_path / "state.json", profile_key="my profile")
     assert result.profile_id == desktop.PROFILE_ID
@@ -368,6 +382,7 @@ def test_configure_registers_reserved_profile_without_comment(tmp_path, director
     assert result.changed
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_reconfigure_removes_legacy_comment_and_preserves_unrelated_profiles(tmp_path, directory):
     prior = _seed_metadata(directory)
     state_path = tmp_path / "state.json"
@@ -384,6 +399,7 @@ def test_reconfigure_removes_legacy_comment_and_preserves_unrelated_profiles(tmp
     assert not _configure(state_path).changed
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("contents", [b"{broken", b"[]", b"null", b"\\xff", b'{"unknown": true}'])
 def test_configure_replaces_entire_reserved_profile_without_records(tmp_path, directory, contents):
     directory.mkdir()
@@ -413,6 +429,7 @@ def test_configure_replaces_entire_reserved_profile_without_records(tmp_path, di
     assert _read(result.metadata_path) == {"entries": [], "unrelated": {"keep": True}}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("change", ["models", "workspace", "workspace-selector"])
 def test_reconfigure_preserves_connectors_only_for_same_workspace(tmp_path, directory, change):
     state_path = tmp_path / "state.json"
@@ -435,6 +452,7 @@ def test_reconfigure_preserves_connectors_only_for_same_workspace(tmp_path, dire
     assert updated.get("managedMcpServers", []) == (connectors if change == "models" else [])
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_repeat_configure_and_workspace_switch_replace_same_file(tmp_path, directory):
     prior = _seed_metadata(directory)
     state_path = tmp_path / "state.json"
@@ -455,6 +473,7 @@ def test_repeat_configure_and_workspace_switch_replace_same_file(tmp_path, direc
     assert _read(second.metadata_path)["appliedId"] == prior
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_configure_leaves_unrelated_and_old_generated_profiles_untouched(tmp_path, directory):
     prior = _seed_metadata(directory, name="Unity Gateway")
     old_id = _uuid()
@@ -477,6 +496,7 @@ def test_configure_leaves_unrelated_and_old_generated_profiles_untouched(tmp_pat
             assert (directory / name).read_bytes() == contents
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_repeat_configure_preserves_equivalent_json_bytes(tmp_path, directory):
     state_path = tmp_path / "state.json"
     result = _configure(state_path)
@@ -489,6 +509,7 @@ def test_repeat_configure_preserves_equivalent_json_bytes(tmp_path, directory):
     assert {path: path.read_bytes() for path in paths} == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("profile_key", ["team profile", "研发", None])
 def test_configure_replaces_renamed_entry_and_revert_removes_it(tmp_path, directory, profile_key):
     state_path = tmp_path / "state.json"
@@ -510,6 +531,7 @@ def test_configure_replaces_renamed_entry_and_revert_removes_it(tmp_path, direct
     assert _read(result.metadata_path) == {"entries": []}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_configure_drops_stale_fields_and_omitted_headers(tmp_path, directory):
     state_path = tmp_path / "state.json"
     result = _configure(state_path)
@@ -526,6 +548,7 @@ def test_configure_drops_stale_fields_and_omitted_headers(tmp_path, directory):
     assert "inferenceCustomHeaders" not in refreshed
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("deleted", ["profile", "entry", "both", "metadata"])
 def test_configure_recreates_deleted_profile_and_registration(tmp_path, directory, deleted):
     prior = _seed_metadata(directory)
@@ -551,6 +574,7 @@ def test_configure_recreates_deleted_profile_and_registration(tmp_path, director
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("contents", [b"{broken", b"[]", b'{"manually": "changed"}'])
 @pytest.mark.parametrize("state_exists", [True, False])
 def test_revert_deletes_reserved_profile_even_if_edited_or_unrecorded(
@@ -570,6 +594,7 @@ def test_revert_deletes_reserved_profile_even_if_edited_or_unrecorded(
     assert not desktop.revert_claude_desktop(state_path=state_path).changed
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("selection", ["other", "missing-file", "missing-entry", "none"])
 def test_revert_preserves_selection_or_avoids_dangling_selection(tmp_path, directory, selection):
     prior = _seed_metadata(directory)
@@ -589,6 +614,7 @@ def test_revert_preserves_selection_or_avoids_dangling_selection(tmp_path, direc
     assert _read(result.metadata_path).get("appliedId") == (prior if selection == "other" else None)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_reconfigure_saves_most_recent_non_ug_selection(tmp_path, directory):
     _seed_metadata(directory)
     state_path = tmp_path / "state.json"
@@ -605,6 +631,7 @@ def test_reconfigure_saves_most_recent_non_ug_selection(tmp_path, directory):
     assert _read(result.metadata_path)["appliedId"] == selected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("operation", ["configure", "revert"])
 @pytest.mark.parametrize(
     "contents",
@@ -632,6 +659,7 @@ def test_malformed_shared_metadata_fails_without_writes(tmp_path, directory, ope
     assert state_path.read_bytes() == state_before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_revert_deletes_profile_without_shared_metadata(tmp_path, directory):
     state_path = tmp_path / "state.json"
     result = _configure(state_path)
@@ -642,6 +670,7 @@ def test_revert_deletes_profile_without_shared_metadata(tmp_path, directory):
     assert not state_path.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("operation", ["configure", "revert"])
 @pytest.mark.parametrize("failed_file", ["profile", "metadata", "state"])
 @pytest.mark.parametrize("existing", ["absent", "unrecorded", "configured"])
@@ -690,6 +719,7 @@ def test_write_failure_rolls_back_exact_bytes(
     assert (state_path.read_bytes() if state_path.exists() else None) == state_before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("operation", ["configure", "revert"])
 @pytest.mark.parametrize("contents", [b"{broken", b"[]", b'{"prior_applied": "../escape"}'])
 def test_invalid_selection_state_preserves_existing_files(tmp_path, directory, operation, contents):
@@ -706,6 +736,7 @@ def test_invalid_selection_state_preserves_existing_files(tmp_path, directory, o
     assert state_path.read_bytes() == contents
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("malformed", ["duplicate", "name", "id", "applied"])
 def test_metadata_validation_rejects_unsafe_entries_without_writes(tmp_path, directory, malformed):
     state_path = tmp_path / "state.json"
@@ -727,6 +758,7 @@ def test_metadata_validation_rejects_unsafe_entries_without_writes(tmp_path, dir
     assert not state_path.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_writer_rejects_concurrent_changes_without_overwrite(tmp_path):
     path = tmp_path / "profile.json"
     path.write_bytes(b"changed")
@@ -735,6 +767,7 @@ def test_writer_rejects_concurrent_changes_without_overwrite(tmp_path):
     assert path.read_bytes() == b"changed"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("contents", [b'{"enabled": true}', b"#!/bin/sh\nexit 0\n", b"\xff\x00"])
 @pytest.mark.parametrize("mode", [0o600, 0o700])
 def test_writer_uses_explicit_permissions_independently_of_contents(tmp_path, contents, mode):
@@ -750,6 +783,7 @@ def test_writer_uses_explicit_permissions_independently_of_contents(tmp_path, co
     assert not path.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_writer_failed_atomic_replace_restores_bytes_and_permissions(tmp_path, monkeypatch):
     directory = tmp_path / "files"
     directory.mkdir()
@@ -777,6 +811,7 @@ def test_writer_failed_atomic_replace_restores_bytes_and_permissions(tmp_path, m
     assert list(directory.iterdir()) == [path]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("operation", ["configure", "revert"])
 def test_profile_lock_timeout_preserves_files_and_closes_handle(
     tmp_path, directory, monkeypatch, operation
@@ -809,6 +844,7 @@ def test_profile_lock_timeout_preserves_files_and_closes_handle(
     assert (state_path.read_bytes() if state_path.exists() else None) == state_before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_library_leaves_parent_metadata_untouched(tmp_path: Path, directory: Path) -> None:
     _seed_metadata(directory)
     parent_metadata = directory.parent / desktop.META_FILENAME
@@ -823,6 +859,7 @@ def test_native_library_leaves_parent_metadata_untouched(tmp_path: Path, directo
     assert parent_metadata.read_bytes() == before
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_existing_native_library_is_used_before_creating_metadata(
     tmp_path: Path, directory: Path
 ) -> None:
@@ -858,6 +895,7 @@ def directory(native_directory: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return native_directory
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_configure_refresh_and_revert_use_platform_profile_store(
     native_directory: Path, tmp_path: Path
 ) -> None:
@@ -882,6 +920,7 @@ def test_native_configure_refresh_and_revert_use_platform_profile_store(
     assert not configured.profile_path.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_resolution_does_not_install_missing_app(
     native_directory: Path, tmp_path: Path
 ) -> None:
@@ -891,6 +930,7 @@ def test_native_resolution_does_not_install_missing_app(
     assert not (tmp_path / "state.json").exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_revert_without_ownership_does_not_create_files(
     native_directory: Path, tmp_path: Path
 ) -> None:
@@ -903,6 +943,7 @@ def test_native_revert_without_ownership_does_not_create_files(
     assert not state_path.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_resolution_initializes_library_after_app_has_opened(
     native_directory: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -917,6 +958,7 @@ def test_native_resolution_initializes_library_after_app_has_opened(
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_library_file_is_rejected_without_modification(tmp_path, directory):
     directory.write_text("user-owned file", encoding="utf-8")
     state_path = tmp_path / "state.json"
@@ -928,6 +970,7 @@ def test_native_library_file_is_rejected_without_modification(tmp_path, director
     assert not state_path.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_library_creation_failure_does_not_write_state(tmp_path, directory, monkeypatch):
     mkdir = Path.mkdir
 
@@ -946,6 +989,7 @@ def test_native_library_creation_failure_does_not_write_state(tmp_path, director
     assert not state_path.exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_windows_native_path_defaults_to_local_app_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -955,6 +999,7 @@ def test_windows_native_path_defaults_to_local_app_data(
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_unrecognized_native_platform_is_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

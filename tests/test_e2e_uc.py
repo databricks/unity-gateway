@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.cli import configure_shared_state
 from ucode.databricks import (
     discover_model_services,
@@ -42,6 +43,7 @@ def _all_resolved_model_ids(state: dict) -> list[str]:
 
 
 class TestDiscoverModelServicesE2E:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_returns_only_system_ai_models(self, e2e_workspace, e2e_token):
         claude, codex, gemini, oss, reason = discover_model_services(e2e_workspace, e2e_token)
         if not (claude or codex or gemini or oss):
@@ -64,6 +66,7 @@ class TestDiscoverModelServicesE2E:
 
 
 class TestListMcpServicesE2E:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_returns_only_system_ai_mcp_services(self, e2e_workspace, e2e_token):
         names, reason = list_mcp_services(e2e_workspace, e2e_token)
         if not names:
@@ -71,6 +74,7 @@ class TestListMcpServicesE2E:
         non_system = sorted({n for n in names if not n.startswith("system.ai.")})
         assert not non_system, f"Non-system.ai entries leaked through: {non_system[:5]}"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_custom_parent_filters_server_side(self, e2e_workspace, e2e_token):
         names, _ = list_mcp_services(e2e_workspace, e2e_token, parent="main.default")
         if not names:
@@ -78,6 +82,7 @@ class TestListMcpServicesE2E:
         outside = sorted({n for n in names if not n.startswith("main.default.")})
         assert not outside, f"Server returned entries outside main.default: {outside[:5]}"
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_invalid_parent_returns_http_404(self, e2e_workspace, e2e_token):
         names, reason = list_mcp_services(
             e2e_workspace, e2e_token, parent="nope_catalog.nope_schema"
@@ -95,6 +100,7 @@ class TestListMcpServicesE2E:
 
 
 class TestConfigureSharedStateE2E:
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_default_discovers_system_ai(self, monkeypatch, e2e_workspace, e2e_token):
         """No flag, no env: a workspace with UC model-services resolves
         `system.ai.*` ids and never persists a `uc_enabled` flag."""
@@ -108,6 +114,7 @@ class TestConfigureSharedStateE2E:
             f"Expected at least one system.ai.* model id, got: {ids[:5]}"
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.AARUSHISHAH_DB)
     def test_falls_back_to_legacy_when_no_uc_models(self, monkeypatch, e2e_workspace, e2e_token):
         """A workspace without UC model-services must still configure, via the
         legacy per-family Unity Gateway listings (`databricks-*` ids)."""

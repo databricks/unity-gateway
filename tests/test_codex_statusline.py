@@ -11,6 +11,7 @@ import time
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode.constants import (
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
@@ -40,6 +41,7 @@ def _read_lines(stream, replies):
         replies.put(line)
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_launch_config_pins_session_without_credentials(tmp_path):
     controls = tmp_path / "controls with spaces.json"
     config = statusline.launch_config(controls)
@@ -54,6 +56,7 @@ def test_launch_config_pins_session_without_credentials(tmp_path):
     }
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_terminal_config_preserves_features_without_server_settings(tmp_path):
     config = statusline.launch_config(tmp_path / "controls.json")
     config["features"] = {
@@ -81,6 +84,7 @@ def test_terminal_config_preserves_features_without_server_settings(tmp_path):
     assert statusline.tui_config({}) == {}
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_statusline_tool_is_visible_to_the_app_only():
     (tool,) = statusline.respond("tools/list", {})["tools"]
     assert tool["_meta"]["ui"]["visibility"] == ["app"]
@@ -89,6 +93,7 @@ def test_statusline_tool_is_visible_to_the_app_only():
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "state",
     [
@@ -115,6 +120,7 @@ def test_nullable_snapshots_keep_footer_available(tmp_path, monkeypatch, state):
     assert "Codex" in labels
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_footer_tracks_session_toggles_and_current_thread(tmp_path, monkeypatch):
     monkeypatch.setenv(SESSION_ENV_VAR, str(tmp_path / "controls.json"))
     (tmp_path / "controls.json").write_text("{}")
@@ -143,6 +149,7 @@ def test_footer_tracks_session_toggles_and_current_thread(tmp_path, monkeypatch)
     assert "GPT Test" not in _labels(statusline.render(state))
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_footer_handles_missing_snapshot_and_windows_paths(tmp_path, monkeypatch):
     controls = tmp_path / "controls.json"
     controls.write_text("{}")
@@ -153,6 +160,7 @@ def test_footer_handles_missing_snapshot_and_windows_paths(tmp_path, monkeypatch
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "saved,label,color", [(True, "est. saved", "green"), (False, "est. extra cost", "yellow")]
 )
@@ -183,6 +191,7 @@ def test_savings_footer_shows_amount_percentage_and_direction(
     assert "est." not in _labels(statusline.render(state))
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 @pytest.mark.parametrize(
     "suppression", ["off", "savings-off", "pending", "warning", "expired", "corrupt"]
 )
@@ -224,6 +233,7 @@ def test_unavailable_savings_never_hides_routing_status(tmp_path, monkeypatch, s
         assert "ERROR" in labels and LOGS_DETAILS_HINT in labels
 
 
+@pytest.mark.owner(test_owner=TestOwner.JJ27)
 def test_warning_and_savings_use_the_same_validation_snapshot(tmp_path, monkeypatch):
     controls = tmp_path / "controls.json"
     controls.write_text("{}")
@@ -252,6 +262,7 @@ def test_warning_and_savings_use_the_same_validation_snapshot(tmp_path, monkeypa
     assert "est." not in labels
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     ("enabled", "label", "background"), [(True, "ON", "green"), (False, "OFF", "#808080")]
 )
@@ -275,6 +286,7 @@ def test_footer_matches_claude_badges(tmp_path, monkeypatch, enabled, label, bac
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("contents", [None, "not-json", "[]", '{"unrecognized": "1"}'])
 def test_unreadable_controls_show_unknown_and_recover(tmp_path, monkeypatch, contents):
     controls = tmp_path / "controls.json"
@@ -304,6 +316,7 @@ def _controls(tmp_path, monkeypatch, enabled):
     return controls
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize(
     ("enabled", "validation", "dismissed", "expected"),
     [
@@ -359,6 +372,7 @@ def test_footer_shows_the_validation_state(
     assert labels.startswith(" ".join(("smart router", *expected)))
 
 
+@pytest.mark.owner(test_owner=TestOwner.ASTEELE_DB)
 @pytest.mark.parametrize(
     ("age_seconds", "expected"),
     [
@@ -379,6 +393,7 @@ def test_footer_has_no_badge_while_the_startup_check_is_pending(
     assert _labels(statusline.render({})) == expected
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_footer_does_not_retry_blocked_file_reads(tmp_path, monkeypatch):
     def blocked(*_args, **_kwargs):
         raise PermissionError("locked")
@@ -391,12 +406,14 @@ def test_footer_does_not_retry_blocked_file_reads(tmp_path, monkeypatch):
     assert "smart router UNKNOWN" in _labels(statusline.render({}))
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_missing_session_controls_never_uses_inherited_on_state(monkeypatch):
     monkeypatch.delenv(SESSION_ENV_VAR, raising=False)
     monkeypatch.setenv(ENABLE_SMART_ROUTING_ENV_VAR, "1")
     assert "smart router UNKNOWN" in _labels(statusline.render({}))
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_stdio_errors_leave_provider_available():
     requests = [
         "not-json",
@@ -417,6 +434,7 @@ def test_stdio_errors_leave_provider_available():
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_real_stdio_process_keeps_sessions_separate_and_polls_live_controls():
     processes = []
     try:
@@ -495,6 +513,7 @@ def test_real_stdio_process_keeps_sessions_separate_and_polls_live_controls():
             controls.parent.rmdir()
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_footer_names_auto_main_model_only_for_auto_session(tmp_path, monkeypatch):
     controls = tmp_path / "controls.json"
     controls.write_text("{}")

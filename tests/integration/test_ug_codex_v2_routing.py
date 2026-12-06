@@ -25,6 +25,8 @@ from utils.managed import use_managed_config_fixture
 from utils.request_recorder import TuiRequestRecorder
 from utils.terminal import AgentTerminal
 
+from tests.owners import TestOwner
+
 pytestmark = [
     pytest.mark.tui,
     pytest.mark.codex,
@@ -74,6 +76,7 @@ def _seed_user_owned_native_codex_settings(session) -> tuple[Path, bytes, bytes]
     return catalog, config.read_bytes(), catalog.read_bytes()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize(
     ("model_args", "managed_catalog"),
     [

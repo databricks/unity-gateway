@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 import ucode.skills_list as sl
+from tests.owners import TestOwner
 from ucode.skills_api import SkillRef
 
 WS = "https://example.databricks.com"
@@ -44,12 +45,14 @@ class TestConfiguredSkills:
             sl, "list_schema_skills", lambda ws, tok, c, s: by_schema.get(f"{c}.{s}", ([], None))
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_downloaded_only_is_visible_to_all_agents(self, monkeypatch):
         self._downloaded(monkeypatch, ["main.default.alpha"])
         self._mcp(monkeypatch, {}, {})
 
         assert as_tuples(sl._configured_skills({})) == [("alpha", "main.default", "local", "all")]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_mcp_scope_expands_to_named_skills_for_its_agents(self, monkeypatch):
         self._downloaded(monkeypatch, [])
         self._mcp(
@@ -62,6 +65,7 @@ class TestConfiguredSkills:
             ("alpha", "main.default", "mcp", "claude,codex")
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_downloaded_and_scoped_shows_both(self, monkeypatch):
         self._downloaded(monkeypatch, ["main.default.alpha"])
         self._mcp(
@@ -72,6 +76,7 @@ class TestConfiguredSkills:
             ("alpha", "main.default", "local,mcp", "all")
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_sorted_by_location_then_name(self, monkeypatch):
         self._downloaded(monkeypatch, ["a.a.zeta", "shared.s.gamma", "shared.s.alpha"])
         self._mcp(monkeypatch, {}, {})
@@ -82,6 +87,7 @@ class TestConfiguredSkills:
             ("gamma", "shared.s"),
         ]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_repeated_installs_of_one_skill_collapse_to_one_row(self, monkeypatch):
         records = [
             {"fqn": "main.default.alpha", "bundle_name": "alpha", "base": "/home/me"},
@@ -92,6 +98,7 @@ class TestConfiguredSkills:
 
         assert as_tuples(sl._configured_skills({})) == [("alpha", "main.default", "local", "all")]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_failed_schema_listing_keeps_the_scope_with_a_placeholder(self, monkeypatch):
         warnings: list[str] = []
         monkeypatch.setattr(sl, "print_warning", warnings.append)
@@ -105,12 +112,14 @@ class TestConfiguredSkills:
         ]
         assert warnings and "main.default" in warnings[0]
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_no_configured_skills_returns_no_rows(self, monkeypatch):
         self._downloaded(monkeypatch, [])
         self._mcp(monkeypatch, {}, {})
 
         assert sl._configured_skills({}) == []
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_empty_state_prints_a_note(self, monkeypatch):
         notes: list[str] = []
         monkeypatch.setattr(sl, "_configured_skills", lambda _state: [])
@@ -139,6 +148,7 @@ class TestConfiguredSkillCountsByAgent:
             sl, "list_schema_skills", lambda ws, tok, c, s: by_schema.get(f"{c}.{s}", ([], None))
         )
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_downloaded_skills_reach_every_agent(self, monkeypatch):
         self._downloaded(monkeypatch, ["main.default.alpha", "main.default.beta"])
         self._mcp(monkeypatch, {}, {})
@@ -149,6 +159,7 @@ class TestConfiguredSkillCountsByAgent:
             "gemini": 2,
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_combines_local_and_per_agent_mcp_skills(self, monkeypatch):
         self._downloaded(monkeypatch, ["main.default.alpha"])
         self._mcp(
@@ -166,6 +177,7 @@ class TestConfiguredSkillCountsByAgent:
             "gemini": 1,  # alpha (local only)
         }
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_unreadable_schema_is_skipped(self, monkeypatch):
         self._downloaded(monkeypatch, [])
         self._mcp(
@@ -176,6 +188,7 @@ class TestConfiguredSkillCountsByAgent:
 
         assert sl.configured_skill_counts_by_agent({}, ["claude"]) == {"claude": 1}
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_token_error_yields_local_only(self, monkeypatch):
         def _raise(*_a, **_k):
             raise RuntimeError("no token")
@@ -186,6 +199,7 @@ class TestConfiguredSkillCountsByAgent:
 
         assert sl.configured_skill_counts_by_agent({}, ["claude"]) == {"claude": 1}
 
+    @pytest.mark.owner(test_owner=TestOwner.XSH310)
     def test_agent_without_skills_counts_zero(self, monkeypatch):
         self._downloaded(monkeypatch, [])
         self._mcp(monkeypatch, {}, {})

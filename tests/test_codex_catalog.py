@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.owners import TestOwner
 from ucode import databricks as db_mod
 from ucode.agents import codex_catalog as catalog
 
@@ -32,6 +33,7 @@ def bundled():
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 @pytest.mark.parametrize("multi_agent_tools_in_code_mode", [False, True, None])
 def test_gpt_metadata_preserved_with_admin_identity_and_order(
     bundled, multi_agent_tools_in_code_mode
@@ -67,6 +69,7 @@ def test_gpt_metadata_preserved_with_admin_identity_and_order(
     assert bundled == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_hosted_services_get_readable_labels_and_keep_full_slugs(bundled):
     names = ["system.ai.kimi-k3", "main.team.custom", "plain"]
     models = catalog.build_codex_catalog(bundled, names)["models"]
@@ -77,6 +80,7 @@ def test_hosted_services_get_readable_labels_and_keep_full_slugs(bundled):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_duplicate_labels_fall_back_to_full_ids_but_not_hidden_aliases(bundled):
     names = ["system.ai.kimi-k3", "main.team.kimi-k3", "system.ai.other", "system.ai.gpt-6-astra"]
     models = catalog.build_codex_catalog(bundled, names)["models"]
@@ -90,6 +94,7 @@ def test_duplicate_labels_fall_back_to_full_ids_but_not_hidden_aliases(bundled):
     assert models[4]["visibility"] == "hide"
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_provider_labels_keep_dotted_versions_and_full_slugs(bundled):
     names = ["main.default.lill-oai.gpt-6.1-sol", "main.default.lill-oai.gpt-6.1-terra"]
     models = catalog.build_codex_catalog(bundled, names)["models"]
@@ -99,6 +104,7 @@ def test_provider_labels_keep_dotted_versions_and_full_slugs(bundled):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_only_selected_gpt_models_get_hidden_routing_aliases(bundled):
     names = ["system.ai.gpt-6-astra", "system.ai.gpt-5-2", "gpt-5.2"]
     models = catalog.build_codex_catalog(bundled, names)["models"]
@@ -107,6 +113,7 @@ def test_only_selected_gpt_models_get_hidden_routing_aliases(bundled):
     assert "gpt-5.6-sol" not in {m["slug"] for m in models}
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 @pytest.mark.parametrize("name", ["gpt-99", "system.ai.gpt-99", "databricks-gpt-99"])
 def test_missing_gpt_uses_generic_compatibility_metadata(bundled, name):
     warnings = []
@@ -131,6 +138,7 @@ def test_missing_gpt_uses_generic_compatibility_metadata(bundled, name):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("name", ["system.ai.gpt-4o", "gpt-4.1", "databricks-gpt-4o-mini"])
 def test_missing_pre_reasoning_gpt_keeps_none_only_reasoning(bundled, name):
     model = catalog.build_codex_catalog(bundled, [name])["models"][0]
@@ -141,6 +149,7 @@ def test_missing_pre_reasoning_gpt_keeps_none_only_reasoning(bundled, name):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_missing_managed_gpt_keeps_hidden_native_alias(bundled):
     models = catalog.build_codex_catalog(bundled, ["system.ai.gpt-6-1-sol"])["models"]
 
@@ -157,6 +166,7 @@ def test_missing_managed_gpt_keeps_hidden_native_alias(bundled):
     assert models[1]["supported_reasoning_levels"] is not models[0]["supported_reasoning_levels"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_legacy_gpt_alias_uses_native_metadata(bundled):
     models = catalog.build_codex_catalog(bundled, ["databricks-gpt-5-6-sol"])["models"]
     assert models[0]["base_instructions"] == bundled[1]["base_instructions"]
@@ -165,6 +175,7 @@ def test_legacy_gpt_alias_uses_native_metadata(bundled):
     assert models[1]["visibility"] == "hide"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_custom_services_use_destination_metadata_and_keep_request_identity(bundled):
     names = [
         "mlops_ont.models.codegen-gpt-6-luna",
@@ -200,6 +211,7 @@ def test_custom_services_use_destination_metadata_and_keep_request_identity(bund
     assert bundled == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("target", ["gpt-4o", "unknown-deployment"])
 def test_destination_identity_overrides_misleading_gpt_service_name(bundled, target):
     name = "main.team.gpt-6-astra"
@@ -210,6 +222,7 @@ def test_destination_identity_overrides_misleading_gpt_service_name(bundled, tar
     assert model["context_window"] == 32768
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("target", ["system.ai.databricks-gpt-6-astra", "databricks-gpt-6-astra"])
 def test_destination_model_resource_uses_native_metadata(bundled, target):
     name = "main.team.opaque"
@@ -221,6 +234,7 @@ def test_destination_model_resource_uses_native_metadata(bundled, target):
     assert models[0]["context_window"] == bundled[2]["context_window"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_multiple_destinations_with_same_model_use_native_metadata(monkeypatch, bundled):
     service = {
         "config": {
@@ -258,6 +272,7 @@ def test_multiple_destinations_with_same_model_use_native_metadata(monkeypatch, 
     assert result["models"][0]["base_instructions"] == bundled[2]["base_instructions"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_mixed_destinations_use_only_shared_capabilities(bundled):
     first = {
         **bundled[1],
@@ -320,6 +335,7 @@ def test_mixed_destinations_use_only_shared_capabilities(bundled):
     assert native == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "targets,expected_default,expected_efforts",
     [
@@ -338,6 +354,7 @@ def test_mixed_reasoning_uses_shared_native_or_fallback_levels(
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == expected_efforts
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_mixed_destinations_without_shared_effort_fail_actionably(bundled):
     with pytest.raises(RuntimeError, match="no reasoning effort supported by every destination"):
         catalog.build_codex_catalog(
@@ -345,6 +362,7 @@ def test_mixed_destinations_without_shared_effort_fail_actionably(bundled):
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_mixed_destinations_without_shared_input_fail_actionably(bundled):
     bundled[1]["input_modalities"] = ["text"]
     bundled[2]["input_modalities"] = ["image"]
@@ -356,6 +374,7 @@ def test_mixed_destinations_without_shared_input_fail_actionably(bundled):
         )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_mixed_primary_and_fallback_models_are_resolved(monkeypatch, bundled):
     def destination(model):
         return {"external_model_config": {"target": {"model": model}}}
@@ -389,6 +408,7 @@ def test_mixed_primary_and_fallback_models_are_resolved(monkeypatch, bundled):
     assert model["default_reasoning_level"] == "high"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_prepare_catalog_resolves_custom_destinations_with_selected_credentials(
     monkeypatch, bundled
 ):
@@ -441,6 +461,7 @@ def test_prepare_catalog_resolves_custom_destinations_with_selected_credentials(
     assert result["models"][2]["default_reasoning_level"] == "max"
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize(
     "service,reason",
     [
@@ -474,6 +495,7 @@ def test_unresolved_destinations_warn_without_guessing_metadata(
     assert (reason or "backing model identities") in warnings[0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_native_models_do_not_require_destination_lookup(monkeypatch, bundled):
     monkeypatch.setattr(
         catalog,
@@ -491,6 +513,7 @@ def test_native_models_do_not_require_destination_lookup(monkeypatch, bundled):
     assert result["models"][0]["base_instructions"] == bundled[2]["base_instructions"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.parametrize("error", [RuntimeError("expired"), OSError("unavailable")])
 def test_service_metadata_auth_failure_warns_and_keeps_catalog(monkeypatch, bundled, error):
     def token():
@@ -515,6 +538,7 @@ def test_service_metadata_auth_failure_warns_and_keeps_catalog(monkeypatch, bund
     assert "check your workspace login" in warnings[0]
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_service_metadata_lookups_share_time_budget(monkeypatch, bundled):
     clock = iter([100, 102, 106])
     monkeypatch.setattr(catalog, "monotonic", lambda: next(clock))
@@ -545,6 +569,7 @@ def test_service_metadata_lookups_share_time_budget(monkeypatch, bundled):
     assert "time budget exhausted" in warnings[1]
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
     models = catalog.build_codex_catalog(bundled, ["main.team.custom", "another"])["models"]
     first = models[0]
@@ -568,6 +593,7 @@ def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
     assert catalog._HOSTED_DEFAULTS["input_modalities"] == ["text"]
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.parametrize(
     "name,modalities,efforts",
     [
@@ -587,18 +613,21 @@ def test_known_hosted_capabilities(bundled, name, modalities, efforts):
     assert model["default_reasoning_level"] == efforts[-1]
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bundled):
     model = catalog.build_codex_catalog(bundled, ["custom.schema.kimi-k3"])["models"][0]
     assert model["input_modalities"] == ["text"]
     assert model["context_window"] == 32768
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_native_non_gpt_metadata_takes_precedence(bundled):
     native = {**bundled[0], "slug": "kimi-k3", "context_window": 123456}
     model = catalog.build_codex_catalog([*bundled, native], ["system.ai.kimi-k3"])["models"][0]
     assert model["context_window"] == 123456
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_baseline_is_any_ordinary_tool_model_not_a_pinned_slug(bundled):
     # gpt-5.2 gone; the remaining ordinary-tool model serves as the skeleton.
     without_gpt52 = [{**bundled[1], "tool_mode": None}, bundled[2]]
@@ -607,6 +636,7 @@ def test_baseline_is_any_ordinary_tool_model_not_a_pinned_slug(bundled):
     assert model["tool_mode"] is None
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_missing_baseline_does_not_affect_gpt(bundled):
     without_baseline = bundled[1:]  # leaves only code-mode models, no ordinary-tool skeleton
     assert catalog.build_codex_catalog(without_baseline, ["gpt-6-astra"])["models"]
@@ -614,6 +644,7 @@ def test_missing_baseline_does_not_affect_gpt(bundled):
         catalog.build_codex_catalog(without_baseline, ["kimi-k3"])
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 def test_extract_and_validate_with_same_binary_in_isolation(monkeypatch, bundled):
     calls = []
     homes = []
@@ -645,6 +676,7 @@ def test_extract_and_validate_with_same_binary_in_isolation(monkeypatch, bundled
     assert not homes[0].exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ARNAVSINGHVI11)
 def test_unscoped_routing_catalog_retains_native_menu(monkeypatch, bundled):
     original = copy.deepcopy(bundled)
     monkeypatch.setattr(
@@ -664,6 +696,7 @@ def test_unscoped_routing_catalog_retains_native_menu(monkeypatch, bundled):
     assert bundled == original
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 def test_validate_discovered_catalog_with_same_binary_in_isolation(monkeypatch):
     discovered = {
         "models": [
@@ -709,6 +742,7 @@ def test_validate_discovered_catalog_with_same_binary_in_isolation(monkeypatch):
     assert not homes[0].exists()
 
 
+@pytest.mark.owner(test_owner=TestOwner.ANDY_XU_DB)
 @pytest.mark.parametrize(
     "error",
     [
@@ -733,6 +767,7 @@ def test_validate_discovered_catalog_failure_is_actionable_without_payload(monke
     assert "catalog secret" not in str(raised.value)
 
 
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
 def test_missing_gpt_warning_is_printed_after_validation(monkeypatch, bundled):
     calls = []
     warnings = []
@@ -756,6 +791,7 @@ def test_missing_gpt_warning_is_printed_after_validation(monkeypatch, bundled):
     ]
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.parametrize(
     "stdout",
     [
@@ -782,6 +818,7 @@ def test_invalid_bundled_catalog_blocks_without_validation(monkeypatch, stdout):
     assert len(calls) == 1
 
 
+@pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
 @pytest.mark.parametrize("fail_validation", [False, True])
 @pytest.mark.parametrize(
     "error",
@@ -807,6 +844,7 @@ def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validati
 
 
 class TestRunCatalogCommand:
+    @pytest.mark.owner(test_owner=TestOwner.MASONC08)
     def test_decodes_utf8_output_even_when_locale_defaults_to_cp1252(self, tmp_path, monkeypatch):
         # Force the dependency's omitted encoding to behave like Windows on every host.
         real_run = catalog.subprocess.run
@@ -823,12 +861,14 @@ class TestRunCatalogCommand:
 
 
 class TestConfiguredPaths:
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_lists_catalog_when_a_static_model_list_drives_codex(self):
         from ucode.agents.codex import CODEX_MODEL_CATALOG_PATH, configured_paths
 
         paths = configured_paths({"codex_static_models": ["system.ai.gpt-5-6-sol"]})
         assert str(CODEX_MODEL_CATALOG_PATH) in paths
 
+    @pytest.mark.owner(test_owner=TestOwner.DAVID_SIQI_LIU)
     def test_omits_catalog_without_a_static_list_or_under_a_provider(self):
         from ucode.agents.codex import CODEX_MODEL_CATALOG_PATH, configured_paths
 

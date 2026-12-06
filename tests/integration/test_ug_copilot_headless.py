@@ -11,9 +11,12 @@ from utils.evidence import (
     copilot_selected_models,
 )
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.copilot]
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_headless_completes_file_task(live_session, workspace):
     """Scenario: configure Copilot, then run a headless Claude prompt through `ug copilot`.
 
@@ -53,6 +56,7 @@ def test_ug_copilot_headless_completes_file_task(live_session, workspace):
     assert_no_session_registry_left(session)
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_headless_gpt_responses_task(live_session, workspace):
     """Scenario: configure Copilot, then run a headless GPT prompt through `ug copilot`.
 

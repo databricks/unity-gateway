@@ -11,6 +11,8 @@ from utils.model_discovery import claude_model_in_picker
 from utils.request_recorder import record_claude_response_protocol, served_inference_request
 from utils.terminal import AgentTerminal
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.claude, pytest.mark.claude_relay]
 
 # Anthropic gateway model catalog; a Databricks-hosted id here is namespace-qualified, which is
@@ -38,6 +40,7 @@ def _databricks_hosted_model(workspace: str, token: str) -> str:
     return model
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 def test_ug_claude_relayed_serves_subscription_and_databricks_models(
     live_session, workspace, claude_relayed_provider, claude_oauth_token
 ):
@@ -102,6 +105,7 @@ def test_ug_claude_relayed_serves_subscription_and_databricks_models(
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.MASONC08)
 @pytest.mark.managed_fixture
 @pytest.mark.tui
 def test_ug_claude_relayed_picker_and_smart_routing(live_session, workspace, claude_oauth_token):

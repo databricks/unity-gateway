@@ -15,6 +15,8 @@ import pytest
 from utils.constants import CODEX_TEST_MODEL
 from utils.evidence import FileTask
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live]
 
 SCOPES = ["default", "user", "skip_os_settings", "global"]
@@ -109,6 +111,7 @@ def _check_scope(request, session, workspace, scope, *, agent, launch):
     assert_user_file_kept()
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 @pytest.mark.claude
 @pytest.mark.parametrize("scope", SCOPES)
 def test_ug_configure_scope_claude(request, live_session, workspace, scope):
@@ -139,6 +142,7 @@ def test_ug_configure_scope_claude(request, live_session, workspace, scope):
     )
 
 
+@pytest.mark.owner(test_owner=TestOwner.JTSIV1)
 @pytest.mark.codex
 @pytest.mark.parametrize("scope", SCOPES)
 def test_ug_configure_scope_codex(request, live_session, workspace, scope):

@@ -9,9 +9,12 @@ from utils.evidence import FileTask, fresh_id
 from utils.managed import use_managed_config_fixture
 from utils.sql import resolve_trace_table, resolve_warehouse_id, wait_for_count
 
+from tests.owners import TestOwner
+
 pytestmark = [pytest.mark.live, pytest.mark.copilot]
 
 
+@pytest.mark.owner(test_owner=TestOwner.XI_DB)
 def test_ug_copilot_exports_trace_to_configured_table(live_session, workspace):
     """Scenario: resolve the trace table, configure Copilot, and run a uniquely marked task.
 
