@@ -57,33 +57,31 @@ def build_mcp_server_entry(argv: list[str]) -> dict:
     }
 
 
-def _config_exists_and_is_rewritable() -> bool:
-    """Whether the config exists. Raises for one that can't be read as a JSON object, since
-    replacing it would drop the user's own servers."""
+def _read_config_for_rewrite() -> dict | None:
+    """The config to rewrite, or ``None`` when it doesn't exist. Raises for one that isn't a JSON
+    object, since replacing it would drop the user's own servers; a blank file holds none."""
     path = CURSOR_MCP_CONFIG_PATH
     try:
         if not path.exists():
-            return False
-        text = path.read_text(encoding="utf-8")
+            return None
+        raw = path.read_bytes()
     except OSError as exc:
         raise RuntimeError(f"Could not read Cursor MCP config at {path}: {exc.strerror}") from exc
-    except UnicodeError:
-        text = ""
     try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
+        text = raw.decode("utf-8")
+        data = json.loads(text) if text.strip() else {}
+    except (UnicodeError, json.JSONDecodeError):
         data = None
     if not isinstance(data, dict):
         raise RuntimeError(f"Cursor MCP config at {path} is invalid. Fix it, then rerun.")
-    return True
+    return data
 
 
 def _upsert_mcp_server(name: str, entry: dict) -> bool:
     """Add (or replace) one entry in ~/.cursor/mcp.json's `mcpServers`, merging so
     unrelated entries the user already configured survive. Returns True when an
     entry with this name was already present (i.e. this was a replacement)."""
-    _config_exists_and_is_rewritable()
-    existing = read_json_safe(CURSOR_MCP_CONFIG_PATH)
+    existing = _read_config_for_rewrite() or {}
     mcp_servers = existing.get("mcpServers")
     if not isinstance(mcp_servers, dict):
         mcp_servers = {}
@@ -96,7 +94,7 @@ def _upsert_mcp_server(name: str, entry: dict) -> bool:
 
 def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
     """Apply ``add``/``remove`` to Cursor's `mcpServers` in a single read-modify-write. Returns the names actually removed."""
-    if not _config_exists_and_is_rewritable() and not add:
+    if _read_config_for_rewrite() is None and not add:
         return set()
     return apply_json_mcp_diff(CURSOR_MCP_CONFIG_PATH, "mcpServers", add, remove)
 
