@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -166,3 +168,19 @@ class TestWriteUserMcpServers:
             write()
 
         assert path.read_bytes() == invalid.encode("latin-1")
+
+    @pytest.mark.skipif(
+        sys.platform == "win32" or getattr(os, "geteuid", lambda: 0)() == 0,
+        reason="needs POSIX permissions as a non-root user",
+    )
+    def test_unreadable_config_is_reported_as_unreadable(self, tmp_path, monkeypatch):
+        path = tmp_path / "mcp.json"
+        path.write_text("{}")
+        path.chmod(0)
+        monkeypatch.setattr(cursor, "CURSOR_MCP_CONFIG_PATH", path)
+
+        try:
+            with pytest.raises(RuntimeError, match="Could not read Cursor MCP config"):
+                cursor.write_user_mcp_servers({"svc": {"command": "ug"}}, set())
+        finally:
+            path.chmod(0o600)

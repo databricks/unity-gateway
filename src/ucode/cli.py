@@ -7039,7 +7039,8 @@ def configure(
             # model-agent configure path. Split it out: model agents configure
             # normally; cursor only needs workspace state established here, and
             # its MCP servers are added separately via `ug mcp add`
-            # (which picks cursor up through MCP_ONLY_CLIENTS). If cursor is the
+            # (which picks cursor up through MCP_ONLY_CLIENTS when `cursor-agent` is
+            # installed; otherwise `ug mcp add --agents cursor`). If cursor is the
             # only agent, do a workspace-only configure so that a later `ug mcp
             # add` run has a current workspace to target.
             requested = [a.strip().lower() for a in agents.split(",") if a.strip()]

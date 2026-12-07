@@ -521,7 +521,8 @@ ug mcp add --agents codex --names system.ai.github --profile DEFAULT
 Codex, and Cursor work even if their CLI is not on PATH: UG writes their user MCP
 config directly (for Cursor, `~/.cursor/mcp.json`, which the Cursor app and
 `cursor-agent` share). If that file already exists, UG detects the client without its CLI.
-Without `cursor-agent`, Cursor is updated only after you select it once with `--agents`.
+Without `cursor-agent`, Cursor is updated only after you select it once with
+`ug mcp add --agents cursor`.
 This works on macOS, Windows, and Linux; other agents need their CLI on PATH.
 Without a CLI, status shows the saved config but cannot check the connection.
 
