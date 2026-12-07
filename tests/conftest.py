@@ -451,6 +451,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     from ucode.agents import codex as codex_mod
     from ucode.agents import copilot as copilot_mod
     from ucode.agents import genie as genie_mod
+    from ucode.agents import cursor as cursor_mod
     from ucode.agents import vscode as vscode_mod
     from ucode.agents.desktop import claude as desktop_mod
     from ucode.agents.desktop import copilot_app as copilot_app_mod
@@ -654,6 +655,8 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
         copilot_mod, "LEGACY_MCP_BACKUP_PATH", state_dir / "copilot-ucode-mcp-config.backup.json"
     )
     monkeypatch.delenv("COPILOT_HOME", raising=False)
+    # An existing file here makes Cursor an available MCP client even without its CLI.
+    monkeypatch.setattr(cursor_mod, "CURSOR_MCP_CONFIG_PATH", tmp_path / ".cursor" / "mcp.json")
 
     def reject_privileged_write(path, _desired_text):
         pytest.fail(

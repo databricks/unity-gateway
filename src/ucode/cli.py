@@ -2991,8 +2991,8 @@ def mcp_add(
         typer.Option(
             "--agents",
             help="Comma-separated coding agents to register the server(s) for (e.g. "
-            "claude,codex,cursor). Claude/Codex user config can be written even without a CLI on "
-            "PATH. MCP registration is independent of model setup. Without --agents, "
+            "claude,codex,cursor). Claude/Codex/Cursor user config can be written even without a "
+            "CLI on PATH. MCP registration is independent of model setup. Without --agents, "
             "the server is registered for every already-configured agent.",
         ),
     ] = None,

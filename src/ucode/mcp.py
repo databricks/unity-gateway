@@ -165,6 +165,8 @@ CONFIG_WRITABLE_MCP_CLIENTS: dict[str, Callable[[], Path]] = {
     "claude": lambda: claude.claude_code_config_path(),
     "codex": lambda: codex.user_mcp_config_path(),
     "genie": lambda: genie.config_path(),
+    # The Cursor app and `cursor-agent` share this file.
+    "cursor": lambda: cursor.CURSOR_MCP_CONFIG_PATH,
 }
 SKILLS_MCP_KIND = "skills"
 SKILLS_MCP_SERVER_NAME = "databricks-skill-registry"
@@ -330,10 +332,23 @@ def _mcp_cli_available(client: str) -> bool:
     return shutil.which(str(MCP_CLIENTS[client]["binary"])) is not None
 
 
+def _cli_registration_unavailable(client: str) -> bool:
+    """Claude and Codex register through their CLIs; without one, ug edits the config itself.
+    Cursor's writers never use its CLI."""
+    return (
+        client in CONFIG_WRITABLE_MCP_CLIENTS
+        and client != "cursor"
+        and not _mcp_cli_available(client)
+    )
+
+
 def _config_only_mcp_client(client: str) -> bool:
     """A client with a readable user config and no CLI; presence is not live health."""
     path = CONFIG_WRITABLE_MCP_CLIENTS.get(client)
-    return path is not None and path().is_file()
+    try:
+        return path is not None and path().is_file()
+    except OSError:
+        return False
 
 
 def configured_mcp_clients(state: dict, installed_clients: list[str]) -> list[str]:
@@ -341,10 +356,12 @@ def configured_mcp_clients(state: dict, installed_clients: list[str]) -> list[st
     if not isinstance(configured_tools, list):
         configured_tools = []
     configured = set(configured_tools) | set(state.get("mcp_clients") or [])
+    # A config file alone (e.g. the Cursor app's) is not a request for ug's servers.
     return [
         client
         for client in MCP_CLIENTS
-        if client in installed_clients and (client in configured or client in MCP_ONLY_CLIENTS)
+        if client in installed_clients
+        and (client in configured or (client in MCP_ONLY_CLIENTS and _mcp_cli_available(client)))
     ]
 
 
@@ -482,7 +499,7 @@ def configure_client_mcp_server(
 ) -> list[str]:
     # The desktop apps read these files on every OS. An explicitly selected client can be
     # configured before its CLI is on PATH; the writer creates the user config if needed.
-    if client in CONFIG_WRITABLE_MCP_CLIENTS and not _mcp_cli_available(client):
+    if _cli_registration_unavailable(client):
         entry = _managed_mcp_entry(
             client,
             url,
@@ -563,7 +580,7 @@ def configure_client_mcp_server(
 
 
 def remove_client_mcp_server(client: str, name: str) -> list[str]:
-    if client in CONFIG_WRITABLE_MCP_CLIENTS and not _mcp_cli_available(client):
+    if _cli_registration_unavailable(client):
         removed = _MCP_CLIENT_MODULES[client].write_user_mcp_servers({}, {name})
         return [MCP_USER_SCOPE] if removed else []
     if client == "claude":
@@ -2653,7 +2670,7 @@ def setup_mcp_clients(
     if not installed_clients and not explicit_direct:
         raise RuntimeError(
             "No supported MCP clients are available. Install a client CLI or select "
-            "Claude Code or Codex with `ug mcp add --agents`."
+            "Claude Code, Codex or Cursor with `ug mcp add --agents`."
         )
     clients = configured_mcp_clients(state, installed_clients)
     clients.extend(
@@ -3411,10 +3428,14 @@ def query_live_mcp_status(client: str) -> dict[str, str]:
     statuses = parse_mcp_list_output(client, output) if output is not None else {}
     if config_only:
         # A config-only client has no CLI to probe. Report config presence, not connection
-        # health. Codex exposes a local enabled bit; Claude's connection remains unknown.
+        # health. Codex exposes a local enabled bit; Claude's and Cursor's connections remain
+        # unknown.
         if client == "claude":
             servers = read_json_safe(claude.claude_code_config_path()).get("mcpServers")
             managed = claude.read_managed_mcp_urls()
+        elif client == "cursor":
+            servers = read_json_safe(cursor.CURSOR_MCP_CONFIG_PATH).get("mcpServers")
+            managed = {}
         else:
             servers = read_toml_safe(codex.user_mcp_config_path()).get("mcp_servers")
             managed = codex.read_managed_mcp_urls()

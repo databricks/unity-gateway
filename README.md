@@ -495,7 +495,7 @@ subscription token and Databricks gateway token on macOS, Windows, and Linux.
 ## MCP Servers
 
 Use `ug mcp add` to register Databricks MCP servers for coding agents. Cursor
-Agent supports MCP only and requires `cursor-agent` on PATH.
+supports MCP only; `ug cursor` requires `cursor-agent` on PATH.
 
 Run `ug mcp add` without options to browse services by name, UC location,
 and status. ✓ means configured (or managed by the workspace); ✗ means not configured.
@@ -517,9 +517,11 @@ ug mcp add --agents cursor --names system.ai.github --workspace https://first.da
 ug mcp add --agents codex --names system.ai.github --profile DEFAULT
 ```
 
-`--agents` adds MCP servers without changing an agent's models. Claude Code and
-Codex work even if their CLI is not on PATH: UG writes their user MCP config
-directly. If that file already exists, UG detects the client without its CLI.
+`--agents` adds MCP servers without changing an agent's models. Claude Code,
+Codex, and Cursor work even if their CLI is not on PATH: UG writes their user MCP
+config directly (for Cursor, `~/.cursor/mcp.json`, which the Cursor app and
+`cursor-agent` share). If that file already exists, UG detects the client without its CLI.
+Without `cursor-agent`, Cursor is updated only after you select it once with `--agents`.
 This works on macOS, Windows, and Linux; other agents need their CLI on PATH.
 Without a CLI, status shows the saved config but cannot check the connection.
 

@@ -145,3 +145,24 @@ class TestWriteUserMcpServers:
         assert servers["mine"] == {"command": "z"}  # user's own kept
         assert "gone" not in servers
         assert servers["svc"] == {"command": "ug", "args": ["mcp-proxy", "u"]}
+
+    @pytest.mark.parametrize("invalid", ["[]", '{"mcpServers": ', "\xff"])
+    @pytest.mark.parametrize(
+        "write",
+        [
+            lambda: cursor.write_user_mcp_servers({"svc": {"command": "ug"}}, set()),
+            lambda: cursor.write_user_mcp_servers({}, {"svc"}),
+            lambda: cursor.write_mcp_server_config("svc", PROXY_ARGV),
+            lambda: cursor.write_http_mcp_server_config("svc", "https://ws/mcp", "id"),
+        ],
+        ids=["batch-add", "batch-remove", "stdio", "http"],
+    )
+    def test_invalid_config_is_left_untouched(self, tmp_path, monkeypatch, invalid, write):
+        path = tmp_path / "mcp.json"
+        path.write_bytes(invalid.encode("latin-1"))
+        monkeypatch.setattr(cursor, "CURSOR_MCP_CONFIG_PATH", path)
+
+        with pytest.raises(RuntimeError, match="is invalid"):
+            write()
+
+        assert path.read_bytes() == invalid.encode("latin-1")
