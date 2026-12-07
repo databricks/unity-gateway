@@ -168,6 +168,8 @@ CONFIG_WRITABLE_MCP_CLIENTS: dict[str, Callable[[], Path]] = {
     # The Cursor app and `cursor-agent` share this file.
     "cursor": lambda: cursor.CURSOR_MCP_CONFIG_PATH,
 }
+# Of those, the clients ug normally registers through their CLI. Cursor's writers never use one.
+CLI_REGISTERED_CONFIG_CLIENTS = frozenset({"claude", "codex"})
 SKILLS_MCP_KIND = "skills"
 SKILLS_MCP_SERVER_NAME = "databricks-skill-registry"
 SKILL_LOCATIONS_BY_CLIENT_KEY = "skill_locations_by_client"
@@ -333,13 +335,8 @@ def _mcp_cli_available(client: str) -> bool:
 
 
 def _cli_registration_unavailable(client: str) -> bool:
-    """Claude and Codex register through their CLIs; without one, ug edits the config itself.
-    Cursor's writers never use its CLI."""
-    return (
-        client in CONFIG_WRITABLE_MCP_CLIENTS
-        and client != "cursor"
-        and not _mcp_cli_available(client)
-    )
+    """A client that registers through its CLI has none on PATH, so ug edits its config itself."""
+    return client in CLI_REGISTERED_CONFIG_CLIENTS and not _mcp_cli_available(client)
 
 
 def _config_only_mcp_client(client: str) -> bool:

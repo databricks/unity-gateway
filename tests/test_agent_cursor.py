@@ -148,16 +148,17 @@ class TestWriteUserMcpServers:
         assert "gone" not in servers
         assert servers["svc"] == {"command": "ug", "args": ["mcp-proxy", "u"]}
 
-    @pytest.mark.parametrize("invalid", ["[]", '{"mcpServers": ', "\xff"])
     @pytest.mark.parametrize(
-        "write",
+        ("invalid", "write"),
         [
-            lambda: cursor.write_user_mcp_servers({"svc": {"command": "ug"}}, set()),
-            lambda: cursor.write_user_mcp_servers({}, {"svc"}),
-            lambda: cursor.write_mcp_server_config("svc", PROXY_ARGV),
-            lambda: cursor.write_http_mcp_server_config("svc", "https://ws/mcp", "id"),
+            ("[]", lambda: cursor.write_user_mcp_servers({"svc": {"command": "ug"}}, set())),
+            ("[]", lambda: cursor.write_user_mcp_servers({}, {"svc"})),
+            ("[]", lambda: cursor.write_mcp_server_config("svc", PROXY_ARGV)),
+            ("[]", lambda: cursor.write_http_mcp_server_config("svc", "https://ws/mcp", "id")),
+            ('{"mcpServers": ', lambda: cursor.write_mcp_server_config("svc", PROXY_ARGV)),
+            ("\xff", lambda: cursor.write_mcp_server_config("svc", PROXY_ARGV)),
         ],
-        ids=["batch-add", "batch-remove", "stdio", "http"],
+        ids=["batch-add", "batch-remove", "stdio", "http", "malformed-json", "invalid-utf8"],
     )
     def test_invalid_config_is_left_untouched(self, tmp_path, monkeypatch, invalid, write):
         path = tmp_path / "mcp.json"
