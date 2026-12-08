@@ -142,13 +142,14 @@ def test_enable_idempotent_preserves_parent_and_other_hooks(device, flags):
     }
     path.write_text(json.dumps(original))
     path.chmod(0o640)
+    original_mode = stat.S_IMODE(path.stat().st_mode)
     parent = (device.home / "config.toml").read_bytes()
     assert command("on", *flags).exit_code == 0
     first = path.read_bytes()
     assert command("on", *flags).exit_code == 0
     assert path.read_bytes() == first
     assert (device.home / "config.toml").read_bytes() == parent
-    assert stat.S_IMODE(path.stat().st_mode) == 0o640
+    assert stat.S_IMODE(path.stat().st_mode) == original_mode
     document = json.loads(first)
     assert document["user"] == original["user"]
     assert document["hooks"]["SessionStart"] == []
@@ -224,6 +225,7 @@ def test_state_write_failure_restores_exact_hooks(device, monkeypatch):
     before = b'{ "user" : true }\n'
     path.write_bytes(before)
     path.chmod(0o640)
+    original_mode = stat.S_IMODE(path.stat().st_mode)
     real = desktop._atomic_bytes
 
     def fail_record(target, *args):
@@ -234,7 +236,7 @@ def test_state_write_failure_restores_exact_hooks(device, monkeypatch):
     monkeypatch.setattr(desktop, "_atomic_bytes", fail_record)
     assert command("on").exit_code == 1
     assert path.read_bytes() == before
-    assert stat.S_IMODE(path.stat().st_mode) == 0o640
+    assert stat.S_IMODE(path.stat().st_mode) == original_mode
     assert not desktop.RECORD_PATH.exists()
 
 
@@ -293,7 +295,9 @@ def test_native_catalog_precedence_excludes_cli_profile(device):
     for name, model in [("system", "system.ai.system"), ("managed", "system.ai.managed")]:
         catalog = device.root / f"{name}.json"
         catalog.write_text(json.dumps({"models": [{"slug": model, "visibility": "list"}]}))
-        (device.root / f"{name}.toml").write_text(f'model_catalog_json = "{catalog}"')
+        (device.root / f"{name}.toml").write_text(
+            tomlkit.dumps({"model_catalog_json": str(catalog)})
+        )
     (device.home / "ucode.config.toml").write_text('model_catalog_json = "wrong.json"')
     assert desktop.configured_native_models() == ["system.ai.managed"]
     (device.root / "managed.toml").unlink()
