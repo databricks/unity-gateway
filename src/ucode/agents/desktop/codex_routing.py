@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -97,9 +97,13 @@ def status() -> RoutingStatus:
     record = _record()
     if not record:
         return RoutingStatus(False, False)
+    return RoutingStatus(record.get("enabled") is True, _owned_hook_present(record))
+
+
+def _owned_hook_present(record: dict) -> bool:
     path = Path(record["home"]) / "hooks.json"
     document = _document(_read_bytes(path), path)
-    return RoutingStatus(record.get("enabled") is True, record["group"] in _groups(document))
+    return record["group"] in _groups(document)
 
 
 class NativeConfigError(RuntimeError):
@@ -112,7 +116,7 @@ def _native_config(home: Path) -> dict:
         if path is None or not path.is_file():
             continue
         try:
-            layer = tomlkit.parse(path.read_text(encoding="utf-8")).unwrap()
+            layer = tomlkit.parse(path.read_text(encoding="utf-8-sig")).unwrap()
         except (OSError, ValueError) as exc:
             raise NativeConfigError(f"Cannot read native Codex config {path}.") from exc
         if layer.get("profile"):
@@ -270,8 +274,8 @@ def _locked():
             release_file_lock(handle)
 
 
-def _commit(changes: list[tuple[Path, bytes | None, bytes]]) -> None:
-    applied: list[tuple[Path, bytes | None, bytes, int]] = []
+def _commit(changes: Sequence[tuple[Path, bytes | None, bytes | None]]) -> None:
+    applied: list[tuple[Path, bytes | None, bytes | None, int]] = []
     try:
         for path, before, after in changes:
             if _read_bytes(path) != before:
@@ -290,6 +294,11 @@ def _commit(changes: list[tuple[Path, bytes | None, bytes]]) -> None:
 def configure(state: dict) -> None:
     if config_io.is_dry_run() or machine_wide_only():
         return
+    with _locked():
+        _configure_locked(state)
+
+
+def _configure_locked(state: dict) -> None:
     if not state.get("workspace") or not state_cli_profile(state):
         raise RuntimeError("Run ug configure --agents codex with an explicit profile first.")
     home = hooks_path().parent
@@ -304,95 +313,104 @@ def configure(state: dict) -> None:
             "No configured models match Desktop's native catalog; reconfigure Codex first."
         )
     group = _hook_group(state, models)
-    with _locked():
-        record_bytes = _read_bytes(RECORD_PATH)
-        previous = _record()
-        paths = [hooks_path()]
-        if previous:
-            paths.insert(0, Path(previous["home"]) / "hooks.json")
-        changes = []
-        for path in dict.fromkeys(paths):
-            before = _read_bytes(path)
-            document = _document(before, path)
-            groups = _groups(document)
-            if previous and path.parent == Path(previous["home"]):
-                groups = [item for item in groups if item != previous["group"]]
-            if any(_mentions_routing(item) for item in groups):
-                raise RuntimeError(
-                    "An unowned or edited Desktop routing hook exists; preserve or remove it manually before enabling."
-                )
-            if path == hooks_path():
-                groups = [*groups, group]
-            if groups != _groups(document):
-                document.setdefault("hooks", {})["PreToolUse"] = groups
-                changes.append((path, before, _encode(document)))
-        record = {
-            "version": 1,
-            "enabled": True,
-            "home": str(home),
-            "group": group,
-            "models": models,
-            "native_models": native_models,
-            **_identity(state),
-        }
-        unchanged = all(previous.get(key) == value for key, value in record.items())
-        record["enabled_since"] = (
-            previous.get("enabled_since", time.time()) if unchanged else time.time()
-        )
-        changes.append((RECORD_PATH, record_bytes, _encode(record)))
-        _commit(changes)
-
-
-def remove() -> bool:
-    if config_io.is_dry_run() or machine_wide_only():
-        return False
-    if not RECORD_PATH.exists():
-        return False
-    with _locked():
-        record = _record()
-        if not record:
-            return False
-        was_enabled = record.get("enabled") is True
-        record["enabled"] = False
-        config_io.atomic_write_json(RECORD_PATH, record)
-        path = Path(record["home"]) / "hooks.json"
+    record_bytes = _read_bytes(RECORD_PATH)
+    previous = _record()
+    paths = [hooks_path()]
+    if previous:
+        paths.insert(0, Path(previous["home"]) / "hooks.json")
+    changes = []
+    for path in dict.fromkeys(paths):
         before = _read_bytes(path)
         document = _document(before, path)
         groups = _groups(document)
-        kept = [group for group in groups if group != record["group"]]
-        if kept == groups:
-            if any(_mentions_routing(group) for group in groups):
-                print_warning(
-                    "Routing is disabled. An edited hook was preserved; remove it manually if no longer needed."
-                )
-            return was_enabled
+        if previous and path.parent == Path(previous["home"]):
+            groups = [item for item in groups if item != previous["group"]]
+        if any(_mentions_routing(item) for item in groups):
+            raise RuntimeError(
+                "An unowned or edited Desktop routing hook exists; preserve or remove it manually before enabling."
+            )
+        if path == hooks_path():
+            groups = [*groups, group]
+        if groups != _groups(document):
+            document.setdefault("hooks", {})["PreToolUse"] = groups
+            changes.append((path, before, _encode(document)))
+    record = {
+        "version": 1,
+        "enabled": True,
+        "home": str(home),
+        "group": group,
+        "models": models,
+        "native_models": native_models,
+        **_identity(state),
+    }
+    unchanged = all(previous.get(key) == value for key, value in record.items())
+    record["enabled_since"] = (
+        previous.get("enabled_since", time.time()) if unchanged else time.time()
+    )
+    changes.append((RECORD_PATH, record_bytes, _encode(record)))
+    _commit(changes)
+
+
+def remove(*, forget: bool = False) -> bool:
+    if config_io.is_dry_run() or machine_wide_only():
+        return False
+    with _locked():
+        return _remove_locked(_record(), forget=forget)
+
+
+def _remove_locked(record: dict, *, forget: bool = False) -> bool:
+    if not record:
+        return False
+    was_enabled = record.get("enabled") is True
+    record["enabled"] = False
+    config_io.atomic_write_json(RECORD_PATH, record)
+    path = Path(record["home"]) / "hooks.json"
+    before = _read_bytes(path)
+    document = _document(before, path)
+    groups = _groups(document)
+    kept = [group for group in groups if group != record["group"]]
+    removed = kept != groups
+    if removed:
         document["hooks"]["PreToolUse"] = kept
         _commit([(path, before, _encode(document))])
+    retained = any(_mentions_routing(group) for group in kept)
+    if retained:
+        print_warning(
+            "Routing is disabled. An edited hook was preserved; remove it manually if no longer needed."
+        )
+    elif forget:
+        _commit([(RECORD_PATH, _read_bytes(RECORD_PATH), None)])
         return True
+    return was_enabled or removed
 
 
 def refresh(state: dict) -> None:
     if config_io.is_dry_run() or machine_wide_only():
         return
-    record = _record()
-    if record.get("enabled") is not True:
-        return
-    reason = None
-    try:
-        if not _same_workspace(record, state) or not _provider_matches(hooks_path().parent, state):
-            reason = "the workspace or provider changed"
-        elif not native_compatible_models(routing_models(state), configured_native_models()):
-            reason = "no configured models match Desktop's native catalog"
-    except NativeConfigError as exc:
-        reason = str(exc)
-    if reason is not None:
-        remove()
-        print_warning(
-            f"Codex Desktop routing disabled: {reason}. "
-            "Run ug codex-desktop-smart-routing on to re-enable after correcting the configuration."
-        )
-        return
-    configure(state)
+    with _locked():
+        record = _record()
+        if record.get("enabled") is not True:
+            return
+        reason = None
+        try:
+            if not _owned_hook_present(record):
+                reason = "the owned hook was removed or edited"
+            elif not _same_workspace(record, state) or not _provider_matches(
+                hooks_path().parent, state
+            ):
+                reason = "the workspace or provider changed"
+            elif not native_compatible_models(routing_models(state), configured_native_models()):
+                reason = "no configured models match Desktop's native catalog"
+        except NativeConfigError as exc:
+            reason = str(exc)
+        if reason is not None:
+            _remove_locked(record)
+            print_warning(
+                f"Codex Desktop routing disabled: {reason}. "
+                "Run ug codex-desktop-smart-routing on to re-enable after correcting the configuration."
+            )
+            return
+        _configure_locked(state)
 
 
 def _session_context(payload: dict, home: Path) -> tuple[dict, dict]:
@@ -450,6 +468,7 @@ def runtime_models(
         or record.get("profile") != profile
         or record.get("workspace_id") != workspace_id
         or record.get("models") != models
+        or not _owned_hook_present(record)
     ):
         return []
     metadata, context = _session_context(payload, home)

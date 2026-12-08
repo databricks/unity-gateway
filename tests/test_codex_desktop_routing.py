@@ -9,6 +9,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import threading
 import traceback
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -605,6 +606,46 @@ def test_revert_desktop_disables_and_removes_hook(device, monkeypatch):
     monkeypatch.setattr(setup, "claude_desktop_directory", lambda: None)
     assert setup.revert_desktop() == "removed"
     assert desktop.status() == (False, False)
+    assert not desktop.RECORD_PATH.exists()
+
+
+def test_revert_desktop_retains_disabled_record_for_an_edited_hook(device, monkeypatch):
+    from ucode.agents.desktop import setup
+
+    desktop.configure(device.state)
+    for name in ("revert_claude_code_plugin", "revert_claude_cowork", "revert_claude_desktop_mdm"):
+        monkeypatch.setattr(setup, name, lambda: "unchanged")
+    monkeypatch.setattr(setup, "claude_desktop_directory", lambda: None)
+    hooks_path = desktop.hooks_path()
+    document = json.loads(hooks_path.read_bytes())
+    document["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 99
+    hooks_path.write_text(json.dumps(document))
+    edited_hooks = hooks_path.read_bytes()
+
+    assert setup.revert_desktop() == "removed"
+    assert desktop.status() == (False, False)
+    assert desktop.RECORD_PATH.exists()
+    assert json.loads(desktop.RECORD_PATH.read_bytes())["enabled"] is False
+    assert hooks_path.read_bytes() == edited_hooks
+
+
+def test_revert_desktop_cleanup_failure_keeps_disabled_record_for_retry(device, monkeypatch):
+    from ucode.agents.desktop import setup
+
+    desktop.configure(device.state)
+    for name in ("revert_claude_code_plugin", "revert_claude_cowork", "revert_claude_desktop_mdm"):
+        monkeypatch.setattr(setup, name, lambda: "unchanged")
+    monkeypatch.setattr(setup, "claude_desktop_directory", lambda: None)
+    hooks_path = desktop.hooks_path()
+    owned_hooks = hooks_path.read_bytes()
+    hooks_path.write_text("invalid JSON")
+
+    assert setup.revert_desktop() == "failed"
+    assert desktop.RECORD_PATH.exists()
+    assert json.loads(desktop.RECORD_PATH.read_bytes())["enabled"] is False
+    hooks_path.write_bytes(owned_hooks)
+    assert setup.revert_desktop() == "removed"
+    assert not desktop.RECORD_PATH.exists()
 
 
 def test_saved_native_profile_is_rejected_without_writes(device):
@@ -849,7 +890,149 @@ def test_refresh_without_candidates_preserves_edited_hook_and_disables_record(de
     assert desktop.RECORD_PATH.exists()
 
 
-@pytest.mark.parametrize("change", ["off", "off-on", "catalog", "workspace", "corrupt-record"])
+@pytest.mark.parametrize("hook_state", ["edited", "missing"])
+def test_refresh_disables_routing_when_owned_hook_is_edited_or_missing(
+    device, monkeypatch, hook_state
+):
+    desktop.configure(device.state)
+    path = desktop.hooks_path()
+    document = json.loads(path.read_bytes())
+    if hook_state == "edited":
+        document["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 99
+    else:
+        document["hooks"]["PreToolUse"].clear()
+    path.write_text(json.dumps(document))
+    user_hooks = path.read_bytes()
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *a: pytest.fail("unowned hook authenticated")
+    )
+    monkeypatch.setattr(
+        routing,
+        "request_routing_decision",
+        lambda *a, **k: pytest.fail("unowned hook requested routing"),
+    )
+
+    result = invoke_hook(transcript(device))
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert path.read_bytes() == user_hooks
+    assert desktop.RECORD_PATH.exists()
+    desktop.refresh(device.state)
+    assert desktop.status() == (False, False)
+    assert path.read_bytes() == user_hooks
+
+
+def test_refresh_and_off_are_serialized_by_the_ownership_lock(device, monkeypatch):
+    desktop.configure(device.state)
+    eligibility_started = threading.Event()
+    continue_refresh = threading.Event()
+    off_lock_attempted = threading.Event()
+    off_finished = threading.Event()
+    refresh_finished = threading.Event()
+    failures = []
+    actual_provider_match = desktop._provider_matches
+    actual_acquire = desktop.acquire_exclusive_file_lock
+
+    def pause_refresh_eligibility(*args, **kwargs):
+        if (
+            threading.current_thread().name == "desktop-refresh"
+            and not eligibility_started.is_set()
+        ):
+            eligibility_started.set()
+            if not continue_refresh.wait(timeout=5):
+                raise TimeoutError("refresh coordination timed out")
+        return actual_provider_match(*args, **kwargs)
+
+    def coordinate_lock_acquisition(handle, timeout=5):
+        thread_name = threading.current_thread().name
+        if thread_name == "desktop-off":
+            off_lock_attempted.set()
+        elif thread_name == "desktop-refresh" and eligibility_started.is_set():
+            # The pre-serialization implementation reaches configure's lock here.
+            if not off_finished.wait(timeout=5):
+                raise TimeoutError("off did not complete before refresh reacquired its lock")
+        return actual_acquire(handle, timeout=timeout)
+
+    def run_refresh():
+        try:
+            desktop.refresh(device.state)
+        except BaseException as exc:
+            failures.append(exc)
+        finally:
+            refresh_finished.set()
+
+    def run_off():
+        try:
+            desktop.remove()
+        except BaseException as exc:
+            failures.append(exc)
+        finally:
+            off_finished.set()
+
+    monkeypatch.setattr(desktop, "_provider_matches", pause_refresh_eligibility)
+    monkeypatch.setattr(desktop, "acquire_exclusive_file_lock", coordinate_lock_acquisition)
+    refresh_thread = threading.Thread(target=run_refresh, name="desktop-refresh")
+    off_thread = threading.Thread(target=run_off, name="desktop-off")
+    refresh_thread.start()
+    assert eligibility_started.wait(timeout=5)
+    off_thread.start()
+    assert off_lock_attempted.wait(timeout=5)
+    continue_refresh.set()
+    refresh_thread.join(timeout=5)
+    off_thread.join(timeout=5)
+
+    assert refresh_finished.is_set()
+    assert off_finished.is_set()
+    assert not refresh_thread.is_alive()
+    assert not off_thread.is_alive()
+    assert not failures
+    assert desktop.status() == (False, False)
+
+
+@pytest.mark.parametrize("layer", ["system", "user", "managed"])
+def test_bom_native_toml_is_accepted_by_configure_runtime_and_refresh(device, monkeypatch, layer):
+    native_config = (device.home / "config.toml").read_bytes()
+    if layer == "system":
+        path = desktop.codex_system_config_path()
+    elif layer == "managed":
+        path = desktop.codex_managed_config_path()
+    else:
+        path = device.home / "config.toml"
+    path.write_bytes(b"\xef\xbb\xbf" + native_config)
+    decisions = device.root / "decisions.jsonl"
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *a: "synthetic-token")
+    monkeypatch.setattr(
+        routing,
+        "request_routing_decision",
+        lambda *a, **k: (
+            routing.RoutingDecision(
+                model=CHILD,
+                rationale="selected",
+                raw_rationale="selected",
+                route_options=((CHILD, "codex"),),
+            ),
+            None,
+        ),
+    )
+    monkeypatch.setattr(routing, "DECISIONS_PATH", decisions)
+    from ucode.smart_routing import session_log
+
+    monkeypatch.setattr(session_log, "append_decision", lambda *a, **k: None)
+
+    desktop.configure(device.state)
+    assert desktop.status() == (True, True)
+    result = invoke_hook(transcript(device))
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["model"] == CHILD
+    desktop.refresh(device.state)
+    assert desktop.status() == (True, True)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["off", "off-on", "catalog", "workspace", "corrupt-record", "edited-hook", "missing-hook"],
+)
 def test_pending_route_cannot_audit_or_rewrite_after_invalidation(
     device, routed, monkeypatch, change
 ):
@@ -859,6 +1042,7 @@ def test_pending_route_cannot_audit_or_rewrite_after_invalidation(
     payload["tool_input"]["task_name"] = "original"
     session_decisions = []
     requests = []
+    post_selection_hook_bytes = []
     monkeypatch.setattr(
         session_log, "append_decision", lambda *a, **k: session_decisions.append((a, k))
     )
@@ -877,6 +1061,15 @@ def test_pending_route_cannot_audit_or_rewrite_after_invalidation(
             write_config(device.home, models=[PARENT, CHILD, "system.ai.glm-5-3"])
         elif change == "workspace":
             device.state["workspace"] = "https://other.example"
+        elif change in {"edited-hook", "missing-hook"}:
+            hooks_path = desktop.hooks_path()
+            hooks = json.loads(hooks_path.read_bytes())
+            if change == "edited-hook":
+                hooks["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 99
+            else:
+                hooks["hooks"]["PreToolUse"].clear()
+            hooks_path.write_text(json.dumps(hooks))
+            post_selection_hook_bytes.append(hooks_path.read_bytes())
         else:
             desktop.RECORD_PATH.write_text("malformed json")
         return routing.RoutingDecision(
@@ -894,6 +1087,8 @@ def test_pending_route_cannot_audit_or_rewrite_after_invalidation(
     assert not routing.DECISIONS_PATH.exists()
     assert not session_decisions
     assert payload["tool_input"]["task_name"] == "original"
+    if change in {"edited-hook", "missing-hook"}:
+        assert desktop.hooks_path().read_bytes() == post_selection_hook_bytes[0]
 
 
 @pytest.mark.parametrize("tool_name", ["spawn_agent", "multi_agent_v1.spawn_agent"])

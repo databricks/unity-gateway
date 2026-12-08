@@ -50,8 +50,10 @@ Use `ug codex-desktop-smart-routing off --user` to remove only the handler owned
 `on` is idempotent and refreshes its pinned absolute helper command. Unrelated hooks, settings, and
 user edits are preserved. Edited groups remain on disk, but disabling the ownership record
 makes their retained UG helper commands no-op. Re-enabling refuses conflicting edits.
-The disabled ownership record stays in place to recognize those edits and keep retained
-commands disabled. The lock file also remains so concurrent commands use the same lock.
+`off` keeps the disabled ownership record to recognize edits and keep retained commands
+disabled. A successful `ug revert` deletes the record when no retained routing handler
+needs it; edited hooks keep a disabled record. The lock file remains so concurrent commands
+use the same lock.
 `--global` is intentionally rejected: native Desktop hooks are
 user-only, and the command does not touch global files. `ug revert` also removes the owned hook.
 
@@ -80,7 +82,9 @@ routes keep the original child request. No model list or recipe is hardcoded.
 Ordinary `ug configure` and `--user` refresh an existing opt-in after Codex setup; `--global` and
 dry-run do not change it. Switching workspace/provider or losing all compatible candidates
 disables the old opt-in with a warning; run `on` again after configuring a supported provider
-and catalog. Refresh failures warn without failing the main configure command.
+and catalog. Removing or editing the owned hook also disables an existing opt-in during refresh.
+Refresh and explicit controls share the ownership lock, so a concurrent `off` cannot be
+undone by an already-running refresh. Refresh failures warn without failing the main configure command.
 Quit and reopen Desktop after reconfiguration so its loaded catalog
 matches the files. `status` reports the preference and exact hook presence, not native trust or
 completed inference. Machine-wide configure leaves the previous user's preference intact;
