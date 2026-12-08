@@ -14,6 +14,8 @@ ug codex-desktop-smart-routing on --user
 
 For `codex-desktop-smart-routing`, `--user` is an optional compatibility flag: every
 action always uses user-level hooks, with or without the flag.
+When user writes are suppressed by dry-run or machine-wide configuration, the control
+reports that routing is unchanged.
 
 The command writes a UG-owned handler in `~/.codex/hooks.json` (or the active
 `CODEX_HOME/hooks.json`) and an ownership record in `~/.ucode/codex-desktop-routing.json`.
@@ -77,5 +79,8 @@ disables the old opt-in with a warning; run `on` again after configuring a suppo
 and catalog. Refresh failures warn without failing the main configure command.
 Quit and reopen Desktop after reconfiguration so its loaded catalog
 matches the files. `status` reports the preference and exact hook presence, not native trust or
-completed inference. This implementation has component coverage; the earlier manual prototype
+completed inference. Machine-wide configure leaves the previous user's preference intact;
+it does not make that preference effective in another workspace. Run user configure and
+enable routing for the selected workspace before expecting routed child spawns.
+This implementation has component coverage; the earlier manual prototype
 validated the hook mechanism, not this final packaged command.

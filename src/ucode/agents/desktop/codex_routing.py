@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shlex
 import stat
@@ -10,9 +11,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import BinaryIO
 
 import tomlkit
 
@@ -24,11 +27,13 @@ from ucode.managed_files import codex_system_config_path, machine_wide_only
 from ucode.os_compatibility.file_io_cross_os import replace_file
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 from ucode.smart_routing.codex_hooks import routing_models
-from ucode.smart_routing.codex_routing import codex_model_id
+from ucode.smart_routing.codex_routing import codex_model_id, route_pre_tool_use
+from ucode.smart_routing.routing import spawn_assignment
 from ucode.ui import print_warning
 
 HOOK_MARKER = "--desktop-routing-v1"
 RECORD_PATH = config_io.APP_DIR / "codex-desktop-routing.json"
+HOOK_INPUT_LIMIT = 1_048_576
 TRANSCRIPT_HEAD_LIMIT = 1_048_576
 TRANSCRIPT_TAIL_LIMIT = 4_194_304
 
@@ -453,3 +458,66 @@ def runtime_models(
     if payload.get("model") not in native or native != record.get("native_models"):
         return []
     return native
+
+
+def route_hook(
+    source: BinaryIO,
+    *,
+    host: str | None,
+    profile: str | None,
+    workspace_id: str | None,
+    models: list[str],
+    use_pat: bool,
+    state_loader: Callable[[], dict],
+    token_loader: Callable[[str, str | None, bool], str | None],
+) -> dict | None:
+    """Handle a native Desktop spawn, preserving input when routing is unavailable."""
+    try:
+        data = source.read(HOOK_INPUT_LIMIT + 1)
+        if len(data) > HOOK_INPUT_LIMIT:
+            return None
+        payload = json.loads(data)
+        if not isinstance(payload, dict) or payload.get("tool_name") not in {
+            "spawn_agent",
+            "multi_agent_v1.spawn_agent",
+        }:
+            return None
+        tool_input = payload.get("tool_input")
+        if (
+            not isinstance(tool_input, dict)
+            or not isinstance(tool_input.get("message"), str)
+            or spawn_assignment(tool_input) is None
+        ):
+            return None
+
+        def current_native_models() -> list[str]:
+            return runtime_models(
+                payload,
+                state_loader(),
+                host=host,
+                profile=profile,
+                workspace_id=workspace_id,
+                models=models,
+            )
+
+        native_models = current_native_models()
+        available = native_compatible_models(models, native_models)
+        if not available or not host:
+            return None
+        token = token_loader(host, profile, use_pat)
+        if not token:
+            return None
+        return route_pre_tool_use(
+            payload,
+            workspace=host,
+            token=token,
+            available_models=available,
+            audit_decision=True,
+            show_notice=False,
+            native_models=native_models,
+            subagent_only=True,
+            route_is_current=lambda: current_native_models() == native_models,
+        )
+    except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
+        logging.getLogger(__name__).debug("Desktop routing unavailable; preserving native input")
+        return None

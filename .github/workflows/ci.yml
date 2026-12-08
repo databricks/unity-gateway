@@ -794,7 +794,7 @@ jobs:
     env:
       BUDGET_WORKFLOW: ci
       BUDGET_JOB_NAME: All agent tests
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.security-gate.result == 'success' }}
+    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.security-gate.result == 'success' && !cancelled() }}
     needs: [security-gate, e2e-shards]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -888,7 +888,7 @@ jobs:
     env:
       BUDGET_WORKFLOW: ci
       BUDGET_JOB_NAME: e2e
-    if: ${{ always() && (github.event_name == 'pull_request' || !cancelled()) }}
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name == 'pull_request' || !cancelled()) }}
     needs: [security-gate, e2e, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 5

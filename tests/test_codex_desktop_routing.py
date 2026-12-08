@@ -171,6 +171,29 @@ def test_global_rejected_without_files(device, action):
     assert not desktop.hooks_path().exists()
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("action", ["on", "off"])
+@pytest.mark.parametrize("scope", ["dry-run", "global"])
+def test_control_reports_unchanged_when_user_writes_are_disabled(
+    device, monkeypatch, enabled, action, scope
+):
+    from ucode import managed_files
+
+    if enabled:
+        desktop.configure(device.state)
+    paths = [desktop.hooks_path(), desktop.RECORD_PATH]
+    before = [path.read_bytes() if path.exists() else None for path in paths]
+    if scope == "dry-run":
+        monkeypatch.setattr(config_io, "_dry_run", True)
+    else:
+        monkeypatch.setattr(managed_files, "_machine_wide_only", True)
+    result = command(action)
+    assert result.exit_code == 0, result.output
+    assert "unchanged" in result.stdout.lower()
+    assert [path.read_bytes() if path.exists() else None for path in paths] == before
+    assert desktop.status() == (enabled, enabled)
+
+
 def test_off_works_without_workspace_and_is_idempotent(device, monkeypatch):
     assert command("on").exit_code == 0
     monkeypatch.setattr(cli, "load_state", lambda: pytest.fail("off must not require workspace"))
@@ -284,17 +307,14 @@ def test_workspace_change_disables_without_enabling_new_workspace(device, capsys
     assert "other.example" in desktop.hooks_path().read_text()
 
 
-@pytest.mark.parametrize("machine,dry_run", [(False, False), (True, False), (False, True)])
-def test_refresh_obeys_configure_scope_and_dry_run(device, monkeypatch, machine, dry_run):
+def test_dry_run_refresh_preserves_hooks_and_preference(device, monkeypatch):
     desktop.configure(device.state)
     before = desktop.hooks_path().read_bytes()
-    monkeypatch.setattr(desktop, "machine_wide_only", lambda: machine)
-    monkeypatch.setattr(config_io, "is_dry_run", lambda: dry_run)
+    preference = desktop.RECORD_PATH.read_bytes()
+    monkeypatch.setattr(config_io, "_dry_run", True)
     desktop.refresh({**device.state, "workspace": "https://other.example"})
-    if machine or dry_run:
-        assert desktop.hooks_path().read_bytes() == before
-    else:
-        assert desktop.status() == (False, False)
+    assert desktop.hooks_path().read_bytes() == before
+    assert desktop.RECORD_PATH.read_bytes() == preference
 
 
 def test_native_catalog_precedence_excludes_cli_profile(device):
