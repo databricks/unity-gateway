@@ -1,0 +1,71 @@
+# Codex Desktop subagent Smart Routing
+
+Codex Desktop routing is opt-in and routes only native `spawn_agent` calls. It uses the existing
+Unity Gateway router through a native `PreToolUse` hook; it does not proxy inference, change the
+parent model, configure Auto, or enable native v2 collaboration. The only supported protocol is
+v1 plaintext spawn messages.
+
+Configure Codex first, then enable the user-level hook:
+
+```bash
+ug configure --agents codex --user
+ug codex-desktop-smart-routing on --user
+```
+
+The command writes a UG-owned handler in `~/.codex/hooks.json` (or the active
+`CODEX_HOME/hooks.json`) and an ownership record in `~/.ucode/codex-desktop-routing.json`.
+The record contains no credentials and tracks one configured home/workspace per user.
+It validates candidates against the configured native Codex catalog,
+not the workspace model inventory. Missing catalogs, unsupported models, malformed hook files,
+authentication/router failures, encrypted assignments, and rejected selections preserve the
+original native input. A router-selected model is emitted only when its exact canonical native
+ID is present in that catalog.
+
+Approve this one `PreToolUse` handler in the Desktop hook UI. Do not choose the top-level option
+that trusts all hooks. Quit and reopen Desktop, then start a fresh conversation after enabling or
+changing configuration. Threads created before that opt-in do not route, because their loaded
+provider/catalog may belong to a previous workspace. If the UI
+does not expose hooks, run the bundled CLI's native hook approval flow from the Desktop app's
+embedded executable, then restart Desktop. On macOS the pinned build normally contains:
+
+```bash
+"/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+```
+
+If the app bundle uses another resource path, locate its `codex-cli/bin/codex` sibling and first
+launch that absolute executable with no `/hooks` argument. Then type `/hooks` interactively in
+the running CLI. At the handler level, press `t` for this selected handler only;
+do not press `t` at the top-level hook list, which trusts every hook.
+
+Use `ug codex-desktop-smart-routing off --user` to remove only the handler owned by UG. Re-running
+`on` is idempotent and refreshes its pinned absolute helper command. Unrelated hooks, settings, and
+user edits are preserved. Edited groups remain on disk, but disabling the ownership record
+makes their retained UG helper commands no-op. Re-enabling refuses conflicting edits.
+`--global` is intentionally rejected: native Desktop hooks are
+user-only, and the command does not touch global files. `ug revert` also removes the owned hook.
+
+Ambient `SMART_ROUTER_CONFIG_VERSION`, parent routing, Auto settings, and native v2 settings do
+not enable this integration or alter the parent session.
+
+The hook reads the matching native transcript's `session_meta` and latest `turn_context`
+records. It requires a Desktop/Databricks session, v1, and a matching parent model, workspace,
+profile, home, and a thread created after the current opt-in before authentication. The configured
+native model list must still match the opt-in snapshot. Reads are bounded to a 1 MiB first record and a 4 MiB
+tail. Missing or incomplete evidence leaves the original request unchanged. The native hook
+payload supplies `session_id`, `transcript_path`, `cwd`, and `model`; it does not supply
+`session_meta`. The input shape was checked against Codex `rust-v0.174.0-alpha.17`
+[`command_input`](https://github.com/openai/codex/blob/rust-v0.174.0-alpha.17/codex-rs/hooks/src/events/pre_tool_use.rs).
+
+Catalog precedence is managed, user, then system. The CLI-only `ucode.config.toml` is excluded.
+This first version supports the standard Databricks gateway provider and an explicit native
+catalog. Selected native profiles, project `.codex/config.toml` overrides, subscription relay
+providers, and v2 are unsupported and fail open without routing. Router compatibility is also
+required; a catalog entry alone does not prove the router can select it. Rejected or unavailable
+routes keep the original child request. No model list or recipe is hardcoded.
+
+Ordinary `ug configure` and `--user` refresh an existing opt-in after Codex setup; `--global` and
+dry-run do not change it. Switching workspace/provider disables the old opt-in; run `on` again
+for the new configuration. Quit and reopen Desktop after reconfiguration so its loaded catalog
+matches the files. `status` reports the preference and exact hook presence, not native trust or
+completed inference. This implementation has component coverage; the earlier manual prototype
+validated the hook mechanism, not this final packaged command.

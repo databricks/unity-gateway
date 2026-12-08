@@ -822,6 +822,9 @@ def write_tool_config(
             tracing=tracing,
             model_service_relay=desktop_model_service_relay,
         )
+        from ucode.agents.desktop import codex_routing as desktop_routing
+
+        desktop_routing.refresh(state)
     _sync_desktop_tracing(workspace if tracing else None)
     return state
 

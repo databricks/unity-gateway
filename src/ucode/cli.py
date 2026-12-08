@@ -3414,6 +3414,46 @@ def cowork_smart_routing_cmd(
     print_success(f"Cowork Smart Routing is {action}. Quit and reopen Claude Desktop.")
 
 
+@app.command("codex-desktop-smart-routing")
+def codex_desktop_smart_routing_cmd(
+    action: Annotated[str, typer.Argument(help="on, off, or status.")],
+    user: Annotated[
+        bool, typer.Option("--user", help="Use current-user hooks (the default).")
+    ] = False,
+    global_: Annotated[bool, typer.Option("--global", hidden=True)] = False,
+) -> None:
+    """Control opt-in native v1 subagent routing in Codex Desktop."""
+    from ucode.agents.desktop import codex_routing
+
+    if action not in {"on", "off", "status"}:
+        print_err("Use on, off, or status.")
+        raise typer.Exit(2)
+    if global_:
+        print_err("Codex Desktop routing is user-only; --global is not supported.")
+        raise typer.Exit(2)
+    try:
+        if action == "status":
+            enabled, installed = codex_routing.status()
+            print_note(
+                f"Codex Desktop routing preference: {'on' if enabled else 'off'}. "
+                f"Owned hook: {'installed' if installed else 'absent or edited'}. "
+                "Native approval is not checked."
+            )
+        elif action == "on":
+            codex_routing.configure(load_state())
+            print_success(
+                "Codex Desktop subagent routing enabled. Approve only the UG PreToolUse handler "
+                "in Desktop's hook settings, then quit and reopen Desktop. If hooks are missing "
+                "there, launch the bundled CLI and type /hooks interactively. Start a fresh conversation."
+            )
+        else:
+            codex_routing.remove()
+            print_success("Codex Desktop routing disabled. Quit and reopen Desktop.")
+    except (OSError, RuntimeError, ValueError) as exc:
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+
+
 @app.command("cowork-router-hook", hidden=True)
 def cowork_router_hook_cmd(
     config: Annotated[Path, typer.Option("--config")],
@@ -3798,12 +3838,71 @@ def codex_router_hook_cmd(
     model: Annotated[list[str] | None, typer.Option("--model")] = None,
     provider: Annotated[str | None, typer.Option("--provider", hidden=True)] = None,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+    desktop_routing_v1: Annotated[bool, typer.Option("--desktop-routing-v1", hidden=True)] = False,
 ) -> None:
     """Run a Codex smart-routing lifecycle hook."""
     if host and workspace_id:
         pin(host, workspace_id)
     import json
     import sys
+
+    if desktop_routing_v1:
+        from ucode.agents.desktop import codex_routing as desktop
+        from ucode.smart_routing.codex_routing import route_pre_tool_use
+        from ucode.smart_routing.routing import spawn_assignment
+
+        if event != "route-subagent":
+            return
+        try:
+            data = sys.stdin.buffer.read(1_048_577)
+            if len(data) > 1_048_576:
+                return
+            payload = json.loads(data)
+            if not isinstance(payload, dict) or payload.get("tool_name") not in {
+                "spawn_agent",
+                "multi_agent_v1.spawn_agent",
+            }:
+                return
+            tool_input = payload.get("tool_input")
+            if (
+                not isinstance(tool_input, dict)
+                or not isinstance(tool_input.get("message"), str)
+                or spawn_assignment(tool_input) is None
+            ):
+                return
+            native_models = desktop.runtime_models(
+                payload,
+                load_state(),
+                host=host,
+                profile=profile,
+                workspace_id=workspace_id,
+                models=model or [],
+            )
+            available = desktop.native_compatible_models(model or [], native_models)
+            if not available or not host:
+                return
+            if workspace_id:
+                pin(host, workspace_id)
+            token = _router_hook_token(host, profile, use_pat)
+            if not token:
+                return
+            output = route_pre_tool_use(
+                payload,
+                workspace=host,
+                token=token,
+                available_models=available,
+                audit_decision=True,
+                show_notice=False,
+                native_models=native_models,
+                subagent_only=True,
+            )
+            if output is not None:
+                sys.stdout.write(json.dumps(output))
+        except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
+            logging.getLogger(__name__).debug(
+                "Desktop routing unavailable; preserving native input"
+            )
+        return
 
     try:
         environment = effective_environment(agent=AGENT_CODEX, strict=True)

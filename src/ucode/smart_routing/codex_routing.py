@@ -154,6 +154,8 @@ def route_pre_tool_use(
     audit_decision: bool = False,
     provider: str | None = None,
     show_notice: bool = True,
+    native_models: list[str] | None = None,
+    subagent_only: bool = False,
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
     record = None
@@ -196,23 +198,29 @@ def route_pre_tool_use(
                 AGENT_CODEX, payload, task, logged, requested, routing_ms=routing_ms
             )
 
-    orchestrator.note_spawn(payload, agent=AGENT_CODEX)
-    payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)
-    available_models = orchestrator.explorer_route_models(
-        payload, available_models, agent=AGENT_CODEX
-    )
-    name_suffix = " [orchestrator on]" if orchestrator.enabled(agent=AGENT_CODEX) else ""
-    # The interposer records the human's latest turn beside the session controls;
-    # hook subprocesses read it there. The shared state is only read when the
-    # policy layer is opted into; missing state just leaves the field out.
-    policy_version = routing.configured_policy_version()
-    user_instruction = _latest_user_instruction() if policy_version else None
+    if subagent_only:
+        name_suffix = ""
+        policy_version = None
+        user_instruction = None
+    else:
+        orchestrator.note_spawn(payload, agent=AGENT_CODEX)
+        payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)
+        available_models = orchestrator.explorer_route_models(
+            payload, available_models, agent=AGENT_CODEX
+        )
+        name_suffix = " [orchestrator on]" if orchestrator.enabled(agent=AGENT_CODEX) else ""
+        # The interposer records the human's latest turn beside the session controls;
+        # hook subprocesses read it there. The shared state is only read when the
+        # policy layer is opted into; missing state just leaves the field out.
+        policy_version = routing.configured_policy_version()
+        user_instruction = _latest_user_instruction() if policy_version else None
 
     def decide(task: str) -> tuple[RoutingDecision | None, str | None]:
         nonlocal decline
-        pinned = orchestrator.pinned_pick(
-            payload, agent=AGENT_CODEX
-        ) or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
+        pinned = None if subagent_only else (
+            orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
+            or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
+        )
         decision, reason = (
             (pinned, None)
             if pinned is not None
@@ -228,11 +236,14 @@ def route_pre_tool_use(
                 **({"provider": provider} if provider else {}),
             )
         )
+        if decision is not None and native_models is not None:
+            if codex_model_id(decision.model) not in native_models:
+                return None, "router selected a model unavailable to native Codex"
         # An unknown price does not establish that the pick costs at least the root;
         # a failed router call likewise leaves the original delegation unchanged.
         decline = (
             orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
-            if decision is not None
+            if decision is not None and not subagent_only
             else None
         )
         return decision, reason

@@ -312,6 +312,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     from ucode.agents import copilot as copilot_mod
     from ucode.agents import vscode as vscode_mod
     from ucode.agents.desktop import claude as desktop_mod
+    from ucode.agents.desktop import codex_routing as desktop_routing_mod
     from ucode.agents.desktop import copilot_app as copilot_app_mod
     from ucode.agents.desktop import copilot_app_plugin as copilot_app_plugin_mod
     from ucode.agents.desktop import copilot_app_tracing as copilot_app_tracing_mod
@@ -334,6 +335,9 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.setattr(codex_mod, "_explicit_configure", False)
     monkeypatch.setattr(codex_mod, "_otel_service_path", lambda: state_dir / "otel.service")
     monkeypatch.setattr(desktop_mod, "APP_DIR", state_dir)
+    monkeypatch.setattr(
+        desktop_routing_mod, "RECORD_PATH", state_dir / "codex-desktop-routing.json"
+    )
     # Bound from APP_DIR at import; creating a log also prunes old ones in that directory.
     monkeypatch.setattr(session_log_mod, "LOG_DIR", state_dir / "smart-router" / "sessions")
     monkeypatch.setattr(cowork_mod, "_code_config_root", lambda: tmp_path / ".claude")
