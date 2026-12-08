@@ -1382,9 +1382,10 @@ def test_revert_failure_retains_workspace_state_and_allows_retry(desktop, monkey
     assert len(warnings) == 2, failed.output
     assert "Could not revert Claude Desktop" in warnings[0]
     assert (
-        warnings[1] == "! ug state retained. Fix the Claude Desktop error and run ug revert again."
+        warnings[1]
+        == "! ug state retained. Fix the Desktop integration error and run ug revert again."
     )
-    assert "Claude Desktop profile: failed" in failed.output
+    assert "Desktop integrations: failed" in failed.output
 
     assert state_store.load_state()["workspace"] == state["workspace"]
     assert state["workspace"] in state_store.load_full_state()["workspaces"]

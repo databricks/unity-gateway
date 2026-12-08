@@ -15,7 +15,8 @@ ug codex-desktop-smart-routing on --user
 For `codex-desktop-smart-routing`, `--user` is an optional compatibility flag: every
 action always uses user-level hooks, with or without the flag.
 When user writes are suppressed by dry-run or machine-wide configuration, the control
-reports that routing is unchanged.
+reports that routing is unchanged. Pass dry-run as a root option:
+`ug --dry-run codex-desktop-smart-routing on`.
 
 The command writes a UG-owned handler in `~/.codex/hooks.json` (or the active
 `CODEX_HOME/hooks.json`) and an ownership record in `~/.ucode/codex-desktop-routing.json`.
@@ -69,7 +70,10 @@ payload supplies `session_id`, `transcript_path`, `cwd`, and `model`; it does no
 Catalog precedence is managed, user, then system. The CLI-only `ucode.config.toml` is excluded.
 This first version supports the standard Databricks gateway provider and an explicit native
 catalog. Selected native profiles, project `.codex/config.toml` overrides, subscription relay
-providers, and v2 are unsupported and fail open without routing. Router compatibility is also
+providers, dynamic workspace-selector headers, and v2 are unsupported and fail open without routing.
+The Desktop and helper processes can have different environments, so environment-backed
+workspace selectors cannot establish which workspace receives native inference.
+Router compatibility is also
 required; a catalog entry alone does not prove the router can select it. Rejected or unavailable
 routes keep the original child request. No model list or recipe is hardcoded.
 

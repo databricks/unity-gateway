@@ -11,15 +11,15 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 
 import tomlkit
 
-from ucode import config_io
+from ucode import config_io, workspace
 from ucode.codex_config import ModelVisibility, catalog_slugs, codex_managed_config_path
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import build_tool_base_url
@@ -88,13 +88,18 @@ def _same_workspace(record: dict, state: dict) -> bool:
     return all(record.get(key) == value for key, value in _identity(state).items())
 
 
-def status() -> tuple[bool, bool]:
+class RoutingStatus(NamedTuple):
+    enabled: bool
+    hook_installed: bool
+
+
+def status() -> RoutingStatus:
     record = _record()
     if not record:
-        return False, False
+        return RoutingStatus(False, False)
     path = Path(record["home"]) / "hooks.json"
     document = _document(_read_bytes(path), path)
-    return record.get("enabled") is True, record["group"] in _groups(document)
+    return RoutingStatus(record.get("enabled") is True, record["group"] in _groups(document))
 
 
 class NativeConfigError(RuntimeError):
@@ -152,13 +157,30 @@ def _provider_matches(home: Path, state: dict) -> bool:
         return False
     if provider.get("base_url") != build_tool_base_url("codex", state["workspace"]):
         return False
-    if state.get("workspace_id"):
-        headers = provider.get("http_headers")
-        if not isinstance(headers, dict):
-            return False
-        headers = {key.lower(): value for key, value in headers.items()}
-        if headers.get("x-databricks-workspace-id") != state["workspace_id"]:
-            return False
+    selector_names = {name.casefold() for name in workspace.SELECTOR_HEADER_NAMES}
+    dynamic_headers = provider.get("env_http_headers", {})
+    if not isinstance(dynamic_headers, Mapping) or any(
+        isinstance(name, str) and name.casefold() in selector_names for name in dynamic_headers
+    ):
+        return False
+    headers = provider.get("http_headers", {})
+    if not isinstance(headers, Mapping):
+        return False
+    selectors: dict[str, str] = {}
+    for name, value in headers.items():
+        if isinstance(name, str) and name.casefold() in selector_names:
+            normalized_name = name.casefold()
+            if normalized_name in selectors or not isinstance(value, str) or not value:
+                return False
+            selectors[normalized_name] = value
+    workspace_id = state.get("workspace_id")
+    if not workspace_id:
+        return not selectors
+    workspace_header = workspace.SELECTOR_HEADER_NAMES[1].casefold()
+    if selectors.get(workspace_header) != workspace_id:
+        return False
+    if any(value != workspace_id for value in selectors.values()):
+        return False
     return True
 
 
@@ -390,6 +412,8 @@ def _session_context(payload: dict, home: Path) -> tuple[dict, dict]:
         metadata = record.get("payload")
         if not isinstance(metadata, dict) or metadata.get("id") != payload.get("session_id"):
             return {}, {}
+        if metadata.get("originator") != "Codex Desktop":
+            return metadata, {}
         end = source.seek(0, os.SEEK_END)
         start = max(0, end - TRANSCRIPT_TAIL_LIMIT)
         source.seek(start)
@@ -426,7 +450,6 @@ def runtime_models(
         or record.get("profile") != profile
         or record.get("workspace_id") != workspace_id
         or record.get("models") != models
-        or not _provider_matches(home, state)
     ):
         return []
     metadata, context = _session_context(payload, home)
@@ -436,6 +459,8 @@ def runtime_models(
         or context.get("multi_agent_version") != "v1"
         or context.get("model") != payload.get("model")
     ):
+        return []
+    if not _provider_matches(home, state):
         return []
     created = metadata.get("timestamp")
     enabled_since = record.get("enabled_since")

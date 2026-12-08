@@ -5339,7 +5339,7 @@ class TestRevert:
         assert result.exit_code == 1
         clear_state.assert_not_called()
         assert "ug state retained" in result.output
-        assert "Fix the Claude Desktop error and run ug revert again" in result.output
+        assert "Fix the Desktop integration error and run ug revert again" in result.output
 
     def test_skipped_desktop_mdm_revert_still_completes(self):
         with (
@@ -5356,7 +5356,7 @@ class TestRevert:
 
         assert result.exit_code == 0, result.output
         clear_state.assert_called_once_with()
-        assert "Claude Desktop profile: skipped" in result.output
+        assert "Desktop integrations: skipped" in result.output
 
     def test_vscode_revert_failure_is_reported_and_the_rest_still_reverts(self):
         with (

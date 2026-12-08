@@ -2401,7 +2401,7 @@ def revert() -> int:
     _print_managed_revert_result(
         "Claude Code", claude_managed_result, claude_agent.managed_settings_path()
     )
-    print_kv("Claude Desktop profile", desktop_result)
+    print_kv("Desktop integrations", desktop_result)
     _print_managed_revert_result(
         "Codex", codex_managed_result, codex_agent.codex_managed_config_path()
     )
@@ -2417,7 +2417,9 @@ def revert() -> int:
             "restored" if mcp_results.removed.get(client) else "unchanged",
         )
     if desktop_result == "failed":
-        print_warning("ug state retained. Fix the Claude Desktop error and run ug revert again.")
+        print_warning(
+            "ug state retained. Fix the Desktop integration error and run ug revert again."
+        )
         return 1
     if mcp_results.cleanup_failed:
         print_warning("ug state retained. Fix the MCP config error and run `ug revert` again.")
@@ -3417,6 +3419,7 @@ def cowork_smart_routing_cmd(
 @app.command("codex-desktop-smart-routing")
 def codex_desktop_smart_routing_cmd(
     action: Annotated[str, typer.Argument(help="on, off, or status.")],
+    ctx: typer.Context,
     user: Annotated[
         bool,
         typer.Option("--user", help="Optional compatibility flag; hooks are always user-only."),
@@ -3432,17 +3435,23 @@ def codex_desktop_smart_routing_cmd(
     if global_:
         print_err("Codex Desktop routing is user-only; --global is not supported.")
         raise typer.Exit(2)
-    if action != "status" and (is_dry_run() or machine_wide_only()):
+    root_dry_run = ctx.find_root().params.get("dry_run", False)
+    if action != "status" and (root_dry_run or is_dry_run() or machine_wide_only()):
         print_note("Codex Desktop routing unchanged: user hooks are not written in this scope.")
         return
     try:
         if action == "status":
-            enabled, installed = codex_routing.status()
+            status = codex_routing.status()
             print_note(
-                f"Codex Desktop routing preference: {'on' if enabled else 'off'}. "
-                f"Owned hook: {'installed' if installed else 'absent or edited'}. "
+                f"Codex Desktop routing preference: {'on' if status.enabled else 'off'}. "
+                f"Owned hook: {'installed' if status.hook_installed else 'absent or edited'}. "
                 "Native approval is not checked."
             )
+            if status.enabled and not status.hook_installed:
+                print_note(
+                    "Run ug codex-desktop-smart-routing on to restore a missing hook. "
+                    "If you edited its handler, preserve or remove that handler before enabling."
+                )
         elif action == "on":
             codex_routing.configure(load_state())
             print_success(
@@ -3451,8 +3460,10 @@ def codex_desktop_smart_routing_cmd(
                 "there, launch the bundled CLI and type /hooks interactively. Start a fresh conversation."
             )
         else:
-            codex_routing.remove()
-            print_success("Codex Desktop routing disabled. Quit and reopen Desktop.")
+            if codex_routing.remove():
+                print_success("Codex Desktop routing disabled. Quit and reopen Desktop.")
+            else:
+                print_note("Codex Desktop routing is already off.")
     except (OSError, RuntimeError, ValueError) as exc:
         print_err(str(exc))
         raise typer.Exit(1) from None
