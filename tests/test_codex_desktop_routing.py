@@ -173,7 +173,8 @@ def test_off_works_without_workspace_and_is_idempotent(device, monkeypatch):
     assert command("off").exit_code == 0
     assert desktop.status() == (False, False)
     assert "off" in command("status").stdout
-    assert "Native approval is not checked" in " ".join(command("status").stdout.split())
+    assert desktop.RECORD_PATH.exists()
+    assert desktop.RECORD_PATH.with_suffix(".lock").exists()
 
 
 @pytest.mark.parametrize("field", ["command_windows", "timeout", "matcher"])
@@ -267,11 +268,12 @@ def test_moving_home_removes_only_previous_owned_hook(device, monkeypatch):
     assert command("off").exit_code == 0
 
 
-def test_workspace_change_disables_without_enabling_new_workspace(device):
+def test_workspace_change_disables_without_enabling_new_workspace(device, capsys):
     desktop.configure(device.state)
     other = {**device.state, "workspace": "https://other.example"}
     desktop.refresh(other)
     assert desktop.status() == (False, False)
+    assert "ug codex-desktop-smart-routing on" in " ".join(capsys.readouterr().out.split())
     write_config(device.home, other["workspace"])
     desktop.configure(other)
     assert desktop.status() == (True, True)
@@ -411,13 +413,37 @@ def test_unsupported_contexts_never_authenticate(device, monkeypatch, change):
 def test_router_failure_does_not_stamp_or_rewrite_input(device, routed, monkeypatch):
     payload = transcript(device)
     payload["tool_input"]["task_name"] = "original"
-    monkeypatch.setattr(routing, "request_routing_decision", lambda *a, **k: (None, "unavailable"))
+    calls = []
+
+    def unavailable(*args, **kwargs):
+        calls.append((args, kwargs))
+        return None, "unavailable"
+
+    monkeypatch.setattr(routing, "request_routing_decision", unavailable)
     result = invoke_hook(payload)
     assert result.exit_code == 0 and result.stdout == ""
+    assert calls
+    assert payload["tool_input"]["task_name"] == "original"
+    original = copy.deepcopy(payload["tool_input"])
+    assert (
+        routing.route_pre_tool_use(
+            payload,
+            workspace=WS,
+            token="synthetic-token",
+            available_models=[CHILD],
+            native_models=[PARENT, CHILD],
+            subagent_only=True,
+        )
+        is None
+    )
+    assert payload["tool_input"] == original
 
 
 def test_router_cannot_emit_native_unknown_model(device, routed, monkeypatch):
+    calls = []
+
     def choose(*args, **kwargs):
+        calls.append((args, kwargs))
         return routing.RoutingDecision(
             model="system.ai.gpt-6-1-sol",
             rationale="selected",
@@ -428,39 +454,60 @@ def test_router_cannot_emit_native_unknown_model(device, routed, monkeypatch):
     monkeypatch.setattr(routing, "request_routing_decision", choose)
     result = invoke_hook(transcript(device))
     assert result.exit_code == 0 and result.stdout == ""
+    assert calls
 
 
 def test_selector_reaches_token_request(device, routed, monkeypatch):
     from ucode.workspace import workspace_headers
 
+    calls = []
+
     def token(host, *args):
+        calls.append(host)
         assert workspace_headers(host)["X-Databricks-Workspace-Id"] == "123"
         return "synthetic-token"
 
     monkeypatch.setattr(cli, "_router_hook_token", token)
     assert invoke_hook(transcript(device)).exit_code == 0
+    assert calls
 
 
 @pytest.mark.parametrize("flags", [[], ["--user"], ["--global"]])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_configure_scope_preserves_opt_in_boundary(device, monkeypatch, flags, enabled):
-    from ucode import published_agent_config
+    from ucode import managed_files, published_agent_config
+    from ucode.agents import codex
 
+    managed_path = device.root / "managed-config.toml"
+    monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+    monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
+    monkeypatch.setattr(managed_files, "managed_files_supported", lambda: True)
+    monkeypatch.setattr(managed_files, "managed_writes_allowed", lambda **k: True)
+
+    def install(path, text):
+        assert path.is_relative_to(device.root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    monkeypatch.setattr(managed_files, "_privileged_replace", install)
     if enabled:
         desktop.configure(device.state)
-
-    def configure_workspace(*args, **kwargs):
-        desktop.refresh({**device.state, "workspace": "https://other.example"})
-        return 0
-
-    # Workspace provisioning is a separate boundary; exercise real CLI scope and hook files.
-    monkeypatch.setattr(cli, "_configure_workspace_command", configure_workspace)
+    new_state = {**device.state, "workspace": "https://other.example"}
+    monkeypatch.setattr(cli, "install_databricks_cli", lambda: None)
+    monkeypatch.setattr(cli, "ensure_bootstrap_dependencies", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "configure_shared_state", lambda *a, **k: copy.deepcopy(new_state))
+    monkeypatch.setattr(cli, "check_gateway_endpoint", lambda *a, **k: True)
+    monkeypatch.setattr(cli, "install_tool_binary", lambda *a, **k: True)
     monkeypatch.setattr(published_agent_config, "sign_in", lambda *a, **k: "synthetic-token")
     monkeypatch.setattr(published_agent_config, "fetch_published", lambda *a, **k: None)
+    monkeypatch.setattr(codex, "agent_version", lambda *a, **k: "0.171.0")
     result = CliRunner().invoke(
         cli.app, ["configure", "--agents", "codex", "--workspace", WS, *flags]
     )
     assert result.exit_code == 0, result.output
+    from ucode.state import load_state
+
+    assert "codex" in load_state().get("available_tools", [])
     if not enabled:
         assert not desktop.RECORD_PATH.exists()
         assert not desktop.hooks_path().exists()
@@ -528,7 +575,10 @@ def test_catalog_change_requires_explicit_reconfigure(device, monkeypatch):
     "failure", [None, RuntimeError("auth unavailable"), OSError("auth failed")]
 )
 def test_auth_failure_preserves_native_request(device, routed, monkeypatch, failure):
+    calls = []
+
     def token(*args):
+        calls.append(args)
         if failure is not None:
             raise failure
         return None
@@ -536,4 +586,92 @@ def test_auth_failure_preserves_native_request(device, routed, monkeypatch, fail
     monkeypatch.setattr(cli, "_router_hook_token", token)
     result = invoke_hook(transcript(device))
     assert result.exit_code == 0 and result.stdout == ""
+    assert calls
     assert not routed
+
+
+@pytest.mark.parametrize("change", ["provider", "no-candidates", "profile", "toml", "catalog"])
+def test_refresh_disables_incompatible_native_configuration(device, capsys, change):
+    desktop.configure(device.state)
+    if change == "provider":
+        write_config(device.home, workspace="https://other.example")
+    elif change == "no-candidates":
+        write_config(device.home, models=[PARENT])
+    elif change == "catalog":
+        (device.home / "models.json").write_text("bad json")
+    elif change == "toml":
+        (device.home / "config.toml").write_text("invalid = [")
+    else:
+        doc = tomlkit.parse((device.home / "config.toml").read_text())
+        doc["profile"] = "special"
+        (device.home / "config.toml").write_text(tomlkit.dumps(doc))
+    desktop.refresh(device.state)
+    assert desktop.status() == (False, False)
+    assert "ug codex-desktop-smart-routing on" in " ".join(capsys.readouterr().out.split())
+    assert command("on").exit_code == 1
+
+
+@pytest.mark.parametrize("failure", ["record", "hooks", "lock", "profile", "no-candidates"])
+def test_real_codex_configure_survives_routing_refresh_failure(
+    device, monkeypatch, capsys, failure
+):
+    from ucode.agents import codex
+    from ucode.state import load_state
+
+    desktop.configure(device.state)
+    if failure == "record":
+        desktop.RECORD_PATH.write_text("invalid json")
+    elif failure == "hooks":
+        desktop.hooks_path().write_text("invalid json")
+    elif failure == "lock":
+
+        def locked(*args, **kwargs):
+            raise TimeoutError("routing lock busy")
+
+        monkeypatch.setattr(desktop, "acquire_exclusive_file_lock", locked)
+    elif failure == "profile":
+        doc = tomlkit.parse((device.home / "config.toml").read_text())
+        doc["profile"] = "special"
+        (device.home / "config.toml").write_text(tomlkit.dumps(doc))
+    else:
+        device.state["codex_models"] = ["system.ai.unknown"]
+    before = desktop.hooks_path().read_bytes()
+    assert command("on").exit_code == 1
+    monkeypatch.setattr(codex, "agent_version", lambda *a, **k: "0.171.0")
+    monkeypatch.setattr(codex, "_explicit_configure", True)
+    result = codex.write_tool_config(copy.deepcopy(device.state))
+    assert result["workspace"] == WS
+    assert load_state()["workspace"] == WS
+    captured = capsys.readouterr()
+    warning = " ".join((captured.out + captured.err).split())
+    assert "ug codex-desktop-smart-routing on" in warning
+    if failure in {"record", "hooks", "lock"}:
+        assert desktop.hooks_path().read_bytes() == before
+    else:
+        assert desktop.status() == (False, False)
+
+
+def test_refresh_does_not_hide_unexpected_native_failure(device, monkeypatch):
+    desktop.configure(device.state)
+
+    def broken(*args):
+        raise TypeError("unexpected implementation failure")
+
+    monkeypatch.setattr(desktop, "_native_config", broken)
+    with pytest.raises(TypeError, match="unexpected implementation failure"):
+        desktop.refresh(device.state)
+
+
+def test_refresh_without_candidates_preserves_edited_hook_and_disables_record(device, capsys):
+    desktop.configure(device.state)
+    document = json.loads(desktop.hooks_path().read_bytes())
+    document["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 99
+    desktop.hooks_path().write_text(json.dumps(document))
+    before = desktop.hooks_path().read_bytes()
+    write_config(device.home, models=[PARENT])
+    desktop.refresh(device.state)
+    assert desktop.status() == (False, False)
+    assert desktop.hooks_path().read_bytes() == before
+    assert "ug codex-desktop-smart-routing on" in " ".join(capsys.readouterr().out.split())
+    assert desktop.RECORD_PATH.exists()
+    assert desktop.RECORD_PATH.with_suffix(".lock").exists()

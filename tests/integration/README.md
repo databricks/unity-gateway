@@ -3273,7 +3273,7 @@ DNS-only creation retries; quarantine/workflow contracts distinguish unavailable
 valid empty lists and bound independent cleanup steps. These Linux component checks do not
 establish native macOS recovery or identify the observed PAT timeout's network cause.
 
-# Codex Desktop routing component boundary
+## Codex Desktop routing component boundary
 
 Codex Desktop routing setup is covered as a local component workflow only: configure/on/off/status,
 user-only scope rejection, native catalog precedence, hook provenance, rollback, and plaintext

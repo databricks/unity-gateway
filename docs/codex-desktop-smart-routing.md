@@ -12,6 +12,9 @@ ug configure --agents codex --user
 ug codex-desktop-smart-routing on --user
 ```
 
+For `codex-desktop-smart-routing`, `--user` is an optional compatibility flag: every
+action always uses user-level hooks, with or without the flag.
+
 The command writes a UG-owned handler in `~/.codex/hooks.json` (or the active
 `CODEX_HOME/hooks.json`) and an ownership record in `~/.ucode/codex-desktop-routing.json`.
 The record contains no credentials and tracks one configured home/workspace per user.
@@ -41,6 +44,8 @@ Use `ug codex-desktop-smart-routing off --user` to remove only the handler owned
 `on` is idempotent and refreshes its pinned absolute helper command. Unrelated hooks, settings, and
 user edits are preserved. Edited groups remain on disk, but disabling the ownership record
 makes their retained UG helper commands no-op. Re-enabling refuses conflicting edits.
+The disabled ownership record stays in place to recognize those edits and keep retained
+commands disabled. The lock file also remains so concurrent commands use the same lock.
 `--global` is intentionally rejected: native Desktop hooks are
 user-only, and the command does not touch global files. `ug revert` also removes the owned hook.
 
@@ -64,8 +69,10 @@ required; a catalog entry alone does not prove the router can select it. Rejecte
 routes keep the original child request. No model list or recipe is hardcoded.
 
 Ordinary `ug configure` and `--user` refresh an existing opt-in after Codex setup; `--global` and
-dry-run do not change it. Switching workspace/provider disables the old opt-in; run `on` again
-for the new configuration. Quit and reopen Desktop after reconfiguration so its loaded catalog
+dry-run do not change it. Switching workspace/provider or losing all compatible candidates
+disables the old opt-in with a warning; run `on` again after configuring a supported provider
+and catalog. Refresh failures warn without failing the main configure command.
+Quit and reopen Desktop after reconfiguration so its loaded catalog
 matches the files. `status` reports the preference and exact hook presence, not native trust or
 completed inference. This implementation has component coverage; the earlier manual prototype
 validated the hook mechanism, not this final packaged command.

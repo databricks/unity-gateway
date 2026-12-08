@@ -92,6 +92,10 @@ def status() -> tuple[bool, bool]:
     return record.get("enabled") is True, record["group"] in _groups(document)
 
 
+class NativeConfigError(RuntimeError):
+    pass
+
+
 def _native_config(home: Path) -> dict:
     effective: dict = {}
     for path in (codex_system_config_path(), home / "config.toml", codex_managed_config_path()):
@@ -100,13 +104,15 @@ def _native_config(home: Path) -> dict:
         try:
             layer = tomlkit.parse(path.read_text(encoding="utf-8")).unwrap()
         except (OSError, ValueError) as exc:
-            raise RuntimeError(f"Cannot read native Codex config {path}.") from exc
+            raise NativeConfigError(f"Cannot read native Codex config {path}.") from exc
         if layer.get("profile"):
-            raise RuntimeError("Desktop routing does not support a selected native config profile.")
+            raise NativeConfigError(
+                "Desktop routing does not support a selected native config profile."
+            )
         reference = layer.get("model_catalog_json")
         if reference is not None:
             if not isinstance(reference, str) or not reference.strip():
-                raise RuntimeError(f"Invalid native model catalog in {path}.")
+                raise NativeConfigError(f"Invalid native model catalog in {path}.")
             catalog = Path(reference).expanduser()
             layer["model_catalog_json"] = str(
                 catalog if catalog.is_absolute() else path.parent / catalog
@@ -120,7 +126,10 @@ def configured_native_models(home: Path | None = None) -> list[str]:
     reference = settings.get("model_catalog_json")
     if not isinstance(reference, str):
         return []
-    catalog = _document(_read_bytes(Path(reference)), Path(reference))
+    try:
+        catalog = _document(_read_bytes(Path(reference)), Path(reference))
+    except (OSError, RuntimeError) as exc:
+        raise NativeConfigError(f"Cannot read native model catalog {reference}.") from exc
     return catalog_slugs(catalog, required_visibility=ModelVisibility.LIST)
 
 
@@ -341,8 +350,20 @@ def refresh(state: dict) -> None:
     record = _record()
     if record.get("enabled") is not True:
         return
-    if not _same_workspace(record, state) or not _provider_matches(hooks_path().parent, state):
+    reason = None
+    try:
+        if not _same_workspace(record, state) or not _provider_matches(hooks_path().parent, state):
+            reason = "the workspace or provider changed"
+        elif not native_compatible_models(routing_models(state), configured_native_models()):
+            reason = "no configured models match Desktop's native catalog"
+    except NativeConfigError as exc:
+        reason = str(exc)
+    if reason is not None:
         remove()
+        print_warning(
+            f"Codex Desktop routing disabled: {reason}. "
+            "Run ug codex-desktop-smart-routing on to re-enable after correcting the configuration."
+        )
         return
     configure(state)
 

@@ -3418,7 +3418,8 @@ def cowork_smart_routing_cmd(
 def codex_desktop_smart_routing_cmd(
     action: Annotated[str, typer.Argument(help="on, off, or status.")],
     user: Annotated[
-        bool, typer.Option("--user", help="Use current-user hooks (the default).")
+        bool,
+        typer.Option("--user", help="Optional compatibility flag; hooks are always user-only."),
     ] = False,
     global_: Annotated[bool, typer.Option("--global", hidden=True)] = False,
 ) -> None:
@@ -3881,8 +3882,6 @@ def codex_router_hook_cmd(
             available = desktop.native_compatible_models(model or [], native_models)
             if not available or not host:
                 return
-            if workspace_id:
-                pin(host, workspace_id)
             token = _router_hook_token(host, profile, use_pat)
             if not token:
                 return

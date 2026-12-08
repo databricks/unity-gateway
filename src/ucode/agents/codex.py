@@ -824,7 +824,13 @@ def write_tool_config(
         )
         from ucode.agents.desktop import codex_routing as desktop_routing
 
-        desktop_routing.refresh(state)
+        try:
+            desktop_routing.refresh(state)
+        except (OSError, RuntimeError, ValueError) as exc:
+            print_warning_err(
+                f"Could not refresh Codex Desktop routing: {exc}. "
+                "Run ug codex-desktop-smart-routing on to retry."
+            )
     _sync_desktop_tracing(workspace if tracing else None)
     return state
 
