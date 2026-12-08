@@ -156,6 +156,7 @@ def route_pre_tool_use(
     show_notice: bool = True,
     native_models: list[str] | None = None,
     subagent_only: bool = False,
+    route_is_current: Callable[[], bool] | None = None,
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
     record = None
@@ -236,6 +237,8 @@ def route_pre_tool_use(
                 **({"provider": provider} if provider else {}),
             )
         )
+        if decision is not None and route_is_current is not None and not route_is_current():
+            return None, "routing configuration changed during selection"
         if decision is not None and native_models is not None:
             if codex_model_id(decision.model) not in native_models:
                 return None, "router selected a model unavailable to native Codex"

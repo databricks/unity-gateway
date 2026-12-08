@@ -3871,14 +3871,18 @@ def codex_router_hook_cmd(
                 or spawn_assignment(tool_input) is None
             ):
                 return
-            native_models = desktop.runtime_models(
-                payload,
-                load_state(),
-                host=host,
-                profile=profile,
-                workspace_id=workspace_id,
-                models=model or [],
-            )
+
+            def current_native_models() -> list[str]:
+                return desktop.runtime_models(
+                    payload,
+                    load_state(),
+                    host=host,
+                    profile=profile,
+                    workspace_id=workspace_id,
+                    models=model or [],
+                )
+
+            native_models = current_native_models()
             available = desktop.native_compatible_models(model or [], native_models)
             if not available or not host:
                 return
@@ -3894,6 +3898,7 @@ def codex_router_hook_cmd(
                 show_notice=False,
                 native_models=native_models,
                 subagent_only=True,
+                route_is_current=lambda: current_native_models() == native_models,
             )
             if output is not None:
                 sys.stdout.write(json.dumps(output))

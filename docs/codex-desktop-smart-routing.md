@@ -23,6 +23,9 @@ not the workspace model inventory. Missing catalogs, unsupported models, malform
 authentication/router failures, encrypted assignments, and rejected selections preserve the
 original native input. A router-selected model is emitted only when its exact canonical native
 ID is present in that catalog.
+After the router responds, the hook rechecks the opt-in and session configuration before
+recording or applying the decision. Disabling routing while selection is in flight discards
+that response.
 
 Approve this one `PreToolUse` handler in the Desktop hook UI. Do not choose the top-level option
 that trusts all hooks. Quit and reopen Desktop, then start a fresh conversation after enabling or
