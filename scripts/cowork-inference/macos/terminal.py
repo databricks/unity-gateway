@@ -41,6 +41,11 @@ OPTIONAL_PROBE_ENVIRONMENT = (
     "GITHUB_SHA",
     "GITHUB_SERVER_URL",
     "GITHUB_REPOSITORY",
+    "UG_MOCK_LLM_URL",
+    "UG_MOCK_LLM_MODE",
+    "UG_MOCK_LLM_STATE_DIR",
+    "UG_MOCK_CA_CERT",
+    "UG_MOCK_CA_BUNDLE",
 )
 TERMINAL_TIMEOUT_SECONDS = PROBE_TIMEOUT_SECONDS + PROBE_CLEANUP_SECONDS + 30
 
@@ -189,6 +194,12 @@ def main():
         environment = args.child
         os.environ.update(json.loads(environment.read_text()))
         environment.unlink()
+        if state_dir := os.environ.get("UG_MOCK_LLM_STATE_DIR", "").strip():
+            proxy_env_file = Path(state_dir) / "proxy-env.json"
+            if proxy_env_file.is_file():
+                for k, v in json.loads(proxy_env_file.read_text(encoding="utf-8")).items():
+                    if isinstance(v, str) and v:
+                        os.environ[k] = v
         if os.getpgrp() != os.getpid():
             os.setsid()
         (environment.parent / "pid.txt").write_text(str(os.getpid()))

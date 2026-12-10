@@ -34,6 +34,24 @@ def pytest_configure(config):
     config.pluginmanager.import_plugin("tests.retry_budget")
 
 
+@pytest.fixture
+def mock_llm():
+    """Declarative per-test MockLlmClient fixture (auto-resets per-test rules on teardown)."""
+    url = os.environ.get("UG_MOCK_LLM_URL", "").strip()
+    if not url:
+        raise RuntimeError(
+            "UG_MOCK_LLM_URL is not set; start scripts/mock_llm/start_loopback.py first"
+        )
+    from scripts.mock_llm.client import MockLlmClient
+
+    client = MockLlmClient(url)
+    client.reset()
+    try:
+        yield client
+    finally:
+        client.reset()
+
+
 def pytest_collection_modifyitems(config, items):
     agents = os.environ.get("UG_INTEGRATION_AGENTS", "claude,codex").split(",")
     selected, deselected = [], []

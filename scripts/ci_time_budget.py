@@ -72,6 +72,12 @@ def main() -> int:
             raise ValueError("Invalid post-test assertion duration")
         run += post_test_seconds
         print(f"Post-pytest assertions: {post_test_seconds:g}s")
+    multiplier = float(os.environ.get("UG_CI_TIME_BUDGET_MULTIPLIER", "1") or "1")
+    if not math.isfinite(multiplier) or multiplier <= 0:
+        raise ValueError("UG_CI_TIME_BUDGET_MULTIPLIER must be a positive number")
+    if multiplier != 1:
+        budget = {phase: limit * multiplier for phase, limit in budget.items()}
+        print(f"Time budget multiplier: {multiplier:g}x")
     if retried:
         budget["run"] *= 2
         budget["total"] *= 2

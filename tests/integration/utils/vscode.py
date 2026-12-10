@@ -145,14 +145,18 @@ class VSCode:
             if os.name == "nt":
                 self.job = WindowsJob()
             start = self.job.popen if self.job else subprocess.Popen
+            code_args = [
+                str(app),
+                "--no-sandbox",
+                "--disable-gpu",
+                "--remote-debugging-port=0",
+            ]
+            mock_url = self.env.get("UG_MOCK_LLM_URL", "").strip()
+            if mock_url:
+                code_args.extend([f"--proxy-server={mock_url}", "--ignore-certificate-errors"])
+            code_args.append(str(session.cwd))
             self.code = start(
-                [
-                    str(app),
-                    "--no-sandbox",
-                    "--disable-gpu",
-                    "--remote-debugging-port=0",
-                    str(session.cwd),
-                ],
+                code_args,
                 cwd=session.cwd,
                 env=self.env,
                 stdin=subprocess.DEVNULL,

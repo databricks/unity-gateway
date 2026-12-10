@@ -24,6 +24,10 @@ def databricks(host: str, *args: str, check: bool = True) -> str:
     env["DATABRICKS_TOKEN"] = env.pop("UG_INTEGRATION_ISSUER_BEARER")
     env.pop("DATABRICKS_BEARER", None)
     env.pop("DATABRICKS_BEARER_COMMAND", None)
+    # Go's databricks CLI ignores SSL_CERT_FILE on macOS/Windows; bypass user-space proxy for token admin CLI.
+    if env.get("UG_MOCK_LLM_URL"):
+        for k in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy"):
+            env.pop(k, None)
     result = subprocess.run(
         ["databricks", *args, "-o", "json"],
         env=env,

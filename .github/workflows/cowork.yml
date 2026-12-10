@@ -49,11 +49,19 @@ on:
         type: string
         default: '[{"id": "inference-skill", "name": "Inference and skill", "task": "skill", "task_name": "skill execution"}, {"id": "file", "name": "File read", "task": "file", "task_name": "file read"}, {"id": "mcp", "name": "MCP web search", "task": "mcp", "task_name": "MCP web search"}]'
         required: false
+      use_mock_servers:
+        description: Route Cowork desktop traffic through local mock servers (pre-merge PR CI only)
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
 
 env:
+  # [DO NOT MERGE] experiment: allow 2x every CI time budget (scripts/ci_time_budget.py).
+  UG_CI_TIME_BUDGET_MULTIPLIER: '2'
+  UG_CI_USE_MOCK_SERVERS: ${{ inputs.use_mock_servers }}
   PYTHONUTF8: 1
   CLAUDE_VERSION: ${{ inputs.claude_version || '2.1.290' }}
   CLAUDE_DESKTOP_WINDOWS_URL: https://downloads.claude.ai/releases/win32/x64/2.42304.2/Claude-af65c0e384c1657459441aac3083c6e622789afe.msix
@@ -163,6 +171,12 @@ jobs:
       - name: Install UG checkout and pinned Claude CLI
         shell: pwsh
         run: ./scripts/cowork-inference/install-dependencies.ps1
+      - name: Start loopback Mock LLM server
+        if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
+        uses: ./.github/actions/start-mock-llm
+        with:
+          upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          install_venv_sitecustomize: ${{ runner.temp }}/desktop-ug-runtime/Scripts/python.exe
       - &budget-setup-done
         name: Mark setup done
         if: ${{ github.event_name == 'pull_request' }}
@@ -619,6 +633,12 @@ jobs:
         env:
           COWORK_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-cache.outputs.cache-hit }}
         run: bash scripts/cowork-inference/macos/install-dependencies.sh
+      - name: Start loopback Mock LLM server
+        if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
+        uses: ./.github/actions/start-mock-llm
+        with:
+          upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          install_venv_sitecustomize: ${{ runner.temp }}/macos-desktop-runtime/bin/python
       - *budget-setup-done
       - *quarantine-download
       - *cowork-quarantine-check
@@ -987,6 +1007,12 @@ jobs:
           $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
           $mint = Join-Path $env:GITHUB_WORKSPACE 'scripts/cowork-inference/bearer-token.py'
           "DATABRICKS_BEARER_COMMAND=`"$python`" `"$mint`"" | Add-Content $env:GITHUB_ENV
+      - name: Start loopback Mock LLM server
+        if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
+        uses: ./.github/actions/start-mock-llm
+        with:
+          upstream: ${{ env.UCODE_TEST_WORKSPACE }}
+          install_venv_sitecustomize: ${{ runner.temp }}/desktop-ug-runtime/Scripts/python.exe
       - *budget-setup-done
       - *quarantine-download
       - *cowork-quarantine-check

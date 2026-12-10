@@ -2,6 +2,15 @@ param([Parameter(Mandatory)][string]$OutputDirectory, [switch]$OnboardingOnly)
 
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Run on a disposable GitHub Actions runner' }
+if ($env:UG_MOCK_LLM_STATE_DIR) {
+    $proxyEnvPath = Join-Path $env:UG_MOCK_LLM_STATE_DIR 'proxy-env.json'
+    if (Test-Path -LiteralPath $proxyEnvPath) {
+        $proxyEnv = Get-Content -LiteralPath $proxyEnvPath -Raw | ConvertFrom-Json -AsHashtable
+        foreach ($entry in $proxyEnv.GetEnumerator()) {
+            if ($entry.Value) { [Environment]::SetEnvironmentVariable([string]$entry.Key, [string]$entry.Value, 'Process') }
+        }
+    }
+}
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 function Wait-Control {
