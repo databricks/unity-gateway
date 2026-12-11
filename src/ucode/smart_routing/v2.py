@@ -147,7 +147,7 @@ CLAUDE_TARGET_MODEL = "system.ai.claude-sonnet-4-6[1m]"  # TODO(lilly): replace 
 CLAUDE_PTY_LOG = APP_DIR / "claude-v2-pty.log"
 
 APP_SERVER_READY_TIMEOUT_SECONDS = 30
-# Bound the synchronous rate fetch before a POSIX app-server replaces this process.
+# Bound the rate fetch required before the app-server's first orchestrator hook.
 APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS = 8
 PROCESS_SHUTDOWN_TIMEOUT_SECONDS = 5
 OAUTH_TOKEN_ENV_VAR = "OAUTH_TOKEN"
@@ -661,12 +661,12 @@ def _codex_savings_launch(
                 create_parent=False,
             )
         services = {service for model in models if (service := _savings_model_service(model))}
-        if interactive or os.name == "nt":
+        if interactive:
             _start_savings_price_refresh(
                 workspace, token, sorted(services), price_cache, file_writes=file_writes
             )
         else:
-            # POSIX app-server launch replaces this process, so a daemon cannot publish rates.
+            # The first app-server hook needs prices before the client can submit a prompt.
             _refresh_savings_prices(
                 workspace,
                 token,

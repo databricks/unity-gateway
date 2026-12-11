@@ -982,10 +982,15 @@ class TestLaunchCodex:
             "warnings": warnings,
         }
 
+    @pytest.mark.parametrize("platform", ["posix", "nt"])
     def test_app_server_hook_reads_refreshed_orchestrator_prices(
-        self, tmp_path, monkeypatch, native_catalog
+        self, tmp_path, monkeypatch, native_catalog, platform
     ):
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+        monkeypatch.setattr(v2, "os", SimpleNamespace(name=platform, environ=os.environ))
+        if platform == "nt":
+            # Hold the background publication to exercise a hook arriving immediately after launch.
+            monkeypatch.setattr(v2, "_start_savings_price_refresh", lambda *_a, **_kw: None)
         monkeypatch.setattr(
             v2,
             "fetch_endpoint_rates",

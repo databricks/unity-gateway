@@ -804,8 +804,8 @@ def test_savings_only_app_server_does_not_block_on_unused_prices(tmp_path, monke
         assert not codex_savings.config_path(controls).exists()
 
 
-@pytest.mark.parametrize(("platform", "method"), [("nt", "background"), ("posix", "inline")])
-def test_app_server_rate_refresh_respects_process_lifetime(tmp_path, monkeypatch, platform, method):
+@pytest.mark.parametrize("platform", ["nt", "posix"])
+def test_orchestrated_app_server_refreshes_prices_before_launch(tmp_path, monkeypatch, platform):
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
     monkeypatch.setattr(v2, "os", SimpleNamespace(name=platform, environ=os.environ))
     calls = []
@@ -823,7 +823,7 @@ def test_app_server_rate_refresh_respects_process_lifetime(tmp_path, monkeypatch
         interactive=False,
         file_writes=SessionFileWrites(),
     ):
-        assert calls == [method]
+        assert calls == ["inline"]
 
 
 @pytest.mark.parametrize(
@@ -918,7 +918,7 @@ def test_launch_refreshes_prices_for_savings_or_orchestration(
                 )
             ]
         elif refresh:
-            if not interactive and os.name != "nt":
+            if not interactive:
                 assert read_price_cache(price_cache_path(controls.parent, WORKSPACE)) is not None
             wait_until(lambda: requests)
             assert requests[0][0] == WORKSPACE and requests[0][1] == "existing-token"
