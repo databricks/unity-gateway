@@ -147,6 +147,8 @@ CLAUDE_TARGET_MODEL = "system.ai.claude-sonnet-4-6[1m]"  # TODO(lilly): replace 
 CLAUDE_PTY_LOG = APP_DIR / "claude-v2-pty.log"
 
 APP_SERVER_READY_TIMEOUT_SECONDS = 30
+# Bound the synchronous rate fetch before a POSIX app-server replaces this process.
+APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS = 8
 PROCESS_SHUTDOWN_TIMEOUT_SECONDS = 5
 OAUTH_TOKEN_ENV_VAR = "OAUTH_TOKEN"
 # The TUI reads the interposer's session token from this variable, keeping it off argv.
@@ -656,7 +658,7 @@ def _codex_savings_launch(
                 create_parent=False,
             )
         services = {service for model in models if (service := _savings_model_service(model))}
-        if interactive:
+        if interactive or os.name == "nt":
             _start_savings_price_refresh(
                 workspace, token, sorted(services), price_cache, file_writes=file_writes
             )
@@ -668,7 +670,7 @@ def _codex_savings_launch(
                 sorted(services),
                 price_cache,
                 file_writes=file_writes,
-                request_timeout=8,
+                request_timeout=APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS,
             )
     except (OSError, RuntimeError, ValueError) as exc:
         metrics.failure(
