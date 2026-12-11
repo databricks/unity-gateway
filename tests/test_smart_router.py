@@ -907,6 +907,107 @@ def test_explicit_owner_model_keeps_selection_and_gets_composed_brief(monkeypatc
     }
 
 
+def _run_codex_app_server_probe(tmp_path, simulate_windows, child, extra_env=None):
+    driver = r"""
+import os, sys
+from ucode import launcher
+from ucode.smart_routing import v2
+class PlatformOverride:
+    name = 'nt' if sys.argv[2] == '1' else os.name
+    def __getattr__(self, key):
+        return getattr(os, key)
+v2.os = PlatformOverride()
+launcher.os = v2.os
+v2.install_skill = lambda *args, **kwargs: None
+v2.launch_token = lambda *args, **kwargs: 'synthetic-token'
+v2._codex_routing_catalog = lambda *args, **kwargs: str(args[3])
+v2.route_validation.is_route_validation_enabled = lambda *args, **kwargs: False
+v2.savings_enabled = lambda *args, **kwargs: False
+v2.codex_first_prompt_util.write_routing_file = lambda *args, **kwargs: None
+v2.codex_config_args = lambda _overlay: ['-c', sys.argv[1]]
+v2.launch_codex({'workspace': 'https://example.com'}, ['app-server'], binary=sys.executable, start_model='model', render_overlay=lambda *args, **kwargs: {}, available_models=['model'])
+"""
+    env = os.environ.copy()
+    env.update(
+        {
+            "TMPDIR": str(tmp_path),
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+            "ENABLE_SMART_ROUTER_ORCHESTRATOR": "1",
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+            **(extra_env or {}),
+        }
+    )
+    env.pop("SMART_ROUTER_CONFIG_VERSION", None)
+    result = subprocess.run(
+        [sys.executable, "-c", driver, child, "1" if simulate_windows else "0"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+@pytest.mark.parametrize("simulate_windows", [False, True], ids=["native", "windows-launch"])
+def test_codex_app_server_consumes_private_task_before_exit(tmp_path, simulate_windows):
+    from ucode.constants import (
+        SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
+        SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
+    )
+
+    raw = {
+        "gpt-6-2-sol": {"cache_read": "0.1", "cache_write_5m": "2.5", "input": "2", "output": "10"},
+        "glm-5-3-flash": {
+            "cache_read": "0.03",
+            "cache_write_5m": "0.15",
+            "input": "0.15",
+            "output": "0.5",
+        },
+    }
+    cache = tmp_path / "prices.json"
+    prices = {name: price for name, rate in raw.items() if (price := pricing.load_price(rate))}
+    pricing.write_price_cache(cache, prices)
+    child = r"""
+import os, stat
+from ucode.smart_routing import orchestrator
+payload = {'session_id':'s1','turn_id':'turn-1','prompt':'synthetic request','hook_event_name':'UserPromptSubmit'}
+result = orchestrator.prompt_route_output(payload, 'databricks-glm-5-3-flash', 'test', agent='codex')
+assert result and 'delegate this whole task' in result['hookSpecificOutput']['additionalContext']
+task = orchestrator._codex_task_file(payload)
+assert task.exists()
+if os.name != 'nt':
+    assert stat.S_IMODE(task.stat().st_mode) == 0o600
+spawn = {'session_id':'s1','turn_id':'turn-1','tool_name':'spawn_agent','tool_input':{'agent_type':'worker','message':'inspect'}}
+brief = orchestrator.with_verbatim_brief(spawn, agent='codex')
+assert brief['tool_input']['message'].startswith(payload['prompt'])
+assert not task.exists()
+second = {**payload, 'turn_id':'turn-2', 'prompt':'second request'}
+orchestrator.prompt_route_output(second, 'databricks-glm-5-3-flash', 'test', agent='codex')
+leftover = orchestrator._codex_task_file(second)
+assert leftover.exists()
+orchestrator.hook_output({**payload, 'turn_id':'turn-3', 'prompt':'next request'}, agent='codex')
+assert not leftover.exists()
+print('TASK_REMOVED_WHILE_RUNNING=True')
+print('CONTROLS=' + os.environ['UCODE_SESSION_ENV_FILE'])
+"""
+    output = _run_codex_app_server_probe(
+        tmp_path,
+        simulate_windows,
+        child,
+        {
+            "ENABLE_SMART_ROUTING_V2": "1",
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
+            SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR: str(cache),
+            SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR: "system.ai.gpt-6-2-sol",
+        },
+    )
+    assert "TASK_REMOVED_WHILE_RUNNING=True" in output
+    controls_line = next(line for line in output.splitlines() if line.startswith("CONTROLS="))
+    controls = Path(controls_line.removeprefix("CONTROLS="))
+    assert not list(controls.parent.glob("orchestrator-task-*"))
+
+
 def test_launch_options_disable_orchestration_without_routing(tmp_path):
     controls = tmp_path / "env.json"
     controls.write_text("{}")
@@ -926,6 +1027,7 @@ def test_codex_prompt_hook_does_not_persist_unused_plaintext(monkeypatch, tmp_pa
     monkeypatch.setattr(orchestrator, "enabled", lambda **_kwargs: False)
     payload = {
         "session_id": "s1",
+        "turn_id": "turn-1",
         "hook_event_name": "UserPromptSubmit",
         "prompt": "private request",
     }
@@ -933,7 +1035,7 @@ def test_codex_prompt_hook_does_not_persist_unused_plaintext(monkeypatch, tmp_pa
     output = orchestrator.hook_output(payload, agent=AGENT_CODEX)
 
     assert output["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
-    assert not orchestrator._session_file(payload, "task").exists()
+    assert not list(tmp_path.glob("orchestrator-task-*"))
 
 
 def test_reviewer_router_timeout_reports_root_fallback_with_cached_prices(monkeypatch):
