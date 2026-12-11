@@ -282,6 +282,12 @@ def _priced_root(monkeypatch, agent: str) -> None:
             "input": "0.15",
             "output": "0.5",
         },
+        "gpt-6-2-astra": {
+            "cache_read": "0.4",
+            "cache_write_5m": "10.0",
+            "input": "8.0",
+            "output": "40.0",
+        },
         "gpt-6-2-sol": {
             "cache_read": "0.1",
             "cache_write_5m": "2.5",
