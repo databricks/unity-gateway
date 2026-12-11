@@ -144,6 +144,38 @@ def test_orchestrator_injects_the_installed_agent_instructions(
     assert output["hookSpecificOutput"]["additionalContext"] == context
 
 
+def test_prompt_routed_sessions_get_no_verbatim_promise_in_the_standing_context(
+    orchestrator_session,
+):
+    # The verbatim rules describe an attach only a routed delegate turn delivers, so they
+    # ride with the route hook's delegate instruction; the standing context must never
+    # promise an attach on turns that did not route, prompt-routed session or not.
+    session_env.set_session_environment(
+        {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0", "ENABLE_SMART_ROUTING_V2": "1"}
+    )
+    payload = {"hook_event_name": "SessionStart", "source": "compact"}
+    for agent in ("claude", "codex"):
+        output = orchestrator.hook_output(payload, agent=agent)
+        assert output is not None
+        context = output["hookSpecificOutput"]["additionalContext"]
+        assert orchestrator.PROMPT_DELEGATE_CONTEXT[agent] not in context
+        workflow = orchestrator_session[agent].joinpath("SKILL.md").read_text()
+        assert workflow == f"{agent} instructions"
+        for marker in ("Verbatim brief:", "Terse root:", "attaches the user's request"):
+            assert marker not in context
+        # The process guidance stays: it describes how to run a turn, not what gets
+        # attached, so it never promises a delivery that did not happen.
+        if agent == "codex":
+            for text in (
+                orchestrator.THIN_ROOT_GUIDANCE,
+                orchestrator.FAST_DISPATCH_GUIDANCE,
+                orchestrator.REVIEW_ROLE_GUIDANCE,
+            ):
+                assert text in context
+        else:
+            assert orchestrator.THIN_ROOT_GUIDANCE not in context
+
+
 def _submit(transcript: Path, agent: str = "claude") -> str | None:
     """The context a prompt injects, or None when the hook skips it."""
     payload = {"hook_event_name": "UserPromptSubmit", "transcript_path": str(transcript)}

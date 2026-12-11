@@ -1335,3 +1335,18 @@ def test_core_unknown_root_keeps_successful_reviewer(monkeypatch):
     )
     payload = {"session_id": "s1", "tool_input": {"subagent_type": "reviewer"}}
     assert orchestrator.selective_decline(payload, "child", agent=AGENT_CLAUDE) is None
+
+
+def test_session_marker_replaces_complete_json_atomically(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    payload = {"session_id": "s1"}
+    marker = orchestrator._delegation_marker(payload)
+    marker.write_text('{"existing": true}', encoding="utf-8")
+    files_before = {path.name for path in tmp_path.iterdir()}
+
+    with open_text_read_shared(marker) as previous:
+        orchestrator._mark_session(payload, "delegate")
+        assert json.load(previous) == {"existing": True}
+
+    assert json.loads(marker.read_text(encoding="utf-8")) == {"existing": True, "delegate": True}
+    assert {path.name for path in tmp_path.iterdir()} == files_before
