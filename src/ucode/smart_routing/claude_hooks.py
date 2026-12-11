@@ -9,8 +9,10 @@ re-reading a running background task's output every few seconds.
 
 from __future__ import annotations
 
+import os
 import shlex
 import sys
+from pathlib import Path
 
 from ucode.databricks import build_auth_token_argv
 from ucode.smart_routing import claude_poll_hold, hooks
@@ -51,6 +53,27 @@ def sync_first_prompt_hook(doc: dict, executable: str) -> None:
         ]
     }
     hooks.sync_managed_hooks(doc, FIRST_PROMPT_HOOK_MARKER, groups)
+
+
+def held_prompt_record(socket_path: Path) -> Path:
+    """The hold's record of the prompt it blocked, empty once its replay is submitted."""
+    return socket_path.with_name(socket_path.name + ".held")
+
+
+def first_prompt_hold_owns(prompt: object) -> bool:
+    """Whether this prompt is being routed by the launch's first-prompt hold."""
+    socket_path = os.environ.get(FIRST_PROMPT_SOCKET_ENV)
+    if not socket_path or not isinstance(prompt, str) or prompt.lstrip().startswith("/"):
+        return False
+    path = Path(socket_path)
+    if not path.exists():
+        return False
+    try:
+        return held_prompt_record(path).read_text(encoding="utf-8") == prompt
+    except FileNotFoundError:
+        return True
+    except (OSError, UnicodeError):
+        return False
 
 
 def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:

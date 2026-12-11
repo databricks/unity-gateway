@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ucode import metrics
+from ucode.smart_routing.claude_hooks import held_prompt_record
 from ucode.smart_routing.v2 import ClaudeRoutingSetupError, format_routing_notice
 
 MAX_MODEL_NAME_LEN = 200
@@ -319,6 +320,7 @@ def serve_first_prompt_socket(
                                 }
                                 response["display_model"] = display_model
                                 blocked = (prompt, model)
+                                held_prompt_record(path).write_text(prompt, encoding="utf-8")
                         elif (
                             is_route
                             and claimed
@@ -328,6 +330,7 @@ def serve_first_prompt_socket(
                         ):
                             # Replayed prompt was submitted; UserPromptSubmit hook fires again.
                             submitted = prompt
+                            held_prompt_record(path).write_text("", encoding="utf-8")
                     except Exception as exc:  # noqa: BLE001 - hooks must fail open
                         log(f"[ERR] first-prompt request: {exc!r}")
                     stream.write((json.dumps(response) + "\n").encode())
