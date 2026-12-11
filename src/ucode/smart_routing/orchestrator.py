@@ -1234,8 +1234,11 @@ def _session_pending(path: Path, payload: dict) -> dict | None:
 def _write_session_pending(path: Path, payload: dict, state: dict | None) -> None:
     key = _session_digest(payload)
     sessions = _pending_sessions(path)
-    if key is None or sessions is None:
-        raise ValueError("invalid async routing state")
+    if key is None:
+        raise ValueError("missing async routing session identity")
+    if sessions is None:
+        path.replace(path.with_name(f"{path.name}.corrupt-{os.urandom(8).hex()}"))
+        sessions = {}
     if state is None:
         sessions.pop(key, None)
     else:

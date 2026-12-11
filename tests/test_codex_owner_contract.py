@@ -395,30 +395,36 @@ def test_a_lost_route_cannot_be_revived_when_pending_removal_fails(monkeypatch):
     assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX) is None
 
 
+def test_corrupt_pending_state_is_quarantined_before_next_route(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CODEX)
+    path = orchestrator._route_pending_path()
+    path.write_text("{broken", encoding="utf-8")
+    payload = _route_payload("after-corruption")
+
+    assert orchestrator.begin_async_route(payload) is not None
+    assert orchestrator.route_pending(payload)
+    quarantined = list(path.parent.glob(path.name + ".corrupt-*"))
+    assert len(quarantined) == 1
+    assert quarantined[0].read_text(encoding="utf-8") == "{broken"
+
+
 @pytest.mark.parametrize("wait", ["settle", "discard"])
 def test_a_waiter_never_consumes_a_newer_turns_marker(monkeypatch, wait):
-    import threading
-
     _routed_session(monkeypatch, AGENT_CODEX)
-    monkeypatch.setattr(orchestrator, "ROUTE_WAIT_SECONDS", 0.6)
     payload = _route_payload("same-conversation")
     orchestrator.begin_async_route(payload)
 
-    def next_turn():
+    def next_turn(_delay):
         nonce = orchestrator.begin_async_route(payload)
         orchestrator.finish_async_route(
             payload, "databricks-glm-5-3-flash", "new", agent=AGENT_CODEX, nonce=nonce
         )
 
-    timer = threading.Timer(0.15, next_turn)
-    timer.start()
-    try:
-        if wait == "settle":
-            assert orchestrator.settle_route(payload) is None
-        else:
-            assert not orchestrator.discard_route_after_wait(payload)
-    finally:
-        timer.join()
+    monkeypatch.setattr(orchestrator.time, "sleep", next_turn)
+    if wait == "settle":
+        assert orchestrator.settle_route(payload) is None
+    else:
+        assert not orchestrator.discard_route_after_wait(payload)
     assert orchestrator.await_route(payload, timeout=0)["done"] is True
 
 
