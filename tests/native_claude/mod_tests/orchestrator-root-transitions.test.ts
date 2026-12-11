@@ -204,13 +204,18 @@ test('a confirmation carrying a display label records the session model', async 
 test('a later record waits for a slow earlier interpreter', async () => {
   const runs: Run[] = [];
   let releaseFirst!: () => void;
-  const firstStarted = new Promise<void>(resolve => { releaseFirst = resolve; });
+  let markFirstStarted!: () => void;
+  const firstRelease = new Promise<void>(resolve => { releaseFirst = resolve; });
+  const firstStarted = new Promise<void>(resolve => { markFirstStarted = resolve; });
   const engine = switchEngine(runs);
   let started = 0;
   engine.process.run = async (argv: readonly string[], init: { stdin: unknown }) => {
     started += 1;
     runs.push({ argv, stdin: init.stdin });
-    if (started === 1) await firstStarted;
+    if (started === 1) {
+      markFirstStarted();
+      await firstRelease;
+    }
     return { exitCode: 0 };
   };
   const options = { orchestratorInstructions: 'Delegate under the orchestrator.' };
@@ -220,11 +225,15 @@ test('a later record waits for a slow earlier interpreter', async () => {
   const atModel = (model: string) => { engine.session.model = async () => model; };
   atModel('old-main');
   await handler(engine, modelSetEvent('old-main'), next);
-  atModel('fresh-main');
-  await handler(engine, modelSetEvent('fresh-main'), next);
-  // Only the first interpreter has started; the second record waits for its chain link.
-  expect(runs.length).toBe(1);
-  releaseFirst();
+  await firstStarted;
+  try {
+    atModel('fresh-main');
+    await handler(engine, modelSetEvent('fresh-main'), next);
+    // Only the first interpreter has started; the second record waits for its chain link.
+    expect(runs.length).toBe(1);
+  } finally {
+    releaseFirst();
+  }
   // One macrotask lets the chained second record start and push its run.
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(runs.map(run => run.argv[run.argv.length - 1])).toEqual(['old-main', 'fresh-main']);
