@@ -19,6 +19,7 @@ from ucode.smart_routing import (
     codex_first_prompt_util,
     codex_interposer,
     codex_routing,
+    orchestrator,
     session_env,
     v2,
 )
@@ -855,6 +856,8 @@ class TestLaunchCodex:
         launch_source,
         failure=None,
         rendered_overlay=False,
+        observe_launch=None,
+        offered_models=None,
     ):
         launches = []
         launch_owners = []
@@ -929,6 +932,8 @@ class TestLaunchCodex:
             owner = actual_controls[-1].parent / ".codex-app-server.pid"
             launch_owners.append(owner.read_text() if owner.is_file() else None)
             config = tomllib.loads("\n".join(argv[1:-1][1::2]))
+            if observe_launch is not None:
+                observe_launch(config, actual_controls[-1])
             if catalog := config.get("model_catalog_json"):
                 launch_catalogs[catalog] = json.loads(Path(catalog).read_text())
             raise SystemExit(0)
@@ -952,7 +957,11 @@ class TestLaunchCodex:
                     else pytest.fail("rendered the default overlay")
                 ),
                 launch_config=None if rendered_overlay else launch_config,
-                available_models=[] if empty_discovery else ["mps-primary"],
+                available_models=(
+                    offered_models
+                    if offered_models is not None
+                    else ([] if empty_discovery else ["mps-primary"])
+                ),
             )
 
         assert exc.value.code == 0
@@ -972,6 +981,52 @@ class TestLaunchCodex:
             "token_calls": token_calls,
             "warnings": warnings,
         }
+
+    def test_app_server_hook_reads_refreshed_orchestrator_prices(
+        self, tmp_path, monkeypatch, native_catalog
+    ):
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+        monkeypatch.setattr(
+            v2,
+            "fetch_endpoint_rates",
+            lambda _workspace, _token, models, **_kw: (
+                [
+                    {
+                        "model_service": model,
+                        "costs": [
+                            {
+                                "unit": "USD",
+                                "token_costs": [{"token_type": "TOKEN_TYPE_INPUT", "cost": 1}],
+                            }
+                        ],
+                    }
+                    for model in models
+                ],
+                None,
+            ),
+        )
+        observed = []
+
+        def observe(config, controls):
+            environment = config["shell_environment_policy"]["set"]
+            monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+            monkeypatch.setenv(
+                "UCODE_ORCHESTRATOR_PRICE_CACHE", environment["UCODE_ORCHESTRATOR_PRICE_CACHE"]
+            )
+            _, prices = orchestrator._orchestrator_context({"session_id": "s1"}, "codex")
+            observed.append(prices)
+
+        self._run_app_server_launch_case(
+            tmp_path,
+            monkeypatch,
+            native_catalog,
+            source_model="managed-model",
+            catalog_source=None,
+            launch_source=None,
+            offered_models=["system.ai.gpt-6-luna"],
+            observe_launch=observe,
+        )
+        assert "gpt-6-luna" in observed[0]
 
     def test_pruning_without_posix_user_ids_preserves_existing_sessions(
         self, tmp_path, monkeypatch

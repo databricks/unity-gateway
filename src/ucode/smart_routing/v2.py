@@ -638,7 +638,10 @@ def _codex_savings_launch(
 ):
     """Prepare rates for orchestration and optional native savings accounting."""
     show_savings = savings_enabled(agent=AGENT_CODEX)
-    if not (show_savings or orchestrator.feature_enabled(agent=AGENT_CODEX)):
+    orchestration_enabled = orchestrator.feature_enabled(agent=AGENT_CODEX)
+    if not (show_savings or orchestration_enabled) or (
+        not interactive and not orchestration_enabled
+    ):
         yield
         return
     workspace = state_workspace_key(state) or state["workspace"]
@@ -1908,6 +1911,14 @@ def launch_codex(
         session_env_path = _prepare_smart_router_session("codex")
     else:
         session_env_path = _prepare_smart_router_session("codex", directory=app_server_directory)
+    if orchestrator.feature_enabled(agent=AGENT_CODEX):
+        overlay[f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR}"] = (
+            str(
+                pricing.price_cache_path(
+                    session_env_path.parent, state_workspace_key(state) or workspace
+                )
+            )
+        )
     # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
     # and orchestration stay on as the version set them.
     auto_picker = (

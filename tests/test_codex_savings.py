@@ -784,6 +784,26 @@ def test_unknown_and_expired_rates_hide_saved_totals(events):
     assert events.display()["savings"] is None
 
 
+def test_savings_only_app_server_does_not_block_on_unused_prices(tmp_path, monkeypatch):
+    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setattr(
+        v2, "_refresh_savings_prices", lambda *_a, **_kw: pytest.fail("unused synchronous fetch")
+    )
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    with v2._codex_savings_launch(
+        {"workspace": WORKSPACE},
+        controls,
+        "token",
+        [MAIN],
+        interactive=False,
+        file_writes=SessionFileWrites(),
+    ):
+        assert not codex_savings.config_path(controls).exists()
+
+
 @pytest.mark.parametrize(("platform", "method"), [("nt", "background"), ("posix", "inline")])
 def test_app_server_rate_refresh_respects_process_lifetime(tmp_path, monkeypatch, platform, method):
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
