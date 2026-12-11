@@ -1080,3 +1080,63 @@ for (const [name, value] of [
     expect(routed).toBe(0);
   });
 }
+// The registered step stream must honor the same review guard as tool.call.
+test('a server-review launch passes the registered step stream through unchanged', async ($, on) => {
+  mock.clock(on);
+  const chunks = [
+    { kind: 'tool', index: 0, id: 'stream-guard', name: 'Agent' },
+    { kind: 'input', index: 0, json: JSON.stringify(originalInput) },
+    { kind: 'stop', stopReason: 'tool_use', usage: null },
+  ];
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', ($, e) => ({ value: e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER' ? '1' : undefined }));
+  let routed = 0;
+  on('process.run', () => { routed += 1; return { value: { exitCode: 0, stderr: '', stdout: '{}' } }; });
+  on('ui.log', () => ({ value: undefined }));
+  on('turn.step', async function* ($, e) {
+    for (const chunk of chunks) yield chunk;
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  await $.prompt.submit({ text: 'fix the parser' });
+  const received: any[] = [];
+  const stream = $.turn.step({ turnId: 'server-review', index: 0, model: 'claude-opus-4-8', messageCount: 1, agentId: undefined });
+  let step = await stream.next();
+  while (!step.done) { received.push(step.value); step = await stream.next(); }
+  expect(received).toEqual(chunks);
+  expect(routed).toBe(0);
+});
+
+test('a launch without server review routes the registered step stream', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  on('tool.check', () => ({ decision: 'ask' }));
+  const chunks = [
+    { kind: 'tool', index: 0, id: 'stream-route', name: 'Agent' },
+    { kind: 'input', index: 0, json: JSON.stringify(originalInput) },
+    { kind: 'stop', stopReason: 'tool_use', usage: null },
+  ];
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', () => ({ value: undefined }));
+  let routed = 0;
+  on('process.run', () => { routed += 1; return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+    prompt: 'fix the parser\n\nParent note: inspect the parser',
+  }) } }; });
+  on('ui.log', () => ({ value: undefined }));
+  on('turn.step', async function* ($, e) {
+    for (const chunk of chunks) yield chunk;
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  await $.prompt.submit({ text: 'fix the parser' });
+  const received: any[] = [];
+  const stream = $.turn.step({ turnId: 'stream-control', index: 0, model: 'claude-opus-4-8', messageCount: 1, agentId: undefined });
+  let step = await stream.next();
+  while (!step.done) { received.push(step.value); step = await stream.next(); }
+  expect(received[0]).toEqual(chunks[0]);
+  expect(JSON.parse(received[1].json).description).not.toBe(originalInput.description);
+  expect(received[2]).toEqual(chunks[2]);
+  expect(routed).toBe(1);
+});

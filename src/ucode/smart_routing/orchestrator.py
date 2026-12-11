@@ -175,6 +175,10 @@ REVIEW_NO_ROUTE_DECLINE_REASON = (
 )
 
 
+# The Claude mod reads this marker beside the session controls.
+TURN_NATIVE_MARKER = "orchestrator-turn-native"
+
+
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
     source = resolve_environment(env, agent=agent)
     return source.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) == "1"
