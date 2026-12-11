@@ -983,6 +983,36 @@ class TestFirstPromptHook:
             stop.set()
 
     @requires_pty
+    def test_first_prompt_hold_preserves_pick_for_one_replay(self, tmp_path, monkeypatch):
+        controls: dict[str, str] = {}
+        session_env.start_session(controls)
+        for key, value in controls.items():
+            monkeypatch.setenv(key, value)
+        socket_path = tmp_path / "first.sock"
+        stop = threading.Event()
+        ready = threading.Event()
+        claude_pty.serve_first_prompt_socket(
+            socket_path,
+            lambda _prompt: claude_pty.FirstPromptRoute(
+                model="sonnet", display_model="sonnet", rationale="Narrow task"
+            ),
+            lambda _prompt, _model: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        payload = {"session_id": "s1", "turn_id": "turn1", "prompt": "fix the parser"}
+        try:
+            assert ready.wait(5)
+            assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
+            assert not orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
+            assert claude_pty.request_first_prompt_route(socket_path, payload)["action"] == "block"
+            assert orchestrator.held_prompt_pick(payload) == "sonnet"
+            assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
+            assert not orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
+        finally:
+            stop.set()
+
+    @requires_pty
     def test_orchestrator_context_survives_the_first_prompt_hold(self, tmp_path, monkeypatch):
         monkeypatch.setenv(
             "SMART_ROUTER_CONFIG_VERSION", config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY
