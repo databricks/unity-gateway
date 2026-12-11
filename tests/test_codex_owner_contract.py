@@ -808,17 +808,21 @@ def test_resumed_codex_fallback_does_not_reuse_the_previous_routed_root(monkeypa
 def test_codex_prompt_model_drives_root_price_for_its_conversation(monkeypatch):
     _routed_session(monkeypatch, AGENT_CODEX)
     first = {**_route_payload("a"), "model": "system.ai.gpt-6-luna"}
-    second = {**_route_payload("b"), "model": "system.ai.gpt-6-2-sol"}
+    second = {**_route_payload("b"), "model": "system.ai.gpt-6-2-astra"}
     output = orchestrator.prompt_route_output(
         first, "system.ai.gpt-6-luna", "same model", agent=AGENT_CODEX
     )
     assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
     orchestrator.hook_output(second, agent=AGENT_CODEX)
-    assert orchestrator._session_root_model(first, AGENT_CODEX) == first["model"]
-    assert orchestrator._session_root_model(second, AGENT_CODEX) == second["model"]
+    first_root, first_prices = orchestrator._orchestrator_context(first, AGENT_CODEX)
+    second_root, second_prices = orchestrator._orchestrator_context(second, AGENT_CODEX)
+    assert first_root == "system.ai.gpt-6-luna"
+    assert second_root == "system.ai.gpt-6-2-astra"
+    assert str(first_prices["gpt-6-luna"].input) == "0.100000"
+    assert str(second_prices["gpt-6-2-astra"].input) == "8.000000"
     child = {**first, "agent_id": "child", "model": "system.ai.glm-5-3"}
     orchestrator.hook_output(child, agent=AGENT_CODEX)
-    assert orchestrator._session_root_model(first, AGENT_CODEX) == first["model"]
+    assert orchestrator._orchestrator_context(first, AGENT_CODEX)[0] == first["model"]
 
 
 def test_interposer_model_switch_updates_only_its_conversation_root(monkeypatch):
