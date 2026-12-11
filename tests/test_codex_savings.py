@@ -785,19 +785,20 @@ def test_unknown_and_expired_rates_hide_saved_totals(events):
 
 
 @pytest.mark.parametrize(
-    "selector,interactive,expected",
+    "selector,interactive,expected,refresh",
     [
-        (None, True, False),
-        ("subagent_orch_v0", True, False),
-        ("subagent_auto_savings_v0_claude_only", True, False),
-        ("subagent_auto_savings_v0", True, True),
-        ("subagent_auto_savings_v0", False, False),
-        ("subagent_orch_savings_v0_blind_subagent_model", True, True),
-        ("subagent_orch_savings_v0_blind_subagent_model", False, False),
+        (None, True, False, False),
+        ("subagent_orch_v0", True, False, True),
+        ("subagent_orch_v0", False, False, True),
+        ("subagent_auto_savings_v0_claude_only", True, False, False),
+        ("subagent_auto_savings_v0", True, True, True),
+        ("subagent_auto_savings_v0", False, False, True),
+        ("subagent_orch_savings_v0_blind_subagent_model", True, True, True),
+        ("subagent_orch_savings_v0_blind_subagent_model", False, False, True),
     ],
 )
 def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
-    tmp_path, monkeypatch, selector, interactive, expected
+    tmp_path, monkeypatch, selector, interactive, expected, refresh
 ):
     monkeypatch.delenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, raising=False)
     monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
@@ -874,6 +875,9 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
                     },
                 )
             ]
+        elif refresh:
+            wait_until(lambda: requests)
+            assert requests[0][0] == WORKSPACE and requests[0][1] == "existing-token"
         else:
             assert requests == []
     assert not controls.parent.exists()

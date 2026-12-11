@@ -634,29 +634,42 @@ def _codex_savings_launch(
     interactive: bool,
     file_writes: SessionFileWrites,
 ):
-    """Optional per-launch rates and accounting configuration for the native footer."""
-    if not interactive or not savings_enabled(agent=AGENT_CODEX):
+    """Prepare rates for orchestration and optional native savings accounting."""
+    show_savings = savings_enabled(agent=AGENT_CODEX)
+    if not (show_savings or orchestrator.feature_enabled(agent=AGENT_CODEX)):
         yield
         return
     workspace = state_workspace_key(state) or state["workspace"]
     price_cache = pricing.price_cache_path(controls.parent, workspace)
     try:
-        (controls.parent / "savings-spawns").mkdir(exist_ok=True)
-        config_io.atomic_write_json(
-            codex_savings.config_path(controls),
-            {
-                "usage_directory": str(
-                    savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
-                ),
-                "price_cache": str(price_cache),
-                "first_prompt": first_prompt_routing_enabled(agent=AGENT_CODEX),
-            },
-            create_parent=False,
-        )
+        if interactive and show_savings:
+            (controls.parent / "savings-spawns").mkdir(exist_ok=True)
+            config_io.atomic_write_json(
+                codex_savings.config_path(controls),
+                {
+                    "usage_directory": str(
+                        savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
+                    ),
+                    "price_cache": str(price_cache),
+                    "first_prompt": first_prompt_routing_enabled(agent=AGENT_CODEX),
+                },
+                create_parent=False,
+            )
         services = {service for model in models if (service := _savings_model_service(model))}
-        _start_savings_price_refresh(
-            workspace, token, sorted(services), price_cache, file_writes=file_writes
-        )
+        if interactive:
+            _start_savings_price_refresh(
+                workspace, token, sorted(services), price_cache, file_writes=file_writes
+            )
+        else:
+            # POSIX app-server launch replaces this process, so a daemon cannot publish rates.
+            _refresh_savings_prices(
+                workspace,
+                token,
+                sorted(services),
+                price_cache,
+                file_writes=file_writes,
+                request_timeout=8,
+            )
     except (OSError, RuntimeError, ValueError) as exc:
         metrics.failure(
             metrics.SAVINGS_SETUP_OPERATION,
