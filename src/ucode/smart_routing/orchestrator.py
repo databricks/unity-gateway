@@ -1211,15 +1211,16 @@ def _route_pending_path() -> Path | None:
 def read_pending(path: Path) -> dict | None:
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
+    except (UnicodeError, ValueError):
         return None
     return state if isinstance(state, dict) else None
 
 
 def _pending_sessions(path: Path) -> dict | None:
-    if not path.exists():
+    try:
+        state = read_pending(path)
+    except FileNotFoundError:
         return {}
-    state = read_pending(path)
     sessions = state.get("sessions") if state is not None else None
     return sessions if isinstance(sessions, dict) else None
 
@@ -1338,7 +1339,10 @@ def await_route(payload: dict, timeout: float | None = None) -> dict | None:
         return None
     deadline = time.monotonic() + (ROUTE_WAIT_SECONDS if timeout is None else timeout)
     while True:
-        state = _session_pending(path, payload)
+        try:
+            state = _session_pending(path, payload)
+        except OSError:
+            return None
         if state is None or state.get("done") or time.monotonic() >= deadline:
             return state if state is not None and state.get("done") else None
         time.sleep(0.05)
@@ -1347,7 +1351,13 @@ def await_route(payload: dict, timeout: float | None = None) -> dict | None:
 def route_pending(payload: dict) -> bool:
     """This conversation has a turn marker that no hook has consumed yet."""
     path = _route_pending_path()
-    return path is not None and _session_pending(path, payload) is not None
+    if path is None:
+        return False
+    try:
+        return _session_pending(path, payload) is not None
+    except OSError:
+        # Unknown pending state must not route a root spawn independently.
+        return True
 
 
 def settle_route(payload: dict) -> dict | None:
@@ -1358,18 +1368,21 @@ def settle_route(payload: dict) -> dict | None:
     deadline = time.monotonic() + ROUTE_WAIT_SECONDS
     nonce = None
     while True:
-        with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
-            if route_lost(payload):
-                return None
-            state = _session_pending(path, payload)
-            if state is None:
-                return None
-            nonce = state.get("nonce") if nonce is None else nonce
-            if not isinstance(nonce, str) or state.get("nonce") != nonce:
-                return None
-            if state.get("done"):
-                _write_session_pending(path, payload, None)
-                return state
+        try:
+            with _route_lock(path):
+                if route_lost(payload):
+                    return None
+                state = _session_pending(path, payload)
+                if state is None:
+                    return None
+                nonce = state.get("nonce") if nonce is None else nonce
+                if not isinstance(nonce, str) or state.get("nonce") != nonce:
+                    return None
+                if state.get("done"):
+                    _write_session_pending(path, payload, None)
+                    return state
+        except (OSError, RuntimeError, ValueError):
+            return None
         if time.monotonic() >= deadline:
             break
         time.sleep(0.05)
@@ -1402,17 +1415,20 @@ def discard_route_after_wait(payload: dict) -> bool:
     deadline = time.monotonic() + ROUTE_WAIT_SECONDS
     nonce = None
     while True:
-        with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
-            if route_lost(payload):
-                return False
-            state = _session_pending(path, payload)
-            if state is None:
-                return True
-            nonce = state.get("nonce") if nonce is None else nonce
-            if not isinstance(nonce, str) or state.get("nonce") != nonce:
-                return False
-            if state.get("done"):
-                return True
+        try:
+            with _route_lock(path):
+                if route_lost(payload):
+                    return False
+                state = _session_pending(path, payload)
+                if state is None:
+                    return True
+                nonce = state.get("nonce") if nonce is None else nonce
+                if not isinstance(nonce, str) or state.get("nonce") != nonce:
+                    return False
+                if state.get("done"):
+                    return True
+        except (OSError, RuntimeError, ValueError):
+            return False
         if time.monotonic() >= deadline:
             break
         time.sleep(0.05)

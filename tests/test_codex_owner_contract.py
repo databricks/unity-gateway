@@ -404,6 +404,52 @@ def test_a_lost_route_cannot_be_revived_when_pending_removal_fails(monkeypatch):
     assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX) is None
 
 
+def test_pending_read_error_preserves_other_conversations(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CODEX)
+    first, second = _route_payload("first"), _route_payload("second")
+    assert orchestrator.begin_async_route(first)
+    path = orchestrator._route_pending_path()
+    original = path.read_bytes()
+    read_text = Path.read_text
+
+    def fail_pending_read(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("transient read failure")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_pending_read)
+    assert orchestrator.begin_async_route(second) is None
+    assert orchestrator.route_pending(first)
+    assert orchestrator.await_route(first, timeout=0) is None
+    assert path.read_bytes() == original
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert orchestrator.route_pending(first)
+    assert not list(path.parent.glob(path.name + ".corrupt-*"))
+
+
+@pytest.mark.parametrize("wait", ["settle", "discard"])
+def test_route_wait_returns_immediately_when_lock_fails(monkeypatch, wait):
+    from contextlib import contextmanager
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    payload = _route_payload("lock-failure")
+    assert orchestrator.begin_async_route(payload)
+
+    @contextmanager
+    def fail_lock(_path):
+        raise PermissionError("read-only controls")
+        yield
+
+    monkeypatch.setattr(orchestrator, "_route_lock", fail_lock)
+    monkeypatch.setattr(
+        orchestrator.time, "sleep", lambda _seconds: pytest.fail("waited on failed lock")
+    )
+    if wait == "settle":
+        assert orchestrator.settle_route(payload) is None
+    else:
+        assert not orchestrator.discard_route_after_wait(payload)
+
+
 def test_corrupt_pending_state_is_quarantined_before_next_route(monkeypatch):
     _routed_session(monkeypatch, AGENT_CODEX)
     path = orchestrator._route_pending_path()
