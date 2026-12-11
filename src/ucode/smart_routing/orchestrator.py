@@ -1259,6 +1259,7 @@ def _drop_lost_route(path: Path, payload: dict, nonce: str) -> None:
     if lost is None:
         raise ValueError("missing session identity")
     atomic_write_json(lost, {"nonce": nonce}, create_parent=False)
+    _write_turn_path(payload, agent=AGENT_CODEX, native=True)
     _write_session_pending(path, payload, None)
 
 

@@ -362,8 +362,17 @@ def test_a_lost_route_does_not_consume_another_conversation(monkeypatch):
 
     assert orchestrator.settle_route(first) is None
     assert orchestrator.route_lost(first)
+    assert orchestrator.native_turn(first, agent=AGENT_CODEX)
+    compact = {**first, "hook_event_name": "SessionStart", "source": "compact"}
+    assert (
+        orchestrator.NATIVE_TURN_INSTRUCTION
+        in orchestrator.hook_output(compact, agent=AGENT_CODEX)["hookSpecificOutput"][
+            "additionalContext"
+        ]
+    )
     assert not orchestrator.discard_route_after_wait(first)
     assert orchestrator.route_pending(second)
+    assert not orchestrator.native_turn(second, agent=AGENT_CODEX)
     assert not orchestrator.route_lost(second)
     orchestrator.finish_async_route(
         second, "databricks-glm-5-3-flash", "second", agent=AGENT_CODEX, nonce=nonce_b
