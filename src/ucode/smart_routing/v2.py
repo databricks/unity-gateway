@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import urllib.request
 from collections.abc import Callable, Mapping, MutableMapping
 from contextlib import closing, contextmanager, suppress
@@ -1853,6 +1854,34 @@ def _codex_routing_catalog(
     return str(output)
 
 
+def _codex_config_model(tool_args: list[str]) -> str | None:
+    """Read the last Codex model override, with its TOML-or-literal value semantics."""
+    model = None
+    args = iter(tool_args)
+    for arg in args:
+        if arg == "--":
+            break
+        if arg in {"-c", "--config"}:
+            value = next(args, "")
+        elif arg.startswith("--config="):
+            value = arg[len("--config=") :]
+        elif arg.startswith("-c"):
+            value = arg[2:].removeprefix("=")
+        else:
+            continue
+        key, separator, value = value.partition("=")
+        if not separator or key.strip() != "model":
+            continue
+        value = value.strip()
+        try:
+            parsed = tomllib.loads(f"value = {value}")["value"]
+        except tomllib.TOMLDecodeError:
+            parsed = value
+        if isinstance(parsed, str):
+            model = parsed
+    return model
+
+
 def launch_codex(
     state: dict,
     tool_args: list[str],
@@ -1927,7 +1956,12 @@ def launch_codex(
         session_env_path = _prepare_smart_router_session("codex")
     else:
         session_env_path = _prepare_smart_router_session("codex", directory=app_server_directory)
-    root_model = explicit_model_arg_value(tool_args) or overlay.get("model") or start_model
+    config_model = _codex_config_model(tool_args) if app_server_launch else None
+    root_model = (
+        config_model
+        if config_model is not None
+        else explicit_model_arg_value(tool_args) or overlay.get("model") or start_model
+    )
     if orchestrator.feature_enabled(agent=AGENT_CODEX):
         overlay[f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR}"] = (
             str(

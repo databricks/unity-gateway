@@ -1047,6 +1047,57 @@ class TestLaunchCodex:
                 ["--model", "system.ai.explicit-model", "app-server"],
                 "system.ai.explicit-model",
             ),
+            (
+                "managed-model",
+                ["-c", 'model="system.ai.config-model"', "app-server"],
+                "system.ai.config-model",
+            ),
+            (
+                "managed-model",
+                ["-c", 'model="gpt-6.2-sol"', "app-server"],
+                "gpt-6.2-sol",
+            ),
+            (
+                "managed-model",
+                ["--config", "model=system.ai.config-model", "app-server"],
+                "system.ai.config-model",
+            ),
+            (
+                "managed-model",
+                ["--config=model='system.ai.config-model'", "app-server"],
+                "system.ai.config-model",
+            ),
+            (
+                "managed-model",
+                ["-cmodel=system.ai.first", "app-server", "-c", "model=system.ai.second"],
+                "system.ai.second",
+            ),
+            (
+                "managed-model",
+                [
+                    "-c=model=system.ai.config-model",
+                    "--model",
+                    "system.ai.flag-model",
+                    "app-server",
+                ],
+                "system.ai.config-model",
+            ),
+            (
+                "managed-model",
+                [
+                    "--model",
+                    "system.ai.flag-model",
+                    "-c",
+                    "model=system.ai.config-model",
+                    "app-server",
+                ],
+                "system.ai.config-model",
+            ),
+            (
+                "managed-model",
+                ["-c", ' model = "system.ai.config\\u002dmodel" ', "app-server"],
+                "system.ai.config-model",
+            ),
         ],
     )
     def test_app_server_passes_orchestrator_root_and_price_cache(
@@ -1055,14 +1106,28 @@ class TestLaunchCodex:
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
         monkeypatch.setenv("UG_CODEX_CALLER_OWNS_APP_SERVER", "1")
         requests = []
-        monkeypatch.setattr(
-            v2, "_refresh_savings_prices", lambda *args, **_kwargs: requests.append(args)
-        )
-        monkeypatch.setattr(
-            v2,
-            "_start_savings_price_refresh",
-            lambda *args, **kwargs: v2._refresh_savings_prices(*args, **kwargs),
-        )
+        observed_prices = []
+
+        def fetch_rates(_workspace, _token, models, **_kwargs):
+            requests.append(models)
+            return [
+                {
+                    "model_service": model,
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [{"token_type": "TOKEN_TYPE_INPUT", "cost": 1}],
+                        }
+                    ],
+                }
+                for model in models
+            ], None
+
+        def observe(config, _controls):
+            cache = config["shell_environment_policy"]["set"]["UCODE_ORCHESTRATOR_PRICE_CACHE"]
+            observed_prices.append(pricing.read_price_cache(Path(cache)))
+
+        monkeypatch.setattr(v2, "fetch_endpoint_rates", fetch_rates)
         result = self._run_app_server_launch_case(
             tmp_path,
             monkeypatch,
@@ -1071,6 +1136,7 @@ class TestLaunchCodex:
             catalog_source=None,
             launch_source=None,
             tool_args=tool_args,
+            observe_launch=observe,
         )
         environment = result["config"]["shell_environment_policy"]["set"]
         assert environment["UCODE_ORCHESTRATOR_ROOT_MODEL"] == expected
@@ -1078,7 +1144,11 @@ class TestLaunchCodex:
             pricing.price_cache_path(result["output"].parent, WS)
         )
         if expected.startswith("system.ai."):
-            assert expected in requests[0][2]
+            assert expected in requests[0]
+            assert pricing.model_key(expected) in observed_prices[0]
+        elif expected == "gpt-6.2-sol":
+            assert "system.ai.gpt-6-2-sol" in requests[0]
+            assert "gpt-6-2-sol" in observed_prices[0]
 
     def test_pruning_without_posix_user_ids_preserves_existing_sessions(
         self, tmp_path, monkeypatch
