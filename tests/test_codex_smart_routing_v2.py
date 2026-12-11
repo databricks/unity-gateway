@@ -20,6 +20,7 @@ from ucode.smart_routing import (
     codex_interposer,
     codex_routing,
     orchestrator,
+    pricing,
     session_env,
     v2,
 )
@@ -859,7 +860,9 @@ class TestLaunchCodex:
         rendered_overlay=False,
         observe_launch=None,
         offered_models=None,
+        tool_args=None,
     ):
+        tool_args = tool_args or ["app-server"]
         launches = []
         launch_owners = []
         launch_directories = []
@@ -932,7 +935,7 @@ class TestLaunchCodex:
             launches.append(argv)
             owner = actual_controls[-1].parent / ".codex-app-server.pid"
             launch_owners.append(owner.read_text() if owner.is_file() else None)
-            config = tomllib.loads("\n".join(argv[1:-1][1::2]))
+            config = tomllib.loads("\n".join(argv[1 : -len(tool_args)][1::2]))
             if observe_launch is not None:
                 observe_launch(config, actual_controls[-1])
             if catalog := config.get("model_catalog_json"):
@@ -949,7 +952,7 @@ class TestLaunchCodex:
         with pytest.raises(SystemExit) as exc:
             v2.launch_codex(
                 {"workspace": WS},
-                ["app-server"],
+                tool_args,
                 binary="codex",
                 start_model="gpt-start",
                 render_overlay=lambda *_args, **_kw: (
@@ -967,8 +970,8 @@ class TestLaunchCodex:
 
         assert exc.value.code == 0
         [argv] = launches
-        assert argv[-1] == "app-server"
-        config = tomllib.loads("\n".join(argv[1:-1][1::2]))
+        assert argv[-len(tool_args) :] == tool_args
+        config = tomllib.loads("\n".join(argv[1 : -len(tool_args)][1::2]))
         assert config.get("model") == source_model
         return {
             "builder_calls": builder_calls,
@@ -1033,6 +1036,43 @@ class TestLaunchCodex:
             observe_launch=observe,
         )
         assert "gpt-6-luna" in observed[0]
+    @pytest.mark.parametrize(
+        ("source_model", "tool_args", "expected"),
+        [
+            ("managed-model", ["app-server"], "managed-model"),
+            (None, ["app-server"], "gpt-start"),
+            (
+                "managed-model",
+                ["--model", "system.ai.explicit-model", "app-server"],
+                "system.ai.explicit-model",
+            ),
+        ],
+    )
+    def test_app_server_passes_orchestrator_root_and_price_cache(
+        self, tmp_path, monkeypatch, native_catalog, source_model, tool_args, expected
+    ):
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+        monkeypatch.setenv("UG_CODEX_CALLER_OWNS_APP_SERVER", "1")
+        requests = []
+        monkeypatch.setattr(
+            v2, "_refresh_savings_prices", lambda *args, **_kwargs: requests.append(args)
+        )
+        result = self._run_app_server_launch_case(
+            tmp_path,
+            monkeypatch,
+            native_catalog,
+            source_model=source_model,
+            catalog_source=None,
+            launch_source=None,
+            tool_args=tool_args,
+        )
+        environment = result["config"]["shell_environment_policy"]["set"]
+        assert environment["UCODE_ORCHESTRATOR_ROOT_MODEL"] == expected
+        assert environment["UCODE_ORCHESTRATOR_PRICE_CACHE"] == str(
+            pricing.price_cache_path(result["output"].parent, WS)
+        )
+        if expected.startswith("system.ai."):
+            assert expected in requests[0][2]
 
     def test_pruning_without_posix_user_ids_preserves_existing_sessions(
         self, tmp_path, monkeypatch

@@ -1863,7 +1863,7 @@ def launch_codex(
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
 ) -> NoReturn:
-    from ucode.agents.args import has_explicit_model_arg
+    from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
 
     workspace = state.get("workspace")
     if not workspace:
@@ -1927,6 +1927,7 @@ def launch_codex(
         session_env_path = _prepare_smart_router_session("codex")
     else:
         session_env_path = _prepare_smart_router_session("codex", directory=app_server_directory)
+    root_model = explicit_model_arg_value(tool_args) or overlay.get("model") or start_model
     if orchestrator.feature_enabled(agent=AGENT_CODEX):
         overlay[f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR}"] = (
             str(
@@ -1936,6 +1937,10 @@ def launch_codex(
                 )
             )
         )
+        if isinstance(root_model, str) and root_model:
+            overlay[
+                f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR}"
+            ] = root_model
     # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
     # and orchestration stay on as the version set them.
     auto_picker = (
@@ -1994,7 +1999,11 @@ def launch_codex(
             state,
             session_env_path,
             token,
-            [*available_models, start_model],
+            [
+                *available_models,
+                start_model,
+                *([root_model] if isinstance(root_model, str) else []),
+            ],
             interactive=not app_server_launch,
             file_writes=session_file_writes,
         ),
