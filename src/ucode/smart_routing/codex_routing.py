@@ -188,6 +188,11 @@ def route_pre_tool_use(
                 if logged.raw_rationale is not None
                 else None,
             )
+            # The decisions file is the pending store subagent starts reconcile
+            # against, and a declined reviewer never starts: writing its pick
+            # would leave a decision pending that a later spawn in the session
+            # gets attributed to. The declined pick and the router call it cost
+            # stay visible in the session log, marked "(declined)".
             if decline is None:
                 routing.write_decision_record(
                     DECISIONS_PATH, payload, task, audit, requested, include_task_text=False
@@ -228,8 +233,14 @@ def route_pre_tool_use(
                 **({"provider": provider} if provider else {}),
             )
         )
-        decline = orchestrator.selective_decline(
-            payload, decision.model if decision is not None else "", agent=AGENT_CODEX
+        # A failed router call has no pick to price-check, so the spawn falls back
+        # to normal delegation on its original model instead of being denied as
+        # unpriced — the same fallback Claude's spawn path uses. An unpriced or
+        # root-priced pick the router did return stays fail-closed.
+        decline = (
+            orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
+            if decision is not None
+            else None
         )
         return decision, reason
 

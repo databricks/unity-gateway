@@ -653,11 +653,11 @@ def test_codex_reviewer_at_root_rate_is_declined_and_audited(monkeypatch, audit)
     assert not records
     assert len(session_records) == int(audit)
     if audit:
-        assert session_records[0][3].rationale == "(declined) root cost"
+        logged = next(arg for arg in session_records[0] if isinstance(arg, routing.RoutingDecision))
+        assert logged.rationale == "(declined) root cost"
 
 
-@pytest.mark.parametrize("audit", [False, True])
-def test_codex_reviewer_with_no_route_runs_at_root(monkeypatch, audit):
+def test_codex_reviewer_with_no_route_keeps_the_original_model(monkeypatch):
     from ucode.smart_routing import codex_routing
 
     _routed_session(monkeypatch, AGENT_CODEX)
@@ -676,8 +676,39 @@ def test_codex_reviewer_with_no_route_runs_at_root(monkeypatch, audit):
         workspace="https://w",
         token="t",
         available_models=["system.ai.gpt-6-2-sol"],
-        audit_decision=audit,
     )
+    # A failed router call has no pick to price-check, so the spawn keeps its
+    # original model — the fallback Claude's spawn path uses.
+    assert output is None
+
+
+def test_codex_reviewer_with_an_unpriced_pick_is_declined(monkeypatch):
+    from ucode.smart_routing import codex_routing, routing
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    prompt = _route_payload("review-unpriced")
+    orchestrator.prompt_route_output(prompt, "system.ai.gpt-6-luna", "easy", agent=AGENT_CODEX)
+    monkeypatch.setattr(
+        codex_routing,
+        "request_routing_decision",
+        lambda *_a, **_kw: (
+            routing.RoutingDecision(model="system.ai.gpt-7-max", rationale="unpriced pick"),
+            None,
+        ),
+    )
+    payload = {
+        "session_id": "review-unpriced",
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "reviewer", "message": "Review this change"},
+    }
+    output = codex_routing.route_pre_tool_use(
+        payload,
+        workspace="https://w",
+        token="t",
+        available_models=["system.ai.gpt-7-max"],
+    )
+    # The router's own pick stays fail-closed: a reviewer the launch prices do
+    # not cover is never waved through.
     assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert (
         output["hookSpecificOutput"]["permissionDecisionReason"]
