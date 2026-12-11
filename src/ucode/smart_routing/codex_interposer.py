@@ -139,6 +139,15 @@ class _Session:
     def effort_restore(self) -> str | None:
         return self.effort_plan.restore if self.effort_plan is not None else None
 
+    def _record_root_model(self) -> None:
+        if not self.target or not self.thread_id:
+            return
+        from ucode.smart_routing import orchestrator
+
+        orchestrator.record_session_root_model(
+            {"session_id": self.thread_id}, self.target, agent="codex"
+        )
+
     def on_tui_frame(self, raw: str) -> TuiFrameResult:
         try:
             msg = json.loads(raw)
@@ -226,6 +235,7 @@ class _Session:
                 decision = replace(decision, model=codex_routing.codex_model_id(decision.model))
                 self.target = decision.model
                 self._plan_routed_effort(decision.reasoning_effort, params)
+                self._record_root_model()
                 if self.switch_message_fn is not None:
                     # The notice names the effort only when it is actually applied.
                     self.notice_args = (decision.model, decision.rationale)

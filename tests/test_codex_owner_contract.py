@@ -570,6 +570,31 @@ def test_a_prompt_hook_during_publication_keeps_the_current_turns_task(monkeypat
     )
 
 
+def test_the_interposer_records_the_routed_root_model(monkeypatch):
+    from ucode.smart_routing import codex_interposer, routing
+
+    _feature_on(monkeypatch)
+    session = codex_interposer._Session(
+        target_model=None,
+        log=lambda _message: None,
+        route_decision=lambda _prompt: (routing.RoutingDecision(model="system.ai.glm-5.3"), None),
+    )
+    session.on_tui_frame(
+        json.dumps(
+            {
+                "method": "turn/start",
+                "params": {
+                    "threadId": "s-root",
+                    "model": "databricks-claude-opus-5-5",
+                    "input": "Fix the failing test.",
+                },
+            }
+        )
+    )
+    sidecar = orchestrator._session_file({"session_id": "s-root"}, "root-model")
+    assert sidecar.read_text(encoding="utf-8") == "system.ai.glm-5.3"
+
+
 def test_async_routes_and_native_markers_are_isolated_by_conversation(monkeypatch):
     _routed_session(monkeypatch, AGENT_CODEX)
     first = _route_payload("conversation-a")
