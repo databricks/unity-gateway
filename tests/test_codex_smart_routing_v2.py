@@ -1036,6 +1036,7 @@ class TestLaunchCodex:
             observe_launch=observe,
         )
         assert "gpt-6-luna" in observed[0]
+
     @pytest.mark.parametrize(
         ("source_model", "tool_args", "expected"),
         [
@@ -1056,6 +1057,11 @@ class TestLaunchCodex:
         requests = []
         monkeypatch.setattr(
             v2, "_refresh_savings_prices", lambda *args, **_kwargs: requests.append(args)
+        )
+        monkeypatch.setattr(
+            v2,
+            "_start_savings_price_refresh",
+            lambda *args, **kwargs: v2._refresh_savings_prices(*args, **kwargs),
         )
         result = self._run_app_server_launch_case(
             tmp_path,

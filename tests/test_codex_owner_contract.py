@@ -805,6 +805,42 @@ def test_resumed_codex_fallback_does_not_reuse_the_previous_routed_root(monkeypa
     assert orchestrator._session_root_model(payload, AGENT_CODEX) == launch_root
 
 
+def test_codex_prompt_model_drives_root_price_for_its_conversation(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CODEX)
+    first = {**_route_payload("a"), "model": "system.ai.gpt-6-luna"}
+    second = {**_route_payload("b"), "model": "system.ai.gpt-6-2-sol"}
+    output = orchestrator.prompt_route_output(
+        first, "system.ai.gpt-6-luna", "same model", agent=AGENT_CODEX
+    )
+    assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
+    orchestrator.hook_output(second, agent=AGENT_CODEX)
+    assert orchestrator._session_root_model(first, AGENT_CODEX) == first["model"]
+    assert orchestrator._session_root_model(second, AGENT_CODEX) == second["model"]
+    child = {**first, "agent_id": "child", "model": "system.ai.glm-5-3"}
+    orchestrator.hook_output(child, agent=AGENT_CODEX)
+    assert orchestrator._session_root_model(first, AGENT_CODEX) == first["model"]
+
+
+def test_interposer_model_switch_updates_only_its_conversation_root(monkeypatch):
+    from ucode.smart_routing import codex_interposer
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    session = codex_interposer._Session(target_model=None, log=lambda _message: None)
+    for thread, model in (("a", "system.ai.gpt-6-luna"), ("b", "system.ai.glm-5-3")):
+        session.on_engine_frame(
+            json.dumps(
+                {
+                    "method": "thread/settings/updated",
+                    "params": {"threadId": thread, "threadSettings": {"model": model}},
+                }
+            )
+        )
+    assert (
+        orchestrator._session_root_model({"session_id": "a"}, AGENT_CODEX) == "system.ai.gpt-6-luna"
+    )
+    assert orchestrator._session_root_model({"session_id": "b"}, AGENT_CODEX) == "system.ai.glm-5-3"
+
+
 def test_async_routes_and_native_markers_are_isolated_by_conversation(monkeypatch):
     _routed_session(monkeypatch, AGENT_CODEX)
     first = _route_payload("conversation-a")

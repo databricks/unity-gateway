@@ -139,14 +139,12 @@ class _Session:
     def effort_restore(self) -> str | None:
         return self.effort_plan.restore if self.effort_plan is not None else None
 
-    def _record_root_model(self) -> None:
-        if not self.target or not self.thread_id:
+    def _record_root_model(self, thread_id: str | None, model: str | None) -> None:
+        if not model or not thread_id:
             return
         from ucode.smart_routing import orchestrator
 
-        orchestrator.record_session_root_model(
-            {"session_id": self.thread_id}, self.target, agent="codex"
-        )
+        orchestrator.record_session_root_model({"session_id": thread_id}, model, agent="codex")
 
     def on_tui_frame(self, raw: str) -> TuiFrameResult:
         try:
@@ -241,7 +239,7 @@ class _Session:
                 decision = replace(decision, model=codex_routing.codex_model_id(decision.model))
                 self.target = decision.model
                 self._plan_routed_effort(decision.reasoning_effort, params)
-                self._record_root_model()
+                self._record_root_model(self.thread_id, self.target)
                 if self.switch_message_fn is not None:
                     # The notice names the effort only when it is actually applied.
                     self.notice_args = (decision.model, decision.rationale)
@@ -405,6 +403,10 @@ class _Session:
                     # Track the routed thread's settings apart from the session-wide
                     # snapshot, which any thread's frame can overwrite.
                     plan.settings = ts
+                if msg.get("method") == SETTINGS_UPDATED and isinstance(tid, str):
+                    model = ts.get("model")
+                    if isinstance(model, str):
+                        self._record_root_model(tid, model)
         self._capture_model_default_efforts(result)
         if self.retry_update_id is not None and msg.get("id") == self.retry_update_id:
             self.retry_update_id = None
