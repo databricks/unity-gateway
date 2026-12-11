@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ucode import metrics
-from ucode.smart_routing.claude_hooks import held_prompt_record
+from ucode.smart_routing.claude_hooks import held_prompt_digest, held_prompt_record
 from ucode.smart_routing.v2 import ClaudeRoutingSetupError, format_routing_notice
 
 MAX_MODEL_NAME_LEN = 200
@@ -271,6 +271,7 @@ def serve_first_prompt_socket(
         claimed = False
         try:
             path.unlink(missing_ok=True)
+            held_prompt_record(path).unlink(missing_ok=True)
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             server.bind(str(path))
             os.chmod(path, 0o600)
@@ -312,6 +313,9 @@ def serve_first_prompt_socket(
                             display_model = routed.display_model
                             rationale = routed.rationale
                             if valid_model_name(model):
+                                held_prompt_record(path).write_text(
+                                    held_prompt_digest(prompt), encoding="utf-8"
+                                )
                                 claimed = True
                                 response = {
                                     "action": "block",
@@ -320,7 +324,6 @@ def serve_first_prompt_socket(
                                 }
                                 response["display_model"] = display_model
                                 blocked = (prompt, model)
-                                held_prompt_record(path).write_text(prompt, encoding="utf-8")
                         elif (
                             is_route
                             and claimed
@@ -341,6 +344,8 @@ def serve_first_prompt_socket(
                         on_submitted_prompt(submitted)
         finally:
             server.close()
+            with contextlib.suppress(OSError):
+                held_prompt_record(path).unlink(missing_ok=True)
 
     thread = threading.Thread(target=serve, name="claude-first-prompt", daemon=True)
     thread.start()

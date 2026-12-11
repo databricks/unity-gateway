@@ -632,6 +632,68 @@ class TestLongBlockedPrompt:
 
 
 class TestOnSubmittedPromptCallback:
+    def test_hold_record_is_private_and_removed_at_shutdown(self, tmp_path):
+        from ucode.smart_routing.claude_hooks import held_prompt_record
+
+        socket_path = tmp_path / "first.sock"
+        held = held_prompt_record(socket_path)
+        held.write_text("stale private task", encoding="utf-8")
+        stop, ready = threading.Event(), threading.Event()
+        thread = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            _route_sonnet,
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        try:
+            assert ready.wait(5)
+            assert not held.exists()
+            assert (
+                claude_pty.request_first_prompt_route(
+                    socket_path, {"session_id": "s1", "prompt": "private task"}
+                )["action"]
+                == "block"
+            )
+            assert held.read_text(encoding="utf-8") != "private task"
+        finally:
+            stop.set()
+            thread.join()
+        assert not held.exists()
+
+    def test_failed_hold_record_does_not_claim_the_turn(self, tmp_path, monkeypatch):
+        from ucode.smart_routing.claude_hooks import held_prompt_record
+
+        socket_path = tmp_path / "first.sock"
+        held = held_prompt_record(socket_path)
+        write = Path.write_text
+        calls = []
+
+        def fail_once(self, text, *args, **kwargs):
+            if self == held and not calls:
+                calls.append("failed")
+                raise PermissionError("read-only hold record")
+            return write(self, text, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "write_text", fail_once)
+        stop, ready = threading.Event(), threading.Event()
+        thread = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            _route_sonnet,
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        try:
+            assert ready.wait(5)
+            first = claude_pty.request_first_prompt_route(socket_path, {"prompt": "first"})
+            second = claude_pty.request_first_prompt_route(socket_path, {"prompt": "second"})
+            assert first["action"] == "allow"
+            assert second["action"] == "block"
+        finally:
+            stop.set()
+            thread.join()
+
     def test_callback_fires_on_post_claim_route_request(self, tmp_path):
         socket_path = tmp_path / "first.sock"
         submitted: list[str] = []
