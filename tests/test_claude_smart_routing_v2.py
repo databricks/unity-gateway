@@ -983,6 +983,26 @@ class TestFirstPromptHook:
             stop.set()
 
     @requires_pty
+    def test_invalid_hold_model_does_not_enable_replay(self, tmp_path, monkeypatch):
+        controls: dict[str, str] = {}
+        session_env.start_session(controls)
+        for key, value in controls.items():
+            monkeypatch.setenv(key, value)
+        payload = {"session_id": "s1", "turn_id": "turn1", "prompt": "fix the parser"}
+        assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
+
+        client = Mock()
+        client.__enter__ = Mock(return_value=client)
+        client.__exit__ = Mock(return_value=False)
+        client.makefile.return_value = io.BytesIO(b'{"action":"block","model":"bad model"}\n')
+        monkeypatch.setattr(claude_pty.socket, "socket", lambda *_args: client)
+
+        response = claude_pty.request_first_prompt_route(tmp_path / "first.sock", payload)
+        assert claude_pty.first_prompt_hook_output(response) is None
+        assert orchestrator.held_prompt_pick(payload) is None
+        assert not orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
+
+    @requires_pty
     def test_first_prompt_hold_preserves_pick_for_one_replay(self, tmp_path, monkeypatch):
         controls: dict[str, str] = {}
         session_env.start_session(controls)

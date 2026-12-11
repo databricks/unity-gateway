@@ -223,13 +223,13 @@ def request_first_prompt_route(path: Path, payload: dict, *, timeout: float = 5.
         return None
     if not isinstance(response, dict):
         return None
-    if response.get("action") == "block":
+    model = response.get("model")
+    if response.get("action") == "block" and valid_model_name(model):
         from ucode.smart_routing import orchestrator
 
+        assert isinstance(model, str)
         orchestrator.allow_prompt_route_replay(payload)
-        model = response.get("model")
-        if isinstance(model, str) and model:
-            orchestrator.record_held_prompt_pick(payload, model)
+        orchestrator.record_held_prompt_pick(payload, model)
     return response
 
 
