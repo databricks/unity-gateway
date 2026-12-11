@@ -309,6 +309,119 @@ def _routed_session(monkeypatch, agent: str) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+def test_async_routes_and_native_markers_are_isolated_by_conversation(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CODEX)
+    first = _route_payload("conversation-a")
+    second = _route_payload("conversation-b")
+    nonce_a = orchestrator.begin_async_route(first)
+    nonce_b = orchestrator.begin_async_route(second)
+
+    orchestrator.finish_async_route(
+        first, "databricks-glm-5-3-flash", "first", agent=AGENT_CODEX, nonce=nonce_a
+    )
+    orchestrator.finish_async_route(
+        second, "system.ai.claude-haiku-5-5", "second", agent=AGENT_CODEX, nonce=nonce_b
+    )
+    assert orchestrator.pinned_pick(first, agent=AGENT_CODEX).model == "databricks-glm-5-3-flash"
+    assert orchestrator.pinned_pick(second, agent=AGENT_CODEX).model == "system.ai.claude-haiku-5-5"
+    assert orchestrator.deliver_route({"session_id": "unknown"}, agent=AGENT_CODEX) is None
+    assert orchestrator.deliver_route(first, agent=AGENT_CODEX) is not None
+    assert orchestrator.deliver_route(first, agent=AGENT_CODEX) is None
+    assert orchestrator.route_pending(second)
+    assert orchestrator._route_pending_path().exists()
+    assert orchestrator.deliver_route(second, agent=AGENT_CODEX) is not None
+    assert not orchestrator._route_pending_path().exists()
+
+    orchestrator._write_turn_path(first, agent=AGENT_CODEX, native=True)
+    orchestrator._write_turn_path(second, agent=AGENT_CODEX, native=False)
+    assert orchestrator.native_turn(first, agent=AGENT_CODEX)
+    assert not orchestrator.native_turn(second, agent=AGENT_CODEX)
+    compact_a = {**first, "hook_event_name": "SessionStart", "source": "compact"}
+    compact_b = {**second, "hook_event_name": "SessionStart", "source": "compact"}
+    assert (
+        orchestrator.NATIVE_TURN_INSTRUCTION
+        in orchestrator.hook_output(compact_a, agent=AGENT_CODEX)["hookSpecificOutput"][
+            "additionalContext"
+        ]
+    )
+    assert (
+        orchestrator.NATIVE_TURN_INSTRUCTION
+        not in orchestrator.hook_output(compact_b, agent=AGENT_CODEX)["hookSpecificOutput"][
+            "additionalContext"
+        ]
+    )
+
+
+def test_a_lost_route_does_not_consume_another_conversation(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CODEX)
+    monkeypatch.setattr(orchestrator, "ROUTE_WAIT_SECONDS", 0.0)
+    first = _route_payload("lost-a")
+    second = _route_payload("pending-b")
+    orchestrator.begin_async_route(first)
+    nonce_b = orchestrator.begin_async_route(second)
+
+    assert orchestrator.settle_route(first) is None
+    assert orchestrator.route_lost(first)
+    assert not orchestrator.discard_route_after_wait(first)
+    assert orchestrator.route_pending(second)
+    assert not orchestrator.route_lost(second)
+    orchestrator.finish_async_route(
+        second, "databricks-glm-5-3-flash", "second", agent=AGENT_CODEX, nonce=nonce_b
+    )
+    assert orchestrator.deliver_route(second, agent=AGENT_CODEX) is not None
+    orchestrator.begin_async_route(first)
+    assert not orchestrator.route_lost(first)
+
+
+def test_a_lost_route_cannot_be_revived_when_pending_removal_fails(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CODEX)
+    monkeypatch.setattr(orchestrator, "ROUTE_WAIT_SECONDS", 0.0)
+    payload = _route_payload("failed-removal")
+    nonce = orchestrator.begin_async_route(payload)
+    write = orchestrator._write_session_pending
+
+    def fail_removal(path, current_payload, state):
+        if state is None:
+            raise PermissionError("read-only pending marker")
+        return write(path, current_payload, state)
+
+    monkeypatch.setattr(orchestrator, "_write_session_pending", fail_removal)
+    assert orchestrator.settle_route(payload) is None
+    assert orchestrator.route_lost(payload)
+    assert not orchestrator.discard_route_after_wait(payload)
+    orchestrator.finish_async_route(
+        payload, "databricks-glm-5-3-flash", "late", agent=AGENT_CODEX, nonce=nonce
+    )
+    assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX) is None
+
+
+@pytest.mark.parametrize("wait", ["settle", "discard"])
+def test_a_waiter_never_consumes_a_newer_turns_marker(monkeypatch, wait):
+    import threading
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    monkeypatch.setattr(orchestrator, "ROUTE_WAIT_SECONDS", 0.6)
+    payload = _route_payload("same-conversation")
+    orchestrator.begin_async_route(payload)
+
+    def next_turn():
+        nonce = orchestrator.begin_async_route(payload)
+        orchestrator.finish_async_route(
+            payload, "databricks-glm-5-3-flash", "new", agent=AGENT_CODEX, nonce=nonce
+        )
+
+    timer = threading.Timer(0.15, next_turn)
+    timer.start()
+    try:
+        if wait == "settle":
+            assert orchestrator.settle_route(payload) is None
+        else:
+            assert not orchestrator.discard_route_after_wait(payload)
+    finally:
+        timer.join()
+    assert orchestrator.await_route(payload, timeout=0)["done"] is True
+
+
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_a_cheap_pick_pins_the_owner_and_instructs_the_root_to_delegate(monkeypatch, agent):
     _routed_session(monkeypatch, agent)
@@ -358,6 +471,7 @@ def test_a_sessionless_prompt_cannot_pin_and_runs_native(monkeypatch):
     assert orchestrator.native_turn(
         {"hook_event_name": "UserPromptSubmit", "prompt": "fix the parser"}, agent=AGENT_CLAUDE
     )
+    assert orchestrator.native_turn({}, agent=AGENT_CLAUDE)
 
 
 def test_a_native_turn_verdict_stays_scoped_to_its_conversation(monkeypatch):
