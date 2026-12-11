@@ -256,6 +256,20 @@ def first_prompt_hook_output(response: dict | None) -> dict | None:
     }
 
 
+def _publish_hold_record(path: Path, text: str) -> None:
+    # Readers see the old record or the new one, never a partial digest.
+    record = held_prompt_record(path)
+    staged = record.with_name(record.name + ".tmp")
+    staged.write_text(text, encoding="utf-8")
+    os.replace(staged, record)
+
+
+def _retire_hold(path: Path) -> None:
+    # A missing record reads as "owned" while the socket exists, so the socket goes too.
+    path.unlink(missing_ok=True)
+    held_prompt_record(path).unlink(missing_ok=True)
+
+
 def serve_first_prompt_socket(
     path: Path,
     route_prompt: Callable[[str], FirstPromptRoute],
@@ -270,8 +284,7 @@ def serve_first_prompt_socket(
     def serve() -> None:
         claimed = False
         try:
-            path.unlink(missing_ok=True)
-            held_prompt_record(path).unlink(missing_ok=True)
+            _retire_hold(path)
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             server.bind(str(path))
             os.chmod(path, 0o600)
@@ -313,9 +326,7 @@ def serve_first_prompt_socket(
                             display_model = routed.display_model
                             rationale = routed.rationale
                             if valid_model_name(model):
-                                held_prompt_record(path).write_text(
-                                    held_prompt_digest(prompt), encoding="utf-8"
-                                )
+                                _publish_hold_record(path, held_prompt_digest(prompt))
                                 claimed = True
                                 response = {
                                     "action": "block",
@@ -333,7 +344,11 @@ def serve_first_prompt_socket(
                         ):
                             # Replayed prompt was submitted; UserPromptSubmit hook fires again.
                             submitted = prompt
-                            held_prompt_record(path).write_text("", encoding="utf-8")
+                            try:
+                                _publish_hold_record(path, "")
+                            except OSError:
+                                # The replay is submitted; an unreleased digest must not keep claiming.
+                                _retire_hold(path)
                     except Exception as exc:  # noqa: BLE001 - hooks must fail open
                         log(f"[ERR] first-prompt request: {exc!r}")
                     stream.write((json.dumps(response) + "\n").encode())
@@ -345,7 +360,7 @@ def serve_first_prompt_socket(
         finally:
             server.close()
             with contextlib.suppress(OSError):
-                held_prompt_record(path).unlink(missing_ok=True)
+                _retire_hold(path)
 
     thread = threading.Thread(target=serve, name="claude-first-prompt", daemon=True)
     thread.start()
