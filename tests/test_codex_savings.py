@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from ucode.constants import (
+    ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
 )
@@ -788,9 +789,11 @@ def test_unknown_and_expired_rates_hide_saved_totals(events):
 def test_savings_only_app_server_does_not_block_on_unused_prices(tmp_path, monkeypatch):
     monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
     monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1")
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setenv(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "0")
+    calls = []
+    monkeypatch.setattr(v2, "_refresh_savings_prices", lambda *_a, **_kw: calls.append("refresh"))
     monkeypatch.setattr(
-        v2, "_refresh_savings_prices", lambda *_a, **_kw: pytest.fail("unused synchronous fetch")
+        v2, "_start_savings_price_refresh", lambda *_a, **_kw: calls.append("background")
     )
     controls = tmp_path / "env.json"
     controls.write_text("{}")
@@ -803,6 +806,7 @@ def test_savings_only_app_server_does_not_block_on_unused_prices(tmp_path, monke
         file_writes=SessionFileWrites(),
     ):
         assert not codex_savings.config_path(controls).exists()
+    assert calls == []
 
 
 def test_orchestrated_app_server_does_not_wait_for_trickling_rates(tmp_path, monkeypatch):
