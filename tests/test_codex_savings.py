@@ -5,6 +5,7 @@ import os
 import threading
 import time
 from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -802,6 +803,65 @@ def test_savings_only_app_server_does_not_block_on_unused_prices(tmp_path, monke
         file_writes=SessionFileWrites(),
     ):
         assert not codex_savings.config_path(controls).exists()
+
+
+def test_orchestrated_app_server_does_not_wait_for_trickling_rates(tmp_path, monkeypatch):
+    started = threading.Event()
+    stop = threading.Event()
+    finished = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            started.set()
+            try:
+                while not stop.wait(0.03):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                finished.set()
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    # The response stays active beyond the asserted startup bound even without the fix.
+    timer = threading.Timer(1.5, stop.set)
+    timer.start()
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
+    monkeypatch.setattr(v2, "APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS", 0.2)
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    writes = SessionFileWrites()
+    try:
+        before = time.monotonic()
+        with v2._codex_savings_launch(
+            {"workspace": f"http://127.0.0.1:{server.server_port}"},
+            controls,
+            "token",
+            ["system.ai.gpt-6-luna"],
+            interactive=False,
+            file_writes=writes,
+        ):
+            elapsed = time.monotonic() - before
+            assert started.is_set()
+            assert elapsed < 1
+            assert not finished.is_set()
+    finally:
+        writes.close()
+        stop.set()
+        timer.cancel()
+        server.shutdown()
+        server.server_close()
+        server_thread.join()
+        assert finished.wait(2)
 
 
 @pytest.mark.parametrize("platform", ["nt", "posix"])

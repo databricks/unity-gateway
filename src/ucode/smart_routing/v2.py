@@ -666,15 +666,20 @@ def _codex_savings_launch(
                 workspace, token, sorted(services), price_cache, file_writes=file_writes
             )
         else:
-            # The first app-server hook needs prices before the client can submit a prompt.
-            _refresh_savings_prices(
-                workspace,
-                token,
-                sorted(services),
-                price_cache,
-                file_writes=file_writes,
-                request_timeout=APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS,
+            # Wait for prices, but never let a trickling response block the app server.
+            deadline = time.monotonic() + APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
+            refresh = threading.Thread(
+                target=_refresh_savings_prices,
+                args=(workspace, token, sorted(services), price_cache),
+                kwargs={
+                    "file_writes": file_writes,
+                    "request_timeout": APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS,
+                },
+                name="ug-app-server-prices",
+                daemon=True,
             )
+            refresh.start()
+            refresh.join(max(0, deadline - time.monotonic()))
     except (OSError, RuntimeError, ValueError) as exc:
         metrics.failure(
             metrics.SAVINGS_SETUP_OPERATION,

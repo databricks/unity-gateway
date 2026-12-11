@@ -793,6 +793,7 @@ class TestLaunchCodex:
         monkeypatch.setattr(codex, "ug_version", lambda: "0.1.0")
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.148.0")
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kw: "token")
+        monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_args, **_kw: ([], None))
 
         def hand_off(argv):
             launched_env.append(dict(os.environ))
