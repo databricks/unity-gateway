@@ -742,6 +742,11 @@ class TestOnSubmittedPromptCallback:
         held = claude_hooks.held_prompt_record(socket_path)
         write = Path.write_text
         submitted: list[str] = []
+        submitted_event = threading.Event()
+
+        def record_submitted(prompt: str) -> None:
+            submitted.append(prompt)
+            submitted_event.set()
 
         def fail_release(self, text, *args, **kwargs):
             if self.name.startswith(held.name) and text == "":
@@ -756,7 +761,7 @@ class TestOnSubmittedPromptCallback:
             _route_sonnet,
             lambda *_args: None,
             stop,
-            on_submitted_prompt=submitted.append,
+            on_submitted_prompt=record_submitted,
             log=lambda message: ready.set() if message.startswith("[READY]") else None,
         )
         try:
@@ -768,6 +773,8 @@ class TestOnSubmittedPromptCallback:
                 socket_path, {"prompt": "private task"}
             )
             assert replayed["action"] == "allow"
+            # The response is flushed before the callback runs, so wait for the callback.
+            assert submitted_event.wait(5)
             assert submitted == ["private task"]
             assert not claude_hooks.first_prompt_hold_owns("private task")
         finally:
