@@ -473,6 +473,7 @@ def _claude_mod_launch_options(
             if source.get(SESSION_ENV_VAR, "").strip()
             else ""
         ),
+        "orchestratorTurnMarker": orchestrator.TURN_NATIVE_MARKER,
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",
@@ -691,6 +692,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": "",
                     "title": "Orchestrator delegation instructions",
                     "description": "Agent tool guidance for an eligible orchestration launch",
+                },
+                "orchestratorTurnMarker": {
+                    "type": "string",
+                    "default": "",
+                    "title": "Native-turn marker",
+                    "description": "File beside the session controls that marks a turn routed to native work",
                 },
                 "installedSkillRecord": {
                     "type": "string",
