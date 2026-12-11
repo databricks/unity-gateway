@@ -263,6 +263,12 @@ def _priced_root(monkeypatch, agent: str) -> None:
     root = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
     monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, root)
     raw = {
+        "claude-haiku-5-5": {
+            "cache_read": "0.01",
+            "cache_write_5m": "0.125",
+            "input": "0.1",
+            "output": "0.5",
+        },
         "claude-opus-5-5": {
             "cache_read": "0.2",
             "cache_write_5m": "5.0",
