@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import ssl
+import sys
 import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,58 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import run_integration as runner
+
+
+def test_version_timeout_records_bounded_metadata_and_keeps_failure(tmp_path):
+    probe = {"agent": "codex", "stage": "before-tests"}
+    secret = "private-command-output"
+    with pytest.raises(RuntimeError, match="exceeded"):
+        runner.run_logged_command(
+            [sys.executable, "-c", f"import time; print({secret!r}, flush=True); time.sleep(30)"],
+            cwd=tmp_path,
+            env=os.environ.copy(),
+            timeout=0.2,
+            build_log=tmp_path / "install.log",
+            redact=lambda value: value.replace(secret, "[redacted]"),
+            probe=probe,
+        )
+    assert probe["phase"] == "command-timeout"
+    assert probe["timeout_seconds"] == 0.2
+    assert probe["returncode_before_cleanup"] is None
+    assert probe["returncode_after_cleanup"] is not None
+    assert probe["process_tree"]["status"] in {"captured", "unavailable", "unsupported-platform"}
+    assert secret not in json.dumps(probe)
+    assert secret not in (tmp_path / "install.log").read_text()
+
+
+def test_successful_version_command_does_not_capture_timeout(tmp_path):
+    probe = {"agent": "codex", "stage": "before-tests"}
+    result = runner.run_logged_command(
+        [sys.executable, "-c", "print('1.2.3')"],
+        cwd=tmp_path,
+        env=os.environ.copy(),
+        timeout=10,
+        build_log=tmp_path / "install.log",
+        redact=lambda value: value,
+        probe=probe,
+    )
+    assert result == "1.2.3"
+    assert probe == {"agent": "codex", "stage": "before-tests"}
+
+
+def test_unsuccessful_version_command_is_not_reported_as_timeout(tmp_path):
+    probe = {"agent": "codex", "stage": "before-tests"}
+    with pytest.raises(RuntimeError, match="failed"):
+        runner.run_logged_command(
+            [sys.executable, "-c", "import sys; sys.exit(7)"],
+            cwd=tmp_path,
+            env=os.environ.copy(),
+            timeout=10,
+            build_log=tmp_path / "install.log",
+            redact=lambda value: value,
+            probe=probe,
+        )
+    assert probe == {"agent": "codex", "stage": "before-tests"}
 
 
 def windows_live_environment():
