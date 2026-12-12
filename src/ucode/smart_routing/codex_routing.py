@@ -162,6 +162,7 @@ def route_pre_tool_use(
     # stays the native flow's call: the hook voices no permission decision for it.
     payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)
     record = None
+    decline: str | None = None
     attribution = routing.attribution_headers(
         "codex",
         session_id=payload.get("session_id"),
@@ -174,47 +175,84 @@ def route_pre_tool_use(
 
         def record(payload, task, decision, requested):
             routing_ms = round((time.monotonic() - started) * 1000)
+            logged = (
+                replace(decision, rationale="(declined) " + decision.rationale)
+                if decline is not None
+                else decision
+            )
             # Bound diagnostic text without changing the router input or native hook output.
             audit = replace(
-                decision,
-                rationale=decision.rationale[:MAX_AUDIT_RATIONALE_CHARS],
-                raw_rationale=decision.raw_rationale[:MAX_AUDIT_RATIONALE_CHARS]
-                if decision.raw_rationale is not None
+                logged,
+                rationale=logged.rationale[:MAX_AUDIT_RATIONALE_CHARS],
+                raw_rationale=logged.raw_rationale[:MAX_AUDIT_RATIONALE_CHARS]
+                if logged.raw_rationale is not None
                 else None,
             )
-            routing.write_decision_record(
-                DECISIONS_PATH, payload, task, audit, requested, include_task_text=False
-            )
+            # The decisions file is the pending store subagent starts reconcile
+            # against, and a declined reviewer never starts: writing its pick
+            # would leave a decision pending that a later spawn in the session
+            # gets attributed to. The declined pick and the router call it cost
+            # stay visible in the session log, marked "(declined)".
+            if decline is None:
+                routing.write_decision_record(
+                    DECISIONS_PATH, payload, task, audit, requested, include_task_text=False
+                )
             session_log.append_decision(
-                AGENT_CODEX, payload, task, decision, requested, routing_ms=routing_ms
+                AGENT_CODEX, payload, task, logged, requested, routing_ms=routing_ms
             )
 
+    orchestrator.note_spawn(payload, agent=AGENT_CODEX)
+    payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)
+    available_models = orchestrator.explorer_route_models(
+        payload, available_models, agent=AGENT_CODEX
+    )
     name_suffix = " [orchestrator on]" if orchestrator.enabled(agent=AGENT_CODEX) else ""
     # The interposer records the human's latest turn beside the session controls;
     # hook subprocesses read it there. The shared state is only read when the
     # policy layer is opted into; missing state just leaves the field out.
     policy_version = routing.configured_policy_version()
     user_instruction = _latest_user_instruction() if policy_version else None
-    return routing.route_spawn_tool(
+
+    def decide(task: str) -> tuple[RoutingDecision | None, str | None]:
+        nonlocal decline
+        pinned = orchestrator.pinned_pick(
+            payload, agent=AGENT_CODEX
+        ) or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
+        decision, reason = (
+            (pinned, None)
+            if pinned is not None
+            else request_routing_decision(
+                workspace,
+                token,
+                task,
+                available_models,
+                timeout=timeout,
+                attribution_headers=attribution,
+                policy_version=policy_version,
+                latest_user_instruction=user_instruction,
+                **({"provider": provider} if provider else {}),
+            )
+        )
+        # An unknown price does not establish that the pick costs at least the root;
+        # a failed router call likewise leaves the original delegation unchanged.
+        decline = (
+            orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
+            if decision is not None
+            else None
+        )
+        return decision, reason
+
+    output = routing.route_spawn_tool(
         payload,
         is_spawn_agent=is_spawn_agent_tool,
-        decision_fn=lambda task: request_routing_decision(
-            workspace,
-            token,
-            task,
-            available_models,
-            timeout=timeout,
-            attribution_headers=attribution,
-            policy_version=policy_version,
-            latest_user_instruction=user_instruction,
-            **({"provider": provider} if provider else {}),
-        ),
+        decision_fn=decide,
         model_id_mapper=codex_model_id,
         notice_config=replace(
             SUBAGENT_NOTICE_CONFIG, name_suffix=name_suffix, show_message=show_notice
         ),
         record_decision=record,
     )
+    return orchestrator.deny_output(decline) if decline else output
 
 
 def is_spawn_agent_tool(tool_name: Any) -> bool:

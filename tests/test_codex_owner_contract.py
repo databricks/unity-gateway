@@ -288,6 +288,12 @@ def _priced_root(monkeypatch, agent: str) -> None:
             "input": "2.0",
             "output": "10.0",
         },
+        "gpt-6-luna": {
+            "cache_read": "0.01",
+            "cache_write_5m": "0.125",
+            "input": "0.1",
+            "output": "0.5",
+        },
     }
     prices = {
         key: price for key, value in raw.items() if (price := pricing.load_price(value)) is not None
@@ -569,6 +575,177 @@ def test_a_prompt_hook_during_publication_keeps_the_current_turns_task(monkeypat
     assert orchestrator.with_verbatim_brief(spawn, agent=AGENT_CODEX)["tool_input"]["message"] == (
         f"{current['prompt']}\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Inspect the parser"
     )
+
+
+def test_codex_owner_spawn_uses_the_pinned_pick_without_routing(monkeypatch):
+    from ucode.smart_routing import codex_routing
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    prompt = _route_payload("s1")
+    orchestrator.hook_output(prompt, agent=AGENT_CODEX)
+    orchestrator.prompt_route_output(prompt, "system.ai.gpt-6-luna", "easy", agent=AGENT_CODEX)
+
+    def no_router(*_args, **_kwargs):
+        raise AssertionError("the pinned owner must not route again")
+
+    monkeypatch.setattr(codex_routing, "request_routing_decision", no_router)
+    payload = {
+        "session_id": "s1",
+        "turn_id": prompt["turn_id"],
+        "tool_use_id": "t1",
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "worker", "message": "Do the task."},
+    }
+    output = codex_routing.route_pre_tool_use(
+        payload, workspace="https://w", token="t", available_models=["system.ai.gpt-6-luna"]
+    )
+    updated = output["hookSpecificOutput"]["updatedInput"]
+    assert updated["model"] == codex_routing.codex_model_id("system.ai.gpt-6-luna")
+    assert updated["message"].startswith("fix the parser")
+    # The remembered task outlives the spawn now: a retry spawn re-attaches the same
+    # brief, and only the next prompt's route discards it.
+    assert orchestrator._codex_task_file(prompt).exists()
+
+
+@pytest.mark.parametrize("audit", [False, True])
+def test_codex_reviewer_at_root_rate_is_declined_and_audited(monkeypatch, audit):
+    from ucode.smart_routing import codex_routing, routing
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    prompt = _route_payload("review")
+    orchestrator.prompt_route_output(prompt, "system.ai.gpt-6-luna", "easy", agent=AGENT_CODEX)
+    monkeypatch.setattr(
+        codex_routing,
+        "request_routing_decision",
+        lambda *_args, **_kwargs: (
+            routing.RoutingDecision(model="system.ai.gpt-6-2-sol", rationale="root cost"),
+            None,
+        ),
+    )
+    records = []
+    monkeypatch.setattr(
+        routing, "write_decision_record", lambda *args, **_kwargs: records.append(args)
+    )
+    session_records = []
+    monkeypatch.setattr(
+        codex_routing.session_log,
+        "append_decision",
+        lambda *args, **_kw: session_records.append(args),
+    )
+    payload = {
+        "session_id": "review",
+        "turn_id": prompt["turn_id"],
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "reviewer", "message": "Review this change"},
+    }
+    output = codex_routing.route_pre_tool_use(
+        payload,
+        workspace="https://w",
+        token="t",
+        available_models=["system.ai.gpt-6-2-sol"],
+        audit_decision=audit,
+    )
+    assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert (
+        output["hookSpecificOutput"]["permissionDecisionReason"]
+        == orchestrator.SELECTIVE_DECLINE_REASON
+    )
+    assert not records
+    assert len(session_records) == int(audit)
+    if audit:
+        logged = next(arg for arg in session_records[0] if isinstance(arg, routing.RoutingDecision))
+        assert logged.rationale == "(declined) root cost"
+
+
+def test_codex_reviewer_with_no_route_keeps_the_original_model(monkeypatch):
+    from ucode.smart_routing import codex_routing
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    prompt = _route_payload("review-failed")
+    orchestrator.prompt_route_output(prompt, "system.ai.gpt-6-luna", "easy", agent=AGENT_CODEX)
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_kw: (None, "failed")
+    )
+    payload = {
+        "session_id": "review-failed",
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "reviewer", "message": "Review this change"},
+    }
+    output = codex_routing.route_pre_tool_use(
+        payload,
+        workspace="https://w",
+        token="t",
+        available_models=["system.ai.gpt-6-2-sol"],
+    )
+    # A failed router call has no pick to price-check, so the spawn keeps its
+    # original model — the fallback Claude's spawn path uses.
+    assert output is None
+
+
+def test_codex_reviewer_with_an_unpriced_pick_is_allowed(monkeypatch):
+    from ucode.smart_routing import codex_routing, routing
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    prompt = _route_payload("review-unpriced")
+    orchestrator.prompt_route_output(prompt, "system.ai.gpt-6-luna", "easy", agent=AGENT_CODEX)
+    monkeypatch.setattr(
+        codex_routing,
+        "request_routing_decision",
+        lambda *_a, **_kw: (
+            routing.RoutingDecision(model="system.ai.gpt-7-max", rationale="unpriced pick"),
+            None,
+        ),
+    )
+    payload = {
+        "session_id": "review-unpriced",
+        "turn_id": prompt["turn_id"],
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "reviewer", "message": "Review this change"},
+    }
+    output = codex_routing.route_pre_tool_use(
+        payload,
+        workspace="https://w",
+        token="t",
+        available_models=["system.ai.gpt-7-max"],
+    )
+    # A missing child price does not establish that the reviewer costs more than the root.
+    assert output["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert output["hookSpecificOutput"]["updatedInput"]["model"] == codex_routing.codex_model_id(
+        "system.ai.gpt-7-max"
+    )
+
+
+def test_declined_codex_reviewer_does_not_leave_pending_decision(monkeypatch, tmp_path):
+    from ucode.smart_routing import codex_routing, routing
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    prompt = _route_payload("review-pending")
+    orchestrator.prompt_route_output(prompt, "system.ai.gpt-6-luna", "easy", agent=AGENT_CODEX)
+    monkeypatch.setattr(
+        codex_routing,
+        "request_routing_decision",
+        lambda *_a, **_kw: (routing.RoutingDecision(model="system.ai.gpt-6-2-sol"), None),
+    )
+    decisions, audit = tmp_path / "decisions.jsonl", tmp_path / "audit.jsonl"
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", decisions)
+    monkeypatch.setattr(codex_routing.session_log, "append_decision", lambda *_a, **_kw: None)
+    payload = {
+        "session_id": "review-pending",
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "reviewer", "message": "Review this change"},
+    }
+    output = codex_routing.route_pre_tool_use(
+        payload,
+        workspace="https://w",
+        token="t",
+        available_models=["system.ai.gpt-6-2-sol"],
+        audit_decision=True,
+    )
+    assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
+    started = routing.record_subagent_start(
+        decisions, audit, {"session_id": "review-pending", "model": "another-model"}
+    )
+    assert "decision_id" not in started
 
 
 def test_the_interposer_records_the_routed_root_model(monkeypatch):

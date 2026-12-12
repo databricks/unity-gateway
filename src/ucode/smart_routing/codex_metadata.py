@@ -28,6 +28,8 @@ def routing_state(enabled: bool) -> str:
 
 
 def stamp_spawn(payload: dict, enabled: bool, output: dict | None = None) -> dict | None:
+    if (output or {}).get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
+        return output
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict) or not isinstance(tool_input.get("task_name"), str):
         return output
