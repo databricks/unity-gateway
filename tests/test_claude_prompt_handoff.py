@@ -49,6 +49,10 @@ def test_retirement_between_the_existence_check_and_the_read_releases_ownership(
             claude_hooks.held_prompt_record(self).unlink(missing_ok=True)
         return found
 
+    claude_hooks.held_prompt_record(socket_path).write_text(
+        hashlib.sha256(b"fix it").hexdigest(), encoding="utf-8"
+    )
+    assert claude_hooks.first_prompt_hold_owns("fix it")
     monkeypatch.setattr(Path, "exists", exists_then_retire)
     assert not claude_hooks.first_prompt_hold_owns("fix it")
     assert retired == [True]

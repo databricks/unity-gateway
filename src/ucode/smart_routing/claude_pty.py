@@ -262,17 +262,9 @@ def first_prompt_hook_output(response: dict | None) -> dict | None:
 
 
 def _publish_hold_record(path: Path, text: str) -> None:
-    # Readers see the old record or the new one, never a partial digest.
-    record = held_prompt_record(path)
-    staged = record.with_name(record.name + ".tmp")
-    try:
-        staged.write_text(text, encoding="utf-8")
-        os.replace(staged, record)
-    except OSError:
-        # A failed publish leaves no staged digest beside the hold.
-        with contextlib.suppress(OSError):
-            staged.unlink(missing_ok=True)
-        raise
+    from ucode.smart_routing.orchestrator import _write_private_text
+
+    _write_private_text(held_prompt_record(path), text)
 
 
 def _retire_hold(path: Path) -> None:
@@ -351,7 +343,6 @@ def serve_first_prompt_socket(
                                 display_model = routed.display_model
                                 rationale = routed.rationale
                                 if valid_model_name(model):
-                                    _publish_hold_record(path, digest)
                                     claimed = True
                                     response = {
                                         "action": "block",

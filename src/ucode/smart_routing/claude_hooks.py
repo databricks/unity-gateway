@@ -83,8 +83,6 @@ def first_prompt_hold_owns(prompt: object) -> bool:
     try:
         record = held_prompt_record(path).read_text(encoding="utf-8")
         return record == HOLD_PENDING or record == held_prompt_digest(prompt)
-    except FileNotFoundError:
-        return False
     except (OSError, UnicodeError):
         return False
 
