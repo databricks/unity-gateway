@@ -95,6 +95,10 @@ export function beginSessionUserTurn(turnId: string | undefined, agentId?: strin
   const next = queuedSubmissions.shift()
   if (next?.request && next.text !== undefined) sessionUserPrompt = next.text
 }
+export async function sessionStateSuffix(sessionId: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionId))
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 32)
+}
 export async function readSessionUserTask(io: {
   sessionId: () => Promise<string>; controls: () => Promise<string | undefined>; read: (path: string) => Promise<string>
 }): Promise<string | undefined> {
@@ -102,8 +106,7 @@ export async function readSessionUserTask(io: {
     const sessionId = await io.sessionId()
     const controls = await io.controls()
     if (!controls || !sessionId) return undefined
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionId))
-    const suffix = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 32)
+    const suffix = await sessionStateSuffix(sessionId)
     const parent = controls.slice(0, Math.max(controls.lastIndexOf('/'), controls.lastIndexOf('\\')) + 1)
     return (await io.read(`${parent}orchestrator-task-${suffix}`)).trim()
   } catch {

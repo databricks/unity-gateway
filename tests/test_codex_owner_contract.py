@@ -631,18 +631,17 @@ def test_a_prompt_hook_during_publication_keeps_the_current_turns_task(monkeypat
     current = {**previous, "turn_id": "turn-new", "prompt": "new request"}
     orchestrator.prompt_route_output(previous, "databricks-glm-5-3-flash", "old", agent=AGENT_CODEX)
     assert _turn_brief(previous, "Inspect the parser") is not None
-    new_tasks = []
+    new_task = orchestrator._codex_task_file(current)
     written, release = threading.Event(), threading.Event()
-    real_write = orchestrator._write_private_text
+    real_replace = orchestrator.replace_file
 
-    def hold_after_task_write(path, text):
-        real_write(path, text)
-        if text == current["prompt"]:
-            new_tasks.append(path)
+    def hold_after_task_publication(source, destination):
+        real_replace(source, destination)
+        if destination == new_task:
             written.set()
             assert release.wait(5)
 
-    monkeypatch.setattr(orchestrator, "_write_private_text", hold_after_task_write)
+    monkeypatch.setattr(orchestrator, "replace_file", hold_after_task_publication)
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(
             orchestrator.prompt_route_output,
@@ -653,7 +652,6 @@ def test_a_prompt_hook_during_publication_keeps_the_current_turns_task(monkeypat
         )
         try:
             assert written.wait(5)
-            (new_task,) = new_tasks
             # A prompt hook running while the publication holds mid-write must
             # clear only earlier turns' tasks: the publishing turn's task survives
             # the concurrent clear with its content and permissions intact.
@@ -1294,6 +1292,42 @@ def test_duplicate_prompt_hooks_claim_once_and_a_held_replay_reclaims(monkeypatc
     assert orchestrator.prompt_route_claim(loose, agent=AGENT_CLAUDE) is True
 
 
+@pytest.mark.parametrize("owner,removed", [("end-own", True), ("other", False)])
+def test_session_end_clears_only_its_own_native_window(monkeypatch, owner, removed):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    directory = orchestrator.session_env_path().parent
+    window = directory / f"{orchestrator.TURN_NATIVE_MARKER}-window"
+    window.write_text(
+        json.dumps({"session_id": owner, "started_at_ms": 1000, "ends_before_ms": None})
+    )
+    orchestrator.hook_output(
+        {"session_id": "end-own", "hook_event_name": "SessionEnd"}, agent=AGENT_CLAUDE
+    )
+    assert window.exists() is not removed
+
+
+def test_session_end_removes_claims_and_held_state_only_for_that_session(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    own = _route_payload("end-own")
+    other = _route_payload("end-other")
+    for payload in (own, other):
+        assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
+        orchestrator.record_held_prompt_pick(payload, "databricks-glm-5-3-flash")
+        orchestrator.allow_prompt_route_replay(payload)
+    directory = orchestrator.session_env_path().parent
+    own_suffix = orchestrator._session_digest(own)
+    other_suffix = orchestrator._session_digest(other)
+    other_files = {path.name for path in directory.glob(f"orchestrator-prompt-*-{other_suffix}")}
+    assert other_files
+    orchestrator.hook_output({**own, "hook_event_name": "SessionEnd"}, agent=AGENT_CLAUDE)
+    assert not list(directory.glob(f"orchestrator-prompt-*-{own_suffix}"))
+    assert {
+        path.name for path in directory.glob(f"orchestrator-prompt-*-{other_suffix}")
+    } == other_files
+    assert orchestrator.held_prompt_pick(own) is None
+    assert orchestrator.held_prompt_pick(other) == "databricks-glm-5-3-flash"
+
+
 def test_reset_turn_clears_stale_claims_and_held_prompt_state(monkeypatch):
     _routed_session(monkeypatch, AGENT_CLAUDE)
     previous = {
@@ -1369,15 +1403,55 @@ def test_compaction_without_prompt_id_keeps_a_valid_context(monkeypatch):
     _feature_on(monkeypatch)
     active = {"session_id": "compact-no-id", "prompt_id": "p1"}
     orchestrator._write_turn_path(active, agent=AGENT_CLAUDE, native=True)
+    marker = orchestrator._turn_marker(active, AGENT_CLAUDE)
+    (path,) = marker.parent.glob(f"{marker.name}-*")
+    written = json.loads(path.read_text(encoding="utf-8"))["written_at_ms"]
+    window = marker.parent / f"{orchestrator.TURN_NATIVE_MARKER}-window"
+    window.write_text(
+        json.dumps(
+            {
+                "session_id": active["session_id"],
+                "started_at_ms": written - 1,
+                "ends_before_ms": None,
+            }
+        )
+    )
     compact = {
         "hook_event_name": "SessionStart",
         "source": "compact",
         "session_id": "compact-no-id",
     }
     output = orchestrator.hook_output(compact, agent=AGENT_CLAUDE)
-    assert isinstance(output["hookSpecificOutput"]["additionalContext"], str)
-    assert not orchestrator.native_turn(compact, agent=AGENT_CLAUDE)
+    assert orchestrator.NATIVE_TURN_INSTRUCTION in output["hookSpecificOutput"]["additionalContext"]
     assert orchestrator.native_turn(active, agent=AGENT_CLAUDE)
+
+
+def test_compaction_window_excludes_queued_and_other_session_markers(monkeypatch):
+    _feature_on(monkeypatch)
+    active = {"session_id": "compact-window", "prompt_id": "first"}
+    queued = {**active, "prompt_id": "second"}
+    other = {"session_id": "compact-other", "prompt_id": "other"}
+    monkeypatch.setattr(orchestrator.time, "time_ns", lambda: 1_001_000_000)
+    orchestrator._write_turn_path(active, agent=AGENT_CLAUDE, native=True)
+    orchestrator._write_turn_path(other, agent=AGENT_CLAUDE, native=True)
+    monkeypatch.setattr(orchestrator.time, "time_ns", lambda: 2_001_000_000)
+    orchestrator._write_turn_path(queued, agent=AGENT_CLAUDE, native=True)
+    window = orchestrator.session_env_path().parent / f"{orchestrator.TURN_NATIVE_MARKER}-window"
+    window.write_text(
+        json.dumps(
+            {"session_id": active["session_id"], "started_at_ms": 1000, "ends_before_ms": 2000}
+        )
+    )
+    compact = {
+        "session_id": active["session_id"],
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+    }
+    assert orchestrator.native_turn(compact, agent=AGENT_CLAUDE)
+    orchestrator._write_turn_path(active, agent=AGENT_CLAUDE, native=False)
+    assert not orchestrator.native_turn(compact, agent=AGENT_CLAUDE)
+    assert orchestrator.native_turn(queued, agent=AGENT_CLAUDE)
+    assert orchestrator.native_turn(other, agent=AGENT_CLAUDE)
 
 
 def test_compaction_inside_a_native_turn_keeps_the_caller_agents_workflow(monkeypatch):

@@ -1867,6 +1867,8 @@ def native_turn(payload: dict, *, agent: str) -> bool:
     """Whether this conversation's current turn was routed to native work."""
     marker = _turn_marker(payload, agent)
     if marker is None:
+        if agent == AGENT_CLAUDE and payload.get("source") == "compact":
+            return _native_turn_in_current_window(payload)
         return False
     try:
         if agent != AGENT_CLAUDE:
@@ -1885,6 +1887,41 @@ def native_turn(payload: dict, *, agent: str) -> bool:
         return False
     except (OSError, UnicodeError):
         return False
+
+
+def _native_turn_in_current_window(payload: dict) -> bool:
+    session = _session_digest(payload)
+    if session is None:
+        return False
+    try:
+        directory = session_env_path().parent
+        window = json.loads(
+            (directory / f"{TURN_NATIVE_MARKER}-window").read_text(encoding="utf-8")
+        )
+        if not isinstance(window, dict) or window.get("session_id") != payload.get("session_id"):
+            return False
+        start = window.get("started_at_ms")
+        end = window.get("ends_before_ms")
+        if not isinstance(start, (int, float)) or (
+            end is not None and not isinstance(end, (int, float))
+        ):
+            return False
+        for path in directory.glob(f"{TURN_NATIVE_MARKER}-{session}-*"):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                written = record.get("written_at_ms") if isinstance(record, dict) else None
+                if (
+                    record.get("session_id") == payload.get("session_id")
+                    and isinstance(written, (int, float))
+                    and written >= start
+                    and (end is None or written < end)
+                ):
+                    return True
+            except (OSError, UnicodeError, ValueError, AttributeError):
+                continue
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        return False
+    return False
 
 
 def cleanup_native_markers(payload: dict, *, before_ms: float) -> None:
@@ -2628,10 +2665,18 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         with suppress(RuntimeError):
             session = _session_digest(payload)
             if session is not None:
-                for marker in session_env_path().parent.glob(
-                    f"{CLAUDE_NATIVE_MARKER_FILE}-{session}-*"
-                ):
+                directory = session_env_path().parent
+                for marker in directory.glob(f"{CLAUDE_NATIVE_MARKER_FILE}-{session}-*"):
                     _remove_state_file(marker)
+                window = directory / f"{CLAUDE_NATIVE_MARKER_FILE}-window"
+                try:
+                    record = json.loads(window.read_text(encoding="utf-8"))
+                    if isinstance(record, dict) and record.get("session_id") == payload.get(
+                        "session_id"
+                    ):
+                        _remove_state_file(window)
+                except (OSError, UnicodeError, ValueError):
+                    pass
     if event == "SessionEnd" and agent == AGENT_CLAUDE:
         task = _session_file(payload, "task")
         if task is not None:
@@ -2649,8 +2694,13 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
                     _remove_state_file(path)
                     if kind in ("pick", "spawned-tool-uses", "explorer-filter"):
                         _remove_state_file(path.with_name(path.name + ".lock"))
-            for marker in task.parent.glob(f"orchestrator-mod-route-*-{suffix}"):
-                _remove_state_file(marker)
+            for family in (
+                "orchestrator-mod-route",
+                "orchestrator-prompt-routed",
+                "orchestrator-prompt-held",
+            ):
+                for marker in task.parent.glob(f"{family}-*-{suffix}"):
+                    _remove_state_file(marker)
         return None
     if event == "UserPromptSubmit":
         if agent == AGENT_CLAUDE:

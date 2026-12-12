@@ -13,7 +13,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { endSubagentRoutingTurn, isRoutedTaskNotification, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
+import { endSubagentRoutingTurn, isRoutedTaskNotification, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel, sessionStateSuffix } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -435,8 +435,9 @@ async function nativeOrchestratorTurn($: EngineInterface, options: PluginOptions
   const directory = sessionFile.replace(/[^\\/]*$/, '');
   try {
     const session = await $.session.id();
+    const prefix = `${marker}-${await sessionStateSuffix(session)}-`;
     for (const entry of await $.fs.list(directory)) {
-      if (entry.kind !== 'file' || entry.isLink || !entry.name.startsWith(`${marker}-`)) continue;
+      if (entry.kind !== 'file' || entry.isLink || !entry.name.startsWith(prefix)) continue;
       try {
         const recorded = JSON.parse(await $.fs.read(`${directory}${entry.name}`));
         // ponytail: same-millisecond submissions need a shared turn ID for finer ordering.
@@ -455,6 +456,25 @@ async function cleanupNativeTurnMarkers($: EngineInterface, before: number): Pro
   await $.process.run([python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--cleanup-native-markers-before', String(before)], {
     stdin: JSON.stringify({ session_id: session }),
   });
+}
+
+async function publishNativeTurnWindow($: EngineInterface, options: PluginOptions, startedAt?: number, endsBefore?: number | null): Promise<void> {
+  const controls = await $.env.get('UCODE_SESSION_ENV_FILE');
+  const marker = options.orchestratorTurnMarker;
+  const session = await $.session.id();
+  if (!controls || typeof marker !== 'string' || !marker || !session) return;
+  await $.fs.write(controls.replace(/[^\\/]*$/, () => `${marker}-window`), JSON.stringify({
+    session_id: session,
+    started_at_ms: endsBefore === null ? null : startedAt ?? null,
+    ends_before_ms: endsBefore ?? null,
+  }));
+}
+
+type NativeWindowPublication = { pending?: Promise<void> };
+
+function queueNativeTurnWindow($: EngineInterface, options: PluginOptions, state: NativeWindowPublication, startedAt?: number, endsBefore?: number | null): void {
+  const publication = (state.pending ?? Promise.resolve()).then(() => publishNativeTurnWindow($, options, startedAt, endsBefore));
+  state.pending = publication.catch(() => {});
 }
 
 async function readSessionEnvironment($: EngineInterface): Promise<Environment> {
@@ -817,6 +837,7 @@ export function register(on: On, options: PluginOptions): void {
   const launchedEnabled = isRoutingEnabled(options);
   if (options.startupValidation !== '1') skipStartupValidation();
   let orchestratorActive = Boolean(options.orchestratorInstructions);
+  const nativeWindowPublication: NativeWindowPublication = {};
   let nativeTurnStartedAt: number | undefined;
   let nativeTurnId: string | undefined;
   const queuedNativeTurnStarts: { request: boolean; startedAt?: number }[] = [];
@@ -953,6 +974,9 @@ export function register(on: On, options: PluginOptions): void {
       nativeTurnStartedAt = submittedAt;
       queuedNativeTurnStarts.length = 0;
     }
+    if (submission && options.orchestratorInstructions) {
+      queueNativeTurnWindow($, options, nativeWindowPublication, nativeTurnStartedAt, nextNativeTurnStart());
+    }
     await savingsPromptSubmit($, e, auto);
     const result = await next(e);
     if (result?.drop && entry) {
@@ -961,6 +985,9 @@ export function register(on: On, options: PluginOptions): void {
     } else if (result?.drop && submission === 'request' && !queued) {
       nativeTurnStartedAt = previousNativeTurnStart;
       queuedNativeTurnStarts.splice(0, queuedNativeTurnStarts.length, ...previousQueue);
+    }
+    if (result?.drop && submission && options.orchestratorInstructions) {
+      queueNativeTurnWindow($, options, nativeWindowPublication, nativeTurnStartedAt, nextNativeTurnStart());
     }
     return result;
   });
@@ -973,6 +1000,7 @@ export function register(on: On, options: PluginOptions): void {
         const queuedStart = queuedNativeTurnStarts.shift();
         if (queuedStart?.request) nativeTurnStartedAt = queuedStart.startedAt;
       }
+      if (options.orchestratorInstructions) queueNativeTurnWindow($, options, nativeWindowPublication, nativeTurnStartedAt, nextNativeTurnStart());
     }
     if (auto && !e.agentId) routingSync.turnActive = true;
     if (auto && !e.agentId && !switchingAuto && !manualOffRequest) await syncAutoRouting($, options, auto, routingSync);
