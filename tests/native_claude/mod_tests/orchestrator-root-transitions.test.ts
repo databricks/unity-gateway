@@ -133,15 +133,13 @@ test('an ineligible launch never records even with the session flag on', async (
   const runs: Run[] = [];
   const engine = switchEngine(runs);
   const next = async () => ({ value: undefined });
-  // The recorder is found by what it does: an eligible probe starts a record run at the
-  // same position this ineligible registration placed it, so the test cannot depend on
-  // handler registration order.
   const ineligible = captureSwitchHandlers({});
   const eligible = captureSwitchHandlers({ orchestratorInstructions: 'Delegate under the orchestrator.' });
-  expect(ineligible.length).toBe(eligible.length);
-  await ineligible[await recorderIndexFor(eligible, 'switched-model')](
-    engine, modelSetEvent('switched-model'), next,
-  );
+  expect(eligible.length).toBe(ineligible.length + 1);
+  let missing = '';
+  try { await recorderIndexFor(ineligible, 'switched-model'); } catch (error) { missing = String(error); }
+  expect(missing).toContain('no command-append handler starts a record run');
+  for (const handler of ineligible) await handler(engine, modelSetEvent('switched-model'), next);
   expect(runs).toEqual([]);
 });
 
