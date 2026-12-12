@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 from ucode import cli, config_io, skills
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, SMART_ROUTING_ENV_KEYS
+from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
 from ucode.skills import SMART_ROUTER_SKILL
 from ucode.smart_routing import orchestrator, pricing, session_env, v2
 
