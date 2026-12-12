@@ -77,6 +77,10 @@ def run_native_mod_command(
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             observed = time.time()
+            try:
+                affinity = sorted(os.sched_getaffinity(0))
+            except (AttributeError, OSError):
+                affinity = None
             snapshot, truncated = None, None
             if diagnostics_dir is not None:
                 try:
@@ -111,7 +115,11 @@ def run_native_mod_command(
                         "native_version": _safe_env("UCODE_TEST_CLAUDE_VERSION", r"[0-9.]{1,32}"),
                         "command": command,
                         "test_file": test_name,
+                        "elapsed_seconds": observed - started,
                         "worker": _safe_env("PYTEST_XDIST_WORKER", r"gw\d{1,5}"),
+                        "worker_count": _safe_env("PYTEST_XDIST_WORKER_COUNT", r"\d{1,5}"),
+                        "cpu_count": os.cpu_count(),
+                        "affinity": affinity,
                         "pid": process.pid,
                         "procfs_available": Path("/proc/self/stat").exists(),
                         "processes": snapshot,
@@ -122,8 +130,8 @@ def run_native_mod_command(
                     }
                     target = diagnostics_dir / f"timeout-{process.pid}-{time.time_ns()}.json"
                     target.write_text(json.dumps(payload), encoding="utf-8")
-                except Exception as exc:
-                    print(f"Native mod timeout diagnostics unavailable: {type(exc).__name__}")
+                except Exception as error:
+                    print(f"Native mod timeout diagnostics unavailable: {type(error).__name__}")
             raise
         except BaseException:
             process.kill()

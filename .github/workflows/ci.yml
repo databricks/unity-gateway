@@ -489,11 +489,13 @@ jobs:
           if [ "${{ matrix.managed-policy }}" = true ]; then
             cowork_tests+=(tests/native_claude/test_cowork_display.py)
           fi
-          uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py tests/native_claude/test_poll_hold.py "${cowork_tests[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml"
           # Separate invocation: collecting the tests-package diagnostics file in the
           # same run as the path-based native_claude modules drops their conftest
-          # fixtures on some xdist workers.
-          uv run pytest tests/test_native_mod_diagnostics.py -q
+          # fixtures on some xdist workers. Run both and fail on either.
+          status=0
+          uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py tests/native_claude/test_poll_hold.py "${cowork_tests[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml" || status=$?
+          uv run pytest tests/test_native_mod_diagnostics.py -q || status=$?
+          exit "$status"
       - name: Retain native mod timeout diagnostics
         # Reruns can turn a timed-out test green, and a job cancelled at its
         # timeout-minutes may already hold timeout JSON; upload whenever
