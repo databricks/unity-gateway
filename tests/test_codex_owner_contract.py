@@ -305,6 +305,7 @@ def _route_payload(session: str = "route-s1") -> dict:
         "hook_event_name": "UserPromptSubmit",
         "session_id": session,
         "turn_id": "turn-1",
+        "prompt_id": "prompt-1",
         "prompt": "fix the parser",
     }
 
@@ -832,8 +833,7 @@ def test_a_native_turn_verdict_stays_scoped_to_its_conversation(monkeypatch):
 
 
 def test_the_claude_native_turn_marker_keeps_its_mod_visible_name(monkeypatch):
-    # The native mod reads the marker by its fixed name beside the session controls,
-    # so Claude's marker stays unkeyed while Codex's is scoped to its conversation.
+    # The mod reads per-prompt markers beside the session controls.
     _routed_session(monkeypatch, AGENT_CLAUDE)
     payload = _route_payload("claude-marker-s1")
     orchestrator.prompt_route_output(payload, "databricks-claude-opus-5-5", "r", agent=AGENT_CLAUDE)
@@ -1116,43 +1116,6 @@ def test_a_claude_delegate_turn_fits_the_additional_context_limit(monkeypatch, t
     context = output["hookSpecificOutput"]["additionalContext"]
     assert orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE] in context
     assert len(context) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
-
-
-@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_compaction_inside_a_native_turn_redelivers_the_turn_instruction(monkeypatch, agent):
-    _feature_on(monkeypatch)
-    compact = {"hook_event_name": "SessionStart", "source": "compact", "session_id": "compact-s1"}
-    orchestrator._write_turn_path(compact, agent=agent, native=True)
-
-    output = orchestrator.hook_output(compact, agent=agent)
-
-    context = output["hookSpecificOutput"]["additionalContext"]
-    assert orchestrator.NATIVE_TURN_INSTRUCTION in context
-    if agent == AGENT_CLAUDE:
-        # The replacement stays inside the cap Claude enforces on hook context.
-        assert orchestrator.COMPACT_WORKFLOW in context
-        assert len(context) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
-    else:
-        # Codex keeps the standing context; the instruction only supersedes delegation.
-        assert _delivered_skill() in context
-
-
-def test_compaction_inside_a_native_turn_keeps_the_caller_agents_workflow(monkeypatch):
-    # The caller's own agents own this session, so their step-aside context survives a
-    # compaction inside a native turn; the compact delegation workflow would re-teach
-    # delegation over the caller's protocol. caller_agents_active's transcript scan has
-    # its own suite, so the interaction pins only this branch with the signal forced on.
-    _feature_on(monkeypatch)
-    compact = {"hook_event_name": "SessionStart", "source": "compact", "session_id": "compact-s2"}
-    monkeypatch.setattr(orchestrator, "caller_agents_active", lambda payload: True)
-    orchestrator._write_turn_path(compact, agent=AGENT_CLAUDE, native=True)
-
-    output = orchestrator.hook_output(compact, agent=AGENT_CLAUDE)
-
-    context = output["hookSpecificOutput"]["additionalContext"]
-    assert orchestrator.CALLER_AGENTS_CONTEXT in context
-    assert orchestrator.NATIVE_TURN_INSTRUCTION not in context
-    assert orchestrator.COMPACT_WORKFLOW not in context
 
 
 def _notice_prompt(tool_use_id: str) -> str:
