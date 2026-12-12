@@ -1,5 +1,5 @@
 import type { EngineInterface, On, PluginOptions, PromptOrigin } from 'claude-code';
-import { GRACE_MS, PLUGIN_NAME, SUPERVISION_STOPPED_MESSAGE, WaitState, carriesInspectionText, registerBackgroundWait } from './background-wait.ts';
+import { GRACE_MS, PLUGIN_NAME, SUPERVISION_STOPPED_MESSAGE, WaitState, registerBackgroundWait } from './background-wait.ts';
 import {
   endStatusBandTurn,
   holdStatusBand,
@@ -13,7 +13,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { beginSessionUserTurn, endSubagentRoutingTurn, isRoutedTaskNotification, registerSubagentRouting, rememberSessionAuxPrompt, rememberSessionUserPrompt, resetSessionUserPrompt, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel, sessionUserPromptRevision } from './subagent-routing.ts';
+import { endSubagentRoutingTurn, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -161,7 +161,20 @@ async function tick($: EngineInterface, state: WaitState, epoch: number): Promis
     + 'Inspect these existing agents once and report any incomplete work. If a result has arrived, use it. '
     + 'Do not restart work, spawn a monitor, or poll repeatedly. Preserve permissions, stops and the caller\'s budget. '
     + `This inspection has at most ${MAX_INSPECTION_STEPS} parent model steps and ${GRACE_MS / 1000} seconds; the native finite wait limit remains active.`;
-  void $.prompt.submit({ text: state.inspectionText }).catch(() => {});
+  const inspectionText = state.inspectionText;
+  try { await $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', inspectionText); }
+  catch { $.ui.log('Could not identify the background inspection to Smart Router.'); return; }
+  if (epoch !== state.epoch) {
+    await $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', undefined).catch(() => {
+      $.ui.log('Could not clear the background inspection marker.');
+    });
+    return;
+  }
+  void $.prompt.submit({ text: inspectionText }).finally(() =>
+    $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', undefined).catch(() => {
+      $.ui.log('Could not clear the background inspection marker.');
+    }),
+  ).catch(() => {});
 }
 
 async function completeBackgroundWait($: EngineInterface, state: WaitState, agentId: string | undefined, aborted: boolean): Promise<void> {
@@ -535,7 +548,6 @@ async function setRouting(
     if (syncSessionControls) {
       await writeSessionControls($, enabled, syncSessionControls, sessionControlArgs);
     }
-    if (!enabled) resetSessionUserPrompt();
     savingsControlRevision += 1;
     setSavingsActive($, environment.ENABLE_SMART_ROUTING_SAVINGS === '1');
     $.ui.invalidate('tool.describe');
@@ -739,55 +751,6 @@ function scheduleAutoFallback($: EngineInterface, auto: AutoPicker, state: Routi
   });
 }
 
-type SessionPromptState = { sessionId?: string; generation: number; sync: Promise<void> };
-
-async function syncSessionUserPrompt($: EngineInterface, state: SessionPromptState, force = false): Promise<void> {
-  const previousGeneration = state.generation;
-  let sessionId: string;
-  try { sessionId = await $.session.id(); } catch {
-    if (previousGeneration === state.generation) {
-      state.generation += 1;
-      state.sessionId = undefined;
-      resetSessionUserPrompt();
-    }
-    return;
-  }
-  if (previousGeneration !== state.generation) return;
-  if (!force && sessionId === state.sessionId) return state.sync;
-  const generation = ++state.generation;
-  state.sessionId = sessionId;
-  resetSessionUserPrompt();
-  const revision = sessionUserPromptRevision;
-  state.sync = (async () => {
-    try {
-      const controls = await $.env.get('UCODE_SESSION_ENV_FILE');
-      if (!controls || !sessionId) return;
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionId));
-      const suffix = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 32);
-      const parent = controls.slice(0, Math.max(controls.lastIndexOf('/'), controls.lastIndexOf('\\')) + 1);
-      const task = await $.fs.read(`${parent}orchestrator-task-${suffix}`);
-      if (generation === state.generation && revision === sessionUserPromptRevision) rememberSessionUserPrompt(task);
-    } catch {
-      // An absent or unreadable task cannot authorize a rewritten brief.
-    }
-  })();
-  return state.sync;
-}
-
-async function waitForSessionUserPrompt(
-  $: EngineInterface, state: SessionPromptState, publication?: Promise<void>, force = false,
-): Promise<void> {
-  let synced = false;
-  const pending = syncSessionUserPrompt($, state, force).finally(() => { synced = true; });
-  await waitForRootPublication($, Promise.all([pending, publication]).then(() => {}), () => {
-    if (!synced) {
-      state.generation += 1;
-      state.sessionId = undefined;
-      resetSessionUserPrompt();
-    }
-  });
-}
-
 export function register(on: On, options: PluginOptions): void {
   const backgroundWait = new WaitState();
   registerBackgroundWait(on, backgroundWait);
@@ -821,7 +784,6 @@ export function register(on: On, options: PluginOptions): void {
   const launchedEnabled = isRoutingEnabled(options);
   if (options.startupValidation !== '1') skipStartupValidation();
   let orchestratorActive = Boolean(options.orchestratorInstructions);
-  const promptState: SessionPromptState = { generation: 0, sync: Promise.resolve() };
 
   function clearAutoSave(): void {
     autoSave = undefined;
@@ -851,7 +813,6 @@ export function register(on: On, options: PluginOptions): void {
   }
 
   on('session.start', async ($, e, next) => {
-    if (options.routeCommand?.length) await waitForSessionUserPrompt($, promptState, undefined, true);
     await $.env.set('UCODE_CLAUDE_ORCHESTRATOR_EPOCH', crypto.randomUUID()).catch(() => undefined);
     await startBackgroundWait($, backgroundWait, e.isInteractive).catch(() => {});
     routingSync.turnActive = false;
@@ -902,9 +863,6 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
-    promptState.generation += 1;
-    promptState.sessionId = undefined;
-    resetSessionUserPrompt();
     if (e.reason === 'resume') await $.env.set('UCODE_CLAUDE_ORCHESTRATOR_EPOCH', crypto.randomUUID()).catch(() => undefined);
     await endBackgroundWait($, backgroundWait).catch(() => {});
     routingSync.sessionActive = false;
@@ -934,42 +892,13 @@ export function register(on: On, options: PluginOptions): void {
 
   on('prompt.submit', async ($, e, next) => {
     startStatusBandTurn();
-    if (options.routeCommand?.length) await waitForSessionUserPrompt($, promptState, rootPublication.pending);
-    else await waitForRootPublication($, rootPublication.pending);
-    const generation = promptState.generation;
-    const revision = sessionUserPromptRevision;
-    // The task file records the prompt the model actually takes: the task file's
-    // rule saves any submission, command or not, except a routed spawn's completion
-    // notice and the watchdog's inspection turn, so the remembered request is taken
-    // after the chain runs - a blocked or rewritten submission never displaces the
-    // request, and only the surviving text becomes it.
-    const inspection = e.origin?.kind === 'plugin' && e.origin.name === PLUGIN_NAME
-      && !e.origin.asUser && carriesInspectionText(e.text, backgroundWait.inspectionText);
-    const submission = e.isMeta ? undefined
-      : inspection || isRoutedTaskNotification(e.text) ? 'aux'
-      : 'request';
+    await waitForRootPublication($, rootPublication.pending);
     await savingsPromptSubmit($, e, auto);
-    const result = await next(e);
-    // The task file saves the text the model runs: a rewritten submission is
-    // remembered as its surviving text, an unshaped answer falls back to the
-    // event's own text, and a dropped submission never reaches the model, so it
-    // never becomes the request.
-    const dropped = (result as { drop?: unknown } | undefined)?.drop !== undefined;
-    const survived = typeof (result as { text?: unknown } | undefined)?.text === 'string'
-      ? (result as { text: string }).text : e.text;
-    if (generation === promptState.generation && revision === sessionUserPromptRevision && !dropped) {
-      if (submission === 'request') rememberSessionUserPrompt(survived);
-      else if (submission === 'aux') rememberSessionAuxPrompt();
-    }
-    return result;
+    return next(e);
   });
 
   // Claude permits one unmatched turn.step handler, so orchestration and savings share it.
   on('turn.step', async function* ($, e, forward) {
-    if (!e.agentId && options.routeCommand?.length) await waitForSessionUserPrompt($, promptState);
-    // A main turn beginning takes the queued submission, if any, as its request, so
-    // prompts queued mid-turn never displace the request the running turn answers.
-    beginSessionUserTurn(e.turnId, e.agentId);
     if (auto && !e.agentId) routingSync.turnActive = true;
     if (auto && !e.agentId && !switchingAuto && !manualOffRequest) await syncAutoRouting($, options, auto, routingSync);
     let current: Environment | undefined;
@@ -1098,6 +1027,9 @@ export function register(on: On, options: PluginOptions): void {
     const routing = {
       session: {id: () => $.session.id(), model: () => $.session.model()},
       settings: {read: () => $.settings.read()},
+      readTask: () => readSessionUserTask({
+        sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
+      }),
       reviewableSpawn: async () => {
         try {
           return canReviewRewrittenSpawn({

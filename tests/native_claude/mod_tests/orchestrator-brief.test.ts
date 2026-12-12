@@ -1,10 +1,69 @@
-import { expect, mock, test } from 'claude-code/testing';
-import { isRoutedTaskNotification, noteSpawnedToolUse, registerSubagentRouting, rememberSessionUserPrompt, routeAgentStream, servingRootModel } from '../hooks/subagent-routing.ts';
+import { expect, mock, test as nativeTest } from 'claude-code/testing';
+import { isRoutedTaskNotification, noteSpawnedToolUse, registerSubagentRouting, rememberSessionUserPrompt as rememberLegacyPrompt, routeAgentStream, servingRootModel } from '../hooks/subagent-routing.ts';
 import { carriesInspectionText } from '../hooks/background-wait.ts';
 import { register } from '../hooks/register.ts';
 import { canReviewRewrittenSpawn, hasReviewGate } from '../hooks/routing-state.ts';
 
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
+let fixtureTask: string | undefined;
+let fixtureQueue: (string | undefined)[] = [];
+let fixtureActive = false;
+let fixtureTurn: string | undefined;
+let fixtureSpawns = new Set<string>();
+function rememberSessionUserPrompt(text: string): void {
+  fixtureTask = text;
+  rememberLegacyPrompt(text);
+}
+
+const test = ((name: string, ...rest: any[]) => {
+  const body = rest.at(-1);
+  const options = rest.length === 2 ? rest[0] : undefined;
+  const wrapped = async ($: any, on: any) => {
+    fixtureTask = undefined;
+    fixtureQueue = [];
+    fixtureActive = false;
+    fixtureTurn = undefined;
+    fixtureSpawns = new Set();
+    if (body.length < 2 || /fresh session|resumed session recognizes|turning orchestration off/.test(name)) return body($, on);
+    let envRead: any;
+    let fileRead: any;
+    on('env.get', ($: any, e: any, next: any) => e.name === 'UCODE_SESSION_ENV_FILE'
+      ? { value: '/session/env.json' } : envRead ? envRead($, e, next) : { value: undefined });
+    on('fs.read', ($: any, e: any, next: any) => e.path.includes('/orchestrator-task-')
+      ? fixtureTask === undefined ? { deny: 'no task' } : { value: fixtureTask }
+      : fileRead ? fileRead($, e, next) : { value: '{}' });
+    const fixtureOn = (event: string, ...args: any[]) => {
+      const handler = args.at(-1);
+      if (event === 'env.get') { envRead = handler; return; }
+      if (event === 'fs.read') { fileRead = handler; return; }
+      if (event === 'prompt.submit') args[args.length - 1] = async ($: any, e: any, next: any) => {
+        const result = await handler($, e, next);
+        if (result?.drop !== undefined || e.isMeta) return result;
+        const text = typeof result?.text === 'string' ? result.text : e.text;
+        const notice = /^\s*<task-notification>\s*<task-id>[^<]+<\/task-id>\s*<tool-use-id>([A-Za-z0-9_-]+)<\/tool-use-id>[\s\S]*<\/task-notification>\s*$/.exec(text);
+        const aux = notice && fixtureSpawns.has(notice[1]) || e.origin?.kind === 'plugin'
+          && e.origin.name === 'ug-smart-router' && !e.origin.asUser && text.startsWith('Background work has made no observed progress');
+        if (fixtureActive) fixtureQueue.push(aux ? undefined : text.trim());
+        else if (!aux) { fixtureTask = text.trim(); fixtureQueue = []; }
+        return result;
+      };
+      if (event === 'turn.complete') args[args.length - 1] = async ($: any, e: any, next: any) => {
+        if (!e.agentId) { fixtureActive = false; fixtureTurn = undefined; if (e.isAborted) fixtureTask = undefined; }
+        return handler($, e, next);
+      };
+      return on(event, ...args);
+    };
+    return body($, fixtureOn);
+  };
+  if (options) nativeTest(name, options, wrapped);
+  else nativeTest(name, wrapped);
+}) as typeof nativeTest;
+
+async function sessionFile(kind: string, sessionId: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionId));
+  const suffix = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 32);
+  return `/session/orchestrator-${kind}-${suffix}`;
+}
 
 async function reviewedStreamInput(engine: any, input: Record<string, unknown>, id: string): Promise<any> {
   async function* source() {
@@ -12,17 +71,24 @@ async function reviewedStreamInput(engine: any, input: Record<string, unknown>, 
     yield { kind: 'input', index: 0, json: JSON.stringify(input) };
     yield { kind: 'stop' };
   }
-  const routing = { ...engine, reviewableSpawn: async () => true, reviewableRewrite: engine.reviewableRewrite ?? (async () => true), routingEnabled: async () => true };
+  const routing = { ...engine, readTask: async () => fixtureTask, reviewableSpawn: async () => true, reviewableRewrite: engine.reviewableRewrite ?? (async () => true), routingEnabled: async () => true };
   const chunks: any[] = [];
   for await (const chunk of routeAgentStream(routing, {}, source())) chunks.push(chunk);
   return JSON.parse(chunks.find((chunk) => chunk.kind === 'input').json);
 }
 
 async function registeredStreamInput($: any, turnId: string): Promise<any> {
+  if (!fixtureActive || fixtureTurn !== turnId) {
+    fixtureActive = true;
+    fixtureTurn = turnId;
+    const next = fixtureQueue.shift();
+    if (next !== undefined) fixtureTask = next;
+  }
   const stream = $.turn.step({ turnId, index: 0, model: 'claude-opus-4-8', messageCount: 1, agentId: undefined });
   const chunks: any[] = [];
   let step = await stream.next();
   while (!step.done) { chunks.push(step.value); step = await stream.next(); }
+  for (const chunk of chunks) if (chunk.kind === 'tool' && chunk.id) fixtureSpawns.add(chunk.id);
   return JSON.parse(chunks.find((chunk) => chunk.kind === 'input').json);
 }
 
@@ -479,6 +545,9 @@ test('a user copy of the watchdog inspection becomes the request', {
   const clock = mock.clock(on);
   const env: Record<string, string | undefined> = { UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS: '3000' };
   let inspection = '';
+  let inspectionOrigin: unknown;
+  let inspectionMarked = false;
+  let userMarked = false;
   let brief = 'first request\n\nParent note: inspect the parser';
   on('env.get', (_$, e) => ({ value: env[e.name] }));
   on('env.set', (_$, e) => { env[e.name] = e.value; return { value: undefined }; });
@@ -495,7 +564,12 @@ test('a user copy of the watchdog inspection becomes the request', {
   on('fs.write', () => ({ value: undefined }));
   on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
   on('prompt.submit', (_$, e) => {
-    if (e.text.startsWith('Background work has made no observed progress')) inspection = e.text;
+    if (e.text.startsWith('Background work has made no observed progress')) {
+      inspection = e.text;
+      inspectionOrigin = e.origin;
+      inspectionMarked = env.UCODE_CLAUDE_INSPECTION_TEXT === e.text;
+    }
+    if (e.text.startsWith('Please analyze this text:')) userMarked = env.UCODE_CLAUDE_INSPECTION_TEXT !== undefined;
     return { text: e.text };
   });
   on('turn.complete', () => ({ text: '' }));
@@ -512,8 +586,11 @@ test('a user copy of the watchdog inspection becomes the request', {
   await $.turn.complete({ answer: '', isAborted: false });
   await clock.advance(5000);
   expect(inspection.length > 0).toBe(true);
+  expect(inspectionOrigin).toEqual({ kind: 'plugin', name: 'ug-smart-router' });
+  expect(inspectionMarked).toBe(true);
   const request = `Please analyze this text: ${inspection}`;
   await $.prompt.submit({ text: request, asUser: true });
+  expect(userMarked).toBe(false);
   brief = `${request}\n\nParent note: inspect the parser`;
   const reviewed = await registeredStreamInput($, 'inspection-copy');
   expect(reviewed.prompt).toBe(brief);
@@ -949,7 +1026,7 @@ test('permission checks for parallel briefs run concurrently', async () => {
   const events: string[] = [];
   const engine = {
     session: { id: async () => 'session-1', model: async () => 'root' },
-    reviewableSpawn: async () => true, routingEnabled: async () => true,
+    reviewableSpawn: async () => true, routingEnabled: async () => true, readTask: async () => fixtureTask,
     reviewableRewrite: async (_tool: string, input: any) => { events.push(input.prompt + ':start'); await Promise.resolve(); events.push(input.prompt + ':end'); return true; },
     process: { run: async (_command: string[], init: {stdin: string}) => {
       const input = JSON.parse(init.stdin).tool_input;
@@ -1343,7 +1420,7 @@ test('the remembered request survives a reshaped chain answer', async () => {
   };
   // A chain that answers with no shape of its own falls back to the event's text,
   // so the submission is still the request its briefs quote.
-  await handlers['prompt.submit'](engine, { text: 'the reshaped request' }, async () => undefined);
+  await handlers['prompt.submit'](engine, { text: 'the reshaped request' }, async (event: any) => { fixtureTask = event.text; return undefined; });
   const reviewed = await reviewedStreamInput(engine, originalInput, 'reshaped-brief');
   expect(reviewed.prompt).toBe(brief);
 });
@@ -1356,11 +1433,12 @@ test('a fresh session has no request to pin briefs to', {
   on('session.model', () => ({ value: 'root' }));
   on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
   let savedTask = '';
+  const taskFile = await sessionFile('task', sessionId);
   on('env.get', (_$, e) => ({ value: e.name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : undefined }));
-  on('fs.read', (_$, e) => ({ value: e.path === '/session/orchestrator-task-84097828fc31a8c8d29210df48901a85' ? savedTask : '{}' }));
+  on('fs.read', (_$, e) => ({ value: e.path === taskFile ? savedTask : '{}' }));
+  let brief = 'first request\n\nParent note: inspect the parser';
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
-    prompt: 'first request\n\nParent note: inspect the parser',
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task', prompt: brief,
   }) } }));
   on('ui.log', () => ({ value: undefined }));
   on('fs.write', () => ({ value: undefined }));
@@ -1382,18 +1460,22 @@ test('a fresh session has no request to pin briefs to', {
   await $.turn.complete({ answer: '', isAborted: false });
   for (const reason of ['clear', 'resume'] as const) {
     await $.prompt.submit({ text: 'first request' });
+    savedTask = 'first request';
     const before = await registeredStreamInput($, `before-${reason}`);
     expect(before.prompt).toBe('first request\n\nParent note: inspect the parser');
     await $.prompt.submit({ text: 'first request' });
     await $.session.end({ reason, sessionId: 'session-1' });
+    savedTask = '';
     const after = await registeredStreamInput($, `after-${reason}`);
     expect(after.prompt).toBe(originalInput.prompt);
     await $.turn.complete({ answer: '', isAborted: false });
   }
   await $.prompt.submit({ text: 'first request' });
+  savedTask = 'first request';
   const beforeResume = await registeredStreamInput($, 'before-start');
   expect(beforeResume.prompt).toBe('first request\n\nParent note: inspect the parser');
   await $.prompt.submit({ text: 'first request' });
+  savedTask = '';
   await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/session' });
   const resumed = await registeredStreamInput($, 'after-start');
   expect(resumed.prompt).toBe(originalInput.prompt);
@@ -1403,9 +1485,44 @@ test('a fresh session has no request to pin briefs to', {
   const restored = await registeredStreamInput($, 'restored-session');
   expect(restored.prompt).toBe('first request\n\nParent note: inspect the parser');
   await $.turn.complete({ answer: '', isAborted: false });
+  savedTask = 'updated request';
+  brief = 'updated request\n\nParent note: inspect the parser';
+  const updated = await registeredStreamInput($, 'updated-task-file');
+  expect(updated.prompt).toBe(brief);
+  await $.turn.complete({ answer: '', isAborted: false });
   sessionId = 'session-2';
   const switched = await registeredStreamInput($, 'changed-session-id');
   expect(switched.prompt).toBe(originalInput.prompt);
+});
+
+test('a resumed session recognizes a previously spawned task notification', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  const taskFile = await sessionFile('task', 'session-1');
+  const spawnsFile = await sessionFile('spawned-tool-uses', 'session-1');
+  on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('env.get', (_$, e) => ({ value: e.name === 'UCODE_SESSION_ENV_FILE' ? '/session/env.json' : undefined }));
+  on('fs.read', (_$, e) => ({ value: e.path === taskFile ? 'first request' : e.path === spawnsFile ? 'old-spawn\n' : '{}' }));
+  on('fs.write', () => ({ value: undefined }));
+  on('session.end', () => ({ sessionId: 'session-1' }));
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+    prompt: 'first request\n\nParent note: inspect the parser',
+  }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.step', async function* (_$, e) {
+    yield { kind: 'tool', index: 0, id: `${e.turnId}-spawn`, name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await $.session.end({ reason: 'resume', sessionId: 'previous-session' });
+  await $.prompt.submit({ text: '<task-notification><task-id>task-1</task-id><tool-use-id>old-spawn</tool-use-id>done</task-notification>' });
+  expect((await registeredStreamInput($, 'resumed-notice')).prompt).toBe('first request\n\nParent note: inspect the parser');
 });
 
 test('turning orchestration off forgets the previous request', {
@@ -1423,7 +1540,9 @@ test('turning orchestration off forgets the previous request', {
   on('env.set', (_$, e) => { env[e.name] = e.value; return { value: undefined }; });
   on('session.id', () => ({ value: 'session-1' }));
   on('session.model', () => ({ value: 'root' }));
-  on('fs.read', () => ({ value: '{}' }));
+  const taskFile = await sessionFile('task', 'session-1');
+  let savedTask = '';
+  on('fs.read', (_$, e) => ({ value: e.path === taskFile ? savedTask : '{}' }));
   on('fs.write', () => ({ value: undefined }));
   on('ui.log', () => ({ value: undefined }));
   on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
@@ -1448,16 +1567,23 @@ test('turning orchestration off forgets the previous request', {
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
   });
   await $.prompt.submit({ text: 'first request' });
+  savedTask = 'first request';
   expect((await registeredStreamInput($, 'before-toggle')).prompt).toBe('first request\n\nParent note: inspect the parser');
   await $.turn.complete({ answer: '', isAborted: false });
   hold = true;
   const inFlight = $.prompt.submit({ text: 'first request' });
   await pending;
   expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toContain('off');
+  savedTask = '';
   release();
   await inFlight;
   expect((await $.command.run({ command: 'smart-router', args: 'on' })).text).toContain('on');
   expect((await registeredStreamInput($, 'after-toggle')).prompt).toBe(originalInput.prompt);
+  await $.turn.complete({ answer: '', isAborted: false });
+  savedTask = 'first request';
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toContain('off');
+  expect((await $.command.run({ command: 'smart-router', args: 'on' })).text).toContain('on');
+  expect((await registeredStreamInput($, 'saved-after-toggle')).prompt).toBe('first request\n\nParent note: inspect the parser');
 });
 
 test('spawn notification history is bounded and cleared at session end', async () => {
