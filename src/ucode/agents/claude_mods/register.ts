@@ -424,9 +424,11 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
   return current;
 }
 
+type NativeMarkerCache = { value?: { session: string; directory: string; startedAt: number; endsBefore?: number; path: string; size: number; mtimeMs: number } };
+
 // UG marks a turn it routed to plain native work beside the session
 // controls; the session's own orchestrator setting stays the user's.
-async function nativeOrchestratorTurn($: EngineInterface, options: PluginOptions, startedAt?: number, endsBefore?: number | null): Promise<boolean> {
+async function nativeOrchestratorTurn($: EngineInterface, options: PluginOptions, startedAt?: number, endsBefore?: number | null, cache?: NativeMarkerCache): Promise<boolean> {
   if (startedAt === undefined || endsBefore === null) return false;
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (!sessionFile) return false;
@@ -435,6 +437,14 @@ async function nativeOrchestratorTurn($: EngineInterface, options: PluginOptions
   const directory = sessionFile.replace(/[^\\/]*$/, '');
   try {
     const session = await $.session.id();
+    const cached = cache?.value;
+    if (cached && cached.session === session && cached.directory === directory
+        && cached.startedAt === startedAt && cached.endsBefore === endsBefore) {
+      try {
+        const stat = await $.fs.stat(cached.path);
+        if (stat.kind === 'file' && !stat.isLink && stat.size === cached.size && stat.mtimeMs === cached.mtimeMs) return true;
+      } catch {}
+    }
     const prefix = `${marker}-${await sessionStateSuffix(session)}-`;
     for (const entry of await $.fs.list(directory)) {
       if (entry.kind !== 'file' || entry.isLink || !entry.name.startsWith(prefix)) continue;
@@ -442,7 +452,10 @@ async function nativeOrchestratorTurn($: EngineInterface, options: PluginOptions
         const recorded = JSON.parse(await $.fs.read(`${directory}${entry.name}`));
         // ponytail: same-millisecond submissions need a shared turn ID for finer ordering.
         if (recorded?.session_id === session && typeof recorded?.written_at_ms === 'number'
-          && recorded.written_at_ms >= startedAt && (endsBefore === undefined || recorded.written_at_ms < endsBefore)) return true;
+          && recorded.written_at_ms >= startedAt && (endsBefore === undefined || recorded.written_at_ms < endsBefore)) {
+          if (cache) cache.value = { session, directory, startedAt, endsBefore, path: `${directory}${entry.name}`, size: entry.size, mtimeMs: entry.mtimeMs };
+          return true;
+        }
       } catch {}
     }
   } catch {}
@@ -455,14 +468,15 @@ async function cleanupNativeTurnMarkers($: EngineInterface, before: number): Pro
   if (!python || !session) return;
   await $.process.run([python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--cleanup-native-markers-before', String(before)], {
     stdin: JSON.stringify({ session_id: session }),
+    timeoutMs: ROOT_PUBLICATION_TIMEOUT_MS,
   });
 }
 
-async function publishNativeTurnWindow($: EngineInterface, options: PluginOptions, startedAt?: number, endsBefore?: number | null): Promise<void> {
+async function publishNativeTurnWindow($: EngineInterface, options: PluginOptions, state: NativeWindowPublication, generation: number, startedAt?: number, endsBefore?: number | null): Promise<void> {
   const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON');
   const marker = options.orchestratorTurnMarker;
   const session = await $.session.id();
-  if (!python || typeof marker !== 'string' || !marker || !session) return;
+  if (!python || typeof marker !== 'string' || !marker || !session || state.generation !== generation) return;
   await $.process.run([python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-native-window'], {
     stdin: JSON.stringify({
       session_id: session,
@@ -473,14 +487,15 @@ async function publishNativeTurnWindow($: EngineInterface, options: PluginOption
   });
 }
 
-type NativeWindowPublication = { pending?: Promise<void>; key?: string };
+type NativeWindowPublication = { pending?: Promise<void>; key?: string; generation: number };
 
 // ponytail: compact can beat this async write; await it at compact if guidance must be guaranteed.
 function queueNativeTurnWindow($: EngineInterface, options: PluginOptions, state: NativeWindowPublication, startedAt?: number, endsBefore?: number | null): void {
   const key = `${startedAt ?? 'unknown'}:${endsBefore === null ? 'unknown' : endsBefore ?? 'open'}`;
   if (state.key === key) return;
   state.key = key;
-  const publication = (state.pending ?? Promise.resolve()).then(() => publishNativeTurnWindow($, options, startedAt, endsBefore));
+  const generation = state.generation;
+  const publication = (state.pending ?? Promise.resolve()).then(() => publishNativeTurnWindow($, options, state, generation, startedAt, endsBefore));
   state.pending = publication.catch(() => {});
 }
 
@@ -534,12 +549,12 @@ async function installedSkillActive($: EngineInterface, options: PluginOptions):
   }
 }
 
-async function readOrchestratorState($: EngineInterface, options: PluginOptions, snapshot?: Environment, startedAt?: number, endsBefore?: number | null): Promise<boolean> {
+async function readOrchestratorState($: EngineInterface, options: PluginOptions, snapshot?: Environment, startedAt?: number, endsBefore?: number | null, cache?: NativeMarkerCache): Promise<boolean> {
   if (!options.orchestratorInstructions) return false;
   const current = snapshot ?? await readSessionEnvironment($);
   // An installed skill supersedes the orchestrator workflow, so its advice steps aside.
   return isRoutingEnabled(current) && current.ENABLE_SMART_ROUTER_ORCHESTRATOR === '1'
-    && !await installedSkillActive($, options) && !await nativeOrchestratorTurn($, options, startedAt, endsBefore);
+    && !await installedSkillActive($, options) && !await nativeOrchestratorTurn($, options, startedAt, endsBefore, cache);
 }
 
 async function writeEnvironment($: EngineInterface, env: Environment): Promise<void> {
@@ -844,7 +859,8 @@ export function register(on: On, options: PluginOptions): void {
   const launchedEnabled = isRoutingEnabled(options);
   if (options.startupValidation !== '1') skipStartupValidation();
   let orchestratorActive = Boolean(options.orchestratorInstructions);
-  const nativeWindowPublication: NativeWindowPublication = {};
+  const nativeWindowPublication: NativeWindowPublication = { generation: 0 };
+  const nativeMarkerCache: NativeMarkerCache = {};
   let nativeTurnStartedAt: number | undefined;
   let nativeTurnId: string | undefined;
   const queuedNativeTurnStarts: { request: boolean; startedAt?: number }[] = [];
@@ -883,6 +899,8 @@ export function register(on: On, options: PluginOptions): void {
 
   on('session.start', async ($, e, next) => {
     nativeWindowPublication.key = undefined;
+    nativeWindowPublication.generation += 1;
+    nativeMarkerCache.value = undefined;
     nativeTurnStartedAt = undefined;
     nativeTurnId = undefined;
     queuedNativeTurnStarts.length = 0;
@@ -937,6 +955,8 @@ export function register(on: On, options: PluginOptions): void {
 
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
     nativeWindowPublication.key = undefined;
+    nativeWindowPublication.generation += 1;
+    nativeMarkerCache.value = undefined;
     nativeTurnStartedAt = undefined;
     nativeTurnId = undefined;
     queuedNativeTurnStarts.length = 0;
@@ -1123,7 +1143,7 @@ export function register(on: On, options: PluginOptions): void {
       }
     }
     if (current !== undefined) {
-      const active = await readOrchestratorState($, options, current, nativeTurnStartedAt, nextNativeTurnStart());
+      const active = await readOrchestratorState($, options, current, nativeTurnStartedAt, nextNativeTurnStart(), nativeMarkerCache);
       if (active !== orchestratorActive) {
         orchestratorActive = active;
         // A CLI/skill toggle changes the session file without notifying this process.
@@ -1683,7 +1703,7 @@ export function register(on: On, options: PluginOptions): void {
   on('tool.describe', {tool: ['Agent', 'Task']}, async ($, e, next) => {
     if (auto && !await autoSelected($, auto)) return next(e);
     const instructions = options.orchestratorInstructions as string;
-    const orchestrating = await readOrchestratorState($, options, undefined, nativeTurnStartedAt, nextNativeTurnStart());
+    const orchestrating = await readOrchestratorState($, options, undefined, nativeTurnStartedAt, nextNativeTurnStart(), nativeMarkerCache);
     if (!orchestrating && (!options.routeCommand?.length || !isRoutingEnabled(await readSessionEnvironment($)))) return next(e);
     const guidance = 'Smart Router selects the execution model for each task-role subagent. '
       + "This tool's built-in model choices are not Smart Router's model catalog. "

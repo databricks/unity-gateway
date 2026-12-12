@@ -1815,13 +1815,15 @@ test('a failed attachment keeps the original owner prompt', {
   options: { orchestratorInstructions: 'Delegate under the orchestrator.', routeCommand: [] },
 }, async ($, on) => {
   let ran = false;
+  let sent = '';
   on('session.id', () => ({ value: 'session-brief' }));
   on('env.get', ($, e) => ({ value: e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : undefined }));
   on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? 'Fix the parser without losing input.' : e.path.includes('orchestrator-delegated-') ? '{"delegate":true}' : '{}' }));
   on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '' } }));
-  on('tool.call', () => { ran = true; return { result: 'ok' }; });
+  on('tool.call', ($, e) => { ran = true; sent = e.prompt; return { result: 'ok' }; });
   const result = await $.tool.call({ tool: 'Agent', tool_use_id: 'missing-brief', subagent_type: 'ug-smart-router:worker', description: 'Implement', prompt: 'Do the task.' });
   expect(ran).toBe(true);
+  expect(sent).toBe('Do the task.');
   expect(result.result).toBe('ok');
 });
 
@@ -1843,25 +1845,48 @@ test('an owner prompt equal to the user request needs no attachment', {
   options: { orchestratorInstructions: 'Delegate under the orchestrator.', routeCommand: [] },
 }, async ($, on) => {
   let sent = '';
+  let attached = false;
   on('session.id', () => ({ value: 'session-brief' }));
-  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : undefined }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : undefined }));
   on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? 'Do the task.' : e.path.includes('orchestrator-delegated-') ? '{"delegate":true}' : '{}' }));
+  on('process.run', ($, e) => { if (e.argv.includes('--attach-verbatim-brief')) attached = true; return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
   on('tool.check', () => ({ decision: 'allow' }));
   on('tool.call', ($, e) => { sent = e.prompt; return { result: 'ok' }; });
   await $.tool.call({ tool: 'Agent', tool_use_id: 'identical-brief', subagent_type: 'ug-smart-router:worker', description: 'Implement', prompt: 'Do the task.' });
   expect(sent).toBe('Do the task.');
+  expect(attached).toBe(false);
 });
 
 test('a failed attachment keeps an owner note unchanged', {
   options: { orchestratorInstructions: 'Delegate under the orchestrator.', routeCommand: [] },
 }, async ($, on) => {
   let ran = false;
+  let sent = '';
   on('session.id', () => ({ value: 'session-brief' }));
   on('env.get', ($, e) => ({ value: e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : undefined }));
   on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? 'Fix the parser without losing input.' : e.path.includes('orchestrator-delegated-') ? '{"delegate":true}' : '{}' }));
   on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '' } }));
-  on('tool.call', () => { ran = true; return { result: 'ok' }; });
+  on('tool.call', ($, e) => { ran = true; sent = e.prompt; return { result: 'ok' }; });
   const result = await $.tool.call({ tool: 'Agent', tool_use_id: 'missing-note', subagent_type: 'ug-smart-router:worker', description: 'Implement', prompt: 'Implement the fix.' });
   expect(ran).toBe(true);
+  expect(sent).toBe('Implement the fix.');
   expect(result.result).toBe('ok');
+});
+
+test('a stream-composed brief does not start the attachment helper again', {
+  options: { orchestratorInstructions: 'Delegate under the orchestrator.', routeCommand: [] },
+}, async ($, on) => {
+  const task = 'Fix the parser.';
+  const full = `${task}\n\nParent note: Implement the fix.`;
+  let sent = '';
+  let attached = false;
+  on('session.id', () => ({ value: 'session-brief' }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : undefined }));
+  on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? task : '{}' }));
+  on('process.run', ($, e) => { if (e.argv.includes('--attach-verbatim-brief')) attached = true; return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
+  on('tool.check', () => ({ decision: 'allow' }));
+  on('tool.call', ($, e) => { sent = e.prompt; return { result: 'ok' }; });
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'full-brief', subagent_type: 'ug-smart-router:worker', description: 'Implement', prompt: full });
+  expect(sent).toBe(full);
+  expect(attached).toBe(false);
 });
