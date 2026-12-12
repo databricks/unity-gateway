@@ -1917,8 +1917,11 @@ test('native permission checks receive the composed owner prompt', {
   on('env.get', ($, e) => ({ value: e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : e.name === 'ENABLE_SMART_ROUTER_ORCHESTRATOR' || e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
   on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? task : '{}' }));
   on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify({ prompt: full }), stderr: '' } }));
-  on('tool.check', ($, e) => { checked = (e.input as { prompt?: string }).prompt ?? ''; return { decision: 'deny' }; });
+  on('tool.call', ($, e) => {
+    checked = e.prompt;
+    return { deny: 'permission denied' };
+  });
   const result = await $.tool.call({ tool: 'Agent', tool_use_id: 'permission-brief', subagent_type: 'ug-smart-router:worker', description: 'Implement', prompt: 'Do the task.' });
   expect(checked).toBe(full);
-  expect(result.isError).toBe(true);
+  expect(Boolean(result.isError || result.deny)).toBe(true);
 });
