@@ -53,11 +53,7 @@ def test_native_mod_diagnostics_records_timeout_without_output(tmp_path):
         assert any(row["pid"] == payload["pid"] for row in payload["processes"])
 
 
-@pytest.mark.skipif(
-    not os.environ.get("UCODE_NATIVE_MOD_DIAGNOSTICS"),
-    reason="timeout-path test runs only in the native-mod CI job",
-)
-def test_native_mod_diagnostics_preserves_results_and_capture_errors(tmp_path):
+def test_native_mod_diagnostics_preserves_results(tmp_path):
     diagnostics = tmp_path / "diagnostics"
     result = run_native_mod_command(
         [sys.executable, "-c", "print('done')"],
@@ -70,6 +66,12 @@ def test_native_mod_diagnostics_preserves_results_and_capture_errors(tmp_path):
     assert result.stdout == "done\n"
     assert not diagnostics.exists()
 
+
+@pytest.mark.skipif(
+    not os.environ.get("UCODE_NATIVE_MOD_DIAGNOSTICS"),
+    reason="timeout-path test runs only in the native-mod CI job",
+)
+def test_native_mod_diagnostics_reports_capture_errors(tmp_path, capsys):
     invalid_dir = tmp_path / "file"
     invalid_dir.write_text("not a directory")
     with pytest.raises(subprocess.TimeoutExpired):
@@ -81,4 +83,5 @@ def test_native_mod_diagnostics_preserves_results_and_capture_errors(tmp_path):
             diagnostics_dir=invalid_dir,
         )
     # A capture failure must not fabricate an artifact or swallow the timeout.
-    assert not list(tmp_path.glob("*.json"))
+    assert "Native mod timeout diagnostics unavailable" in capsys.readouterr().out
+    assert invalid_dir.read_text() == "not a directory"

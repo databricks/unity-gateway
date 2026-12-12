@@ -111,9 +111,7 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
                 diagnostics_dir=Path(diagnostics) if diagnostics else None,
             )
         except subprocess.TimeoutExpired as exc:
-            # Pytest's exception repr truncates output needed to locate a slow native
-            # case; the timeout metadata record is built once by the helper, printed
-            # without diagnostics or written as the artifact with them.
+            # Pytest's exception repr truncates output needed to locate a slow native case.
             for output in (exc.stdout, exc.stderr):
                 if output:
                     print(

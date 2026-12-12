@@ -369,7 +369,6 @@ jobs:
     env:
       UV_INDEX_URL: https://pypi.org/simple
       UCODE_TEST_CLAUDE_VERSION: ${{ matrix.claude-version }}
-      UCODE_NATIVE_MOD_DIAGNOSTICS: ${{ runner.temp }}/native-mod-diagnostics
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
@@ -406,6 +405,10 @@ jobs:
           name: flaky-plan
           path: ${{ runner.temp }}/flaky-plan
       - name: Run the quarantined native Claude tests
+        env:
+          # runner context is unavailable in job-level env, so set the
+          # diagnostics directory on the step that reads it.
+          UCODE_NATIVE_MOD_DIAGNOSTICS: ${{ runner.temp }}/native-mod-diagnostics
         run: |
           export UCODE_TEST_CLAUDE_BINARY="$(command -v claude)"
           mapfile -t ids < "$RUNNER_TEMP/flaky-plan/claude-mod-$([ "${{ matrix.managed-policy }}" = true ] && echo managed || echo unmanaged)-ids.txt"
