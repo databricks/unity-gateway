@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,8 @@ from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
 )
 from ucode.smart_routing import config, orchestrator, session_env
 from ucode.smart_routing.orchestrator import bound_owner_contract
@@ -247,3 +250,486 @@ def test_codex_orchestrator_leaves_the_spawn_model_to_routing():
     # A spawn that names a model is not routed, so the guidance must tell the leader to omit it.
     normalized = " ".join(SHIPPED_SKILL.split())
     assert "omit `model` on initial native `spawn_agent` calls" in normalized
+
+
+def _feature_on(monkeypatch) -> None:
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+
+
+def _priced_root(monkeypatch, agent: str) -> None:
+    from ucode.smart_routing import pricing
+
+    root = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, root)
+    raw = {
+        "claude-haiku-5-5": {
+            "cache_read": "0.01",
+            "cache_write_5m": "0.125",
+            "input": "0.1",
+            "output": "0.5",
+        },
+        "claude-opus-5-5": {
+            "cache_read": "0.2",
+            "cache_write_5m": "5.0",
+            "input": "4.0",
+            "output": "20.0",
+        },
+        "glm-5-3-flash": {
+            "cache_read": "0.03",
+            "cache_write_5m": "0.15",
+            "input": "0.15",
+            "output": "0.5",
+        },
+        "gpt-6-2-sol": {
+            "cache_read": "0.1",
+            "cache_write_5m": "2.5",
+            "input": "2.0",
+            "output": "10.0",
+        },
+    }
+    prices = {
+        key: price for key, value in raw.items() if (price := pricing.load_price(value)) is not None
+    }
+    cache = session_env.session_env_path().parent / "model-prices-launch-test.json"
+    pricing.write_price_cache(cache, prices)
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, str(cache))
+
+
+# --- Prompt-time route (hook path) ---
+
+
+def _route_payload(session: str = "route-s1") -> dict:
+    return {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": session,
+        "turn_id": "turn-1",
+        "prompt_id": "prompt-1",
+        "prompt": "fix the parser",
+    }
+
+
+def _owner_spawn(payload: dict, agent: str) -> dict:
+    tool_input = (
+        {"subagent_type": "worker", "prompt": "implement"}
+        if agent == AGENT_CLAUDE
+        else {"agent_type": "worker", "message": "implement"}
+    )
+    return {**payload, "tool_input": tool_input}
+
+
+def _routed_session(monkeypatch, agent: str) -> None:
+    _feature_on(monkeypatch)
+    _priced_root(monkeypatch, agent)
+    # The delegate instruction's verbatim-brief promise needs the attach path on.
+    for name in orchestrator.BRIEF_ATTACHMENT_FLAGS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def _turn_brief(payload: dict, note: str) -> str | None:
+    """The composed Codex spawn brief for the payload's turn, or None with no saved task."""
+    spawn = {
+        "session_id": payload["session_id"],
+        "turn_id": payload["turn_id"],
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "worker", "message": note},
+    }
+    composed = orchestrator.with_verbatim_brief(spawn, agent=AGENT_CODEX)
+    if composed is spawn:
+        return None
+    return composed["tool_input"]["message"]
+
+
+def test_codex_task_is_saved_only_for_delegation_and_cleared_at_turn_end(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CODEX)
+    payload = {**_route_payload("codex-private"), "turn_id": "turn-1"}
+
+    # A prompt event without a routed turn never composes a spawn brief.
+    orchestrator.hook_output(payload, agent=AGENT_CODEX)
+    assert _turn_brief(payload, "Inspect the parser") is None
+
+    native = orchestrator.prompt_route_output(
+        payload, "system.ai.gpt-6-2-sol", "native", agent=AGENT_CODEX
+    )
+    assert native["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
+    assert _turn_brief(payload, "Inspect the parser") is None
+
+    delegated = orchestrator.prompt_route_output(
+        payload, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CODEX
+    )
+    assert delegated["hookSpecificOutput"]["additionalContext"].startswith(
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CODEX]
+    )
+    assert _turn_brief(payload, "Inspect the parser") == (
+        f"{payload['prompt']}\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Inspect the parser"
+    )
+    # The task stays published for the whole turn: a follow-up owner the one-owner
+    # note allows after a failed first owner receives the same verbatim request.
+    assert _turn_brief(payload, "Retry the failure") == (
+        f"{payload['prompt']}\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Retry the failure"
+    )
+    # A spawn from another turn never reads this turn's task.
+    assert _turn_brief({**payload, "turn_id": "turn-other"}, "Inspect the parser") is None
+
+    second = {**payload, "turn_id": "turn-2", "prompt": "another request"}
+    orchestrator.prompt_route_output(
+        second, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CODEX
+    )
+    # The previous turn's task is cleared; only the current turn's is attachable.
+    assert _turn_brief(payload, "Inspect the parser") is None
+    assert _turn_brief(second, "Mention another request in passing") == (
+        f"{second['prompt']}\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Mention another request in passing"
+    )
+
+    third = {**payload, "turn_id": "turn-3", "prompt": "third request"}
+    orchestrator.prompt_route_output(
+        third, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CODEX
+    )
+    assert _turn_brief(third, "Inspect the parser") == (
+        f"{third['prompt']}\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Inspect the parser"
+    )
+    next_prompt = {**payload, "turn_id": "turn-4", "prompt": "next request"}
+    orchestrator.hook_output(next_prompt, agent=AGENT_CODEX)
+    # The next prompt clears the saved task: the turn's spawns no longer attach it.
+    assert _turn_brief(third, "Inspect the parser") is None
+
+
+def test_codex_spawn_hook_attaches_the_verbatim_task_on_a_delegating_turn(monkeypatch):
+    from ucode.smart_routing import codex_routing
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    payload = _route_payload("codex-attach")
+    delegated = orchestrator.prompt_route_output(
+        payload, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CODEX
+    )
+    assert delegated["hookSpecificOutput"]["additionalContext"].startswith(
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CODEX]
+    )
+    monkeypatch.setattr(
+        codex_routing,
+        "request_routing_decision",
+        lambda *_args, **_kwargs: (
+            codex_routing.RoutingDecision(model="databricks-gpt-5-5", rationale="r"),
+            None,
+        ),
+    )
+    spawn = {
+        "session_id": payload["session_id"],
+        "turn_id": payload["turn_id"],
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "worker", "message": "Do the task."},
+    }
+    output = codex_routing.route_pre_tool_use(
+        spawn,
+        workspace="https://example.com",
+        token="token",
+        available_models=["databricks-gpt-5-5"],
+    )
+    # The delegate instruction tells the Codex root to send only the short note, so
+    # the spawn hook itself must attach the user's request to the owner's brief.
+    assert output["hookSpecificOutput"]["updatedInput"]["message"] == (
+        f"{payload['prompt']}\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Do the task."
+    )
+
+
+def test_an_unrouted_codex_spawn_defers_to_the_native_flow(monkeypatch):
+    from ucode.smart_routing import codex_routing
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    payload = _route_payload("codex-attach-unrouted")
+    delegated = orchestrator.prompt_route_output(
+        payload, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CODEX
+    )
+    assert delegated["hookSpecificOutput"]["additionalContext"].startswith(
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CODEX]
+    )
+    spawn = {
+        "session_id": payload["session_id"],
+        "turn_id": payload["turn_id"],
+        "tool_name": "spawn_agent",
+        # The caller named a model, so routing declines to rewrite it.
+        "tool_input": {"agent_type": "worker", "model": "gpt-5-5", "message": "Do the task."},
+    }
+    output = codex_routing.route_pre_tool_use(
+        spawn,
+        workspace="https://example.com",
+        token="token",
+        available_models=["databricks-gpt-5-5"],
+    )
+    # A spawn the router skips keeps the native permission flow: the hook voices no
+    # decision for it, so no attach path may override what that flow allows.
+    assert output is None
+
+
+def test_the_standing_hook_keeps_a_routed_prompt_state(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    payload = _route_payload("standing-after-route")
+    assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
+    delegated = orchestrator.prompt_route_output(
+        payload, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CLAUDE
+    )
+    assert delegated["hookSpecificOutput"]["additionalContext"].startswith(
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+    )
+    # The standing context hook firing after the route hook (either registration
+    # order across the two registrations) must not wipe the routed turn's pinned
+    # pick and delegate marker as if they were the previous turn's leftovers.
+    orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
+    assert (
+        orchestrator.pinned_pick(_owner_spawn(payload, AGENT_CLAUDE), agent=AGENT_CLAUDE).model
+        == "databricks-glm-5-3-flash"
+    )
+
+
+def test_a_prompt_hook_during_publication_keeps_the_current_turns_task(monkeypatch):
+    import os
+    import stat
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    previous = {**_route_payload("codex-concurrent"), "turn_id": "turn-old"}
+    current = {**previous, "turn_id": "turn-new", "prompt": "new request"}
+    orchestrator.prompt_route_output(previous, "databricks-glm-5-3-flash", "old", agent=AGENT_CODEX)
+    assert _turn_brief(previous, "Inspect the parser") is not None
+    new_tasks = []
+    written, release = threading.Event(), threading.Event()
+    real_write = orchestrator._write_private_text
+
+    def hold_after_task_write(path, text):
+        real_write(path, text)
+        if text == current["prompt"]:
+            new_tasks.append(path)
+            written.set()
+            assert release.wait(5)
+
+    monkeypatch.setattr(orchestrator, "_write_private_text", hold_after_task_write)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(
+            orchestrator.prompt_route_output,
+            current,
+            "databricks-glm-5-3-flash",
+            "new",
+            agent=AGENT_CODEX,
+        )
+        try:
+            assert written.wait(5)
+            (new_task,) = new_tasks
+            # A prompt hook running while the publication holds mid-write must
+            # clear only earlier turns' tasks: the publishing turn's task survives
+            # the concurrent clear with its content and permissions intact.
+            orchestrator.hook_output(current, agent=AGENT_CODEX)
+            assert new_task.read_text(encoding="utf-8") == current["prompt"]
+            if os.name != "nt":
+                assert stat.S_IMODE(new_task.stat().st_mode) == 0o600
+        finally:
+            release.set()
+        assert future.result()["hookSpecificOutput"]["additionalContext"].startswith(
+            orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CODEX]
+        )
+    if os.name != "nt":
+        new_task.chmod(0o666)
+        orchestrator.prompt_route_output(
+            current, "databricks-glm-5-3-flash", "new", agent=AGENT_CODEX
+        )
+        assert stat.S_IMODE(new_task.stat().st_mode) == 0o600
+    spawn = {
+        "session_id": current["session_id"],
+        "turn_id": current["turn_id"],
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "worker", "message": "Inspect the parser"},
+    }
+    assert orchestrator.with_verbatim_brief(spawn, agent=AGENT_CODEX)["tool_input"]["message"] == (
+        f"{current['prompt']}\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Inspect the parser"
+    )
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_a_cheap_pick_pins_the_owner_and_instructs_the_root_to_delegate(monkeypatch, agent):
+    _routed_session(monkeypatch, agent)
+    output = orchestrator.prompt_route_output(
+        _route_payload(), "databricks-glm-5-3-flash", "r", agent=agent
+    )
+
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert context.startswith("Smart Router: delegate this whole task now")
+    assert "attaches the task verbatim" in context
+    pick = orchestrator.pinned_pick(_owner_spawn(_route_payload(), agent), agent=agent)
+    assert pick is not None and pick.model == "databricks-glm-5-3-flash"
+    assert orchestrator._delegating_turn(_route_payload(), agent)
+    assert not orchestrator.native_turn(_route_payload(), agent=agent)
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_an_expensive_or_unpriced_pick_runs_the_turn_native(monkeypatch, agent):
+    _routed_session(monkeypatch, agent)
+    root = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
+    output = orchestrator.prompt_route_output(_route_payload("native-s1"), root, "r", agent=agent)
+    assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
+    assert orchestrator.native_turn(_route_payload("native-s1"), agent=agent)
+    assert (
+        orchestrator.pinned_pick(_owner_spawn(_route_payload("native-s1"), agent), agent=agent)
+        is None
+    )
+    assert not orchestrator._delegating_turn(_route_payload("native-s1"), agent)
+
+    # A failed price lookup is a native verdict too: no pick is ever compared against nothing.
+    monkeypatch.delenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR)
+    output = orchestrator.prompt_route_output(
+        _route_payload("native-s2"), "databricks-glm-5-3-flash", "r", agent=agent
+    )
+    assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
+    assert orchestrator.native_turn(_route_payload("native-s2"), agent=agent)
+
+
+def test_the_claude_native_turn_marker_keeps_its_mod_visible_name(monkeypatch):
+    # The native mod reads the marker by its fixed name beside the session controls,
+    # so Claude's marker stays unkeyed while Codex's is scoped to its conversation.
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    payload = _route_payload("claude-marker-s1")
+    orchestrator.prompt_route_output(payload, "databricks-claude-opus-5-5", "r", agent=AGENT_CLAUDE)
+    marker = orchestrator.session_env_path().parent / orchestrator.TURN_NATIVE_MARKER
+    record = json.loads(marker.read_text(encoding="utf-8"))
+    assert record["session_id"] == payload["session_id"]
+    assert isinstance(record["written_at_ms"], (int, float))
+    assert orchestrator.native_turn(payload, agent=AGENT_CLAUDE) is True
+    orchestrator.hook_output(
+        {**payload, "hook_event_name": "SessionStart", "source": "resume"}, agent=AGENT_CLAUDE
+    )
+    assert not marker.exists()
+
+
+def test_claude_prompt_without_session_does_not_publish_native_marker(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    payload = {**_route_payload("missing-session"), "session_id": None}
+    output = orchestrator.prompt_route_output(
+        payload, "databricks-claude-opus-5-5", "native", agent=AGENT_CLAUDE
+    )
+    assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
+    assert not orchestrator.native_turn(payload, agent=AGENT_CLAUDE)
+
+
+def test_new_prompt_claim_clears_the_previous_native_turn_marker(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    first = _route_payload("claude-new-turn")
+    assert orchestrator.prompt_route_claim(first, agent=AGENT_CLAUDE)
+    orchestrator.prompt_route_output(first, "databricks-claude-opus-5-5", "r", agent=AGENT_CLAUDE)
+    assert orchestrator.native_turn(first, agent=AGENT_CLAUDE)
+    assert not orchestrator.prompt_route_claim(first, agent=AGENT_CLAUDE)
+    assert orchestrator.native_turn(first, agent=AGENT_CLAUDE)
+
+    second = {**first, "turn_id": "turn-2", "prompt_id": "prompt-2", "prompt": "next request"}
+    assert orchestrator.prompt_route_claim(second, agent=AGENT_CLAUDE)
+    assert not orchestrator.native_turn(second, agent=AGENT_CLAUDE)
+
+
+def _notice_prompt(tool_use_id: str) -> str:
+    return (
+        " <task-notification>\n"
+        f"<task-id>t1</task-id>\n"
+        f"<tool-use-id>{tool_use_id}</tool-use-id>\n"
+        "result\n"
+        "</task-notification>\n "
+    )
+
+
+def test_a_spawn_completion_notice_is_recognised_and_keeps_the_turn(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "notice-s1",
+        "prompt": _notice_prompt("toolu_1"),
+    }
+    for tool_use_id in ("toolu_0", "toolu_1"):
+        orchestrator.note_spawn({**payload, "tool_use_id": tool_use_id}, agent=AGENT_CLAUDE)
+
+    assert orchestrator.synthetic_prompt(payload) is True
+    # A notice for a spawn this session never routed, or plain user text, is a new prompt.
+    unknown = {**payload, "prompt": _notice_prompt("toolu_9")}
+    assert orchestrator.synthetic_prompt(unknown) is False
+    assert orchestrator.synthetic_prompt({**payload, "prompt": "fix the parser"}) is False
+    # The recognised notice makes no new route and keeps the current turn's pick.
+    orchestrator.prompt_route_output(
+        {"hook_event_name": "UserPromptSubmit", "session_id": "notice-s1", "prompt": "fix it"},
+        "databricks-glm-5-3-flash",
+        "r",
+        agent=AGENT_CLAUDE,
+    )
+    assert (
+        orchestrator.pinned_pick(_owner_spawn(payload, AGENT_CLAUDE), agent=AGENT_CLAUDE)
+        is not None
+    )
+    output = orchestrator.prompt_route_output(
+        payload, "databricks-glm-5-3-flash", "r", agent=AGENT_CLAUDE
+    )
+    assert output is None
+    assert (
+        orchestrator.pinned_pick(_owner_spawn(payload, AGENT_CLAUDE), agent=AGENT_CLAUDE)
+        is not None
+    )
+
+
+def test_duplicate_prompt_hooks_claim_once_and_a_held_replay_reclaims(monkeypatch):
+    _feature_on(monkeypatch)
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "claim-s1",
+        "prompt": "fix the parser",
+        "turn_id": "turn-1",
+    }
+    assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE) is True
+    assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE) is False
+    orchestrator.allow_prompt_route_replay(payload)
+    assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE) is True
+    assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE) is False
+    # Without event identity there is nothing to deduplicate on.
+    loose = {"hook_event_name": "UserPromptSubmit", "session_id": "claim-s1"}
+    assert orchestrator.prompt_route_claim(loose, agent=AGENT_CLAUDE) is True
+    assert orchestrator.prompt_route_claim(loose, agent=AGENT_CLAUDE) is True
+
+
+def test_reset_turn_clears_stale_claims_and_held_prompt_state(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    previous = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "reset-s1",
+        "prompt": "first request",
+        "turn_id": "turn-1",
+    }
+    current = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "reset-s1",
+        "prompt": "second request",
+        "turn_id": "turn-2",
+    }
+    # The earlier prompt is held and then runs as a real delegate turn: that
+    # publication is the state the next prompt's reset must clear.
+    assert orchestrator.prompt_route_claim(previous, agent=AGENT_CLAUDE) is True
+    orchestrator.record_held_prompt_pick(previous, "databricks-glm-5-3-flash")
+    orchestrator.allow_prompt_route_replay(previous)
+    assert orchestrator.prompt_route_output(
+        previous, "databricks-glm-5-3-flash", "held", agent=AGENT_CLAUDE
+    )["hookSpecificOutput"]["additionalContext"].startswith(
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+    )
+    # The next prompt is held while the earlier turn is still live.
+    assert orchestrator.prompt_route_claim(current, agent=AGENT_CLAUDE) is True
+    orchestrator.record_held_prompt_pick(current, "databricks-glm-5-3-flash")
+    orchestrator.allow_prompt_route_replay(current)
+
+    orchestrator.reset_turn(current)
+
+    # The previous prompt's delegate publication and held state are gone: its recorded
+    # pick is unreadable, its pinned owner is unpinned, and a fresh hook for it claims
+    # again instead of being deduplicated.
+    assert orchestrator.held_prompt_pick(previous) is None
+    assert orchestrator.prompt_route_claim(previous, agent=AGENT_CLAUDE) is True
+    assert (
+        orchestrator.pinned_pick(_owner_spawn(previous, AGENT_CLAUDE), agent=AGENT_CLAUDE) is None
+    )
+    # The current prompt's claim and held state survive its own reset: a duplicate hook
+    # is still deduplicated after one held replay reclaims, and the replay reuses the
+    # recorded pick instead of paying for a second router call.
+    assert orchestrator.held_prompt_pick(current) == "databricks-glm-5-3-flash"
+    assert orchestrator.prompt_route_claim(current, agent=AGENT_CLAUDE) is True
+    assert orchestrator.prompt_route_claim(current, agent=AGENT_CLAUDE) is False

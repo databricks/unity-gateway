@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 from ucode import cli, config_io, skills
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, SMART_ROUTING_ENV_KEYS
+from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
 from ucode.skills import SMART_ROUTER_SKILL
 from ucode.smart_routing import orchestrator, pricing, session_env, v2
 
@@ -926,6 +927,7 @@ def test_codex_prompt_hook_does_not_persist_unused_plaintext(monkeypatch, tmp_pa
     monkeypatch.setattr(orchestrator, "enabled", lambda **_kwargs: False)
     payload = {
         "session_id": "s1",
+        "turn_id": "turn-1",
         "hook_event_name": "UserPromptSubmit",
         "prompt": "private request",
     }
@@ -933,7 +935,7 @@ def test_codex_prompt_hook_does_not_persist_unused_plaintext(monkeypatch, tmp_pa
     output = orchestrator.hook_output(payload, agent=AGENT_CODEX)
 
     assert output["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
-    assert not orchestrator._session_file(payload, "task").exists()
+    assert not list(tmp_path.glob("orchestrator-task-*"))
 
 
 def test_reviewer_router_timeout_reports_root_fallback_with_cached_prices(monkeypatch):
@@ -1335,3 +1337,18 @@ def test_core_unknown_root_keeps_successful_reviewer(monkeypatch):
     )
     payload = {"session_id": "s1", "tool_input": {"subagent_type": "reviewer"}}
     assert orchestrator.selective_decline(payload, "child", agent=AGENT_CLAUDE) is None
+
+
+def test_session_marker_replaces_complete_json_atomically(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    payload = {"session_id": "s1"}
+    marker = orchestrator._delegation_marker(payload)
+    marker.write_text('{"existing": true}', encoding="utf-8")
+    files_before = {path.name for path in tmp_path.iterdir()}
+
+    with open_text_read_shared(marker) as previous:
+        orchestrator._mark_session(payload, "delegate")
+        assert json.load(previous) == {"existing": True}
+
+    assert json.loads(marker.read_text(encoding="utf-8")) == {"existing": True, "delegate": True}
+    assert {path.name for path in tmp_path.iterdir()} == files_before

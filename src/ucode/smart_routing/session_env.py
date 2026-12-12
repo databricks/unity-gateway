@@ -31,6 +31,7 @@ from ucode.smart_routing.config import resolve_environment
 
 AUTO_MODEL = "ug-auto-codex"
 SESSION_ENV_VAR = "UCODE_SESSION_ENV_FILE"
+CLAUDE_NATIVE_MARKER_FILE = "orchestrator-turn-native"
 SESSION_PYTHON_ENV_VAR = "UCODE_SMART_ROUTER_PYTHON"
 CONTROLS_READ_ATTEMPTS = 10
 CONTROLS_READ_RETRY_SECONDS = 0.1
