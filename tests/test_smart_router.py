@@ -1489,7 +1489,7 @@ def test_session_marker_replaces_complete_json_atomically(monkeypatch, tmp_path)
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_remembered_prompt_is_private_and_removed_with_session(monkeypatch, tmp_path, agent):
-    payload = {"session_id": "s1", "prompt": "private request"}
+    payload = {"session_id": "s1", "turn_id": "t1", "prompt": "private request"}
     old_umask = os.umask(0)
     try:
         with ExitStack() as cleanup:
@@ -1505,7 +1505,11 @@ def test_remembered_prompt_is_private_and_removed_with_session(monkeypatch, tmp_
             controls.write_text("{}")
             monkeypatch.setattr(orchestrator, "session_env_path", lambda: controls)
             monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
-            task = orchestrator._session_file(payload, "task")
+            task = (
+                orchestrator._codex_task_file(payload)
+                if agent == "codex"
+                else orchestrator._session_file(payload, "task")
+            )
             orchestrator._remember_user_task(payload, agent=agent)
             assert task.read_text(encoding="utf-8") == "private request"
             if os.name != "nt":
