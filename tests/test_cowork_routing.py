@@ -775,7 +775,8 @@ def test_explicit_off_wins_during_on_validation(configured, monkeypatch):
 
 
 def _real_transport_config(configured, monkeypatch, url):
-    """Point the hook at a loopback router whose stall outlasts the real 10 s deadline."""
+    """Point the hook at a loopback router whose stall outlasts a shrunk validation deadline."""
+    monkeypatch.setattr(route_validation, "VALIDATION_TIMEOUT_SECONDS", 0.2)
     for name in (
         "http_proxy",
         "https_proxy",
@@ -795,8 +796,8 @@ def test_session_start_retries_a_transient_validation_timeout(
     configured, monkeypatch, stallable_router
 ):
     requests, url, stalls = stallable_router
-    # 1.2 s per byte trickles past the real 10 s deadline without tripping the socket timeout.
-    stalls["validations"] = [1.2]
+    # The body trickles past the shrunk deadline without tripping the socket timeout.
+    stalls["validations"] = [0.05]
     config = _real_transport_config(configured, monkeypatch, url)
     session = {"hook_event_name": "SessionStart", "session_id": "session"}
     start = cowork_routing.hook_output(session, config)
@@ -809,6 +810,18 @@ def test_session_start_retries_a_transient_validation_timeout(
     assert [row["selected_model"] for row in session_log.read_decisions("cowork", "session")] == [
         SONNET
     ]
+
+
+@pytest.mark.real_validation_transport
+def test_spawn_validation_timeout_is_not_retried(configured, monkeypatch, stallable_router):
+    requests, url, stalls = stallable_router
+    # Only SessionStart's hook budget covers a second deadline, so a spawn gives up after one.
+    stalls["validations"] = [0.05, 0.05]
+    config = _real_transport_config(configured, monkeypatch, url)
+    assert cowork_routing.hook_output(spawn(), config) == {}
+    verdict_path = cowork_routing._validation_path(config, spawn())
+    assert config_io.read_json_safe(verdict_path)["routing_disabled"] is True
+    assert len([path for path in requests if path.endswith("routes:validate")]) == 1
 
 
 def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monkeypatch, tmp_path):

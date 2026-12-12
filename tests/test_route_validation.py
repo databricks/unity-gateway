@@ -342,24 +342,24 @@ def test_a_check_past_the_deadline_publishes_a_timeout_that_a_late_result_cannot
     assert session_routing_enabled(controls) is False
 
 
-def _retried_validate(url):
+def _retried_validate(url, monkeypatch):
     """Run one opt-in retried validation against the stallable router, deadline shrunk."""
+    monkeypatch.setattr(validation, "VALIDATION_TIMEOUT_SECONDS", 0.2)
     return validation.validate(
         url,
         "test-token",
         [("m", "claude")],
         router_name="stable",
         retry_on_timeout=True,
-        timeout=0.2,
     )
 
 
-def test_retried_check_timeouts_twice_without_a_verdict(stallable_router):
+def test_retried_check_timeouts_twice_without_a_verdict(stallable_router, monkeypatch):
     requests, url, stalls = stallable_router
     # Both responses trickle past both deadlines without answering in time, so no real
     # verdict exists inside the retry budget and it stays a timeout.
     stalls["validations"] = [0.05, 0.05]
-    result = _retried_validate(url)
+    result = _retried_validate(url, monkeypatch)
     assert len([path for path in requests if path.endswith("routes:validate")]) == 2
     assert isinstance(result.pop("validation_ms"), int)
     assert "validation_diagnostics" in result
@@ -367,13 +367,15 @@ def test_retried_check_timeouts_twice_without_a_verdict(stallable_router):
     assert result == _failed("Smart Router didn't respond in time")
 
 
-def test_retried_check_recovers_with_a_late_first_verdict(stallable_router, metrics_recorder):
+def test_retried_check_recovers_with_a_late_first_verdict(
+    stallable_router, metrics_recorder, monkeypatch
+):
     requests, url, stalls = stallable_router
     # Attempt 1's response is released to finish once attempt 2 is in flight, and attempt 2
     # also misses its deadline: the late real verdict from inside the retry budget wins.
     stalls["validations"] = [RELEASE_VALIDATION, 0.05]
     release_first_response_when_retry_starts(requests, stalls)
-    result = _retried_validate(url)
+    result = _retried_validate(url, monkeypatch)
     assert len([path for path in requests if path.endswith("routes:validate")]) == 2
     assert result == {"routing_disabled": False}
     assert metric_observations(metrics_recorder, "http_retry_count") == [
@@ -394,11 +396,13 @@ def test_retried_check_recovers_with_a_late_first_verdict(stallable_router, metr
     assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == []
 
 
-def test_retried_check_reports_a_definitive_failure_once(stallable_router, metrics_recorder):
+def test_retried_check_reports_a_definitive_failure_once(
+    stallable_router, metrics_recorder, monkeypatch
+):
     requests, url, stalls = stallable_router
     # A definitive answer on attempt 1 is never retried and reports at the HTTP boundary.
     stalls["validate_status"] = [503]
-    result = _retried_validate(url)
+    result = _retried_validate(url, monkeypatch)
     assert len([path for path in requests if path.endswith("routes:validate")]) == 1
     assert isinstance(result.pop("validation_ms"), int)
     assert result == _failed("Smart Router returned an error (HTTP 503)")
@@ -413,7 +417,7 @@ def test_retried_check_reports_a_definitive_failure_once(stallable_router, metri
 
 
 def test_retried_check_prefers_an_in_time_retry_failure_over_a_late_first_verdict(
-    stallable_router, metrics_recorder
+    stallable_router, metrics_recorder, monkeypatch
 ):
     requests, url, stalls = stallable_router
     # Attempt 1's late 200 arrives inside the retry budget, but attempt 2 answers a definitive
@@ -422,7 +426,7 @@ def test_retried_check_prefers_an_in_time_retry_failure_over_a_late_first_verdic
     stalls["validations"] = [RELEASE_VALIDATION, AFTER_FIRST_VALIDATION]
     stalls["validate_status"] = [200, 503]
     release_first_response_when_retry_starts(requests, stalls)
-    result = _retried_validate(url)
+    result = _retried_validate(url, monkeypatch)
     assert len([path for path in requests if path.endswith("routes:validate")]) == 2
     assert isinstance(result.pop("validation_ms"), int)
     assert result == _failed("Smart Router returned an error (HTTP 503)")
