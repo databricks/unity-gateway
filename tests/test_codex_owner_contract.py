@@ -819,6 +819,21 @@ def test_pending_read_error_preserves_other_conversations(monkeypatch):
     assert orchestrator.route_pending(first)
 
 
+def test_discard_wait_preserves_the_finished_decision_for_settle(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CODEX)
+    payload = _route_payload("wait-preserves-completed")
+    nonce = orchestrator.begin_async_route(payload)
+    orchestrator.finish_async_route(
+        payload, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CODEX, nonce=nonce
+    )
+    assert orchestrator.discard_route_after_wait(payload) is True
+    assert orchestrator.route_pending(payload)
+    decision = orchestrator.settle_route(payload)
+    assert decision["done"] is True
+    assert decision["context"].startswith(orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CODEX])
+    assert not orchestrator.route_pending(payload)
+
+
 @pytest.mark.parametrize("wait", ["settle", "discard"])
 def test_route_wait_returns_immediately_when_lock_fails(monkeypatch, wait):
     from contextlib import contextmanager

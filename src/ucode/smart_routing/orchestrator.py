@@ -1402,43 +1402,51 @@ def route_pending(payload: dict) -> bool:
         return True
 
 
-def settle_route(payload: dict) -> dict | None:
-    """Wait once and consume only this conversation's nonce-scoped decision."""
+def _wait_route(payload: dict, *, consume: bool) -> tuple[dict | None, bool]:
     path = _route_pending_path()
     if path is None or _session_digest(payload) is None:
-        return None
+        return None, False
     deadline = time.monotonic() + ROUTE_WAIT_SECONDS
     nonce = None
     while True:
         try:
             with _route_lock(path):
                 if route_lost(payload):
-                    return None
+                    return None, False
                 state = _session_pending(path, payload)
                 if state is None:
-                    return None
+                    return None, not consume
                 nonce = state.get("nonce") if nonce is None else nonce
                 if not isinstance(nonce, str) or state.get("nonce") != nonce:
-                    return None
+                    return None, False
                 if state.get("done"):
-                    _write_session_pending(path, payload, None)
-                    return state
+                    if consume:
+                        _write_session_pending(path, payload, None)
+                    return state, True
         except (OSError, RuntimeError, ValueError):
-            return None
+            return None, False
         if time.monotonic() >= deadline:
             break
         time.sleep(0.05)
     with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
         if route_lost(payload):
-            return None
+            return None, False
         state = _session_pending(path, payload)
-        if state is None or state.get("nonce") != nonce or not isinstance(nonce, str):
-            return None
+        if state is None:
+            return None, not consume
+        if state.get("nonce") != nonce or not isinstance(nonce, str):
+            return None, False
         if state.get("done"):
-            _write_session_pending(path, payload, None)
-            return state
+            if consume:
+                _write_session_pending(path, payload, None)
+            return state, True
         _drop_lost_route(path, payload, nonce)
-    return None
+    return None, False
+
+
+def settle_route(payload: dict) -> dict | None:
+    """Wait once and consume only this conversation's nonce-scoped decision."""
+    return _wait_route(payload, consume=True)[0]
 
 
 def discard_route(payload: dict) -> None:
@@ -1451,41 +1459,7 @@ def discard_route(payload: dict) -> None:
 
 def discard_route_after_wait(payload: dict) -> bool:
     """Wait once for this conversation's decision, preserving newer turns and other sessions."""
-    path = _route_pending_path()
-    if path is None or _session_digest(payload) is None:
-        return False
-    deadline = time.monotonic() + ROUTE_WAIT_SECONDS
-    nonce = None
-    while True:
-        try:
-            with _route_lock(path):
-                if route_lost(payload):
-                    return False
-                state = _session_pending(path, payload)
-                if state is None:
-                    return True
-                nonce = state.get("nonce") if nonce is None else nonce
-                if not isinstance(nonce, str) or state.get("nonce") != nonce:
-                    return False
-                if state.get("done"):
-                    return True
-        except (OSError, RuntimeError, ValueError):
-            return False
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(0.05)
-    with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
-        if route_lost(payload):
-            return False
-        state = _session_pending(path, payload)
-        if state is None:
-            return True
-        if state.get("nonce") != nonce or not isinstance(nonce, str):
-            return False
-        if state.get("done"):
-            return True
-        _drop_lost_route(path, payload, nonce)
-    return False
+    return _wait_route(payload, consume=False)[1]
 
 
 def deliver_route(payload: dict, *, agent: str) -> dict | None:
