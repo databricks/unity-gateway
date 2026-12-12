@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing';
-import { registerSubagentRouting, rememberSessionUserPrompt, routeAgentStream } from '../hooks/subagent-routing.ts';
+import { registerSubagentRouting, routeAgentStream } from '../hooks/subagent-routing.ts';
 
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore' };
 const routedBriefText = 'fix the parser\n\nParent note: inspect the parser';
@@ -72,20 +72,24 @@ test('a stream the guard will review forwards the routed heading', async () => {
 // so only the mod's own cap sees the 200k request.
 test('an oversize request drops its brief on the size cap alone', async () => {
   registerSubagentRouting((() => {}) as any, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
-  rememberSessionUserPrompt('x'.repeat(200_001));
+  const task = 'x'.repeat(200_001);
+  let taskReads = 0;
   const engine = {
+    readTask: async () => { taskReads += 1; return task; },
     reviewableSpawn: async () => true, reviewableRewrite: async () => true,
     session: { id: async () => 'session-1', model: async () => 'root' },
     env: { get: async () => undefined },
     process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
       model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
-      prompt: `${'x'.repeat(200_001)}\n\nParent note: ${originalInput.prompt}`,
+      prompt: `${task}\n\nParent note: ${originalInput.prompt}`,
     }) }) },
     clock: { now: () => 0, every: () => ({ cancel() {} }) },
     ui: { invalidate() {}, log() {} },
   };
   const input = await streamInput(engine, 'oversize-task');
-  // The task matches the session's own request, so only the brief cap can reject it.
+  // The routed heading proves routing completed; the matching task isolates the cap.
+  expect(taskReads).toBe(1);
+  expect(input.description).toMatch(/ · claude-sonnet-5 · inspect the parser$/);
   expect(input.prompt).toBe(originalInput.prompt);
 });
 
@@ -93,7 +97,9 @@ test('an oversize request drops its brief on the size cap alone', async () => {
 // prompt, driven directly so the engine never runs a submission for it.
 test('a fresh session without a remembered request keeps its own prompt', async () => {
   registerSubagentRouting((() => {}) as any, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
+  let taskReads = 0;
   const engine = {
+    readTask: async () => { taskReads += 1; return undefined; },
     reviewableSpawn: async () => true, reviewableRewrite: async () => true,
     session: { id: async () => 'session-1', model: async () => 'root' },
     env: { get: async () => undefined },
@@ -104,5 +110,7 @@ test('a fresh session without a remembered request keeps its own prompt', async 
     ui: { invalidate() {}, log() {} },
   };
   const input = await streamInput(engine, 'no-remembered-task');
+  expect(taskReads).toBe(1);
+  expect(input.description).toMatch(/ · claude-sonnet-5 · inspect the parser$/);
   expect(input.prompt).toBe(originalInput.prompt);
 });
