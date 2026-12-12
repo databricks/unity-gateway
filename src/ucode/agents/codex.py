@@ -1980,12 +1980,14 @@ def default_model(state: dict) -> str | None:
     if isinstance(state.get("codex_default_model"), str):
         return state["codex_default_model"]
     if smart_routing_v2.smart_routing_enabled(None, default=False, agent=AGENT_CODEX):
-        return _smart_routing_config_model(state)
+        return smart_routing_config_model(state)
     return None
 
 
-def _smart_routing_config_model(state: dict) -> str | None:
-    """Read the startup model in managed, profile, then user config precedence."""
+def smart_routing_config_model(state: dict) -> str | None:
+    """The default model set in Codex's settings: the workspace's published default, then
+    the ``model`` key in the managed config, ug's profile file, and the user's config, in
+    Codex's own precedence. This is the only source ``default_model`` reports."""
     model = state.get("codex_default_model")
     if isinstance(model, str) and model.strip():
         return model
@@ -2769,15 +2771,9 @@ def launch(
         threading.Thread(target=relay[0].serve_forever, daemon=True).start()
         port = relay[0].server_address[1]
         provider_config["base_url"] = f"http://{LOOPBACK_HOST}:{port}/v1"
-    # The same configured default the routed launch resolves — managed default, then the
-    # config layers, then ug's own catalog pin; the caller's `-m` only when nothing is
-    # configured, since the session then starts on it.
-    default_model = (
-        _smart_routing_config_model(state)
-        or profile_doc.get("model")
-        or smart_routing_v2.codex_caller_model(tool_args)
-    )
-    if default_model:
+    # The default model set in Codex's settings — the same resolution the routed launch
+    # reports; a caller's `-m`, `-c model=` or `-p` never feeds it.
+    if default_model := smart_routing_config_model(state):
         smart_routing_v2.set_codex_default_model(profile_doc, default_model)
     _run_codex(
         state,
@@ -2798,13 +2794,14 @@ def _launch_smart_routing(
 ) -> None:
     """Launch the Codex TUI through the smart-routing interposer."""
     binary = SPEC["binary"]
-    configured_model = _smart_routing_config_model(state)
+    settings_model = smart_routing_config_model(state)
     # Prefer the custom catalog if it exists.
     models = (
         available_models
         if available_models is not None
         else custom_catalog_models() or routing_models(state)
     )
+    configured_model = settings_model
     if launch_config is not None:
         configured_model = (
             configured_model if configured_model in models else launch_config.get("model")
@@ -2819,7 +2816,7 @@ def _launch_smart_routing(
         tool_args,
         binary=binary,
         start_model=start_model,
-        configured_model=configured_model or None,
+        configured_model=settings_model or None,
         render_overlay=_render_launch_overlay,
         **(
             {"launch_config": launch_config, "available_models": models}

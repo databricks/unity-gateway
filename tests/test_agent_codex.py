@@ -324,7 +324,7 @@ class TestCodexWriteConfig:
         codex.write_tool_config(state)
 
         assert read_toml_safe(config_path)["model"] == "gpt-5.6-sol"
-        assert codex._smart_routing_config_model(state) == "gpt-5.6-sol"
+        assert codex.smart_routing_config_model(state) == "gpt-5.6-sol"
 
     def test_removes_discovered_model_id(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
@@ -1192,37 +1192,35 @@ class TestCodexLaunch:
     @pytest.mark.parametrize(
         ("profile_model", "managed_model", "tool_args", "expected"),
         [
+            # The model set in Codex's settings is reported, on the profile file, the
+            # workspace's published default, or the managed config alike.
             ('model = "gpt-profile"', None, ["exec", "hi"], "gpt-profile"),
-            (None, None, ["--search"], None),
-            # The managed default wins over the profile layer, as on the routed path.
-            ('model = "gpt-profile"', "gpt-managed", ["exec", "hi"], "gpt-managed"),
             (None, "gpt-managed", ["exec", "hi"], "gpt-managed"),
-            # A configured default wins over any caller model choice.
-            ('model = "gpt-profile"', None, ["-m", "gpt-caller"], "gpt-profile"),
-            # With nothing configured, the caller's `-m` — any form — is what the session
-            # starts on; a `-c model=` or `-p` alone leaves nothing to report.
-            (None, None, ["-m", "gpt-caller"], "gpt-caller"),
-            (None, None, ["-mgpt-caller"], "gpt-caller"),
+            ('model = "gpt-profile"', "gpt-managed", ["exec", "hi"], "gpt-managed"),
+            # With no settings model, nothing is reported — a caller's `-m`, a `-c
+            # model=` override and a `-p` profile never feed the field.
+            (None, None, ["--search"], None),
+            (None, None, ["-m", "gpt-caller"], None),
             (None, None, ["-c", "model=gpt-config"], None),
             (None, None, ["-p", "work"], None),
+            ('model = "gpt-profile"', None, ["-m", "gpt-caller"], "gpt-profile"),
         ],
         ids=[
-            "profile-model-exec",
-            "no-model",
+            "profile-settings-model",
+            "published-default",
             "managed-beats-profile",
-            "managed-default",
-            "default-beats-caller-model",
-            "caller-model-fallback",
-            "attached-caller-model-fallback",
+            "no-settings-model",
+            "caller-model-alone",
             "caller-config-alone",
             "profile-arg-alone",
+            "settings-beats-caller-model",
         ],
     )
     def test_launch_reports_the_model_codex_starts_on(
         self, tmp_path, monkeypatch, profile_model, managed_model, tool_args, expected
     ):
-        """A non-routed launch reports the configured default, or the caller's `-m` when
-        nothing is configured."""
+        """A non-routed launch reports the model set in Codex's settings, and nothing
+        otherwise — caller model choices never feed it."""
         launches = self._patch(tmp_path, monkeypatch)
         # Keep the managed layer hermetic: a silent profile makes the launch read it.
         monkeypatch.setattr(

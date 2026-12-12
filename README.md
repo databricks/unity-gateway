@@ -837,17 +837,12 @@ including descendants spawned by an old child, get the latest state through the
 spawn hook. Repeating the current state leaves session controls unchanged.
 
 Backend attribution uses JSON in `x-codex-turn-metadata`. A `ug codex` launch adds
-`default_model` — the session's configured default model, what it would start on with no
-user model choice, fixed at launch as a static `-c` entry (a native `/model` switch never
-rewrites it):
-
-- Non-routed: the managed default > ug's profile layer, its own catalog pin included >
-  the user's `~/.codex/config.toml` > the caller's `-m`/`--model`, which the session then
-  starts on. A `-c model=` or `-p` profile alone leaves nothing to report.
-- Routed: the configured layers above, else the caller's `-m`/`--model`, else the
-  resolved start model (the first catalog model). A routed `ug codex app-server` reports
-  the workspace's configured default only.
-
+`default_model` — the default model set in Codex's settings: the workspace's published
+default, or the `model` key in Codex's config files (managed config, then ug's profile
+file, then the user's `~/.codex/config.toml`). It is fixed at launch as a static `-c`
+entry (a native `/model` switch never rewrites it), and it is absent when no settings
+model exists — a caller's `-m`/`--model`, a `-c model=` override, a `-p` profile and ug's
+own pins never feed it.
 Every routed launch also adds `smart_router_recipe_name`.
 Main turns add `smart_router_state` (`on` or `off`), except under a routed
 `ug codex app-server`, which has no interposer.
