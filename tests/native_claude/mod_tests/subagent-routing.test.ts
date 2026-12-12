@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing';
 import { ANIMALS, savedRoutedDisplay } from '../hooks/subagent-routing.ts';
+import { canReviewRewrittenSpawn } from '../hooks/routing-state.ts';
 
 const command = ['/bin/ug', 'claude-router-hook', 'route-subagent-mod'];
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
@@ -1769,6 +1770,10 @@ test('the spawn receipt belongs to the session that made the decision', async ($
   expect(writes.some(w => w.path === '/labels/session-one/effort-call-session.json' && JSON.parse(w.text).session_id === 'session-one')).toBe(true);
 });
 
+test('the local rewrite gate excludes Auto launches', () => {
+  expect(canReviewRewrittenSpawn({ autoMode: '1', serverReview: undefined, nonessentialTraffic: undefined, telemetry: undefined, doNotTrack: undefined } as any)).toBe(false);
+});
+
 for (const scenario of ['normal', 'no-route-command', 'unblinded', 'non-ask', 'server-reviewed', 'auto'] as const) {
   test(`owner brief passes through the shared spawn path (${scenario})`, {
     options: {
@@ -1792,6 +1797,7 @@ for (const scenario of ['normal', 'no-route-command', 'unblinded', 'non-ask', 's
     on('tool.check', () => ({ decision: 'allow' }));
     on('process.run', ($, e) => {
       if (e.argv.includes('--attach-verbatim-brief')) {
+        expect(e.init.timeoutMs).toBe(35000);
         attached = true;
         return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ prompt: `${task}\n\nParent note: Do the task.` }) } };
       }
@@ -1805,7 +1811,7 @@ for (const scenario of ['normal', 'no-route-command', 'unblinded', 'non-ask', 's
   });
 }
 
-test('a failed attachment never starts an owner with an empty brief', {
+test('a failed attachment keeps the original owner prompt', {
   options: { orchestratorInstructions: 'Delegate under the orchestrator.', routeCommand: [] },
 }, async ($, on) => {
   let ran = false;
@@ -1815,8 +1821,8 @@ test('a failed attachment never starts an owner with an empty brief', {
   on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '' } }));
   on('tool.call', () => { ran = true; return { result: 'ok' }; });
   const result = await $.tool.call({ tool: 'Agent', tool_use_id: 'missing-brief', subagent_type: 'ug-smart-router:worker', description: 'Implement', prompt: 'Do the task.' });
-  expect(ran).toBe(false);
-  expect(result.deny).toContain('full task');
+  expect(ran).toBe(true);
+  expect(result.result).toBe('ok');
 });
 
 test('an installed skill retains its own owner prompt', {
@@ -1844,4 +1850,18 @@ test('an owner prompt equal to the user request needs no attachment', {
   on('tool.call', ($, e) => { sent = e.prompt; return { result: 'ok' }; });
   await $.tool.call({ tool: 'Agent', tool_use_id: 'identical-brief', subagent_type: 'ug-smart-router:worker', description: 'Implement', prompt: 'Do the task.' });
   expect(sent).toBe('Do the task.');
+});
+
+test('a failed attachment keeps an owner note unchanged', {
+  options: { orchestratorInstructions: 'Delegate under the orchestrator.', routeCommand: [] },
+}, async ($, on) => {
+  let ran = false;
+  on('session.id', () => ({ value: 'session-brief' }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : undefined }));
+  on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? 'Fix the parser without losing input.' : e.path.includes('orchestrator-delegated-') ? '{"delegate":true}' : '{}' }));
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '' } }));
+  on('tool.call', () => { ran = true; return { result: 'ok' }; });
+  const result = await $.tool.call({ tool: 'Agent', tool_use_id: 'missing-note', subagent_type: 'ug-smart-router:worker', description: 'Implement', prompt: 'Implement the fix.' });
+  expect(ran).toBe(true);
+  expect(result.result).toBe('ok');
 });

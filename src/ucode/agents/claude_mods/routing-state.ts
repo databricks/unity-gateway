@@ -5,6 +5,7 @@ export function isRoutingEnabled(environment: Readonly<Record<string, unknown>>)
 }
 
 type ReviewGuard = {
+  autoMode?: unknown;
   serverReview: unknown;
   nonessentialTraffic: unknown;
   telemetry: unknown;
@@ -15,7 +16,8 @@ type ReviewGuard = {
 export function canReviewRewrittenSpawn(guard: ReviewGuard | undefined): boolean {
   if (!guard || !('serverReview' in guard) || !('nonessentialTraffic' in guard)
       || !('telemetry' in guard) || !('doNotTrack' in guard)) return false;
-  return guard.serverReview !== '1'
+  return guard.autoMode !== '1'
+    && guard.serverReview !== '1'
     && !guard.nonessentialTraffic
     && !guard.telemetry
     && !['1', 'true', 'yes', 'on'].includes(`${guard.doNotTrack ?? ''}`.toLowerCase().trim());
