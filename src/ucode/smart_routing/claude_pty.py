@@ -295,7 +295,10 @@ def serve_first_prompt_socket(
             server.bind(str(path))
             bound = True
             os.chmod(path, 0o600)
-            _publish_hold_record(path, HOLD_PENDING)
+            try:
+                _publish_hold_record(path, HOLD_PENDING)
+            except OSError as exc:
+                log(f"[ERR] first-prompt pending record: {exc!r}")
             server.listen(4)
             server.settimeout(0.5)
         except OSError as exc:
@@ -320,7 +323,10 @@ def serve_first_prompt_socket(
                     blocked: tuple[str, str] | None = None
                     submitted: str | None = None
                     try:
-                        request = json.loads(stream.readline())
+                        line = stream.readline()
+                        if not line:
+                            continue
+                        request = json.loads(line)
                         prompt = request.get("prompt") if isinstance(request, dict) else None
                         is_route = (
                             isinstance(request, dict)
@@ -337,7 +343,10 @@ def serve_first_prompt_socket(
                             attempted = True
                             digest = held_prompt_digest(prompt)
                             try:
-                                _publish_hold_record(path, digest)
+                                try:
+                                    _publish_hold_record(path, digest)
+                                except OSError as exc:
+                                    log(f"[ERR] first-prompt claim record: {exc!r}")
                                 routed = route_prompt(prompt)
                                 model = routed.model
                                 display_model = routed.display_model
@@ -356,7 +365,10 @@ def serve_first_prompt_socket(
                                     try:
                                         _publish_hold_record(path, HOLD_FAILED)
                                     except OSError:
-                                        _retire_hold(path)
+                                        try:
+                                            _retire_hold(path)
+                                        finally:
+                                            server.close()
                         elif (
                             is_route
                             and claimed
@@ -370,7 +382,10 @@ def serve_first_prompt_socket(
                                 _publish_hold_record(path, "")
                             except OSError:
                                 # The replay is submitted; an unreleased digest must not keep claiming.
-                                _retire_hold(path)
+                                try:
+                                    _retire_hold(path)
+                                finally:
+                                    server.close()
                     except Exception as exc:  # noqa: BLE001 - hooks must fail open
                         log(f"[ERR] first-prompt request: {exc!r}")
                     stream.write((json.dumps(response) + "\n").encode())

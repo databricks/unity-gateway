@@ -1976,8 +1976,9 @@ together as a paste: clearing a long held prompt and typing `/model` must still 
 also when that fake stops reading partway through the clear. A held prompt that is exactly one
 `<pasted_content>` marker pair is replayed as its body, since Claude Code wraps the replay paste
 again; any other prompt is replayed unchanged. Socket component checks cover ownership before
-and during first-prompt routing, and release after a failed first attempt. These are component
-checks; live first-prompt routing on a pinned Claude Code version is not executed here.
+and during first-prompt routing, release after a failed first attempt, and continued routing when
+hold-record writes fail. These are component checks; live first-prompt routing on a pinned
+Claude Code version is not executed here.
 
 Codex version tests cover one longer probe after an inconclusive cached result. Supported
 versions can pass that probe; old, unparseable, or repeatedly timed-out versions still fail

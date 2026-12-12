@@ -9,9 +9,11 @@ re-reading a running background task's output every few seconds.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import shlex
+import socket
 import sys
 from pathlib import Path
 
@@ -83,6 +85,19 @@ def first_prompt_hold_owns(prompt: object) -> bool:
     try:
         record = held_prompt_record(path).read_text(encoding="utf-8")
         return record == HOLD_PENDING or record == held_prompt_digest(prompt)
+    except FileNotFoundError:
+        # A live hold can lack a record after a write failure; an orphaned socket cannot own it.
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.setblocking(False)
+                return probe.connect_ex(str(path)) in (
+                    0,
+                    errno.EAGAIN,
+                    errno.EWOULDBLOCK,
+                    errno.EINPROGRESS,
+                )
+        except OSError:
+            return False
     except (OSError, UnicodeError):
         return False
 
