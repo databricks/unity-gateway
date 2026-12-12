@@ -459,19 +459,22 @@ async function cleanupNativeTurnMarkers($: EngineInterface, before: number): Pro
 }
 
 async function publishNativeTurnWindow($: EngineInterface, options: PluginOptions, startedAt?: number, endsBefore?: number | null): Promise<void> {
-  const controls = await $.env.get('UCODE_SESSION_ENV_FILE');
+  const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON');
   const marker = options.orchestratorTurnMarker;
   const session = await $.session.id();
-  if (!controls || typeof marker !== 'string' || !marker || !session) return;
-  await $.fs.write(controls.replace(/[^\\/]*$/, () => `${marker}-window`), JSON.stringify({
-    session_id: session,
-    started_at_ms: endsBefore === null ? null : startedAt ?? null,
-    ends_before_ms: endsBefore ?? null,
-  }));
+  if (!python || typeof marker !== 'string' || !marker || !session) return;
+  await $.process.run([python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-native-window'], {
+    stdin: JSON.stringify({
+      session_id: session,
+      started_at_ms: endsBefore === null ? null : startedAt ?? null,
+      ends_before_ms: endsBefore ?? null,
+    }),
+  });
 }
 
 type NativeWindowPublication = { pending?: Promise<void> };
 
+// ponytail: compact can beat this async write; await it at compact if guidance must be guaranteed.
 function queueNativeTurnWindow($: EngineInterface, options: PluginOptions, state: NativeWindowPublication, startedAt?: number, endsBefore?: number | null): void {
   const publication = (state.pending ?? Promise.resolve()).then(() => publishNativeTurnWindow($, options, startedAt, endsBefore));
   state.pending = publication.catch(() => {});

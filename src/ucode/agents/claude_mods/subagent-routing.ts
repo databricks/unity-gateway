@@ -1,6 +1,6 @@
 import type { On, PluginOptions } from 'claude-code'
 import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
-import { isRoutingEnabled } from './routing-state.ts'
+import { canReviewRewrittenSpawn, isRoutingEnabled } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
 export type ExplanationModel = {
@@ -739,6 +739,49 @@ export const registerSubagentRouting = (
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
     noteSpawnedToolUse(!e.agentId ? e.tool_use_id : undefined)
+    let request = e
+    let briefRequired = false
+    const role = typeof e.subagent_type === 'string' ? e.subagent_type.split(':').at(-1)?.toLowerCase() : undefined
+    if (options.orchestratorInstructions && !routing.autoModels && options.ENABLE_SMART_ROUTER_AUTO_MODE !== '1'
+        && !e.agentId && !e.resume && role && ['worker', 'reviewer'].includes(role) && typeof e.prompt === 'string') {
+      try {
+        const allowed = canReviewRewrittenSpawn({
+          serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
+          nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
+          telemetry: await $.env.get('DISABLE_TELEMETRY'),
+          doNotTrack: await $.env.get('DO_NOT_TRACK'),
+        })
+        if (allowed) {
+          if (e.prompt.trim() === 'Do the task.') {
+            const controls = await $.env.get('UCODE_SESSION_ENV_FILE')
+            const session = await $.session.id()
+            if (controls && session) {
+              const directory = controls.slice(0, Math.max(controls.lastIndexOf('/'), controls.lastIndexOf('\\')) + 1)
+              const marker = JSON.parse(await $.fs.read(`${directory}orchestrator-delegated-${await sessionStateSuffix(session)}`))
+              briefRequired = marker?.delegate === true
+            }
+          }
+          const task = await readSessionUserTask({
+            sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
+          })
+          if (task && (e.prompt.trim() === task || e.prompt.startsWith(`${task}\n\n${VERBATIM_BRIEF_NOTE} `))) briefRequired = false
+          if (task && e.prompt.trim() !== task && !e.prompt.startsWith(`${task}\n\n${VERBATIM_BRIEF_NOTE} `)) {
+            const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON')
+            const { tool, tool_use_id, agentId, ...input } = e
+            if (python) {
+              const result = await $.process.run([python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--attach-verbatim-brief'], {
+                stdin: JSON.stringify({ session_id: await $.session.id(), agent_id: agentId, tool_name: tool, tool_use_id, tool_input: input }),
+              })
+              const response = result.exitCode === 0 && result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+              if (response?.skip === true) briefRequired = false
+              const brief = routedBrief(response?.prompt, e.prompt, task)
+              if (brief) request = { ...e, prompt: brief }
+            }
+          }
+        }
+      } catch {}
+    }
+    if (briefRequired && request === e) return { deny: 'Smart Router could not attach the full task. Write the full task in the owner prompt.' }
     const refusal = await routeCall({
       session: { id: () => $.session.id(), model: () => $.session.model() },
       settings: { read: () => $.settings.read() },
@@ -752,7 +795,7 @@ export const registerSubagentRouting = (
       process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
       clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick) },
       ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
-    }, e)
+    }, request)
     const { tool_use_id } = e
     const record = tool_use_id ? records.get(tool_use_id) : undefined
     // The stream rewrite may have routed this call and recorded the refusal already.
@@ -763,7 +806,7 @@ export const registerSubagentRouting = (
     }
     let result
     try {
-      result = await next(e)
+      result = await next(request)
     } finally {
       discardBrief(record)
     }

@@ -30,6 +30,7 @@ from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
     CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
+    ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
@@ -1327,7 +1328,12 @@ def prompt_route_output(
         _write_private_text(
             path,
             json.dumps(
-                {"model": model, "rationale": rationale, "route_options": list(route_options)}
+                {
+                    "model": model,
+                    "rationale": rationale,
+                    "route_options": list(route_options),
+                    "prompt_pick": True,
+                }
             ),
         )
     except OSError:
@@ -1400,7 +1406,10 @@ def brief_attachment_available(*, agent: str) -> bool:
     if agent != AGENT_CLAUDE:
         return True
     flags = {flag: os.environ.get(flag) for flag in BRIEF_ATTACHMENT_FLAGS}
-    if flags["CLAUDE_CODE_AUTO_MODE_SERVER"] == "1":
+    if (
+        flags["CLAUDE_CODE_AUTO_MODE_SERVER"] == "1"
+        or os.environ.get(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR) == "1"
+    ):
         return False
     if flags["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] or flags["DISABLE_TELEMETRY"]:
         return False
@@ -1615,9 +1624,10 @@ def _native_turn_in_current_window(payload: dict) -> bool:
         return False
     try:
         directory = session_env_path().parent
-        window = json.loads(
-            (directory / f"{TURN_NATIVE_MARKER}-window").read_text(encoding="utf-8")
-        )
+        window_path = _session_file(payload, "native-window")
+        if window_path is None:
+            return False
+        window = json.loads(window_path.read_text(encoding="utf-8"))
         if not isinstance(window, dict) or window.get("session_id") != payload.get("session_id"):
             return False
         start = window.get("started_at_ms")
@@ -1642,6 +1652,27 @@ def _native_turn_in_current_window(payload: dict) -> bool:
     except (OSError, RuntimeError, UnicodeError, ValueError):
         return False
     return False
+
+
+def record_native_window(payload: dict) -> None:
+    path = _session_file(payload, "native-window")
+    start = payload.get("started_at_ms")
+    end = payload.get("ends_before_ms")
+    if (
+        path is None
+        or (start is not None and not isinstance(start, (int, float)))
+        or (end is not None and not isinstance(end, (int, float)))
+    ):
+        return
+    try:
+        _write_private_text(
+            path,
+            json.dumps(
+                {"session_id": payload["session_id"], "started_at_ms": start, "ends_before_ms": end}
+            ),
+        )
+    except OSError:
+        return
 
 
 def cleanup_native_markers(payload: dict, *, before_ms: float) -> None:
@@ -1786,8 +1817,12 @@ def pinned_pick(
     from ucode.smart_routing import routing
 
     roles = spawn_roles(payload)
-    if payload.get("agent_id") or not roles or any(role != "worker" for role in roles):
-        # Only an owner worker may reuse the delegated owner's decision.
+    if (
+        payload.get("agent_id")
+        or not roles
+        or any(role not in ("worker", "reviewer") for role in roles)
+    ):
+        # Only an owner may reuse the delegated owner's decision.
         return None
     if installed_skill_active(payload):
         # A skill invoked mid-turn directs the session's own spawns; the turn's pin
@@ -1802,6 +1837,8 @@ def pinned_pick(
         pick = json.loads(path.read_text(encoding="utf-8"))
         model = pick.get("model") if isinstance(pick, dict) else None
         if not isinstance(model, str) or not model:
+            return None
+        if "reviewer" in roles and pick.get("prompt_pick") is not True:
             return None
         if "task_sha256" in pick:
             if pick["task_sha256"] != owner_task_digest(payload):
@@ -2388,15 +2425,9 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
                 directory = session_env_path().parent
                 for marker in directory.glob(f"{CLAUDE_NATIVE_MARKER_FILE}-{session}-*"):
                     _remove_state_file(marker)
-                window = directory / f"{CLAUDE_NATIVE_MARKER_FILE}-window"
-                try:
-                    record = json.loads(window.read_text(encoding="utf-8"))
-                    if isinstance(record, dict) and record.get("session_id") == payload.get(
-                        "session_id"
-                    ):
-                        _remove_state_file(window)
-                except (OSError, UnicodeError, ValueError):
-                    pass
+                window = _session_file(payload, "native-window")
+                if window is not None:
+                    _remove_state_file(window)
     if event == "SessionEnd" and agent == AGENT_CLAUDE:
         task = _session_file(payload, "task")
         if task is not None:
@@ -2577,10 +2608,24 @@ def main() -> None:
     parser.add_argument("--agent", choices=(AGENT_CLAUDE, AGENT_CODEX), required=True)
     parser.add_argument("--record-root-model", dest="record_root_model")
     parser.add_argument("--cleanup-native-markers-before", type=float)
+    parser.add_argument("--record-native-window", action="store_true")
+    parser.add_argument("--attach-verbatim-brief", action="store_true")
     args = parser.parse_args()
     try:
         payload = json.load(sys.stdin)
     except (OSError, UnicodeError, ValueError):
+        return
+    if args.attach_verbatim_brief:
+        if isinstance(payload, dict) and args.agent == AGENT_CLAUDE:
+            updated = with_verbatim_brief(payload, agent=args.agent)
+            if updated is not payload:
+                print(json.dumps({"prompt": updated["tool_input"]["prompt"]}))
+            elif installed_skill_active(payload) or not _delegating_turn(payload, args.agent):
+                print(json.dumps({"skip": True}))
+        return
+    if args.record_native_window:
+        if isinstance(payload, dict) and args.agent == AGENT_CLAUDE:
+            record_native_window(payload)
         return
     if args.cleanup_native_markers_before is not None:
         if isinstance(payload, dict):

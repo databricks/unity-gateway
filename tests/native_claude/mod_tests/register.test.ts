@@ -804,20 +804,17 @@ test('queued native turns retain distinct marker windows and clean the finished 
   let finished!: () => void;
   const cleaned = new Promise<void>(resolve => { finished = resolve; });
   on('fs.list', () => ({ value: Object.keys(markers).map(name => nativeMarkerEntry(name)) }));
-  on('fs.write', ($, e) => {
-    if (e.path.endsWith('orchestrator-turn-native-window')) {
-      const value = JSON.parse(e.text);
-      windows.push(value);
-      if (value.started_at_ms === 1000 && value.ends_before_ms === 2000) firstWindowDone();
-      if (value.started_at_ms === 2000 && value.ends_before_ms === null) secondWindowDone();
-    }
-    return { value: undefined };
-  });
   on('fs.read', ($, e) => ({ value: markers[e.path.split('/').at(-1)!] ?? '{}' }));
   on('prompt.submit', ($, e) => ({ text: e.text }));
   on('ui.invalidate', () => ({ value: undefined }));
   on('tool.describe', ($, e) => ({ description: e.description }));
   on('process.run', ($, e) => {
+    if (e.argv.includes('--record-native-window')) {
+      const value = JSON.parse(e.init.stdin);
+      windows.push(value);
+      if (value.started_at_ms === 1000 && value.ends_before_ms === 2000) firstWindowDone();
+      if (value.started_at_ms === 2000 && value.ends_before_ms === null) secondWindowDone();
+    }
     if (e.argv.includes('--cleanup-native-markers-before')) { cleanup = e.argv; finished(); }
     return { value: { exitCode: 0, stdout: '', stderr: '' } };
   });
@@ -968,23 +965,24 @@ test('publishes the current prompt window for compaction', { options: ORCHESTRAT
   const { env } = setup(on);
   const clock = mock.clock(on);
   env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
-  const writes: { path: string; value: string }[] = [];
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  const writes: string[] = [];
   let done!: () => void;
   const published = new Promise<void>(resolve => { done = resolve; });
-  on('fs.write', ($, e) => { writes.push({ path: e.path, value: e.text }); done(); return { value: undefined }; });
+  on('fs.write', () => { throw new Error('mod must not write session files'); });
+  on('process.run', ($, e) => { if (e.argv.includes('--record-native-window')) { writes.push(e.init.stdin); done(); } return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
   on('prompt.submit', ($, e) => ({ text: e.text }));
   await clock.set(1000);
   await $.prompt.submit({ text: 'request' });
   await published;
-  const window = writes.find(write => write.path === '/controls/orchestrator-turn-native-window');
-  expect(window).toBeDefined();
-  expect(JSON.parse(window!.value)).toEqual({ session_id: 'session-1', started_at_ms: 1000, ends_before_ms: null });
+  expect(JSON.parse(writes[0])).toEqual({ session_id: 'session-1', started_at_ms: 1000, ends_before_ms: null });
 });
 
 test('a delayed older window write cannot replace a newer prompt window', { options: ORCHESTRATED }, async ($, on) => {
   const { env } = setup(on);
   const clock = mock.clock(on);
   env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
   let release!: () => void;
   let started!: () => void;
   const firstStarted = new Promise<void>(resolve => { started = resolve; });
@@ -993,12 +991,12 @@ test('a delayed older window write cannot replace a newer prompt window', { opti
   let writes = 0;
   let secondDone!: () => void;
   const secondWritten = new Promise<void>(resolve => { secondDone = resolve; });
-  on('fs.write', async ($, e) => {
+  on('process.run', async ($, e) => {
     writes += 1;
     if (writes === 1) { started(); await firstRelease; }
-    stored = e.text;
+    stored = e.init.stdin;
     if (writes === 2) secondDone();
-    return { value: undefined };
+    return { value: { exitCode: 0, stdout: '', stderr: '' } };
   });
   on('prompt.submit', ($, e) => ({ text: e.text }));
   await clock.set(1000);
