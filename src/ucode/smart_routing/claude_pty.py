@@ -280,6 +280,7 @@ def serve_first_prompt_socket(
     stop: threading.Event,
     *,
     on_submitted_prompt: Callable[[str], None] = lambda _prompt: None,
+    ready: threading.Event | None = None,
     log: Callable[[str], None] = lambda _message: None,
 ) -> threading.Thread:
     """Serve the hook protocol, blocking exactly one non-command prompt."""
@@ -309,6 +310,8 @@ def serve_first_prompt_socket(
                     _retire_hold(path)
             log(f"[ERR] first-prompt socket bind failed: {exc!r}")
             return
+        if ready is not None:
+            ready.set()
         log(f"[READY] first-prompt socket {path}")
         try:
             while not stop.is_set():
@@ -461,6 +464,7 @@ def run_claude_pty(
     pending: dict[str, tuple[str, str] | None] = {"value": None}
     # Set when the UserPromptSubmit hook fires after the claim, confirming submission.
     submitted_event = threading.Event()
+    socket_ready = threading.Event()
 
     def on_blocked_prompt(prompt: str, model: str) -> None:
         with pending_lock:
@@ -476,14 +480,17 @@ def run_claude_pty(
         on_blocked_prompt,
         stop,
         on_submitted_prompt=on_submitted_prompt,
+        ready=socket_ready,
         log=log,
     )
     socket_deadline = time.monotonic() + 2.0
     while (
-        not socket_path.exists() and server_thread.is_alive() and time.monotonic() < socket_deadline
+        not socket_ready.is_set()
+        and server_thread.is_alive()
+        and time.monotonic() < socket_deadline
     ):
         time.sleep(0.01)
-    if not socket_path.exists():
+    if not socket_ready.is_set():
         log("[ERR] first-prompt socket was not ready before Claude launch")
         stop.set()
         raise ClaudeRoutingSetupError(

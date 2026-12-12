@@ -1068,16 +1068,19 @@ class TestOnSubmittedPromptCallback:
             stop.set()
             thread.join()
 
+    @pytest.mark.parametrize("unlink_denied", [False, True])
     def test_failed_release_retires_the_hold_so_the_replay_is_not_owned(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, unlink_denied
     ):
         from ucode.smart_routing import claude_hooks
 
         socket_path = tmp_path / "first.sock"
         held = claude_hooks.held_prompt_record(socket_path)
         replace = os.replace
+        unlink = Path.unlink
         submitted: list[str] = []
         submitted_event = threading.Event()
+        stop, ready = threading.Event(), threading.Event()
 
         def record_submitted(prompt: str) -> None:
             submitted.append(prompt)
@@ -1088,9 +1091,14 @@ class TestOnSubmittedPromptCallback:
                 raise PermissionError("read-only hold record")
             return replace(src, dst)
 
+        def maybe_fail_unlink(path, *args, **kwargs):
+            if unlink_denied and path == socket_path and ready.is_set():
+                raise PermissionError("socket directory is read-only")
+            return unlink(path, *args, **kwargs)
+
         monkeypatch.setattr(os, "replace", fail_release)
+        monkeypatch.setattr(Path, "unlink", maybe_fail_unlink)
         monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
-        stop, ready = threading.Event(), threading.Event()
         thread = claude_pty.serve_first_prompt_socket(
             socket_path,
             _route_sonnet,
