@@ -172,4 +172,3 @@ test('a static Auto variant records the variant\'s fresh main model', async () =
   );
   expect(runs.map(run => run.argv[run.argv.length - 1])).toEqual(['fresh-main']);
 });
-
