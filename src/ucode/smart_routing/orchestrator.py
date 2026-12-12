@@ -1308,9 +1308,11 @@ def _route_lock(path: Path) -> Iterator[None]:
 def begin_async_route(payload: dict) -> str | None:
     """Reset the previous turn's state and mark this turn's decision pending under one lock.
 
-    The reset and the nonce replacement share the marker's lock, so a late worker's
-    publication (which holds the same lock) cannot repin a turn whose reset already
-    happened, and a worker that fails afterwards leaves no pin from an earlier turn.
+    The reset (turn state and earlier turns' Codex task files) and the nonce replacement
+    share the marker's lock, so a late worker's publication (which holds the same lock)
+    cannot repin a turn whose reset already happened, and a worker that fails afterwards
+    leaves no pin from an earlier turn. Doing the whole prompt-time reset here keeps the
+    worker's publication from repeating it while it holds the same lock.
     """
     path = _route_pending_path()
     lost = _session_file(payload, "route-lost")
@@ -1319,6 +1321,7 @@ def begin_async_route(payload: dict) -> str | None:
     nonce = os.urandom(8).hex()
     try:
         with _route_lock(path):
+            _clear_previous_codex_tasks(payload)
             reset_turn(payload)
             _write_turn_path(payload, agent=AGENT_CODEX, native=False)
             lost.unlink(missing_ok=True)
@@ -1351,7 +1354,12 @@ def finish_async_route(
         if route_lost(payload) or state is None or state.get("nonce") != nonce:
             return
         output = prompt_route_output(
-            payload, model, rationale, agent=agent, route_options=route_options
+            payload,
+            model,
+            rationale,
+            agent=agent,
+            route_options=route_options,
+            turn_state_reset=False,
         )
         context = ((output or {}).get("hookSpecificOutput") or {}).get("additionalContext") or ""
         _write_session_pending(path, payload, {"nonce": nonce, "done": True, "context": context})
@@ -1476,11 +1484,16 @@ def deliver_route(payload: dict, *, agent: str) -> dict | None:
 
     Children (they carry agent_id) and native decisions get nothing, and a user who turned the
     orchestrator off never waits. The marker is consumed, so the instruction is delivered at most
-    once per turn.
+    once per turn. A route the wait dropped as lost marked its turn native: that instruction rides
+    on the turn's remaining tool calls too, or the root keeps the standing delegation guidance and
+    spawns against a turn the tool gate already treats as native; the next prompt's begin clears
+    the lost marker with the turn.
     """
     if payload.get("agent_id") or not _orchestrating(agent):
         return None
     context = (settle_route(payload) or {}).get("context")
+    if not context and route_lost(payload):
+        context = NATIVE_TURN_INSTRUCTION
     if not context:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context}}
@@ -1491,7 +1504,13 @@ def deliver_route(payload: dict, *, agent: str) -> dict | None:
 # the decision synchronously here, and returns any turn instruction as this event's
 # additionalContext; the spawn route hook reads the pinned pick instead of re-routing.
 def prompt_route_output(
-    payload: dict, model: str | None, rationale: str, *, agent: str, route_options=()
+    payload: dict,
+    model: str | None,
+    rationale: str,
+    *,
+    agent: str,
+    route_options=(),
+    turn_state_reset: bool = True,
 ):
     """Act on this prompt's routing decision for the turn it answers.
 
@@ -1510,9 +1529,13 @@ def prompt_route_output(
         # completion notice belongs to the current turn: keep its state and make no new route.
         return None
     # Every prompt starts a clean turn, so stale delegate state never outlives a disable.
-    if agent == AGENT_CODEX:
-        _clear_previous_codex_tasks(payload)
-    reset_turn(payload)
+    # The async worker passes turn_state_reset=False: begin_async_route already ran this
+    # prompt-time reset under the same route lock, so the worker holds the lock only for
+    # its own decision writes and the root's deliver poll waits on those alone.
+    if turn_state_reset:
+        if agent == AGENT_CODEX:
+            _clear_previous_codex_tasks(payload)
+        reset_turn(payload)
     if agent == AGENT_CLAUDE and (
         caller_agents_active(payload) or _prompt_targets_caller_agent(payload)
     ):
