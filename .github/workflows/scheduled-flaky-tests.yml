@@ -369,6 +369,7 @@ jobs:
     env:
       UV_INDEX_URL: https://pypi.org/simple
       UCODE_TEST_CLAUDE_VERSION: ${{ matrix.claude-version }}
+      UCODE_NATIVE_MOD_DIAGNOSTICS: ${{ runner.temp }}/native-mod-diagnostics
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
@@ -418,6 +419,16 @@ jobs:
           export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
           export UG_QUARANTINE_ONLY=1
           uv run pytest "${ids[@]}" -q --reruns 0 --junitxml="$RUNNER_TEMP/junit.xml"
+      - name: Retain native mod timeout diagnostics
+        # Reruns can turn a timed-out test green, and a job cancelled at its
+        # timeout-minutes may already hold timeout JSON; upload whenever
+        # diagnostics exist, even after cancellation.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: flaky-native-mod-timeouts-${{ matrix.claude-version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-mod-diagnostics/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: ${{ !cancelled() }}
         with:

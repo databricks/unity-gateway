@@ -70,6 +70,7 @@ def run_native_mod_command(
 ) -> subprocess.CompletedProcess:
     # Always take the Popen path so local runs see the same timeout kill behavior CI does.
     started = time.time()
+    started_monotonic = time.monotonic()
     with subprocess.Popen(
         args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
     ) as process:
@@ -77,6 +78,7 @@ def run_native_mod_command(
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             observed = time.time()
+            elapsed = time.monotonic() - started_monotonic
             try:
                 affinity = sorted(os.sched_getaffinity(0))
             except (AttributeError, OSError):
@@ -113,7 +115,7 @@ def run_native_mod_command(
                     "native_version": _safe_env("UCODE_TEST_CLAUDE_VERSION", r"[0-9.]{1,32}"),
                     "command": command,
                     "test_file": test_name,
-                    "elapsed_seconds": observed - started,
+                    "elapsed_seconds": elapsed,
                     "worker": _safe_env("PYTEST_XDIST_WORKER", r"gw\d{1,5}"),
                     "worker_count": _safe_env("PYTEST_XDIST_WORKER_COUNT", r"\d{1,5}"),
                     "cpu_count": os.cpu_count(),
