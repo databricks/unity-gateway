@@ -823,6 +823,7 @@ test('queued native turns retain distinct marker windows and clean the finished 
   expect(await describe()).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
   delete markers[nativeMarkerName];
   expect(await describe()).toContain('Delegate under the orchestrator.');
+  markers[nativeMarkerName] = JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 });
   await $.turn.complete({ answer: '', isAborted: false });
   await cleaned;
   expect(cleanup.at(-1)).toBe('2000');

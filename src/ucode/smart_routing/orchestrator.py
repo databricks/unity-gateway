@@ -1113,7 +1113,7 @@ def _remember_user_task(payload: dict, *, agent: str) -> bool:
         and isinstance(prompt, str)
         and inspection in prompt
     ):
-        return
+        return True
     if synthetic_prompt(payload):
         # A completion notice continues the turn, even with the orchestrator off.
         return True

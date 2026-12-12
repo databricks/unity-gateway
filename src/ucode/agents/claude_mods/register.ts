@@ -955,10 +955,10 @@ export function register(on: On, options: PluginOptions): void {
     }
     await savingsPromptSubmit($, e, auto);
     const result = await next(e);
-    if (result.drop && entry) {
+    if (result?.drop && entry) {
       const index = queuedNativeTurnStarts.indexOf(entry);
       if (index >= 0) queuedNativeTurnStarts.splice(index, 1);
-    } else if (result.drop && submission === 'request' && !queued) {
+    } else if (result?.drop && submission === 'request' && !queued) {
       nativeTurnStartedAt = previousNativeTurnStart;
       queuedNativeTurnStarts.splice(0, queuedNativeTurnStarts.length, ...previousQueue);
     }
@@ -1709,7 +1709,8 @@ export function register(on: On, options: PluginOptions): void {
       && (queuedNativeTurnStarts.length === 0 || queuedNativeTurnStarts[0].request)) {
       const upcoming = nextNativeTurnStart();
       const before = upcoming === undefined ? await savingsNow($) : upcoming;
-      if (before !== undefined && before !== null) void cleanupNativeTurnMarkers($, before).catch(() => {});
+      if (before !== undefined && before !== null
+        && await nativeOrchestratorTurn($, options, 0, before)) void cleanupNativeTurnMarkers($, before).catch(() => {});
     }
     if (!e.agentId) nativeTurnId = undefined;
     await completeBackgroundWait($, backgroundWait, e.agentId, e.isAborted).catch(() => {});

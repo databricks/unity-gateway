@@ -55,8 +55,11 @@ def test_only_authenticated_inspection_preserves_user_task(monkeypatch, tmp_path
     orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
     inspection = "Background work has made no observed progress: inspect the agents"
     monkeypatch.setenv("UCODE_CLAUDE_INSPECTION_TEXT", inspection)
-    orchestrator._remember_user_task(
-        {**payload, "prompt": inspection, "source": "system"}, agent=AGENT_CLAUDE
+    assert (
+        orchestrator._remember_user_task(
+            {**payload, "prompt": inspection, "source": "system"}, agent=AGENT_CLAUDE
+        )
+        is True
     )
     task = orchestrator._session_file(payload, "task")
     assert task.read_text() == "original request"
