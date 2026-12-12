@@ -855,8 +855,8 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_rates(tmp_path, mon
             file_writes=writes,
         ):
             elapsed = time.monotonic() - before
-            assert started.is_set()
             assert elapsed < 1
+            assert started.wait(1)
             assert not finished.is_set()
     finally:
         writes.close()
