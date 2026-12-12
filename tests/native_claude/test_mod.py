@@ -21,6 +21,7 @@ from auto_validation import AUTO_VALIDATION_CASES, check_auto_validation_case
 from session import Session, install_header_mod
 from test_credentials import _STREAM
 
+from tests.native_claude.command_diagnostics import run_native_mod_command
 from tests.native_claude.messages_api import messages_api
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
@@ -99,34 +100,20 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
     test_path = path / "tests" / test_file.relative_to(_MOD_TEST_ROOT)
     test_path.parent.mkdir(parents=True)
     shutil.copyfile(test_file, test_path)
+    diagnostics = os.environ.get("UCODE_NATIVE_MOD_DIAGNOSTICS")
     for command in ("validate", "test"):
-        started = time.monotonic()
         try:
-            result = subprocess.run(
+            result = run_native_mod_command(
                 [native_binary, "plugin", command, str(path)],
-                capture_output=True,
-                text=True,
+                command=command,
+                test_name=str(test_file.relative_to(_MOD_TEST_ROOT)),
                 timeout=30,
+                diagnostics_dir=Path(diagnostics) if diagnostics else None,
             )
         except subprocess.TimeoutExpired as exc:
-            # Pytest's exception repr truncates output needed to locate a slow native case.
-            try:
-                affinity = sorted(os.sched_getaffinity(0))
-            except (AttributeError, OSError):
-                affinity = None
-            print(
-                json.dumps(
-                    {
-                        "native_mod_command": command,
-                        "native_mod_test_file": str(test_file.relative_to(_MOD_TEST_ROOT)),
-                        "elapsed_seconds": time.monotonic() - started,
-                        "worker": os.environ.get("PYTEST_XDIST_WORKER"),
-                        "worker_count": os.environ.get("PYTEST_XDIST_WORKER_COUNT"),
-                        "cpu_count": os.cpu_count(),
-                        "affinity": affinity,
-                    }
-                )
-            )
+            # Pytest's exception repr truncates output needed to locate a slow native
+            # case; the timeout metadata record is built once by the helper, printed
+            # without diagnostics or written as the artifact with them.
             for output in (exc.stdout, exc.stderr):
                 if output:
                     print(
