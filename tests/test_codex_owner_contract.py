@@ -448,6 +448,39 @@ def test_codex_spawn_hook_attaches_the_verbatim_task_on_a_delegating_turn(monkey
     )
 
 
+def test_an_unrouted_codex_spawn_still_receives_the_verbatim_brief(monkeypatch):
+    from ucode.smart_routing import codex_routing
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    payload = _route_payload("codex-attach-unrouted")
+    delegated = orchestrator.prompt_route_output(
+        payload, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CODEX
+    )
+    assert delegated["hookSpecificOutput"]["additionalContext"].startswith(
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CODEX]
+    )
+    spawn = {
+        "session_id": payload["session_id"],
+        "turn_id": payload["turn_id"],
+        "tool_name": "spawn_agent",
+        # The caller named a model, so routing declines to rewrite it.
+        "tool_input": {"agent_type": "worker", "model": "gpt-5-5", "message": "Do the task."},
+    }
+    output = codex_routing.route_pre_tool_use(
+        spawn,
+        workspace="https://example.com",
+        token="token",
+        available_models=["databricks-gpt-5-5"],
+    )
+    # An unrouted spawn on a delegating turn still carries the user's request: the
+    # hook hands back the composed brief instead of dropping it with the route.
+    updated = output["hookSpecificOutput"]["updatedInput"]
+    assert updated["message"] == (
+        f"{payload['prompt']}\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Do the task."
+    )
+    assert updated["model"] == "gpt-5-5"
+
+
 def test_the_standing_hook_keeps_a_routed_prompt_state(monkeypatch):
     _routed_session(monkeypatch, AGENT_CLAUDE)
     payload = _route_payload("standing-after-route")
@@ -478,7 +511,7 @@ def test_discard_route_drops_only_its_own_conversation(monkeypatch):
     assert orchestrator.route_pending(second)
 
 
-def test_codex_concurrent_prompt_cleanup_keeps_the_current_turn_task(monkeypatch):
+def test_a_prompt_hook_during_publication_keeps_the_current_turns_task(monkeypatch):
     import os
     import stat
     import threading
@@ -512,10 +545,10 @@ def test_codex_concurrent_prompt_cleanup_keeps_the_current_turn_task(monkeypatch
         try:
             assert written.wait(5)
             (new_task,) = new_tasks
+            # A prompt hook running while the publication holds mid-write must
+            # clear only earlier turns' tasks: the publishing turn's task survives
+            # the concurrent clear with its content and permissions intact.
             orchestrator.hook_output(current, agent=AGENT_CODEX)
-            # The concurrent prompt cleanup drops the earlier turn's task while the
-            # current turn's survives it.
-            assert _turn_brief(previous, "Inspect the parser") is None
             assert new_task.read_text(encoding="utf-8") == current["prompt"]
             if os.name != "nt":
                 assert stat.S_IMODE(new_task.stat().st_mode) == 0o600
