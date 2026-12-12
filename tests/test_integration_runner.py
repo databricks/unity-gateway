@@ -37,23 +37,23 @@ def test_version_timeout_records_bounded_metadata_and_keeps_failure(tmp_path):
     if os.name == "nt":
         assert any(process["pid"] == probe["pid"] for process in probe["process_tree"]["processes"])
     assert secret not in json.dumps(probe)
-    log_text = (tmp_path / "install.log").read_text()
-    assert "[redacted]" in log_text
-    assert secret not in log_text
+    assert secret not in (tmp_path / "install.log").read_text()
 
 
-def test_successful_version_command_does_not_capture_timeout(tmp_path):
+def test_successful_version_command_redacts_log_and_does_not_capture_timeout(tmp_path):
     probe = {"agent": "codex", "stage": "before-tests"}
+    secret = "private-command-output"
     result = runner.run_logged_command(
-        [sys.executable, "-c", "print('1.2.3')"],
+        [sys.executable, "-c", f"print({secret!r})"],
         cwd=tmp_path,
         env=os.environ.copy(),
         timeout=10,
         build_log=tmp_path / "install.log",
-        redact=lambda value: value,
+        redact=lambda value: value.replace(secret, "[redacted]"),
         probe=probe,
     )
-    assert result == "1.2.3"
+    assert result == secret
+    assert (tmp_path / "install.log").read_text().strip() == "[redacted]"
     assert probe == {"agent": "codex", "stage": "before-tests"}
 
 
