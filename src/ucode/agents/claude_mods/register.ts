@@ -13,7 +13,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { beginSessionUserTurn, endSubagentRoutingTurn, isRoutedTaskNotification, registerSubagentRouting, rememberSessionAuxPrompt, rememberSessionUserPrompt, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
+import { endSubagentRoutingTurn, isRoutedTaskNotification, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel, sessionStateSuffix } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -161,7 +161,20 @@ async function tick($: EngineInterface, state: WaitState, epoch: number): Promis
     + 'Inspect these existing agents once and report any incomplete work. If a result has arrived, use it. '
     + 'Do not restart work, spawn a monitor, or poll repeatedly. Preserve permissions, stops and the caller\'s budget. '
     + `This inspection has at most ${MAX_INSPECTION_STEPS} parent model steps and ${GRACE_MS / 1000} seconds; the native finite wait limit remains active.`;
-  void $.prompt.submit({ text: state.inspectionText }).catch(() => {});
+  const inspectionText = state.inspectionText;
+  try { await $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', inspectionText); }
+  catch { $.ui.log('Could not identify the background inspection to Smart Router.'); return; }
+  if (epoch !== state.epoch) {
+    await $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', undefined).catch(() => {
+      $.ui.log('Could not clear the background inspection marker.');
+    });
+    return;
+  }
+  void $.prompt.submit({ text: inspectionText }).finally(() =>
+    $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', undefined).catch(() => {
+      $.ui.log('Could not clear the background inspection marker.');
+    }),
+  ).catch(() => {});
 }
 
 async function completeBackgroundWait($: EngineInterface, state: WaitState, agentId: string | undefined, aborted: boolean): Promise<void> {
@@ -413,16 +426,58 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
 
 // UG marks a turn it routed to plain native work beside the session
 // controls; the session's own orchestrator setting stays the user's.
-async function nativeOrchestratorTurn($: EngineInterface, options: PluginOptions): Promise<boolean> {
+async function nativeOrchestratorTurn($: EngineInterface, options: PluginOptions, startedAt?: number, endsBefore?: number | null): Promise<boolean> {
+  if (startedAt === undefined || endsBefore === null) return false;
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (!sessionFile) return false;
   const marker = options.orchestratorTurnMarker;
   if (typeof marker !== 'string' || !marker) return false;
+  const directory = sessionFile.replace(/[^\\/]*$/, '');
   try {
-    return (await $.fs.read(sessionFile.replace(/[^\\/]*$/, () => marker))).trim() === '1';
-  } catch {
-    return false;
-  }
+    const session = await $.session.id();
+    const prefix = `${marker}-${await sessionStateSuffix(session)}-`;
+    for (const entry of await $.fs.list(directory)) {
+      if (entry.kind !== 'file' || entry.isLink || !entry.name.startsWith(prefix)) continue;
+      try {
+        const recorded = JSON.parse(await $.fs.read(`${directory}${entry.name}`));
+        // ponytail: same-millisecond submissions need a shared turn ID for finer ordering.
+        if (recorded?.session_id === session && typeof recorded?.written_at_ms === 'number'
+          && recorded.written_at_ms >= startedAt && (endsBefore === undefined || recorded.written_at_ms < endsBefore)) return true;
+      } catch {}
+    }
+  } catch {}
+  return false;
+}
+
+async function cleanupNativeTurnMarkers($: EngineInterface, before: number): Promise<void> {
+  const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON');
+  const session = await $.session.id();
+  if (!python || !session) return;
+  await $.process.run([python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--cleanup-native-markers-before', String(before)], {
+    stdin: JSON.stringify({ session_id: session }),
+  });
+}
+
+async function publishNativeTurnWindow($: EngineInterface, options: PluginOptions, startedAt?: number, endsBefore?: number | null): Promise<void> {
+  const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON');
+  const marker = options.orchestratorTurnMarker;
+  const session = await $.session.id();
+  if (!python || typeof marker !== 'string' || !marker || !session) return;
+  await $.process.run([python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-native-window'], {
+    stdin: JSON.stringify({
+      session_id: session,
+      started_at_ms: endsBefore === null ? null : startedAt ?? null,
+      ends_before_ms: endsBefore ?? null,
+    }),
+  });
+}
+
+type NativeWindowPublication = { pending?: Promise<void> };
+
+// ponytail: compact can beat this async write; await it at compact if guidance must be guaranteed.
+function queueNativeTurnWindow($: EngineInterface, options: PluginOptions, state: NativeWindowPublication, startedAt?: number, endsBefore?: number | null): void {
+  const publication = (state.pending ?? Promise.resolve()).then(() => publishNativeTurnWindow($, options, startedAt, endsBefore));
+  state.pending = publication.catch(() => {});
 }
 
 async function readSessionEnvironment($: EngineInterface): Promise<Environment> {
@@ -475,12 +530,12 @@ async function installedSkillActive($: EngineInterface, options: PluginOptions):
   }
 }
 
-async function readOrchestratorState($: EngineInterface, options: PluginOptions, snapshot?: Environment): Promise<boolean> {
+async function readOrchestratorState($: EngineInterface, options: PluginOptions, snapshot?: Environment, startedAt?: number, endsBefore?: number | null): Promise<boolean> {
   if (!options.orchestratorInstructions) return false;
   const current = snapshot ?? await readSessionEnvironment($);
   // An installed skill supersedes the orchestrator workflow, so its advice steps aside.
   return isRoutingEnabled(current) && current.ENABLE_SMART_ROUTER_ORCHESTRATOR === '1'
-    && !await installedSkillActive($, options) && !await nativeOrchestratorTurn($, options);
+    && !await installedSkillActive($, options) && !await nativeOrchestratorTurn($, options, startedAt, endsBefore);
 }
 
 async function writeEnvironment($: EngineInterface, env: Environment): Promise<void> {
@@ -785,6 +840,15 @@ export function register(on: On, options: PluginOptions): void {
   const launchedEnabled = isRoutingEnabled(options);
   if (options.startupValidation !== '1') skipStartupValidation();
   let orchestratorActive = Boolean(options.orchestratorInstructions);
+  const nativeWindowPublication: NativeWindowPublication = {};
+  let nativeTurnStartedAt: number | undefined;
+  let nativeTurnId: string | undefined;
+  const queuedNativeTurnStarts: { request: boolean; startedAt?: number }[] = [];
+
+  function nextNativeTurnStart(): number | null | undefined {
+    const upcoming = queuedNativeTurnStarts.find(entry => entry.request);
+    return upcoming ? upcoming.startedAt ?? null : undefined;
+  }
 
   function clearAutoSave(): void {
     autoSave = undefined;
@@ -814,6 +878,9 @@ export function register(on: On, options: PluginOptions): void {
   }
 
   on('session.start', async ($, e, next) => {
+    nativeTurnStartedAt = undefined;
+    nativeTurnId = undefined;
+    queuedNativeTurnStarts.length = 0;
     await $.env.set('UCODE_CLAUDE_ORCHESTRATOR_EPOCH', crypto.randomUUID()).catch(() => undefined);
     await startBackgroundWait($, backgroundWait, e.isInteractive).catch(() => {});
     routingSync.turnActive = false;
@@ -864,6 +931,9 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
+    nativeTurnStartedAt = undefined;
+    nativeTurnId = undefined;
+    queuedNativeTurnStarts.length = 0;
     if (e.reason === 'resume') await $.env.set('UCODE_CLAUDE_ORCHESTRATOR_EPOCH', crypto.randomUUID()).catch(() => undefined);
     await endBackgroundWait($, backgroundWait).catch(() => {});
     routingSync.sessionActive = false;
@@ -894,26 +964,47 @@ export function register(on: On, options: PluginOptions): void {
   on('prompt.submit', async ($, e, next) => {
     startStatusBandTurn();
     await waitForRootPublication($, rootPublication.pending);
-    // The task file records the prompt the model actually takes: the task file's
-    // rule saves any submission, command or not, except a routed spawn's completion
-    // notice and the watchdog's inspection turn, so the remembered request is taken
-    // after the chain runs - a blocked or rewritten submission never displaces the
-    // request, and only the surviving text becomes it.
     const submission = e.isMeta ? undefined
       : carriesInspectionText(e.text, backgroundWait.inspectionText) || isRoutedTaskNotification(e.text) ? 'aux'
       : 'request';
+    const previousNativeTurnStart = nativeTurnStartedAt;
+    const submittedAt = submission === 'request' && options.orchestratorInstructions ? await savingsNow($) : undefined;
+    const queued = Boolean(e.turnId) || nativeTurnId !== undefined;
+    const previousQueue = queuedNativeTurnStarts.slice();
+    const entry = submission && queued ? { request: submission === 'request', startedAt: submittedAt } : undefined;
+    if (entry) queuedNativeTurnStarts.push(entry);
+    if (submission === 'request' && !queued) {
+      nativeTurnStartedAt = submittedAt;
+      queuedNativeTurnStarts.length = 0;
+    }
+    if (submission && options.orchestratorInstructions) {
+      queueNativeTurnWindow($, options, nativeWindowPublication, nativeTurnStartedAt, nextNativeTurnStart());
+    }
     await savingsPromptSubmit($, e, auto);
     const result = await next(e);
-    if (submission === 'request') rememberSessionUserPrompt(e.text);
-    else if (submission === 'aux') rememberSessionAuxPrompt();
+    if (result?.drop && entry) {
+      const index = queuedNativeTurnStarts.indexOf(entry);
+      if (index >= 0) queuedNativeTurnStarts.splice(index, 1);
+    } else if (result?.drop && submission === 'request' && !queued) {
+      nativeTurnStartedAt = previousNativeTurnStart;
+      queuedNativeTurnStarts.splice(0, queuedNativeTurnStarts.length, ...previousQueue);
+    }
+    if (result?.drop && submission && options.orchestratorInstructions) {
+      queueNativeTurnWindow($, options, nativeWindowPublication, nativeTurnStartedAt, nextNativeTurnStart());
+    }
     return result;
   });
 
   // Claude permits one unmatched turn.step handler, so orchestration and savings share it.
   on('turn.step', async function* ($, e, forward) {
-    // A main turn beginning takes the queued submission, if any, as its request, so
-    // prompts queued mid-turn never displace the request the running turn answers.
-    beginSessionUserTurn(e.turnId, e.agentId);
+    if (!e.agentId && nativeTurnId !== e.turnId) {
+      nativeTurnId = e.turnId;
+      if (queuedNativeTurnStarts.length) {
+        const queuedStart = queuedNativeTurnStarts.shift();
+        if (queuedStart?.request) nativeTurnStartedAt = queuedStart.startedAt;
+      }
+      if (options.orchestratorInstructions) queueNativeTurnWindow($, options, nativeWindowPublication, nativeTurnStartedAt, nextNativeTurnStart());
+    }
     if (auto && !e.agentId) routingSync.turnActive = true;
     if (auto && !e.agentId && !switchingAuto && !manualOffRequest) await syncAutoRouting($, options, auto, routingSync);
     let current: Environment | undefined;
@@ -1026,7 +1117,7 @@ export function register(on: On, options: PluginOptions): void {
       }
     }
     if (current !== undefined) {
-      const active = await readOrchestratorState($, options, current);
+      const active = await readOrchestratorState($, options, current, nativeTurnStartedAt, nextNativeTurnStart());
       if (active !== orchestratorActive) {
         orchestratorActive = active;
         // A CLI/skill toggle changes the session file without notifying this process.
@@ -1042,6 +1133,9 @@ export function register(on: On, options: PluginOptions): void {
     const routing = {
       session: {id: () => $.session.id(), model: () => $.session.model()},
       settings: {read: () => $.settings.read()},
+      readTask: () => readSessionUserTask({
+        sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
+      }),
       reviewableSpawn: async () => {
         try {
           return canReviewRewrittenSpawn({
@@ -1582,7 +1676,7 @@ export function register(on: On, options: PluginOptions): void {
   on('tool.describe', {tool: ['Agent', 'Task']}, async ($, e, next) => {
     if (auto && !await autoSelected($, auto)) return next(e);
     const instructions = options.orchestratorInstructions as string;
-    const orchestrating = await readOrchestratorState($, options);
+    const orchestrating = await readOrchestratorState($, options, undefined, nativeTurnStartedAt, nextNativeTurnStart());
     if (!orchestrating && (!options.routeCommand?.length || !isRoutingEnabled(await readSessionEnvironment($)))) return next(e);
     const guidance = 'Smart Router selects the execution model for each task-role subagent. '
       + "This tool's built-in model choices are not Smart Router's model catalog. "
@@ -1642,6 +1736,14 @@ export function register(on: On, options: PluginOptions): void {
   registerSubagentRouting(on, options, auto, ($) => waitForRootPublication($, rootPublication.pending));
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
+    if (!e.agentId && options.orchestratorInstructions && nativeTurnStartedAt !== undefined
+      && (queuedNativeTurnStarts.length === 0 || queuedNativeTurnStarts[0].request)) {
+      const upcoming = nextNativeTurnStart();
+      const before = upcoming === undefined ? await savingsNow($) : upcoming;
+      if (before !== undefined && before !== null
+        && await nativeOrchestratorTurn($, options, 0, before)) void cleanupNativeTurnMarkers($, before).catch(() => {});
+    }
+    if (!e.agentId) nativeTurnId = undefined;
     await completeBackgroundWait($, backgroundWait, e.agentId, e.isAborted).catch(() => {});
     if (auto && !e.agentId) routingSync.turnActive = false;
     endSubagentRoutingTurn(e.isAborted, e.agentId);
@@ -2285,8 +2387,10 @@ async function waitForRootPublication(
   try { await Promise.race([pending, deadline]); } finally { timer?.cancel(); }
 }
 
-function scheduleRootPublication($: EngineInterface, auto: AutoPicker | undefined, state: RootPublicationState, selectedModel?: string): void {
-  const pending = recordOrchestratorRoot($, auto, selectedModel);
+function scheduleRootPublication($: EngineInterface, auto: AutoPicker | undefined, state: RootPublicationState, selectedModel?: string, after?: Promise<void>): void {
+  const pending = after
+    ? waitForRootPublication($, after).then(() => recordOrchestratorRoot($, auto, selectedModel))
+    : recordOrchestratorRoot($, auto, selectedModel);
   state.pending = pending;
   void pending.finally(() => { if (state.pending === pending) state.pending = undefined; });
 }
@@ -2501,12 +2605,24 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
       const modelText = Array.isArray(content) ? content.find(block =>
         block && block.type === 'text' && typeof block.text === 'string' && block.text.startsWith(MODEL_SET_PREFIX))?.text : undefined;
       const setModel = typeof modelText === 'string';
-      const confirmedModel = setModel ? /^<local-command-stdout>Set model to (`+)([^`\n]+)\1/.exec(modelText)?.[2] : undefined;
+      const selectedText = setModel ? modelText.slice(MODEL_SET_PREFIX.length) : '';
+      const confirmedModel = /^(`+)([^`\n]+)\1/.exec(selectedText)?.[2]
+        ?? /^[^<\n]+/.exec(selectedText)?.[0]?.trim();
+      let finishAppend: (() => void) | undefined;
       if (!e.agentId && setModel && options.orchestratorInstructions) {
-        scheduleRootPublication($, auto, rootPublication,
-          confirmedModel && /^\S+$/.test(confirmedModel) && /[-.:/\[]/.test(confirmedModel) ? confirmedModel : undefined);
+        if (confirmedModel && /^[a-z0-9][a-z0-9._:/\[\]-]*$/.test(confirmedModel)) {
+          scheduleRootPublication($, auto, rootPublication, confirmedModel);
+        } else {
+          const settled = new Promise<void>((resolve) => { finishAppend = resolve; });
+          scheduleRootPublication($, auto, rootPublication, undefined, settled);
+        }
       }
-      const result = await next(e);
+      let result;
+      try {
+        result = await next(e);
+      } finally {
+        finishAppend?.();
+      }
       if (!e.agentId && setModel && options.ENABLE_SMART_ROUTING_SAVINGS === '1') {
         await recordSavingsModelSwitch($, auto);
       }
