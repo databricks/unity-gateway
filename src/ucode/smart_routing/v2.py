@@ -1807,6 +1807,36 @@ def _codex_routing_catalog(
     return str(output)
 
 
+def set_codex_default_model(config: dict, model: str) -> None:
+    """Record the configured default a Codex session would start on without a user model
+    choice: the routed launch carries it in the overlay, the non-routed one in the
+    profile document."""
+    config["responses_api_metadata.default_model"] = model
+
+
+def codex_caller_model(tool_args: list[str]) -> str | None:
+    """The caller's ``-m``/``--model`` in any form Codex accepts before ``--``, attached
+    ``-mfoo``/``-m=foo`` included. The session starts on it when nothing is configured;
+    the shared reader covers the separated and ``=`` forms, so only the attached short
+    forms are scanned here and other agents' option clusters keep their meaning."""
+    # Imported here: ucode.agents reads this module at import time, so a top-level import cycles.
+    from ucode.agents.args import explicit_model_arg_value
+
+    model = explicit_model_arg_value(tool_args)
+    index = 0
+    while index < len(tool_args):
+        arg = tool_args[index]
+        if arg == "--":
+            break
+        if arg.startswith("-m") and len(arg) > 2 and not arg.startswith("--"):
+            # Attached short form; Codex drops one leading "=" from the attached value.
+            value = arg[2:].removeprefix("=")
+            if value:
+                model = value
+        index += 1
+    return model
+
+
 def launch_codex(
     state: dict,
     tool_args: list[str],
@@ -1816,9 +1846,8 @@ def launch_codex(
     render_overlay: Callable[..., dict],
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
+    configured_model: str | None = None,
 ) -> NoReturn:
-    from ucode.agents.args import has_explicit_model_arg
-
     workspace = state.get("workspace")
     if not workspace:
         raise RuntimeError(
@@ -1855,6 +1884,14 @@ def launch_codex(
             overlay["model"] = start_model
     overlay["hooks"] = _v2_hooks(state, available_models)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
+    # The configured default for the gateway's spend comparison; the caller's `-m` only
+    # when nothing is configured, and no caller model at all under an app-server launch.
+    if app_server_launch:
+        default_model = state.get("codex_default_model") or configured_model
+    else:
+        default_model = configured_model or codex_caller_model(tool_args) or start_model
+    if isinstance(default_model, str) and default_model:
+        set_codex_default_model(overlay, default_model)
     overlay["features.hooks"] = True
     overlay["features.multi_agent_v2.non_code_mode_only"] = False
     overlay["features.multi_agent_v2.root_agent_usage_hint_text"] = (
@@ -1886,7 +1923,7 @@ def launch_codex(
     auto_picker = (
         selected_version() in CODEX_AUTO_VERSIONS
         and not app_server_launch
-        and not has_explicit_model_arg(tool_args)
+        and not codex_caller_model(tool_args)
         and tool_args[:1] != ["resume"]
     )
     try:
@@ -2037,7 +2074,9 @@ def launch_codex(
                         if key in overlay
                     }
                 )
-            model_args = [] if has_explicit_model_arg(tool_args) else ["--model", start_model]
+            model_args = (
+                [] if codex_caller_model(tool_args) is not None else ["--model", start_model]
+            )
             tui = subprocess_cross_os.popen(
                 [
                     binary,

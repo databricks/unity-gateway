@@ -190,6 +190,23 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
     assert "│ line without making the routing box wider.                                │" in lines
 
 
+@pytest.mark.parametrize(
+    ("tool_args", "expected"),
+    [
+        ([], None),
+        (["--model", "flag"], "flag"),
+        (["-m", "short"], "short"),
+        (["--model=equals"], "equals"),
+        (["-mattached"], "attached"),
+        (["-m=attached-eq"], "attached-eq"),
+        (["-m", "early", "--model", "later"], "later"),
+        (["exec", "--", "-m", "after-separator"], None),
+    ],
+)
+def test_codex_caller_model(tool_args, expected):
+    assert v2.codex_caller_model(tool_args) == expected
+
+
 class TestLaunchCodex:
     @pytest.mark.parametrize(
         ("installed_version", "accept_upgrade", "upgraded_version", "auto_upgrade"),
@@ -291,29 +308,40 @@ class TestLaunchCodex:
                 {
                     "binary": "codex",
                     "start_model": "gpt-start",
+                    "configured_model": "gpt-start",
                     "render_overlay": codex._render_launch_overlay,
                 },
             )
         ]
 
     @pytest.mark.parametrize(
-        "tool_args",
+        ("tool_args", "expected_model"),
         [
-            ["exec", "fix this"],
-            ["review"],
-            ["app-server"],
-            ["update"],
-            ["--model", "gpt-5.6-sol"],
-            ["--model", "gpt-5.6-sol", "--", "fix this"],
-            ["fix this"],
+            (["exec", "fix this"], None),
+            (["review"], None),
+            (["app-server"], None),
+            (["update"], None),
+            # With no configured default, the caller's `-m` — any form — is what the
+            # session starts on; a `-c model=` or `-p` alone leaves nothing to report.
+            (["--model", "gpt-5.6-sol"], "gpt-5.6-sol"),
+            (["--model", "gpt-5.6-sol", "--", "fix this"], "gpt-5.6-sol"),
+            (["-mgpt-attached"], "gpt-attached"),
+            (["-c", "model=gpt-config"], None),
+            (["-p", "work"], None),
+            (["fix this"], None),
         ],
     )
-    def test_codex_launch_bypasses_routing_for_other_shapes(self, tmp_path, monkeypatch, tool_args):
+    def test_codex_launch_bypasses_routing_for_other_shapes(
+        self, tmp_path, monkeypatch, tool_args, expected_model
+    ):
         launches = []
         profile_path = tmp_path / "ucode.config.toml"
         profile_path.write_text('model_provider = "ucode-databricks"\n', encoding="utf-8")
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", profile_path)
+        # Keep the managed and user config layers hermetic for the default-model read.
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: tmp_path / "managed.toml")
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
         monkeypatch.setattr(codex, "clear_model_preferences", lambda state: False)
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.144.0")
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kw: "token")
@@ -326,7 +354,15 @@ class TestLaunchCodex:
             options=LaunchOptions(),
         )
 
-        assert launches == [["codex", "--config", 'model_provider="ucode-databricks"', *tool_args]]
+        # Only a configured default or, failing that, the caller's `-m` is reported.
+        metadata = (
+            ["--config", f'responses_api_metadata.default_model="{expected_model}"']
+            if expected_model
+            else []
+        )
+        assert launches == [
+            ["codex", "--config", 'model_provider="ucode-databricks"', *metadata, *tool_args]
+        ]
 
     @pytest.mark.parametrize(
         ("installed_version", "routed"), [("0.170.0", False), ("0.171.0", True)]
@@ -362,8 +398,20 @@ class TestLaunchCodex:
             assert launches == [("routed", tool_args)]
             assert "without smart routing" not in warning
         else:
+            # The unrouted fallback still reports the model it starts on, which the same
+            # config resolution the routed path uses provides.
             assert launches == [
-                ("plain", ["codex", "--config", 'model_provider="ucode-databricks"', *tool_args])
+                (
+                    "plain",
+                    [
+                        "codex",
+                        "--config",
+                        'model_provider="ucode-databricks"',
+                        "--config",
+                        'responses_api_metadata.default_model="gpt-start"',
+                        *tool_args,
+                    ],
+                )
             ]
             assert (
                 "Smart routing requires Codex 0.171.0 or newer; found 0.170.0. "
@@ -434,6 +482,9 @@ class TestLaunchCodex:
         codex.launch({"workspace": WS}, [], options=LaunchOptions(launch_smart_routing=True))
 
         assert calls[0]["start_model"] == expected
+        # The routed metadata resolves from the same configured default; with none, the
+        # catalog fallback only lands in start_model.
+        assert calls[0]["configured_model"] == (None if expected == "gpt-5.6-luna" else expected)
         for path, content in ((managed_path, managed), (profile_path, profile), (user_path, user)):
             if content is not None:
                 assert path.read_text() == content
@@ -444,8 +495,23 @@ class TestLaunchCodex:
     @pytest.mark.parametrize("first_prompt", [False, True])
     @pytest.mark.parametrize(
         "model_args",
-        [[], ["--model", "gpt-start"], ["--model=gpt-start"], ["-m", "gpt-start"]],
-        ids=["default-model", "split-model", "equals-model", "short-model"],
+        [
+            [],
+            ["--model", "gpt-caller"],
+            ["--model=gpt-caller"],
+            ["-m", "gpt-caller"],
+            # Codex's attached short forms must keep ug's own `--model` out of the TUI.
+            ["-mgpt-caller"],
+            ["-m=gpt-caller"],
+        ],
+        ids=[
+            "default-model",
+            "split-model",
+            "equals-model",
+            "short-model",
+            "attached-short-model",
+            "attached-short-eq-model",
+        ],
     )
     def test_owns_app_server_interposer_and_tui_lifecycle(
         self, tmp_path, monkeypatch, platform_name, first_prompt, model_args, omnigent
@@ -588,6 +654,11 @@ class TestLaunchCodex:
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
             v2.routing.configured_router_name()
         )
+        # The configured default wins; with none configured, the caller's `-m` — any
+        # form — is what the session starts on.
+        assert config["responses_api_metadata"]["default_model"] == (
+            "gpt-caller" if model_args else "gpt-start"
+        )
         native_overrides = config["features"]["multi_agent_v2"]
         assert native_overrides["non_code_mode_only"] is False
         assert "features.multi_agent_v2.non_code_mode_only=false" in config_values
@@ -712,8 +783,16 @@ class TestLaunchCodex:
 
     @pytest.mark.parametrize("platform_name", ["posix", "nt"])
     @pytest.mark.parametrize("managed_model", [None, "admin-model"])
+    @pytest.mark.parametrize(
+        ("app_server_args", "caller_model"),
+        [
+            (["-c", 'model="gpt-5-5"', "app-server", "--listen", "ws://127.0.0.1:4310"], True),
+            (["app-server", "--listen", "ws://127.0.0.1:4310"], False),
+        ],
+        ids=["caller-model", "no-caller-model"],
+    )
     def test_app_server_launch_runs_the_given_command_with_routing_settings(
-        self, monkeypatch, managed_model, platform_name
+        self, monkeypatch, managed_model, platform_name, app_server_args, caller_model
     ):
         launches = []
         validations = []
@@ -734,13 +813,6 @@ class TestLaunchCodex:
             raise SystemExit(0)
 
         monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
-        app_server_args = [
-            "-c",
-            'model="gpt-5-5"',
-            "app-server",
-            "--listen",
-            "ws://127.0.0.1:4310",
-        ]
         state = {"workspace": WS, "profile": "myprof", "codex_models": ["system.ai.gpt-5-6-sol"]}
         if managed_model:
             state["codex_default_model"] = managed_model
@@ -769,6 +841,9 @@ class TestLaunchCodex:
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
             v2.routing.configured_router_name()
         )
+        # The managed default is reported whatever the caller passes; with none there is
+        # nothing for the gateway to compare against.
+        assert config["responses_api_metadata"].get("default_model") == managed_model
         assert config["shell_environment_policy"]["set"] == {
             "UCODE_SESSION_ENV_FILE": os.environ["UCODE_SESSION_ENV_FILE"],
             "UCODE_SMART_ROUTER_PYTHON": os.environ["UCODE_SMART_ROUTER_PYTHON"],
