@@ -797,10 +797,22 @@ test('queued native turns retain distinct marker windows and clean the finished 
   };
   let cleanup: readonly string[] = [];
   const windows: any[] = [];
+  let firstWindowDone!: () => void;
+  let secondWindowDone!: () => void;
+  const firstWindow = new Promise<void>(resolve => { firstWindowDone = resolve; });
+  const secondWindow = new Promise<void>(resolve => { secondWindowDone = resolve; });
   let finished!: () => void;
   const cleaned = new Promise<void>(resolve => { finished = resolve; });
   on('fs.list', () => ({ value: Object.keys(markers).map(name => nativeMarkerEntry(name)) }));
-  on('fs.write', ($, e) => { if (e.path.endsWith('orchestrator-turn-native-window')) windows.push(JSON.parse(e.text)); return { value: undefined }; });
+  on('fs.write', ($, e) => {
+    if (e.path.endsWith('orchestrator-turn-native-window')) {
+      const value = JSON.parse(e.text);
+      windows.push(value);
+      if (value.started_at_ms === 1000 && value.ends_before_ms === 2000) firstWindowDone();
+      if (value.started_at_ms === 2000 && value.ends_before_ms === null) secondWindowDone();
+    }
+    return { value: undefined };
+  });
   on('fs.read', ($, e) => ({ value: markers[e.path.split('/').at(-1)!] ?? '{}' }));
   on('prompt.submit', ($, e) => ({ text: e.text }));
   on('ui.invalidate', () => ({ value: undefined }));
@@ -823,6 +835,7 @@ test('queued native turns retain distinct marker windows and clean the finished 
   await $.prompt.submit({ text: 'first request' });
   await $.turn.step({ turnId: 'first', index: 0, messageCount: 1, model: 'root' }).next();
   expect(await describe()).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
+  await firstWindow;
   expect(windows.at(-1)).toEqual({ session_id: 'session-1', started_at_ms: 1000, ends_before_ms: 2000 });
   delete markers[nativeMarkerName];
   expect(await describe()).toContain('Delegate under the orchestrator.');
@@ -831,6 +844,7 @@ test('queued native turns retain distinct marker windows and clean the finished 
   await cleaned;
   expect(cleanup.at(-1)).toBe('2000');
   await $.turn.step({ turnId: 'second', index: 0, messageCount: 1, model: 'root' }).next();
+  await secondWindow;
   expect(windows.at(-1)).toEqual({ session_id: 'session-1', started_at_ms: 2000, ends_before_ms: null });
   expect(await describe()).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
 });
@@ -955,10 +969,13 @@ test('publishes the current prompt window for compaction', { options: ORCHESTRAT
   const clock = mock.clock(on);
   env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
   const writes: { path: string; value: string }[] = [];
-  on('fs.write', ($, e) => { writes.push({ path: e.path, value: e.text }); return { value: undefined }; });
+  let done!: () => void;
+  const published = new Promise<void>(resolve => { done = resolve; });
+  on('fs.write', ($, e) => { writes.push({ path: e.path, value: e.text }); done(); return { value: undefined }; });
   on('prompt.submit', ($, e) => ({ text: e.text }));
   await clock.set(1000);
   await $.prompt.submit({ text: 'request' });
+  await published;
   const window = writes.find(write => write.path === '/controls/orchestrator-turn-native-window');
   expect(window).toBeDefined();
   expect(JSON.parse(window!.value)).toEqual({ session_id: 'session-1', started_at_ms: 1000, ends_before_ms: null });
@@ -974,10 +991,13 @@ test('a delayed older window write cannot replace a newer prompt window', { opti
   const firstRelease = new Promise<void>(resolve => { release = resolve; });
   let stored = '';
   let writes = 0;
+  let secondDone!: () => void;
+  const secondWritten = new Promise<void>(resolve => { secondDone = resolve; });
   on('fs.write', async ($, e) => {
     writes += 1;
     if (writes === 1) { started(); await firstRelease; }
     stored = e.text;
+    if (writes === 2) secondDone();
     return { value: undefined };
   });
   on('prompt.submit', ($, e) => ({ text: e.text }));
@@ -989,5 +1009,6 @@ test('a delayed older window write cannot replace a newer prompt window', { opti
   await Promise.resolve();
   release();
   await Promise.all([first, second]);
+  await secondWritten;
   expect(JSON.parse(stored).started_at_ms).toBe(2000);
 });

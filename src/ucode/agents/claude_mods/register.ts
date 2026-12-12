@@ -470,6 +470,13 @@ async function publishNativeTurnWindow($: EngineInterface, options: PluginOption
   }));
 }
 
+type NativeWindowPublication = { pending?: Promise<void> };
+
+function queueNativeTurnWindow($: EngineInterface, options: PluginOptions, state: NativeWindowPublication, startedAt?: number, endsBefore?: number | null): void {
+  const publication = (state.pending ?? Promise.resolve()).then(() => publishNativeTurnWindow($, options, startedAt, endsBefore));
+  state.pending = publication.catch(() => {});
+}
+
 async function readSessionEnvironment($: EngineInterface): Promise<Environment> {
   return { ...await readEnvironment($), ...await readSessionControls($) };
 }
@@ -830,6 +837,7 @@ export function register(on: On, options: PluginOptions): void {
   const launchedEnabled = isRoutingEnabled(options);
   if (options.startupValidation !== '1') skipStartupValidation();
   let orchestratorActive = Boolean(options.orchestratorInstructions);
+  const nativeWindowPublication: NativeWindowPublication = {};
   let nativeTurnStartedAt: number | undefined;
   let nativeTurnId: string | undefined;
   const queuedNativeTurnStarts: { request: boolean; startedAt?: number }[] = [];
@@ -967,7 +975,7 @@ export function register(on: On, options: PluginOptions): void {
       queuedNativeTurnStarts.length = 0;
     }
     if (submission && options.orchestratorInstructions) {
-      await publishNativeTurnWindow($, options, nativeTurnStartedAt, nextNativeTurnStart()).catch(() => {});
+      queueNativeTurnWindow($, options, nativeWindowPublication, nativeTurnStartedAt, nextNativeTurnStart());
     }
     await savingsPromptSubmit($, e, auto);
     const result = await next(e);
@@ -979,7 +987,7 @@ export function register(on: On, options: PluginOptions): void {
       queuedNativeTurnStarts.splice(0, queuedNativeTurnStarts.length, ...previousQueue);
     }
     if (result?.drop && submission && options.orchestratorInstructions) {
-      await publishNativeTurnWindow($, options, nativeTurnStartedAt, nextNativeTurnStart()).catch(() => {});
+      queueNativeTurnWindow($, options, nativeWindowPublication, nativeTurnStartedAt, nextNativeTurnStart());
     }
     return result;
   });
@@ -992,7 +1000,7 @@ export function register(on: On, options: PluginOptions): void {
         const queuedStart = queuedNativeTurnStarts.shift();
         if (queuedStart?.request) nativeTurnStartedAt = queuedStart.startedAt;
       }
-      if (options.orchestratorInstructions) await publishNativeTurnWindow($, options, nativeTurnStartedAt, nextNativeTurnStart()).catch(() => {});
+      if (options.orchestratorInstructions) queueNativeTurnWindow($, options, nativeWindowPublication, nativeTurnStartedAt, nextNativeTurnStart());
     }
     if (auto && !e.agentId) routingSync.turnActive = true;
     if (auto && !e.agentId && !switchingAuto && !manualOffRequest) await syncAutoRouting($, options, auto, routingSync);
