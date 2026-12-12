@@ -28,6 +28,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ucode import metrics
+from ucode.smart_routing.claude_hooks import (
+    HOLD_FAILED,
+    HOLD_PENDING,
+    held_prompt_digest,
+    held_prompt_record,
+)
 from ucode.smart_routing.v2 import ClaudeRoutingSetupError, format_routing_notice
 
 MAX_MODEL_NAME_LEN = 200
@@ -255,6 +261,18 @@ def first_prompt_hook_output(response: dict | None) -> dict | None:
     }
 
 
+def _publish_hold_record(path: Path, text: str) -> None:
+    from ucode.smart_routing.orchestrator import _write_private_text
+
+    _write_private_text(held_prompt_record(path), text)
+
+
+def _retire_hold(path: Path) -> None:
+    # Both halves of the hold go together; a missing record never reads as a claim.
+    path.unlink(missing_ok=True)
+    held_prompt_record(path).unlink(missing_ok=True)
+
+
 def serve_first_prompt_socket(
     path: Path,
     route_prompt: Callable[[str], FirstPromptRoute],
@@ -267,15 +285,25 @@ def serve_first_prompt_socket(
     """Serve the hook protocol, blocking exactly one non-command prompt."""
 
     def serve() -> None:
+        attempted = False
         claimed = False
+        server = None
+        bound = False
         try:
-            path.unlink(missing_ok=True)
+            _retire_hold(path)
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             server.bind(str(path))
+            bound = True
             os.chmod(path, 0o600)
+            _publish_hold_record(path, HOLD_PENDING)
             server.listen(4)
             server.settimeout(0.5)
         except OSError as exc:
+            if server is not None:
+                server.close()
+            if bound:
+                with contextlib.suppress(OSError):
+                    _retire_hold(path)
             log(f"[ERR] first-prompt socket bind failed: {exc!r}")
             return
         log(f"[READY] first-prompt socket {path}")
@@ -301,24 +329,34 @@ def serve_first_prompt_socket(
                         is_command = isinstance(prompt, str) and prompt.lstrip().startswith("/")
                         if (
                             is_route
-                            and not claimed
+                            and not attempted
                             and isinstance(prompt, str)
                             and prompt.strip()
                             and not is_command
                         ):
-                            routed = route_prompt(prompt)
-                            model = routed.model
-                            display_model = routed.display_model
-                            rationale = routed.rationale
-                            if valid_model_name(model):
-                                claimed = True
-                                response = {
-                                    "action": "block",
-                                    "model": model,
-                                    "rationale": rationale,
-                                }
-                                response["display_model"] = display_model
-                                blocked = (prompt, model)
+                            attempted = True
+                            digest = held_prompt_digest(prompt)
+                            try:
+                                _publish_hold_record(path, digest)
+                                routed = route_prompt(prompt)
+                                model = routed.model
+                                display_model = routed.display_model
+                                rationale = routed.rationale
+                                if valid_model_name(model):
+                                    claimed = True
+                                    response = {
+                                        "action": "block",
+                                        "model": model,
+                                        "rationale": rationale,
+                                    }
+                                    response["display_model"] = display_model
+                                    blocked = (prompt, model)
+                            finally:
+                                if not claimed:
+                                    try:
+                                        _publish_hold_record(path, HOLD_FAILED)
+                                    except OSError:
+                                        _retire_hold(path)
                         elif (
                             is_route
                             and claimed
@@ -328,6 +366,11 @@ def serve_first_prompt_socket(
                         ):
                             # Replayed prompt was submitted; UserPromptSubmit hook fires again.
                             submitted = prompt
+                            try:
+                                _publish_hold_record(path, "")
+                            except OSError:
+                                # The replay is submitted; an unreleased digest must not keep claiming.
+                                _retire_hold(path)
                     except Exception as exc:  # noqa: BLE001 - hooks must fail open
                         log(f"[ERR] first-prompt request: {exc!r}")
                     stream.write((json.dumps(response) + "\n").encode())
@@ -338,6 +381,8 @@ def serve_first_prompt_socket(
                         on_submitted_prompt(submitted)
         finally:
             server.close()
+            with contextlib.suppress(OSError):
+                _retire_hold(path)
 
     thread = threading.Thread(target=serve, name="claude-first-prompt", daemon=True)
     thread.start()
