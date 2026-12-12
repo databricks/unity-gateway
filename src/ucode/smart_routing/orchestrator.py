@@ -1534,39 +1534,40 @@ def owner_task_digest(payload: dict) -> str | None:
 
 
 def _turn_marker(payload: dict, agent: str) -> Path | None:
-    """The native-turn marker's path: session-keyed on Codex, mod-visible on Claude.
-
-    One launch directory serves several Codex conversations, so theirs is keyed by
-    session id like every other turn file. Claude's native mod reads the marker by its
-    fixed name beside the session controls, so that one stays unkeyed.
-    """
+    """Return this prompt's marker prefix, scoped to its conversation."""
     if agent == AGENT_CODEX:
         return _session_file(payload, "turn-native")
+    session = _session_digest(payload)
+    prompt_id = payload.get("prompt_id")
+    if session is None or not isinstance(prompt_id, str) or not prompt_id:
+        return None
+    prompt = hashlib.sha256(prompt_id.encode("utf-8")).hexdigest()[:16]
     try:
-        return session_env_path().parent / TURN_NATIVE_MARKER
+        return session_env_path().parent / f"{TURN_NATIVE_MARKER}-{session}-{prompt}"
     except RuntimeError:
         return None
 
 
 def _write_turn_path(payload: dict, *, agent: str, native: bool) -> None:
-    """Record this conversation's path; Claude retains its mod-visible launch marker."""
+    """Record this prompt's route without replacing another prompt's marker."""
     marker = _turn_marker(payload, agent)
     if marker is None:
         return
     try:
-        if native:
-            if agent == AGENT_CLAUDE:
-                session = payload.get("session_id")
-                if not isinstance(session, str) or not session:
-                    return
-                value = json.dumps(
-                    {"session_id": session, "written_at_ms": time.time_ns() / 1_000_000}
-                )
+        if agent == AGENT_CODEX:
+            if native:
+                _write_private_text(marker, "1")
             else:
-                value = "1"
-            _write_private_text(marker, value)
+                marker.unlink(missing_ok=True)
+        elif native:
+            written_at_ms = time.time_ns() / 1_000_000
+            value = json.dumps(
+                {"session_id": payload["session_id"], "written_at_ms": written_at_ms}
+            )
+            _write_private_text(marker.with_name(f"{marker.name}-{int(written_at_ms)}"), value)
         else:
-            marker.unlink(missing_ok=True)
+            for path in marker.parent.glob(f"{marker.name}-*"):
+                _remove_state_file(path)
     except OSError:
         return
 
@@ -1577,14 +1578,41 @@ def native_turn(payload: dict, *, agent: str) -> bool:
     if marker is None:
         return False
     try:
-        value = marker.read_text(encoding="utf-8")
         if agent != AGENT_CLAUDE:
-            return value.strip() == "1"
-        session = payload.get("session_id")
-        record = json.loads(value)
-        return isinstance(record, dict) and bool(session) and record.get("session_id") == session
-    except (OSError, UnicodeError, ValueError):
+            return marker.read_text(encoding="utf-8").strip() == "1"
+        for path in marker.parent.glob(f"{marker.name}-*"):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if (
+                    isinstance(record, dict)
+                    and record.get("session_id") == payload.get("session_id")
+                    and isinstance(record.get("written_at_ms"), (int, float))
+                ):
+                    return True
+            except (OSError, UnicodeError, ValueError):
+                continue
         return False
+    except (OSError, UnicodeError):
+        return False
+
+
+def cleanup_native_markers(payload: dict, *, before_ms: float) -> None:
+    """Remove this session's expired markers without touching queued prompts."""
+    session = _session_digest(payload)
+    if session is None:
+        return
+    try:
+        directory = session_env_path().parent
+        for path in directory.glob(f"{TURN_NATIVE_MARKER}-{session}-*"):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                written = record.get("written_at_ms") if isinstance(record, dict) else None
+                if isinstance(written, (int, float)) and written < before_ms:
+                    _remove_state_file(path)
+            except (OSError, UnicodeError, ValueError):
+                continue
+    except (OSError, RuntimeError):
+        return
 
 
 def _prompt_claim_digest(payload: dict) -> str | None:
@@ -2304,7 +2332,12 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         event == "SessionEnd" or (event == "SessionStart" and payload.get("source") != "compact")
     ):
         with suppress(RuntimeError):
-            _remove_state_file(session_env_path().parent / CLAUDE_NATIVE_MARKER_FILE)
+            session = _session_digest(payload)
+            if session is not None:
+                for marker in session_env_path().parent.glob(
+                    f"{CLAUDE_NATIVE_MARKER_FILE}-{session}-*"
+                ):
+                    _remove_state_file(marker)
     if event == "SessionEnd" and agent == AGENT_CLAUDE:
         task = _session_file(payload, "task")
         if task is not None:
@@ -2468,10 +2501,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent", choices=(AGENT_CLAUDE, AGENT_CODEX), required=True)
     parser.add_argument("--record-root-model", dest="record_root_model")
+    parser.add_argument("--cleanup-native-markers-before", type=float)
     args = parser.parse_args()
     try:
         payload = json.load(sys.stdin)
     except (OSError, UnicodeError, ValueError):
+        return
+    if args.cleanup_native_markers_before is not None:
+        if isinstance(payload, dict):
+            cleanup_native_markers(payload, before_ms=args.cleanup_native_markers_before)
         return
     if args.record_root_model is not None:
         if not isinstance(payload, dict) or not record_session_root_model(
