@@ -1103,16 +1103,6 @@ def _remember_user_task(payload: dict, *, agent: str) -> bool:
     it. Reports whether this turn's task is remembered: a publication failure reports
     False, so a route never promises an attach with nothing to attach.
     """
-    inspection = os.environ.get("UCODE_CLAUDE_INSPECTION_TEXT")
-    prompt = payload.get("prompt")
-    if (
-        agent == AGENT_CLAUDE
-        and payload.get("source") == "system"
-        and inspection
-        and isinstance(prompt, str)
-        and inspection in prompt
-    ):
-        return True
     if synthetic_prompt(payload):
         # A completion notice continues the turn, even with the orchestrator off.
         return True
@@ -1192,14 +1182,16 @@ def note_spawn(payload: object, *, agent: str) -> None:
 
 
 def synthetic_prompt(payload: dict) -> bool:
-    """The prompt is the completion notice of a spawn this session routed.
+    """Recognize authenticated watchdog inspections and routed-spawn completion notices.
 
-    Only a whole, well-formed notification envelope whose tool_use_id matches a spawn UG routed
-    in this session counts, so text a user types or pastes is always treated as a new request.
+    A completion notice must name a spawn from this session; user text stays a new request.
     """
     prompt = payload.get("prompt")
     if not isinstance(prompt, str):
         return False
+    inspection = os.environ.get("UCODE_CLAUDE_INSPECTION_TEXT")
+    if payload.get("source") == "system" and inspection and inspection in prompt:
+        return True
     match = _TASK_NOTIFICATION.fullmatch(prompt)
     path = _session_file(payload, "spawned-tool-uses")
     if match is None or path is None:
@@ -2694,6 +2686,9 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         if task is not None:
             suffix = task.name.removeprefix("orchestrator-task-")
             if agent == AGENT_CODEX:
+                marker = _turn_marker(payload, agent)
+                if marker is not None:
+                    _remove_state_file(marker)
                 for path in task.parent.glob(f"orchestrator-task-*-{suffix}"):
                     _remove_state_file(path)
             for kind in (
