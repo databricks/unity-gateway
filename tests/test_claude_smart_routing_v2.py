@@ -999,7 +999,38 @@ class TestFirstPromptHook:
 
         response = claude_pty.request_first_prompt_route(tmp_path / "first.sock", payload)
         assert claude_pty.first_prompt_hook_output(response) is None
+        assert orchestrator.held_prompt_pick(payload) is None
         assert not orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
+
+    @requires_pty
+    def test_first_prompt_hold_preserves_pick_for_one_replay(self, tmp_path, monkeypatch):
+        controls: dict[str, str] = {}
+        session_env.start_session(controls)
+        for key, value in controls.items():
+            monkeypatch.setenv(key, value)
+        socket_path = tmp_path / "first.sock"
+        stop = threading.Event()
+        ready = threading.Event()
+        claude_pty.serve_first_prompt_socket(
+            socket_path,
+            lambda _prompt: claude_pty.FirstPromptRoute(
+                model="sonnet", display_model="sonnet", rationale="Narrow task"
+            ),
+            lambda _prompt, _model: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        payload = {"session_id": "s1", "turn_id": "turn1", "prompt": "fix the parser"}
+        try:
+            assert ready.wait(5)
+            assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
+            assert not orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
+            assert claude_pty.request_first_prompt_route(socket_path, payload)["action"] == "block"
+            assert orchestrator.held_prompt_pick(payload) == "sonnet"
+            assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
+            assert not orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
+        finally:
+            stop.set()
 
     @requires_pty
     def test_replay_makes_no_second_router_call(self, tmp_path, monkeypatch):
@@ -1031,12 +1062,14 @@ class TestFirstPromptHook:
             assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
             first = claude_pty.request_first_prompt_route(socket_path, payload)
             assert first["action"] == "block"
+            # The hold's selection is kept for the replayed prompt's route: the stacked
+            # hook consumer reuses this pick instead of paying a second router call.
+            assert orchestrator.held_prompt_pick(payload) == "sonnet"
             replay = claude_pty.request_first_prompt_route(socket_path, payload)
             assert replay == {"action": "allow"}
             # The hold routed this prompt once; the replay is allowed through without
             # consulting the router again, so no second call can pick a different model.
             assert router_calls == ["fix the parser"]
-            # The replay marker lets the replayed prompt's hook claim its route once.
             assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
         finally:
             stop.set()
