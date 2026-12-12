@@ -146,7 +146,21 @@ _PROMPT_AGENT_TOKEN_LIMIT = 64
 _SKILL_BODY_MARKER = "Base directory for this skill: "
 
 
+THIN_ROOT_GUIDANCE = """Thin root: once the delegation gate says delegate, dispatch on your first
+turn with the user's task and a compact brief; do not gather evidence first. When the child
+returns, make one final turn that relays its result. Run at most one verification command, and
+only when the task requires checking an artifact; do not re-read or re-run the child's work."""
+
+
+FAST_DISPATCH_GUIDANCE = """Fast dispatch: once the delegation gate says delegate, make the dispatch your first action
+instead of reading, searching, or running commands yourself; the owner has the full toolset and does
+that work. Brief the owner with every named path, the acceptance criteria, and the exact path of each
+required output artifact. When it returns, check that any required artifact exists and do not redo
+its work."""
 VERBATIM_BRIEF_NOTE = "Parent note:"
+REVIEW_ROLE_GUIDANCE = """Review spawns: when the task is a code review (it asks you to review a
+pull request, diff, or change for defects), spawn the owner as the reviewer role: Codex
+spawn_agent with agent_type "reviewer"; Claude subagent_type ug-smart-router:reviewer."""
 SELECTIVE_DECLINE_REASON = (
     "Smart Router picked a model that is not cheaper than this session for this task, so handle "
     "this task yourself: do the whole task directly here and do not delegate it again."
@@ -365,7 +379,19 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
         workflow = _without_frontmatter(workflow)
     if role_plugin:
         workflow = workflow.replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{role_plugin}:")
-    guidance = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
+    # The verbatim-brief rules describe context only a routed delegate turn attaches, so
+    # they ride with the route hook's delegate instruction, never the standing context:
+    # a standing copy would promise an attach on turns that never route. Claude Code
+    # caps hook context at CLAUDE_ADDITIONAL_CONTEXT_LIMIT and the entrypoint plus its
+    # description header already fill that budget, so the standing guidance rides only
+    # Codex's context; a Claude root on a delegating turn gets the same rules condensed
+    # in the routing hook's delegate instruction. That condensed text is not part of
+    # this core: the slice that wires the prompt route supplies it as
+    # PROMPT_DELEGATE_CONTEXT.
+    if agent == AGENT_CODEX:
+        for text in (THIN_ROOT_GUIDANCE, FAST_DISPATCH_GUIDANCE, REVIEW_ROLE_GUIDANCE):
+            workflow = f"{workflow}\n\n{text}"
+    description = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
     # Each agent names its own instruction surfaces; a shared notice must not name the
     # other agent's files.
     sources = (
@@ -381,7 +407,7 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
         f"Skill directory: {directory}\n"
         "If the workflow is truncated and not already in context, read "
         f"{entrypoint.name} in that directory before proceeding.\n\n"
-        f"{guidance}{workflow}"
+        f"{description}{workflow}"
     )
     if appendix:
         context = f"{context}\n\n{appendix}"
@@ -1090,6 +1116,13 @@ def synthetic_prompt(payload: dict) -> bool:
     return match.group("tool_use_id") in spawned
 
 
+def _answer_delivery_context() -> str:
+    marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
+    if marker.is_file():
+        return claude_answer_delivery.AVAILABLE_CONTEXT
+    return claude_answer_delivery.UNAVAILABLE_CONTEXT
+
+
 def _orchestrating(agent: str) -> bool:
     state = _SPAWN_STATE.get()
     key = f"orchestrating:{agent}"
@@ -1793,11 +1826,15 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         context = active_context(agent)
         if context is None:
             return None
+        # The transcript/skill checks stay behind the readable-workflow gate: an
+        # unreadable skill never pays for a scan.
+        skill = agent == AGENT_CLAUDE and (
+            installed_skill_active(payload)
+            or (event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload))
+        )
         remind = True
         if agent == AGENT_CLAUDE:
-            if installed_skill_active(payload) or (
-                event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload)
-            ):
+            if skill:
                 context = INSTALLED_SKILL_CONTEXT
                 remind = False
             elif caller_agents_active(payload):
@@ -1810,13 +1847,7 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
                 remind = False
         if agent == AGENT_CLAUDE:
             # Answer delivery concerns the output surface, so it applies under a skill too.
-            marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
-            delivery = (
-                claude_answer_delivery.AVAILABLE_CONTEXT
-                if marker.is_file()
-                else claude_answer_delivery.UNAVAILABLE_CONTEXT
-            )
-            context = f"{delivery}\n\n{context}"
+            context = f"{_answer_delivery_context()}\n\n{context}"
     if agent == AGENT_CLAUDE:
         return claude_hook_output(payload, f"{note}{context}", remind=remind)
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
