@@ -405,14 +405,11 @@ def test_codex_spawn_hook_attaches_the_verbatim_task_on_a_delegating_turn(monkey
     assert delegated["hookSpecificOutput"]["additionalContext"].startswith(
         orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CODEX]
     )
-    monkeypatch.setattr(
-        codex_routing,
-        "request_routing_decision",
-        lambda *_args, **_kwargs: (
-            codex_routing.RoutingDecision(model="databricks-gpt-5-5", rationale="r"),
-            None,
-        ),
-    )
+
+    def no_second_route(*_args, **_kwargs):
+        raise AssertionError("the prompt-pinned owner must not be routed again")
+
+    monkeypatch.setattr(codex_routing, "request_routing_decision", no_second_route)
     spawn = {
         "session_id": payload["session_id"],
         "turn_id": payload["turn_id"],
@@ -425,6 +422,7 @@ def test_codex_spawn_hook_attaches_the_verbatim_task_on_a_delegating_turn(monkey
         token="token",
         available_models=["databricks-gpt-5-5"],
     )
+    assert output["hookSpecificOutput"]["updatedInput"]["model"] == "databricks-glm-5-3-flash"
     # The delegate instruction tells the Codex root to send only the short note, so
     # the spawn hook itself must attach the user's request to the owner's brief.
     assert output["hookSpecificOutput"]["updatedInput"]["message"] == (
@@ -793,6 +791,21 @@ def test_compaction_inside_a_native_turn_redelivers_the_turn_instruction(monkeyp
     else:
         # Codex keeps the standing context; the instruction only supersedes delegation.
         assert _delivered_skill() in context
+
+
+def test_compaction_without_prompt_id_keeps_a_valid_context(monkeypatch):
+    _feature_on(monkeypatch)
+    active = {"session_id": "compact-no-id", "prompt_id": "p1"}
+    orchestrator._write_turn_path(active, agent=AGENT_CLAUDE, native=True)
+    compact = {
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+        "session_id": "compact-no-id",
+    }
+    output = orchestrator.hook_output(compact, agent=AGENT_CLAUDE)
+    assert isinstance(output["hookSpecificOutput"]["additionalContext"], str)
+    assert not orchestrator.native_turn(compact, agent=AGENT_CLAUDE)
+    assert orchestrator.native_turn(active, agent=AGENT_CLAUDE)
 
 
 def test_compaction_inside_a_native_turn_keeps_the_caller_agents_workflow(monkeypatch):
