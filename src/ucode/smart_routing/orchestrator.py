@@ -284,16 +284,14 @@ def sync_hooks(doc: dict, *, agent: str) -> None:
     if agent == AGENT_CODEX:
         hook["command_windows"] = subprocess.list2cmdline(argv)
     groups = {}
-    if agent == AGENT_CLAUDE:
-        # SessionEnd also removes the mod-route dedupe markers routing writes with the
-        # orchestrator feature off, so its cleanup registers for every routed session;
-        # the context-delivery events stay gated on the feature.
+    if agent == AGENT_CLAUDE or feature_enabled(agent=agent):
+        # Claude also cleans mod-route state with orchestration off.
         groups["SessionEnd"] = [{"hooks": [hook]}]
     if feature_enabled(agent=agent):
         groups["UserPromptSubmit"] = [{"hooks": [hook]}]
         groups["SessionStart"] = [
             {
-                "matcher": "compact|resume" if agent == AGENT_CLAUDE else "compact",
+                "matcher": "compact|resume" if agent == AGENT_CLAUDE else "startup|resume|compact",
                 "hooks": [hook],
             }
         ]
@@ -386,8 +384,7 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
     # description header already fill that budget, so the standing guidance rides only
     # Codex's context; a Claude root on a delegating turn gets the same rules condensed
     # in the routing hook's delegate instruction. That condensed text is not part of
-    # this core: the slice that wires the prompt route supplies it as
-    # PROMPT_DELEGATE_CONTEXT.
+    # this core: the slice that wires the prompt route supplies it.
     if agent == AGENT_CODEX:
         for text in (THIN_ROOT_GUIDANCE, FAST_DISPATCH_GUIDANCE, REVIEW_ROLE_GUIDANCE):
             workflow = f"{workflow}\n\n{text}"
@@ -1003,16 +1000,6 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
 
     With the orchestrator off the remembered prompt is cleared, so no later brief carries it.
     """
-    inspection = os.environ.get("UCODE_CLAUDE_INSPECTION_TEXT")
-    prompt = payload.get("prompt")
-    if (
-        agent == AGENT_CLAUDE
-        and payload.get("source") == "system"
-        and inspection
-        and isinstance(prompt, str)
-        and inspection in prompt
-    ):
-        return
     if synthetic_prompt(payload):
         # A completion notice continues the turn; the user's request stays the task, even
         # with the orchestrator off. Checked first so a prompt reads the spawn history
@@ -1091,14 +1078,16 @@ def note_spawn(payload: object, *, agent: str) -> None:
 
 
 def synthetic_prompt(payload: dict) -> bool:
-    """The prompt is the completion notice of a spawn this session routed.
+    """Recognize authenticated watchdog inspections and routed-spawn completion notices.
 
-    Only a whole, well-formed notification envelope whose tool_use_id matches a spawn UG routed
-    in this session counts, so text a user types or pastes is always treated as a new request.
+    A completion notice must name a spawn from this session; user text stays a new request.
     """
     prompt = payload.get("prompt")
     if not isinstance(prompt, str):
         return False
+    inspection = os.environ.get("UCODE_CLAUDE_INSPECTION_TEXT")
+    if payload.get("source") == "system" and inspection and inspection in prompt:
+        return True
     match = _TASK_NOTIFICATION.fullmatch(prompt)
     path = _session_file(payload, "spawned-tool-uses")
     if match is None or path is None:
@@ -1781,10 +1770,26 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
     event = payload.get("hook_event_name")
-    if event == "SessionEnd" and agent == AGENT_CLAUDE:
+    if agent == AGENT_CODEX and event == "SessionStart" and payload.get("source") != "compact":
         task = _session_file(payload, "task")
         if task is not None:
             suffix = task.name.removeprefix("orchestrator-task-")
+            for path in task.parent.glob(f"orchestrator-task-*-{suffix}"):
+                _remove_state_file(path)
+            marker = _session_file(payload, "turn-native")
+            if marker is not None:
+                _remove_state_file(marker)
+        return None
+    if event == "SessionEnd":
+        task = _session_file(payload, "task")
+        if task is not None:
+            suffix = task.name.removeprefix("orchestrator-task-")
+            if agent == AGENT_CODEX:
+                marker = _session_file(payload, "turn-native")
+                if marker is not None:
+                    _remove_state_file(marker)
+                for path in task.parent.glob(f"orchestrator-task-*-{suffix}"):
+                    _remove_state_file(path)
             for kind in (
                 "task",
                 "pick",
@@ -1802,8 +1807,6 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
                 _remove_state_file(marker)
         return None
     if event == "UserPromptSubmit":
-        # _remember_user_task itself tells a completion notice from a user request, so
-        # the spawn-history tail is read once per prompt instead of twice.
         if agent == AGENT_CLAUDE:
             _remember_user_task(payload, agent=agent)
     elif not (
