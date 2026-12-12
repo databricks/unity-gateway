@@ -26,6 +26,8 @@ ROUTE_VALIDATION_MOD_EVENT = "route-validation-mod"
 MOD_EVENTS = frozenset({ROUTE_SUBAGENT_MOD_EVENT, ROUTE_VALIDATION_MOD_EVENT})
 FIRST_PROMPT_HOOK_MARKER = f"{ROUTING_HOOK_COMMAND_MARKER} {ROUTE_FIRST_PROMPT_EVENT}"
 FIRST_PROMPT_SOCKET_ENV = "UCODE_CLAUDE_V2_SOCKET"
+HOLD_PENDING = "pending"
+HOLD_FAILED = "failed"
 
 
 def sync_smart_routing_hooks(doc: dict, state: dict, *, enabled: bool) -> None:
@@ -68,16 +70,20 @@ def held_prompt_digest(prompt: str) -> str:
 def first_prompt_hold_owns(prompt: object) -> bool:
     """Whether this prompt is being routed by the launch's first-prompt hold."""
     socket_path = os.environ.get(FIRST_PROMPT_SOCKET_ENV)
-    if not socket_path or not isinstance(prompt, str) or prompt.lstrip().startswith("/"):
+    if (
+        not socket_path
+        or not isinstance(prompt, str)
+        or not prompt.strip()
+        or prompt.lstrip().startswith("/")
+    ):
         return False
     path = Path(socket_path)
     if not path.exists():
         return False
     try:
-        return held_prompt_record(path).read_text(encoding="utf-8") == held_prompt_digest(prompt)
+        record = held_prompt_record(path).read_text(encoding="utf-8")
+        return record == HOLD_PENDING or record == held_prompt_digest(prompt)
     except FileNotFoundError:
-        # No record: nothing is held (routing fell back, or nothing was claimed yet),
-        # or the hold retired with its socket. Either way the hold owns no prompt.
         return False
     except (OSError, UnicodeError):
         return False

@@ -28,7 +28,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ucode import metrics
-from ucode.smart_routing.claude_hooks import held_prompt_digest, held_prompt_record
+from ucode.smart_routing.claude_hooks import (
+    HOLD_FAILED,
+    HOLD_PENDING,
+    held_prompt_digest,
+    held_prompt_record,
+)
 from ucode.smart_routing.v2 import ClaudeRoutingSetupError, format_routing_notice
 
 MAX_MODEL_NAME_LEN = 200
@@ -288,15 +293,25 @@ def serve_first_prompt_socket(
     """Serve the hook protocol, blocking exactly one non-command prompt."""
 
     def serve() -> None:
+        attempted = False
         claimed = False
+        server = None
+        bound = False
         try:
             _retire_hold(path)
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             server.bind(str(path))
+            bound = True
             os.chmod(path, 0o600)
+            _publish_hold_record(path, HOLD_PENDING)
             server.listen(4)
             server.settimeout(0.5)
         except OSError as exc:
+            if server is not None:
+                server.close()
+            if bound:
+                with contextlib.suppress(OSError):
+                    _retire_hold(path)
             log(f"[ERR] first-prompt socket bind failed: {exc!r}")
             return
         log(f"[READY] first-prompt socket {path}")
@@ -322,25 +337,35 @@ def serve_first_prompt_socket(
                         is_command = isinstance(prompt, str) and prompt.lstrip().startswith("/")
                         if (
                             is_route
-                            and not claimed
+                            and not attempted
                             and isinstance(prompt, str)
                             and prompt.strip()
                             and not is_command
                         ):
-                            routed = route_prompt(prompt)
-                            model = routed.model
-                            display_model = routed.display_model
-                            rationale = routed.rationale
-                            if valid_model_name(model):
-                                _publish_hold_record(path, held_prompt_digest(prompt))
-                                claimed = True
-                                response = {
-                                    "action": "block",
-                                    "model": model,
-                                    "rationale": rationale,
-                                }
-                                response["display_model"] = display_model
-                                blocked = (prompt, model)
+                            attempted = True
+                            digest = held_prompt_digest(prompt)
+                            try:
+                                _publish_hold_record(path, digest)
+                                routed = route_prompt(prompt)
+                                model = routed.model
+                                display_model = routed.display_model
+                                rationale = routed.rationale
+                                if valid_model_name(model):
+                                    _publish_hold_record(path, digest)
+                                    claimed = True
+                                    response = {
+                                        "action": "block",
+                                        "model": model,
+                                        "rationale": rationale,
+                                    }
+                                    response["display_model"] = display_model
+                                    blocked = (prompt, model)
+                            finally:
+                                if not claimed:
+                                    try:
+                                        _publish_hold_record(path, HOLD_FAILED)
+                                    except OSError:
+                                        _retire_hold(path)
                         elif (
                             is_route
                             and claimed
