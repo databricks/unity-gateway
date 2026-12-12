@@ -469,13 +469,17 @@ async function publishNativeTurnWindow($: EngineInterface, options: PluginOption
       started_at_ms: endsBefore === null ? null : startedAt ?? null,
       ends_before_ms: endsBefore ?? null,
     }),
+    timeoutMs: ROOT_PUBLICATION_TIMEOUT_MS,
   });
 }
 
-type NativeWindowPublication = { pending?: Promise<void> };
+type NativeWindowPublication = { pending?: Promise<void>; key?: string };
 
 // ponytail: compact can beat this async write; await it at compact if guidance must be guaranteed.
 function queueNativeTurnWindow($: EngineInterface, options: PluginOptions, state: NativeWindowPublication, startedAt?: number, endsBefore?: number | null): void {
+  const key = `${startedAt ?? 'unknown'}:${endsBefore === null ? 'unknown' : endsBefore ?? 'open'}`;
+  if (state.key === key) return;
+  state.key = key;
   const publication = (state.pending ?? Promise.resolve()).then(() => publishNativeTurnWindow($, options, startedAt, endsBefore));
   state.pending = publication.catch(() => {});
 }
@@ -878,6 +882,7 @@ export function register(on: On, options: PluginOptions): void {
   }
 
   on('session.start', async ($, e, next) => {
+    nativeWindowPublication.key = undefined;
     nativeTurnStartedAt = undefined;
     nativeTurnId = undefined;
     queuedNativeTurnStarts.length = 0;
@@ -931,6 +936,7 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
+    nativeWindowPublication.key = undefined;
     nativeTurnStartedAt = undefined;
     nativeTurnId = undefined;
     queuedNativeTurnStarts.length = 0;
@@ -1139,6 +1145,7 @@ export function register(on: On, options: PluginOptions): void {
       reviewableSpawn: async () => {
         try {
           return canReviewRewrittenSpawn({
+            autoMode: options.ENABLE_SMART_ROUTER_AUTO_MODE,
             serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
             nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
             telemetry: await $.env.get('DISABLE_TELEMETRY'),

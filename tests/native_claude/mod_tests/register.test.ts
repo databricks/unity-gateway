@@ -834,6 +834,7 @@ test('queued native turns retain distinct marker windows and clean the finished 
   expect(await describe()).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
   await firstWindow;
   expect(windows.at(-1)).toEqual({ session_id: 'session-1', started_at_ms: 1000, ends_before_ms: 2000 });
+  expect(windows.filter(window => window.started_at_ms === 1000 && window.ends_before_ms === null)).toHaveLength(1);
   delete markers[nativeMarkerName];
   expect(await describe()).toContain('Delegate under the orchestrator.');
   markers[nativeMarkerName] = JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 });
@@ -970,7 +971,7 @@ test('publishes the current prompt window for compaction', { options: ORCHESTRAT
   let done!: () => void;
   const published = new Promise<void>(resolve => { done = resolve; });
   on('fs.write', () => { throw new Error('mod must not write session files'); });
-  on('process.run', ($, e) => { if (e.argv.includes('--record-native-window')) { writes.push(e.init.stdin); done(); } return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
+  on('process.run', ($, e) => { if (e.argv.includes('--record-native-window')) { expect(e.init.timeoutMs).toBe(5000); writes.push(e.init.stdin); done(); } return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
   on('prompt.submit', ($, e) => ({ text: e.text }));
   await clock.set(1000);
   await $.prompt.submit({ text: 'request' });
