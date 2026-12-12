@@ -861,6 +861,7 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_rates(tmp_path, mon
         # cannot publish after close or leak into later tests.
         stop.set()
         refresh.join(2)
+        assert not refresh.is_alive()
     finally:
         stop.set()
         server.shutdown()
@@ -904,6 +905,7 @@ def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypat
         if refresh is not None:
             refresh.join(2)
         writes.close()
+    assert refresh is not None and not refresh.is_alive()
     assert read_price_cache(cache) is None
 
 
