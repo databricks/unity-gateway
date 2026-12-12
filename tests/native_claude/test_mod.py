@@ -24,7 +24,7 @@ from test_credentials import _STREAM
 from tests.native_claude.messages_api import messages_api
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
-from ucode.constants import SMART_ROUTING_ENV_KEYS
+from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
 from ucode.databricks import AnthropicModelCatalog
 from ucode.smart_routing import claude_statusline, config, orchestrator, savings, session_env
 from ucode.smart_routing.v2 import (
@@ -69,6 +69,56 @@ def _recorded_usage(path: Path, entry_count: int, *, output_tokens: int = 0) -> 
 
 
 _MOD_TEST_ROOT = Path(__file__).with_name("mod_tests")
+
+
+def test_native_turn_writer_and_mod_reader_agree(tmp_path, monkeypatch):
+    controls = tmp_path / "env.json"
+    controls.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    mod = Path(orchestrator.__file__).parents[1] / "agents/claude_mods/register.ts"
+    node = shutil.which("node")
+    assert node is not None
+    script = """
+import { readFile } from 'node:fs/promises';
+const { register } = await import(process.argv[1]);
+let describe;
+register((event, ...args) => { if (event === 'tool.describe') describe = args.at(-1); }, {
+  orchestratorInstructions: 'Delegate under the orchestrator.',
+  orchestratorTurnMarker: 'orchestrator-turn-native',
+});
+const env = {
+  UCODE_SESSION_ENV_FILE: process.argv[2],
+  ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
+  ENABLE_SMART_ROUTER_ORCHESTRATOR: '1',
+};
+const engine = { env: { get: async name => env[name] }, fs: { read: path => readFile(path, 'utf8') } };
+const result = await describe(engine, { tool: 'Agent', description: 'Host' }, async event => event);
+console.log(result.description);
+"""
+
+    def description():
+        result = subprocess.run(
+            [
+                node,
+                "--experimental-strip-types",
+                "--input-type=module",
+                "-e",
+                script,
+                mod.as_uri(),
+                str(controls),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        return result.stdout
+
+    assert "Delegate under the orchestrator." in description()
+    orchestrator._write_turn_path({}, agent=AGENT_CLAUDE, native=True)
+    assert "Delegate under the orchestrator." not in description()
+    orchestrator._write_turn_path({}, agent=AGENT_CLAUDE, native=False)
+    assert "Delegate under the orchestrator." in description()
 
 
 @pytest.mark.parametrize("case", AUTO_VALIDATION_CASES)

@@ -228,6 +228,7 @@ test('a later record waits for a slow earlier interpreter', async () => {
   try {
     atModel('fresh-main');
     await handler(engine, modelSetEvent('fresh-main'), next);
+    await new Promise(resolve => setTimeout(resolve, 0));
     // Only the first interpreter has started; the second record waits for its chain link.
     expect(runs.length).toBe(1);
   } finally {
