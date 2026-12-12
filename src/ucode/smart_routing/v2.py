@@ -646,6 +646,7 @@ def _codex_savings_launch(
         return
     workspace = state_workspace_key(state) or state["workspace"]
     price_cache = pricing.price_cache_path(controls.parent, workspace)
+    prepared: threading.Thread | None = None
     try:
         if interactive and show_savings:
             (controls.parent / "savings-spawns").mkdir(exist_ok=True)
@@ -666,20 +667,26 @@ def _codex_savings_launch(
                 workspace, token, sorted(services), price_cache, file_writes=file_writes
             )
         else:
-            # Wait for prices, but never let a trickling response block the app server.
-            deadline = time.monotonic() + APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
-            refresh = threading.Thread(
-                target=_refresh_savings_prices,
-                args=(workspace, token, sorted(services), price_cache),
-                kwargs={
-                    "file_writes": file_writes,
-                    "request_timeout": APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS,
-                },
-                name="ug-app-server-prices",
-                daemon=True,
-            )
-            refresh.start()
-            refresh.join(max(0, deadline - time.monotonic()))
+            # The first app-server hook needs prices cached before the client can submit a
+            # prompt, and a POSIX launch execs this process away, so the fetch cannot
+            # outlive startup: refresh only what the fresh cache lacks, bounded in time.
+            cached = pricing.read_price_cache(price_cache) or {}
+            missing = {service for service in services if pricing.model_key(service) not in cached}
+            if missing:
+                prepared = threading.Thread(
+                    target=_refresh_savings_prices,
+                    args=(workspace, token, sorted(missing), price_cache),
+                    kwargs={
+                        "file_writes": file_writes,
+                        "request_timeout": APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS,
+                    },
+                    name="ug-app-server-prices",
+                    daemon=True,
+                )
+                prepared.start()
+                # A slow rates API may still be mid-response when this bound expires; that
+                # session routes without those prices until the next launch refreshes them.
+                prepared.join(APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS)
     except (OSError, RuntimeError, ValueError) as exc:
         metrics.failure(
             metrics.SAVINGS_SETUP_OPERATION,
@@ -687,7 +694,7 @@ def _codex_savings_launch(
             continued_with_fallback=True,
             workspace=workspace,
         )
-    yield
+    yield prepared
 
 
 def _claude_mod_launch_args(options: Mapping[str, object]) -> list[str]:

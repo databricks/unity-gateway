@@ -834,9 +834,6 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_rates(tmp_path, mon
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
-    # The response stays active beyond the asserted startup bound even without the fix.
-    timer = threading.Timer(1.5, stop.set)
-    timer.start()
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
@@ -853,41 +850,113 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_rates(tmp_path, mon
             ["system.ai.gpt-6-luna"],
             interactive=False,
             file_writes=writes,
-        ):
+        ) as refresh:
             elapsed = time.monotonic() - before
+            # The launch returns when the bound expires, not when the response does.
             assert elapsed < 1
             assert started.wait(1)
-            assert not finished.is_set()
-    finally:
-        writes.close()
+        assert refresh is not None
+        # End the trickling response before teardown so the abandoned refresh finishes and
+        # cannot publish after close or leak into later tests.
         stop.set()
-        timer.cancel()
+        refresh.join(2)
+    finally:
+        stop.set()
         server.shutdown()
         server.server_close()
         server_thread.join()
+        writes.close()
         assert finished.wait(2)
 
 
-@pytest.mark.parametrize("platform", ["nt", "posix"])
-def test_orchestrated_app_server_refreshes_prices_before_launch(tmp_path, monkeypatch, platform):
+def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypatch):
+    release = threading.Event()
+
+    def hang(_workspace, _token, _models, **_kwargs):
+        release.wait(10)
+        return [], "released without rates"
+
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
-    monkeypatch.setattr(v2, "os", SimpleNamespace(name=platform, environ=os.environ))
-    calls = []
-    monkeypatch.setattr(
-        v2, "_start_savings_price_refresh", lambda *_a, **_kw: calls.append("background")
-    )
-    monkeypatch.setattr(v2, "_refresh_savings_prices", lambda *_a, **_kw: calls.append("inline"))
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", hang)
+    monkeypatch.setattr(v2, "APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS", 0.2)
     controls = tmp_path / "env.json"
     controls.write_text("{}")
-    with v2._codex_savings_launch(
-        {"workspace": WORKSPACE},
-        controls,
-        "token",
-        [MAIN],
-        interactive=False,
-        file_writes=SessionFileWrites(),
-    ):
-        assert calls == ["inline"]
+    cache = price_cache_path(controls.parent, WORKSPACE)
+    writes = SessionFileWrites()
+    refresh = None
+    try:
+        before = time.monotonic()
+        with v2._codex_savings_launch(
+            {"workspace": WORKSPACE},
+            controls,
+            "token",
+            [MAIN],
+            interactive=False,
+            file_writes=writes,
+        ) as refresh:
+            # The join bound, not the fetch, ends the app-server wait.
+            assert time.monotonic() - before < 1
+        assert refresh is not None
+    finally:
+        release.set()
+        if refresh is not None:
+            refresh.join(2)
+        writes.close()
+    assert read_price_cache(cache) is None
+
+
+def test_orchestrated_app_server_refreshes_only_missing_prices(tmp_path, monkeypatch):
+    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
+    requests = []
+
+    def endpoint_rates(_workspace, _token, models, **_kwargs):
+        requests.append(set(models))
+        return (
+            [
+                {
+                    "model_service": model,
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [{"token_type": "TOKEN_TYPE_INPUT", "cost": 1}],
+                        }
+                    ],
+                }
+                for model in models
+            ],
+            None,
+        )
+
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", endpoint_rates)
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    cache = price_cache_path(controls.parent, WORKSPACE)
+    writes = SessionFileWrites()
+    try:
+        # The first app-server launch caches prices before its first hook can fire.
+        with v2._codex_savings_launch(
+            {"workspace": WORKSPACE},
+            controls,
+            "token",
+            [MAIN, "system.ai.gpt-6-luna"],
+            interactive=False,
+            file_writes=writes,
+        ):
+            assert read_price_cache(cache) is not None
+        assert requests == [{"system.ai.gpt-6-astra", "system.ai.gpt-6-luna"}]
+        # A fresh cache serves the next launch without another fetch or startup wait.
+        with v2._codex_savings_launch(
+            {"workspace": WORKSPACE},
+            controls,
+            "token",
+            [MAIN, "system.ai.gpt-6-luna"],
+            interactive=False,
+            file_writes=writes,
+        ):
+            assert read_price_cache(cache) is not None
+        assert requests == [{"system.ai.gpt-6-astra", "system.ai.gpt-6-luna"}]
+    finally:
+        writes.close()
 
 
 @pytest.mark.parametrize(

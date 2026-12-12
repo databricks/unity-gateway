@@ -989,9 +989,9 @@ class TestLaunchCodex:
     ):
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
         monkeypatch.setattr(v2, "os", SimpleNamespace(name=platform, environ=os.environ))
-        if platform == "nt":
-            # Hold the background publication to exercise a hook arriving immediately after launch.
-            monkeypatch.setattr(v2, "_start_savings_price_refresh", lambda *_a, **_kw: None)
+        # App-server launches prepare prices on every platform: a POSIX launch execs this
+        # process away, so the cache must be filled before the hook can arrive, and the
+        # platform param stays for the app-server session-directory branches below.
         monkeypatch.setattr(
             v2,
             "fetch_endpoint_rates",
