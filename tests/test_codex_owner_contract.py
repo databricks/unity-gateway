@@ -454,6 +454,50 @@ def _turn_brief(payload: dict, note: str) -> str | None:
     return composed["tool_input"]["message"]
 
 
+def test_authenticated_inspection_preserves_the_delegated_turn(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    payload = _route_payload("inspection-owner")
+    orchestrator.prompt_route_output(
+        payload, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CLAUDE
+    )
+    paths = [orchestrator._session_file(payload, kind) for kind in ("task", "pick", "delegated")]
+    before = [path.read_bytes() for path in paths]
+    inspection = "Inspect these existing agents once."
+    monkeypatch.setenv("UCODE_CLAUDE_INSPECTION_TEXT", inspection)
+    event = {**payload, "source": "system", "prompt": inspection, "prompt_id": "inspection"}
+    assert orchestrator.prompt_route_output(event, None, "", agent=AGENT_CLAUDE) is None
+    assert [path.read_bytes() for path in paths] == before
+    assert not orchestrator.synthetic_prompt({**event, "source": "user"})
+    assert not orchestrator.synthetic_prompt({**event, "prompt": "different inspection"})
+
+
+def test_codex_session_end_removes_its_task_files_only(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CODEX)
+    own = _route_payload("codex-end-own")
+    other = _route_payload("codex-end-other")
+    for payload in (own, other):
+        orchestrator.prompt_route_output(
+            payload, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CODEX
+        )
+    own_task = orchestrator._codex_task_file(own)
+    other_task = orchestrator._codex_task_file(other)
+    assert own_task.is_file() and other_task.is_file()
+    orchestrator._write_turn_path(own, agent=AGENT_CODEX, native=True)
+    orchestrator._write_turn_path(other, agent=AGENT_CODEX, native=True)
+    assert orchestrator.native_turn(own, agent=AGENT_CODEX)
+    assert orchestrator.native_turn(other, agent=AGENT_CODEX)
+    settings = {}
+    orchestrator.sync_hooks(settings, agent=AGENT_CODEX)
+    assert settings["hooks"]["SessionEnd"]
+    orchestrator.hook_output(
+        {"session_id": own["session_id"], "hook_event_name": "SessionEnd"}, agent=AGENT_CODEX
+    )
+    assert not own_task.exists()
+    assert other_task.is_file()
+    assert not orchestrator.native_turn(own, agent=AGENT_CODEX)
+    assert orchestrator.native_turn(other, agent=AGENT_CODEX)
+
+
 def test_codex_task_is_saved_only_for_delegation_and_cleared_at_turn_end(monkeypatch):
     _routed_session(monkeypatch, AGENT_CODEX)
     payload = {**_route_payload("codex-private"), "turn_id": "turn-1"}

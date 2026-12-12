@@ -14,8 +14,8 @@ const ROUTED = {
 };
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 
-function setup(on: On, { launched = true } = {}) {
-  on('session.id', () => ({ value: 'session-1' }));
+function setup(on: On, { launched = true, sessionId = async () => ({ value: 'session-1' }) } = {}) {
+  on('session.id', sessionId);
   on('fs.exists', () => ({ value: false }));
 
   // A routed launch puts its flags in the environment; session.start reads them back
@@ -815,7 +815,7 @@ test('queued native turns retain distinct marker windows and clean the finished 
       if (value.started_at_ms === 1000 && value.ends_before_ms === 2000) firstWindowDone();
       if (value.started_at_ms === 2000 && value.ends_before_ms === null) secondWindowDone();
     }
-    if (e.argv.includes('--cleanup-native-markers-before')) { cleanup = e.argv; finished(); }
+    if (e.argv.includes('--cleanup-native-markers-before')) { expect(e.init.timeoutMs).toBe(5000); cleanup = e.argv; finished(); }
     return { value: { exitCode: 0, stdout: '', stderr: '' } };
   });
   on('turn.complete', () => ({ text: '' }));
@@ -834,6 +834,7 @@ test('queued native turns retain distinct marker windows and clean the finished 
   expect(await describe()).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
   await firstWindow;
   expect(windows.at(-1)).toEqual({ session_id: 'session-1', started_at_ms: 1000, ends_before_ms: 2000 });
+  expect(windows.filter(window => window.started_at_ms === 1000 && window.ends_before_ms === null)).toHaveLength(1);
   delete markers[nativeMarkerName];
   expect(await describe()).toContain('Delegate under the orchestrator.');
   markers[nativeMarkerName] = JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 });
@@ -948,6 +949,7 @@ test('a native marker scan does not read another session\'s files', { options: O
   const own = 'orchestrator-turn-native-84097828fc31a8c8d29210df48901a85-prompt-1001';
   const reads: string[] = [];
   on('fs.list', () => ({ value: [nativeMarkerEntry(foreign), nativeMarkerEntry(own)] }));
+  on('fs.stat', () => ({ value: { kind: 'file', size: 0, mtimeMs: 0, isLink: false } }));
   on('fs.read', ($, e) => {
     reads.push(e.path);
     return { value: e.path.endsWith(foreign) ? JSON.stringify({ session_id: 'other-session', written_at_ms: 1001 }) : e.path.endsWith(own) ? JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 }) : '{}' };
@@ -957,8 +959,9 @@ test('a native marker scan does not read another session\'s files', { options: O
   await clock.set(1000);
   await $.prompt.submit({ text: 'request' });
   expect((await $.tool.describe({ tool: 'Agent', description: 'Host' })).description).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
+  expect((await $.tool.describe({ tool: 'Agent', description: 'Host' })).description).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
   expect(reads.some(path => path.endsWith(foreign))).toBe(false);
-  expect(reads.some(path => path.endsWith(own))).toBe(true);
+  expect(reads.filter(path => path.endsWith(own))).toHaveLength(1);
 });
 
 test('publishes the current prompt window for compaction', { options: ORCHESTRATED }, async ($, on) => {
@@ -970,7 +973,7 @@ test('publishes the current prompt window for compaction', { options: ORCHESTRAT
   let done!: () => void;
   const published = new Promise<void>(resolve => { done = resolve; });
   on('fs.write', () => { throw new Error('mod must not write session files'); });
-  on('process.run', ($, e) => { if (e.argv.includes('--record-native-window')) { writes.push(e.init.stdin); done(); } return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
+  on('process.run', ($, e) => { if (e.argv.includes('--record-native-window')) { expect(e.init.timeoutMs).toBe(5000); writes.push(e.init.stdin); done(); } return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
   on('prompt.submit', ($, e) => ({ text: e.text }));
   await clock.set(1000);
   await $.prompt.submit({ text: 'request' });
@@ -1009,4 +1012,50 @@ test('a delayed older window write cannot replace a newer prompt window', { opti
   await Promise.all([first, second]);
   await secondWritten;
   expect(JSON.parse(stored).started_at_ms).toBe(2000);
+});
+
+test('a queued native window cannot be written under a new session', { options: ORCHESTRATED }, async ($, on) => {
+  let session = 'old-session';
+  let enter!: () => void;
+  let release!: () => void;
+  let resumed!: () => void;
+  const resumedId = new Promise<void>(resolve => { resumed = resolve; });
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let first = true;
+  const { env } = setup(on, { sessionId: async () => {
+    if (first) { first = false; enter(); await held; resumed(); }
+    return { value: session };
+  } });
+  const clock = mock.clock(on);
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  const writes: any[] = [];
+  on('process.run', ($, e) => { if (e.argv.includes('--record-native-window')) writes.push(JSON.parse(e.init.stdin)); return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('session.end', () => ({ sessionId: 'old-session' }));
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'old request' });
+  await entered;
+  session = 'new-session';
+  await $.session.end({ reason: 'clear', sessionId: 'old-session' });
+  release();
+  await resumedId;
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(writes).toEqual([]);
+});
+
+test('orchestration-off prompts do not publish a native window', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  const clock = mock.clock(on);
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.ENABLE_SMART_ROUTER_ORCHESTRATOR = '0';
+  const writes: string[] = [];
+  on('process.run', ($, e) => { if (e.argv.includes('--record-native-window')) writes.push(e.init.stdin); return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('turn.step', async function* ($, e) { return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], usage: null }; });
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'request' });
+  await $.turn.step({ turnId: 'off', index: 0, messageCount: 1, model: 'root' }).next();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(writes).toEqual([]);
 });

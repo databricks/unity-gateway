@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing';
 import { ANIMALS, savedRoutedDisplay } from '../hooks/subagent-routing.ts';
+import { canReviewRewrittenSpawn } from '../hooks/routing-state.ts';
 
 const command = ['/bin/ug', 'claude-router-hook', 'route-subagent-mod'];
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
@@ -1769,6 +1770,10 @@ test('the spawn receipt belongs to the session that made the decision', async ($
   expect(writes.some(w => w.path === '/labels/session-one/effort-call-session.json' && JSON.parse(w.text).session_id === 'session-one')).toBe(true);
 });
 
+test('the local rewrite gate excludes Auto launches', () => {
+  expect(canReviewRewrittenSpawn({ autoMode: '1', serverReview: undefined, nonessentialTraffic: undefined, telemetry: undefined, doNotTrack: undefined } as any)).toBe(false);
+});
+
 for (const scenario of ['normal', 'no-route-command', 'unblinded', 'non-ask', 'server-reviewed', 'auto'] as const) {
   test(`owner brief passes through the shared spawn path (${scenario})`, {
     options: {
@@ -1784,7 +1789,7 @@ for (const scenario of ['normal', 'no-route-command', 'unblinded', 'non-ask', 's
     let attached = false;
     on('session.id', () => ({ value: 'session-brief' }));
     on('session.model', () => ({ value: scenario === 'auto' ? 'ug-auto-test' : 'system.ai.claude-sonnet-5' }));
-    on('env.get', ($, e) => ({ value: e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER' && scenario === 'server-reviewed' ? '1' : e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
+    on('env.get', ($, e) => ({ value: e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER' && scenario === 'server-reviewed' ? '1' : e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' || e.name === 'ENABLE_SMART_ROUTER_ORCHESTRATOR' ? '1' : undefined }));
     on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? task : '{}' }));
     on('settings.read', () => ({ value: {} }));
     const clock = mock.clock(on);
@@ -1792,6 +1797,7 @@ for (const scenario of ['normal', 'no-route-command', 'unblinded', 'non-ask', 's
     on('tool.check', () => ({ decision: 'allow' }));
     on('process.run', ($, e) => {
       if (e.argv.includes('--attach-verbatim-brief')) {
+        expect(e.init.timeoutMs).toBe(35000);
         attached = true;
         return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ prompt: `${task}\n\nParent note: Do the task.` }) } };
       }
@@ -1805,18 +1811,20 @@ for (const scenario of ['normal', 'no-route-command', 'unblinded', 'non-ask', 's
   });
 }
 
-test('a failed attachment never starts an owner with an empty brief', {
+test('a failed attachment keeps the original owner prompt', {
   options: { orchestratorInstructions: 'Delegate under the orchestrator.', routeCommand: [] },
 }, async ($, on) => {
   let ran = false;
+  let sent = '';
   on('session.id', () => ({ value: 'session-brief' }));
-  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : undefined }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : e.name === 'ENABLE_SMART_ROUTER_ORCHESTRATOR' || e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
   on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? 'Fix the parser without losing input.' : e.path.includes('orchestrator-delegated-') ? '{"delegate":true}' : '{}' }));
   on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '' } }));
-  on('tool.call', () => { ran = true; return { result: 'ok' }; });
+  on('tool.call', ($, e) => { ran = true; sent = e.prompt; return { result: 'ok' }; });
   const result = await $.tool.call({ tool: 'Agent', tool_use_id: 'missing-brief', subagent_type: 'ug-smart-router:worker', description: 'Implement', prompt: 'Do the task.' });
-  expect(ran).toBe(false);
-  expect(result.deny).toContain('full task');
+  expect(ran).toBe(true);
+  expect(sent).toBe('Do the task.');
+  expect(result.result).toBe('ok');
 });
 
 test('an installed skill retains its own owner prompt', {
@@ -1824,7 +1832,7 @@ test('an installed skill retains its own owner prompt', {
 }, async ($, on) => {
   let sent = '';
   on('session.id', () => ({ value: 'session-brief' }));
-  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : undefined }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : e.name === 'ENABLE_SMART_ROUTER_ORCHESTRATOR' || e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
   on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? 'the user request' : e.path.includes('orchestrator-delegated-') ? '{"delegate":true}' : '{}' }));
   on('process.run', () => ({ value: { exitCode: 0, stdout: '{"skip":true}', stderr: '' } }));
   on('tool.check', () => ({ decision: 'allow' }));
@@ -1837,11 +1845,126 @@ test('an owner prompt equal to the user request needs no attachment', {
   options: { orchestratorInstructions: 'Delegate under the orchestrator.', routeCommand: [] },
 }, async ($, on) => {
   let sent = '';
+  let attached = false;
   on('session.id', () => ({ value: 'session-brief' }));
-  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : undefined }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'ENABLE_SMART_ROUTER_ORCHESTRATOR' || e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
   on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? 'Do the task.' : e.path.includes('orchestrator-delegated-') ? '{"delegate":true}' : '{}' }));
+  on('process.run', ($, e) => { if (e.argv.includes('--attach-verbatim-brief')) attached = true; return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
   on('tool.check', () => ({ decision: 'allow' }));
   on('tool.call', ($, e) => { sent = e.prompt; return { result: 'ok' }; });
   await $.tool.call({ tool: 'Agent', tool_use_id: 'identical-brief', subagent_type: 'ug-smart-router:worker', description: 'Implement', prompt: 'Do the task.' });
   expect(sent).toBe('Do the task.');
+  expect(attached).toBe(false);
+});
+
+test('a failed attachment keeps an owner note unchanged', {
+  options: { orchestratorInstructions: 'Delegate under the orchestrator.', routeCommand: [] },
+}, async ($, on) => {
+  let ran = false;
+  let sent = '';
+  on('session.id', () => ({ value: 'session-brief' }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : e.name === 'ENABLE_SMART_ROUTER_ORCHESTRATOR' || e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
+  on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? 'Fix the parser without losing input.' : e.path.includes('orchestrator-delegated-') ? '{"delegate":true}' : '{}' }));
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '' } }));
+  on('tool.call', ($, e) => { ran = true; sent = e.prompt; return { result: 'ok' }; });
+  const result = await $.tool.call({ tool: 'Agent', tool_use_id: 'missing-note', subagent_type: 'ug-smart-router:worker', description: 'Implement', prompt: 'Implement the fix.' });
+  expect(ran).toBe(true);
+  expect(sent).toBe('Implement the fix.');
+  expect(result.result).toBe('ok');
+});
+
+test('a stream-composed brief does not start the attachment helper again', {
+  options: { orchestratorInstructions: 'Delegate under the orchestrator.', routeCommand: [] },
+}, async ($, on) => {
+  const task = 'Fix the parser.';
+  const full = `${task}\n\nParent note: Implement the fix.`;
+  let sent = '';
+  let attached = false;
+  on('session.id', () => ({ value: 'session-brief' }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'ENABLE_SMART_ROUTER_ORCHESTRATOR' || e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
+  on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? task : '{}' }));
+  on('process.run', ($, e) => { if (e.argv.includes('--attach-verbatim-brief')) attached = true; return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
+  on('tool.check', () => ({ decision: 'allow' }));
+  on('tool.call', ($, e) => { sent = e.prompt; return { result: 'ok' }; });
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'full-brief', subagent_type: 'ug-smart-router:worker', description: 'Implement', prompt: full });
+  expect(sent).toBe(full);
+  expect(attached).toBe(false);
+});
+
+test('an orchestration-off session does not start the brief helper', {
+  options: { orchestratorInstructions: 'Delegate under the orchestrator.', routeCommand: [] },
+}, async ($, on) => {
+  let attached = false;
+  let sent = '';
+  on('session.id', () => ({ value: 'session-brief' }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : e.name === 'ENABLE_SMART_ROUTER_ORCHESTRATOR' ? '0' : undefined }));
+  on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? 'Fix the parser.' : '{"ENABLE_SMART_ROUTER_ORCHESTRATOR":"0"}' }));
+  on('process.run', ($, e) => { if (e.argv.includes('--attach-verbatim-brief')) attached = true; return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
+  on('tool.check', () => ({ decision: 'allow' }));
+  on('tool.call', ($, e) => { sent = e.prompt; return { result: 'ok' }; });
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'orch-off', subagent_type: 'ug-smart-router:worker', description: 'Implement', prompt: 'Do the task.' });
+  expect(sent).toBe('Do the task.');
+  expect(attached).toBe(false);
+});
+
+test('native permission checks receive the composed owner prompt', {
+  options: { orchestratorInstructions: 'Delegate under the orchestrator.', routeCommand: [] },
+}, async ($, on) => {
+  const task = 'Fix the parser.';
+  const full = `${task}\n\nParent note: Do the task.`;
+  let checked = '';
+  on('session.id', () => ({ value: 'session-brief' }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : e.name === 'ENABLE_SMART_ROUTER_ORCHESTRATOR' || e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
+  on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? task : '{}' }));
+  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify({ prompt: full }), stderr: '' } }));
+  on('tool.call', ($, e) => {
+    checked = e.prompt;
+    return { deny: 'permission denied' };
+  });
+  const result = await $.tool.call({ tool: 'Agent', tool_use_id: 'permission-brief', subagent_type: 'ug-smart-router:worker', description: 'Implement', prompt: 'Do the task.' });
+  expect(checked).toBe(full);
+  expect(Boolean(result.isError || result.deny)).toBe(true);
+});
+
+test('a failed stream route does not start a second brief helper', {
+  options: { orchestratorInstructions: 'Delegate under the orchestrator.', routeCommand: command, ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  let routes = 0;
+  let attachments = 0;
+  const call = { prompt: 'Do the task.', description: 'Implement', subagent_type: 'ug-smart-router:worker' };
+  on('session.id', () => ({ value: 'session-brief' }));
+  on('session.model', () => ({ value: 'system.ai.claude-sonnet-5' }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : e.name === 'ENABLE_SMART_ROUTER_ORCHESTRATOR' || e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
+  on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? 'Fix the parser.' : '{}' }));
+  on('settings.read', () => ({ value: {} }));
+  const clock = mock.clock(on);
+  await clock.set(1000);
+  on('tool.check', () => ({ decision: 'allow' }));
+  on('process.run', ($, e) => { if (e.argv.includes('--attach-verbatim-brief')) attachments++; else routes++; return { value: { exitCode: 1, stdout: '', stderr: '' } }; });
+  on('tool.call', () => ({ result: 'ok' }));
+  on('turn.step', async function* ($, e) {
+    yield { kind: 'tool', index: 0, id: 'failed-owner', name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(call) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await collectParentTurn($, 'failed-stream');
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'failed-owner', ...call });
+  expect(routes).toBe(1);
+  expect(attachments).toBe(0);
+});
+
+test('session controls override inherited orchestration state for the brief helper', {
+  options: { orchestratorInstructions: 'Delegate under the orchestrator.', routeCommand: [] },
+}, async ($, on) => {
+  const task = 'Fix the parser.';
+  let sent = '';
+  on('session.id', () => ({ value: 'session-brief' }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : e.name === 'UCODE_SESSION_ENV_FILE' ? '/controls/env.json' : e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : e.name === 'ENABLE_SMART_ROUTER_ORCHESTRATOR' ? '0' : undefined }));
+  on('fs.read', ($, e) => ({ value: e.path.includes('orchestrator-task-') ? task : '{"ENABLE_SMART_ROUTER_ORCHESTRATOR":"1"}' }));
+  on('process.run', ($, e) => ({ value: { exitCode: 0, stdout: e.argv.includes('--attach-verbatim-brief') ? JSON.stringify({ prompt: `${task}\n\nParent note: Do the task.` }) : '', stderr: '' } }));
+  on('tool.check', () => ({ decision: 'allow' }));
+  on('tool.call', ($, e) => { sent = e.prompt; return { result: 'ok' }; });
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'controls-on', subagent_type: 'ug-smart-router:worker', description: 'Implement', prompt: 'Do the task.' });
+  expect(sent).toBe(`${task}\n\nParent note: Do the task.`);
 });

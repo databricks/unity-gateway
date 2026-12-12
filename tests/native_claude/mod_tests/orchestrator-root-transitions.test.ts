@@ -129,6 +129,7 @@ test('an ineligible launch never records even with the session flag on', async (
   try { await recorderIndexFor(ineligible, 'switched-model'); } catch (error) { missing = String(error); }
   expect(missing).toContain('no command-append handler starts a record run');
   for (const handler of ineligible) await handler(engine, modelSetEvent('switched-model'), next);
+  await new Promise(resolve => setTimeout(resolve, 0));
   expect(runs).toEqual([]);
 });
 
