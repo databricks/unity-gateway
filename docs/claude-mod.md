@@ -95,7 +95,8 @@ answered for each one, then replaces that `description` with
 header and the task list show the routed label. When the router also returned a brief, the
 same rewrite replaces the `prompt` only if Claude's permission check returns `ask` for both
 the original and the rewritten call, so the local review still covers the exact prompt the
-child receives; otherwise the prompt is left unchanged. The rewrite voids the server-side verdict,
+child receives. If either check returns `allow` or `deny`, or fails, the brief is omitted and the
+original prompt is kept. The rewrite voids the server-side verdict,
 so the local fallback check re-approves the rewritten call; that is one extra local
 auto-mode check per routed launch. When the fallback check is off — any of those variables
 set, with Claude's own read: any non-empty value for the first two, 1/true/yes/on for

@@ -837,15 +837,61 @@ def test_the_claude_native_turn_marker_keeps_its_mod_visible_name(monkeypatch):
     _routed_session(monkeypatch, AGENT_CLAUDE)
     payload = _route_payload("claude-marker-s1")
     orchestrator.prompt_route_output(payload, "databricks-claude-opus-5-5", "r", agent=AGENT_CLAUDE)
-    marker = orchestrator.session_env_path().parent / orchestrator.TURN_NATIVE_MARKER
-    record = json.loads(marker.read_text(encoding="utf-8"))
+    marker = orchestrator._turn_marker(payload, AGENT_CLAUDE)
+    (path,) = marker.parent.glob(f"{marker.name}-*")
+    record = json.loads(path.read_text(encoding="utf-8"))
     assert record["session_id"] == payload["session_id"]
     assert isinstance(record["written_at_ms"], (int, float))
     assert orchestrator.native_turn(payload, agent=AGENT_CLAUDE) is True
     orchestrator.hook_output(
         {**payload, "hook_event_name": "SessionStart", "source": "resume"}, agent=AGENT_CLAUDE
     )
-    assert not marker.exists()
+    assert not path.exists()
+
+
+def test_claude_prompt_without_session_does_not_publish_native_marker(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    payload = {**_route_payload("missing-session"), "session_id": None}
+    output = orchestrator.prompt_route_output(
+        payload, "databricks-claude-opus-5-5", "native", agent=AGENT_CLAUDE
+    )
+    assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
+    assert not orchestrator.native_turn(payload, agent=AGENT_CLAUDE)
+
+
+def test_a_queued_delegate_does_not_remove_the_active_native_marker(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    first = _route_payload("queued-native")
+    second = {**first, "turn_id": "turn-2", "prompt_id": "prompt-2", "prompt": "next request"}
+    orchestrator._write_turn_path(first, agent=AGENT_CLAUDE, native=True)
+    assert orchestrator.native_turn(first, agent=AGENT_CLAUDE)
+    orchestrator._write_turn_path(second, agent=AGENT_CLAUDE, native=False)
+    assert orchestrator.native_turn(first, agent=AGENT_CLAUDE)
+    assert not orchestrator.native_turn(second, agent=AGENT_CLAUDE)
+
+
+def test_corrupt_native_marker_does_not_activate(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    payload = _route_payload("corrupt-native")
+    prefix = orchestrator._turn_marker(payload, AGENT_CLAUDE)
+    prefix.with_name(f"{prefix.name}-1001").write_text("invalid JSON", encoding="utf-8")
+    assert not orchestrator.native_turn(payload, agent=AGENT_CLAUDE)
+
+
+def test_native_marker_cleanup_preserves_a_queued_turn_and_another_session(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    first = _route_payload("cleanup-a")
+    second = {**first, "turn_id": "turn-2", "prompt_id": "prompt-2"}
+    other = _route_payload("cleanup-b")
+    monkeypatch.setattr(orchestrator.time, "time_ns", lambda: 1_001_000_000)
+    orchestrator._write_turn_path(first, agent=AGENT_CLAUDE, native=True)
+    monkeypatch.setattr(orchestrator.time, "time_ns", lambda: 2_001_000_000)
+    orchestrator._write_turn_path(second, agent=AGENT_CLAUDE, native=True)
+    orchestrator._write_turn_path(other, agent=AGENT_CLAUDE, native=True)
+    orchestrator.cleanup_native_markers(first, before_ms=2000)
+    assert not orchestrator.native_turn(first, agent=AGENT_CLAUDE)
+    assert orchestrator.native_turn(second, agent=AGENT_CLAUDE)
+    assert orchestrator.native_turn(other, agent=AGENT_CLAUDE)
 
 
 def test_new_prompt_claim_clears_the_previous_native_turn_marker(monkeypatch):
@@ -1219,3 +1265,50 @@ def test_reset_turn_clears_stale_claims_and_held_prompt_state(monkeypatch):
     assert orchestrator.held_prompt_pick(current) == "databricks-glm-5-3-flash"
     assert orchestrator.prompt_route_claim(current, agent=AGENT_CLAUDE) is True
     assert orchestrator.prompt_route_claim(current, agent=AGENT_CLAUDE) is False
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_compaction_inside_a_native_turn_redelivers_the_turn_instruction(monkeypatch, agent):
+    _feature_on(monkeypatch)
+    compact = {
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+        "session_id": "compact-s1",
+        "prompt_id": "p1",
+    }
+    orchestrator._write_turn_path(compact, agent=agent, native=True)
+
+    output = orchestrator.hook_output(compact, agent=agent)
+
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert orchestrator.NATIVE_TURN_INSTRUCTION in context
+    if agent == AGENT_CLAUDE:
+        # The replacement stays inside the cap Claude enforces on hook context.
+        assert orchestrator.COMPACT_WORKFLOW in context
+        assert len(context) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    else:
+        # Codex keeps the standing context; the instruction only supersedes delegation.
+        assert _delivered_skill() in context
+
+
+def test_compaction_inside_a_native_turn_keeps_the_caller_agents_workflow(monkeypatch):
+    # The caller's own agents own this session, so their step-aside context survives a
+    # compaction inside a native turn; the compact delegation workflow would re-teach
+    # delegation over the caller's protocol. caller_agents_active's transcript scan has
+    # its own suite, so the interaction pins only this branch with the signal forced on.
+    _feature_on(monkeypatch)
+    compact = {
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+        "session_id": "compact-s2",
+        "prompt_id": "p2",
+    }
+    monkeypatch.setattr(orchestrator, "caller_agents_active", lambda payload: True)
+    orchestrator._write_turn_path(compact, agent=AGENT_CLAUDE, native=True)
+
+    output = orchestrator.hook_output(compact, agent=AGENT_CLAUDE)
+
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert orchestrator.CALLER_AGENTS_CONTEXT in context
+    assert orchestrator.NATIVE_TURN_INSTRUCTION not in context
+    assert orchestrator.COMPACT_WORKFLOW not in context

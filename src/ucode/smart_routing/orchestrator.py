@@ -341,27 +341,28 @@ def record_caller_plugin_roots(controls: Path, native_args: list[str]) -> None:
 
 
 def sync_hooks(doc: dict, *, agent: str) -> None:
+    argv = [sys.executable, "-m", HOOK_MODULE, "--agent", agent]
+    hook = {
+        "type": "command",
+        "command": shlex.join(argv),
+        "timeout": 5,
+    }
+    if agent == AGENT_CODEX:
+        hook["command_windows"] = subprocess.list2cmdline(argv)
     groups = {}
+    if agent == AGENT_CLAUDE:
+        # SessionEnd also removes the mod-route dedupe markers routing writes with the
+        # orchestrator feature off, so its cleanup registers for every routed session;
+        # the context-delivery events stay gated on the feature.
+        groups["SessionEnd"] = [{"hooks": [hook]}]
     if feature_enabled(agent=agent):
-        argv = [sys.executable, "-m", HOOK_MODULE, "--agent", agent]
-        hook = {
-            "type": "command",
-            "command": shlex.join(argv),
-            "timeout": 5,
-        }
-        if agent == AGENT_CODEX:
-            hook["command_windows"] = subprocess.list2cmdline(argv)
-        groups = {
-            "UserPromptSubmit": [{"hooks": [hook]}],
-            "SessionStart": [
-                {
-                    "matcher": "compact|resume" if agent == AGENT_CLAUDE else "compact",
-                    "hooks": [hook],
-                }
-            ],
-        }
-        if agent == AGENT_CLAUDE:
-            groups["SessionEnd"] = [{"hooks": [hook]}]
+        groups["UserPromptSubmit"] = [{"hooks": [hook]}]
+        groups["SessionStart"] = [
+            {
+                "matcher": "compact|resume" if agent == AGENT_CLAUDE else "compact",
+                "hooks": [hook],
+            }
+        ]
     sync_managed_hooks(doc, HOOK_MODULE, groups)
 
 
@@ -1103,6 +1104,16 @@ def _remember_user_task(payload: dict, *, agent: str) -> bool:
     it. Reports whether this turn's task is remembered: a publication failure reports
     False, so a route never promises an attach with nothing to attach.
     """
+    inspection = os.environ.get("UCODE_CLAUDE_INSPECTION_TEXT")
+    prompt = payload.get("prompt")
+    if (
+        agent == AGENT_CLAUDE
+        and payload.get("source") == "system"
+        and inspection
+        and isinstance(prompt, str)
+        and inspection in prompt
+    ):
+        return True
     if synthetic_prompt(payload):
         # A completion notice continues the turn, even with the orchestrator off.
         return True
@@ -1814,39 +1825,40 @@ def owner_task_digest(payload: dict) -> str | None:
 
 
 def _turn_marker(payload: dict, agent: str) -> Path | None:
-    """The native-turn marker's path: session-keyed on Codex, mod-visible on Claude.
-
-    One launch directory serves several Codex conversations, so theirs is keyed by
-    session id like every other turn file. Claude's native mod reads the marker by its
-    fixed name beside the session controls, so that one stays unkeyed.
-    """
+    """Return this prompt's marker prefix, scoped to its conversation."""
     if agent == AGENT_CODEX:
         return _session_file(payload, "turn-native")
+    session = _session_digest(payload)
+    prompt_id = payload.get("prompt_id")
+    if session is None or not isinstance(prompt_id, str) or not prompt_id:
+        return None
+    prompt = hashlib.sha256(prompt_id.encode("utf-8")).hexdigest()[:16]
     try:
-        return session_env_path().parent / TURN_NATIVE_MARKER
+        return session_env_path().parent / f"{TURN_NATIVE_MARKER}-{session}-{prompt}"
     except RuntimeError:
         return None
 
 
 def _write_turn_path(payload: dict, *, agent: str, native: bool) -> None:
-    """Record this conversation's path; Claude retains its mod-visible launch marker."""
+    """Record this prompt's route without replacing another prompt's marker."""
     marker = _turn_marker(payload, agent)
     if marker is None:
         return
     try:
-        if native:
-            if agent == AGENT_CLAUDE:
-                session = payload.get("session_id")
-                if not isinstance(session, str) or not session:
-                    return
-                value = json.dumps(
-                    {"session_id": session, "written_at_ms": time.time_ns() / 1_000_000}
-                )
+        if agent == AGENT_CODEX:
+            if native:
+                _write_private_text(marker, "1")
             else:
-                value = "1"
-            _write_private_text(marker, value)
+                marker.unlink(missing_ok=True)
+        elif native:
+            written_at_ms = time.time_ns() / 1_000_000
+            value = json.dumps(
+                {"session_id": payload["session_id"], "written_at_ms": written_at_ms}
+            )
+            _write_private_text(marker.with_name(f"{marker.name}-{int(written_at_ms)}"), value)
         else:
-            marker.unlink(missing_ok=True)
+            for path in marker.parent.glob(f"{marker.name}-*"):
+                _remove_state_file(path)
     except OSError:
         return
 
@@ -1857,14 +1869,41 @@ def native_turn(payload: dict, *, agent: str) -> bool:
     if marker is None:
         return False
     try:
-        value = marker.read_text(encoding="utf-8")
         if agent != AGENT_CLAUDE:
-            return value.strip() == "1"
-        session = payload.get("session_id")
-        record = json.loads(value)
-        return isinstance(record, dict) and bool(session) and record.get("session_id") == session
-    except (OSError, UnicodeError, ValueError):
+            return marker.read_text(encoding="utf-8").strip() == "1"
+        for path in marker.parent.glob(f"{marker.name}-*"):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if (
+                    isinstance(record, dict)
+                    and record.get("session_id") == payload.get("session_id")
+                    and isinstance(record.get("written_at_ms"), (int, float))
+                ):
+                    return True
+            except (OSError, UnicodeError, ValueError):
+                continue
         return False
+    except (OSError, UnicodeError):
+        return False
+
+
+def cleanup_native_markers(payload: dict, *, before_ms: float) -> None:
+    """Remove this session's expired markers without touching queued prompts."""
+    session = _session_digest(payload)
+    if session is None:
+        return
+    try:
+        directory = session_env_path().parent
+        for path in directory.glob(f"{TURN_NATIVE_MARKER}-{session}-*"):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                written = record.get("written_at_ms") if isinstance(record, dict) else None
+                if isinstance(written, (int, float)) and written < before_ms:
+                    _remove_state_file(path)
+            except (OSError, UnicodeError, ValueError):
+                continue
+    except (OSError, RuntimeError):
+        return
 
 
 def _prompt_claim_digest(payload: dict) -> str | None:
@@ -2274,8 +2313,8 @@ _CHILD_MIX = (
     ("cache_write_5m", Decimal("0.10")),
     ("output", Decimal("0.05")),
 )
-EXPLORER_FILTER_LOG = "orchestrator-explorer-filter.jsonl"
-# A diagnostic tail shared by every session in the launch dir, bounded per write.
+# A per-session diagnostic tail beside the session's other orchestrator state, bounded
+# per write and removed at SessionEnd with the rest.
 _EXPLORER_FILTER_MAX_ENTRIES = 256
 # Explorers read heavily, so a candidate must cost at most this share of the root.
 EXPLORER_MAX_ROOT_SHARE = Decimal("0.20")
@@ -2297,10 +2336,13 @@ def blended_child_rate(price) -> Decimal | None:
 
 
 def _record_explorer_filter(payload: dict, offered: list[str], fallback: bool) -> None:
-    # A debug tail beside the session controls, like the spawn history: only the most
-    # recent spawns matter, so the rewrite keeps the log bounded on long sessions.
+    # A per-session debug tail beside the session's other state, like the spawn
+    # history: only the most recent spawns matter, so the rewrite keeps the log
+    # bounded on long sessions, and SessionEnd removes it with the rest.
+    path = _session_file(payload, "explorer-filter")
+    if path is None:
+        return
     try:
-        path = session_env_path().parent / EXPLORER_FILTER_LOG
         entry = json.dumps(
             {
                 "session_id": payload.get("session_id"),
@@ -2584,16 +2626,28 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         event == "SessionEnd" or (event == "SessionStart" and payload.get("source") != "compact")
     ):
         with suppress(RuntimeError):
-            _remove_state_file(session_env_path().parent / CLAUDE_NATIVE_MARKER_FILE)
+            session = _session_digest(payload)
+            if session is not None:
+                for marker in session_env_path().parent.glob(
+                    f"{CLAUDE_NATIVE_MARKER_FILE}-{session}-*"
+                ):
+                    _remove_state_file(marker)
     if event == "SessionEnd" and agent == AGENT_CLAUDE:
         task = _session_file(payload, "task")
         if task is not None:
             suffix = task.name.removeprefix("orchestrator-task-")
-            for kind in ("task", "pick", "delegated", "root-model", "spawned-tool-uses"):
+            for kind in (
+                "task",
+                "pick",
+                "delegated",
+                "root-model",
+                "spawned-tool-uses",
+                "explorer-filter",
+            ):
                 path = _session_file(payload, kind)
                 if path is not None:
                     _remove_state_file(path)
-                    if kind in ("pick", "spawned-tool-uses"):
+                    if kind in ("pick", "spawned-tool-uses", "explorer-filter"):
                         _remove_state_file(path.with_name(path.name + ".lock"))
             for marker in task.parent.glob(f"orchestrator-mod-route-*-{suffix}"):
                 _remove_state_file(marker)
@@ -2732,9 +2786,13 @@ def _attachment_context_id(attachment: dict) -> str | None:
 
 def record_session_root_model(payload: dict, model: str, *, agent: str) -> bool:
     """Record the session's current root model beside its controls."""
-    if not _orchestrating(agent):
-        return True
     path = _session_file(payload, "root-model")
+    if not _orchestrating(agent):
+        # A root recorded while the orchestrator was on must not price turns after it
+        # is turned off; clear the record, like the remembered task.
+        if path is not None:
+            _remove_state_file(path)
+        return True
     if path is None or not model.strip():
         return False
     try:
@@ -2748,10 +2806,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent", choices=(AGENT_CLAUDE, AGENT_CODEX), required=True)
     parser.add_argument("--record-root-model", dest="record_root_model")
+    parser.add_argument("--cleanup-native-markers-before", type=float)
     args = parser.parse_args()
     try:
         payload = json.load(sys.stdin)
     except (OSError, UnicodeError, ValueError):
+        return
+    if args.cleanup_native_markers_before is not None:
+        if isinstance(payload, dict):
+            cleanup_native_markers(payload, before_ms=args.cleanup_native_markers_before)
         return
     if args.record_root_model is not None:
         if not isinstance(payload, dict) or not record_session_root_model(
