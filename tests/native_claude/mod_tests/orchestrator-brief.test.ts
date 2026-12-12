@@ -762,6 +762,7 @@ test('a brief must end with the complete delimited parent assignment', async () 
     clock: { now: () => 0, every: () => ({ cancel() {} }) },
     ui: { invalidate() {}, log() {} },
   };
+  rememberSessionUserPrompt('please fix it elsewhere');
   const reviewed = await reviewedStreamInput(engine, { prompt: 'fix it', subagent_type: 'worker' }, 'boundary');
   expect(reviewed.prompt).toBe('fix it');
 });
@@ -1319,6 +1320,8 @@ test('a fresh session has no request to pin briefs to', {
   on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
   on('prompt.submit', (_$, e) => ({ text: e.text }));
   on('turn.complete', () => ({ text: '' }));
+  on('session.end', () => ({ sessionId: 'session-1' }));
+  on('session.start', () => ({ cwd: '/session' }));
   on('turn.step', async function* (_$, e) {
     yield { kind: 'tool', index: 0, id: `${e.turnId}-spawn`, name: 'Agent' };
     yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
@@ -1329,6 +1332,24 @@ test('a fresh session has no request to pin briefs to', {
   // request to be pinned to, so it is dropped and the original prompt stands.
   const closed = await registeredStreamInput($, 'fresh-turn');
   expect(closed.prompt).toBe(originalInput.prompt);
+  await $.turn.complete({ answer: '', isAborted: false });
+  for (const reason of ['clear', 'resume'] as const) {
+    await $.prompt.submit({ text: 'first request' });
+    const before = await registeredStreamInput($, `before-${reason}`);
+    expect(before.prompt).toBe('first request\n\nParent note: inspect the parser');
+    await $.prompt.submit({ text: 'first request' });
+    await $.session.end({ reason, sessionId: 'session-1' });
+    const after = await registeredStreamInput($, `after-${reason}`);
+    expect(after.prompt).toBe(originalInput.prompt);
+    await $.turn.complete({ answer: '', isAborted: false });
+  }
+  await $.prompt.submit({ text: 'first request' });
+  const beforeResume = await registeredStreamInput($, 'before-start');
+  expect(beforeResume.prompt).toBe('first request\n\nParent note: inspect the parser');
+  await $.prompt.submit({ text: 'first request' });
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/session' });
+  const resumed = await registeredStreamInput($, 'after-start');
+  expect(resumed.prompt).toBe(originalInput.prompt);
 });
 
 test('a denied spawn leaves no pending brief for its own call', async () => {

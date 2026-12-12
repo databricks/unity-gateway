@@ -45,6 +45,12 @@ let sessionUserPrompt: string | undefined
 let queuedSubmissions: SessionSubmission[] = []
 let activeMainTurn: string | undefined
 let mainTurnActive = false
+export function resetSessionUserPrompt(): void {
+  sessionUserPrompt = undefined
+  queuedSubmissions = []
+  mainTurnActive = false
+  activeMainTurn = undefined
+}
 // A whole, well-formed notification envelope whose tool-use id names a spawn this
 // session routed, matching the task file's synthetic_prompt rule: it answers an
 // earlier request rather than starting one, so it never becomes the remembered
@@ -706,10 +712,7 @@ export const registerSubagentRouting = (
   routing.waitForRoot = waitForRoot
   routing.autoModels = auto?.models.map(row => row.autoModel)
   // A fresh registration is a fresh session: no remembered or queued user request.
-  sessionUserPrompt = undefined
-  queuedSubmissions = []
-  mainTurnActive = false
-  activeMainTurn = undefined
+  resetSessionUserPrompt()
   spawnedToolUses.clear()
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
@@ -916,6 +919,7 @@ export const registerSubagentRouting = (
     return Box({ flexDirection: 'column', children: [...ids.map((id) => card($, e, records.get(id)!)), original] })
   })
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
+    resetSessionUserPrompt()
     routedModels.reset()
     if (e.reason === 'clear') {
       routedDisplays.records.clear()
