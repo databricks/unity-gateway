@@ -840,8 +840,9 @@ drawn as cards above the parent's next reply in call order (replies drawn before
 never used, calls still routing waiting for a later reply, cards kept across a turn that
 ends while a background agent runs and dropped on abort), distinct IDs for identical tasks,
 nothing above the prompt, pending row and turn-spinner routing timers, and disabled/failed
-routing. They do not establish live
-parallel-agent TUI or gateway coverage.
+routing. Brief tests cover fresh task-file reads, session changes, aborts, routing toggles,
+and user text copied from an inspection. Python tests cover the inspection provenance signal.
+These checks do not establish live parallel-agent TUI or gateway coverage.
 
 The bottom-bar regression in the native mod suite checks the spawn's returned child ID
 against its transcript animal name, reverse completion order, a model-only spawn override,
@@ -1847,6 +1848,8 @@ The model-forwarding cases fix Codex's reported version at 0.165.0 so managed ro
 does not depend on an agent installed on the test runner.
 `test_smart_router.py` also runs each agent's orchestrator hook in a fresh Python
 process and requires enabled workflow context, covering hook-startup import cycles.
+Reviewer-outage component tests preserve the spawn while pricing is unavailable, including
+pending/failed refreshes, and decline the same fallback once root pricing is known.
 `test_codex_config.py` distinguishes native options and their
 values from positional prompts and utility subcommands. It reuses UG's model/config
 syntax instead of mirroring all native options. Other options with separate values
@@ -3245,3 +3248,14 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+Desktop startup/cleanup follow-up component coverage checks delayed sidebar transitions under
+startup deadlines, separate warm-up completion time, snapshot polling before relaunch,
+bounded setup-only relaunch without replaying functional work, fail-closed UI retries with
+rotated/unreadable/oversized evidence, legitimate missing-log recovery, and correlated
+failed-check quarantine handling at finalization. Missing shutdown markers after healthy stops,
+passed-check crashes and cleanup/evidence
+failures remain fatal. PAT tests cover safe phase diagnostics, the parent timeout budget, and
+DNS-only creation retries; quarantine/workflow contracts distinguish unavailable lists from
+valid empty lists and bound independent cleanup steps. These Linux component checks do not
+establish native macOS recovery or identify the observed PAT timeout's network cause.

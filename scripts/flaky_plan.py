@@ -85,7 +85,7 @@ COWORK_MACOS_SOURCES = [
         "model": "system.ai.claude-haiku-4-5",
         "relay": False,
         "checks": ["file", "skill", "mcp", "routing-on", "routing-off"],
-        "timeout": 340,
+        "timeout": 352,
     },
     {
         "id": "anthropic-relay",
@@ -94,7 +94,7 @@ COWORK_MACOS_SOURCES = [
         "model": "claude-haiku-4-5-20251001",
         "relay": True,
         "checks": ["file", "skill", "mcp"],
-        "timeout": 230,
+        "timeout": 242,
     },
     {
         "id": "databricks-gpt",
@@ -103,7 +103,7 @@ COWORK_MACOS_SOURCES = [
         "model": "system.ai.gpt-6-luna",
         "relay": False,
         "checks": ["file"],
-        "timeout": 130,
+        "timeout": 142,
     },
     {
         "id": "databricks-oss",
@@ -112,7 +112,7 @@ COWORK_MACOS_SOURCES = [
         "model": "system.ai.glm-5-3-flash",
         "relay": False,
         "checks": ["file"],
-        "timeout": 130,
+        "timeout": 142,
     },
 ]
 COWORK_STAGING_CHECKS = [
