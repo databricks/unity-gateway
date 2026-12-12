@@ -14,11 +14,19 @@ import pytest
 
 from ucode import agents, codex_config, custom_oauth, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
-from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
+from ucode.constants import (
+    AGENT_CODEX,
+    ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
+    ISAAC_LAUNCH_MODE_ENV_VAR,
+    ISAAC_OMNI_LAUNCH_MODE,
+    SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
+)
 from ucode.smart_routing import (
     codex_first_prompt_util,
     codex_interposer,
     codex_routing,
+    orchestrator,
     session_env,
     v2,
 )
@@ -1792,6 +1800,78 @@ class TestInterposerSession:
                 },
             }
         )
+
+    @pytest.fixture
+    def orchestrated_root(self, tmp_path, monkeypatch):
+        controls: dict[str, str] = {}
+        session_env.start_session(controls, directory=tmp_path)
+        for name, value in controls.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+        monkeypatch.setenv(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+        launch_root = "system.ai.gpt-6-2-sol"
+        monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, launch_root)
+        return launch_root
+
+    def test_first_turn_clears_stale_root_only_for_that_thread(self, orchestrated_root):
+        current = {"session_id": "t1"}
+        other = {"session_id": "t2"}
+        assert orchestrator.record_session_root_model(current, "stale-root", agent=AGENT_CODEX)
+        assert orchestrator.record_session_root_model(other, "other-root", agent=AGENT_CODEX)
+        assert orchestrator._orchestrator_context(current, AGENT_CODEX)[0] == "stale-root"
+        session = codex_interposer._Session(None, log=lambda _m: None)
+        frame = self._turn_start("frame-model")
+
+        assert session.on_tui_frame(frame) == codex_interposer.TuiFrameResult(
+            frame, needs_settings_update=False
+        )
+        assert orchestrator._orchestrator_context(current, AGENT_CODEX)[0] == orchestrated_root
+        assert orchestrator._orchestrator_context(other, AGENT_CODEX)[0] == "other-root"
+        assert orchestrator.record_session_root_model(current, "later-root", agent=AGENT_CODEX)
+        session.on_tui_frame(self._turn_start("later-model"))
+        assert orchestrator._orchestrator_context(current, AGENT_CODEX)[0] == "later-root"
+
+    def test_first_turn_records_the_selected_root(self, orchestrated_root):
+        payload = {"session_id": "t1"}
+        session = codex_interposer._Session(
+            None,
+            log=lambda _m: None,
+            route_decision=lambda _prompt: (
+                codex_interposer.routing.RoutingDecision(model="system.ai.glm-5-3"),
+                None,
+            ),
+        )
+        frame = self._turn_start("launch-model")
+
+        result = session.on_tui_frame(frame)
+
+        assert json.loads(result.frame)["params"]["model"] == "system.ai.glm-5-3"
+        assert result.needs_settings_update
+        assert orchestrator._orchestrator_context(payload, AGENT_CODEX)[0] == "system.ai.glm-5-3"
+
+    @pytest.mark.parametrize("prompt", ["Fix the parser", ""])
+    def test_failed_or_missing_first_selection_keeps_launch_model(self, orchestrated_root, prompt):
+        calls = []
+
+        def fail_selection(text):
+            calls.append(text)
+            return None, "selection failed"
+
+        session = codex_interposer._Session(
+            None, log=lambda _m: None, route_decision=fail_selection
+        )
+        frame = self._turn_start("frame-model", prompt=prompt)
+        other = {"session_id": "other"}
+        assert orchestrator.record_session_root_model(other, "other-root", agent=AGENT_CODEX)
+
+        assert session.on_tui_frame(frame) == codex_interposer.TuiFrameResult(
+            frame, needs_settings_update=False
+        )
+        assert calls == ([prompt] if prompt else [])
+        assert orchestrator._orchestrator_context({"session_id": "t1"}, AGENT_CODEX)[0] == (
+            orchestrated_root
+        )
+        assert orchestrator._orchestrator_context(other, AGENT_CODEX)[0] == "other-root"
 
     def test_switches_first_turn(self):
         sess = codex_interposer._Session("gpt-5.5", log=lambda _m: None)
