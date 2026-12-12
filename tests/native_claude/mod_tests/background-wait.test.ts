@@ -14,6 +14,8 @@ function setup(on: On, settings: Record<string, string | undefined> = {}, versio
     modelSteps: 0, failList: false, failAbort: false, failEnv: false, failVersion: false,
     abort: undefined as (() => Promise<void>) | undefined,
     stepBarrier: null as Promise<void> | null,
+    inspectionMarkerBarrier: null as Promise<void> | null,
+    inspectionMarkerStarted: undefined as (() => void) | undefined,
     sentValues: [] as unknown[],
     streamError: undefined as string | undefined,
   };
@@ -22,7 +24,14 @@ function setup(on: On, settings: Record<string, string | undefined> = {}, versio
     if (state.failEnv && e.name === IDLE) throw new Error('environment unavailable');
     return { value: env[e.name] };
   });
-  on('env.set', (_, e) => { env[e.name] = e.value; return { value: undefined }; });
+  on('env.set', async (_, e) => {
+    if (e.name === 'UCODE_CLAUDE_INSPECTION_TEXT' && e.value && state.inspectionMarkerBarrier) {
+      state.inspectionMarkerStarted?.();
+      await state.inspectionMarkerBarrier;
+    }
+    env[e.name] = e.value;
+    return { value: undefined };
+  });
   on('session.id', () => ({ value: 'wait-test' }));
   on('session.version', () => {
     if (state.failVersion) throw new Error('version unavailable');
@@ -520,6 +529,24 @@ test('host failures leave a finite watchdog and clear restores it', async ($, on
   expect(state.prompts).toEqual([]);
   await $.session.end({ reason: 'clear' });
   expect(env[CEILING]).toBeUndefined();
+});
+
+test('clear during inspection marker write does not submit into the next session', async ($, on) => {
+  const { env, state, clock } = setup(on);
+  await start($);
+  let release!: () => void;
+  let started!: () => void;
+  state.inspectionMarkerBarrier = new Promise<void>(resolve => { release = resolve; });
+  const writing = new Promise<void>(resolve => { started = resolve; });
+  state.inspectionMarkerStarted = started;
+  const tick = clock.advance(5000);
+  await writing;
+  const ending = $.session.end({ reason: 'clear' });
+  release();
+  await tick;
+  await ending;
+  expect(state.prompts).toEqual([]);
+  expect(env.UCODE_CLAUDE_INSPECTION_TEXT).toBeUndefined();
 });
 
 test('clear cancels queued timers and a new external limit is preserved', async ($, on) => {

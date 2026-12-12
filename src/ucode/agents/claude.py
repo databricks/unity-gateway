@@ -3120,7 +3120,7 @@ def _launch_model_args(tool_args: list[str], launch_model: str | None) -> list[s
     return ["--model", launch_model]
 
 
-def _resolve_picker_model_id(model: str, settings_env: dict) -> str:
+def resolve_picker_model_id(model: str, settings_env: dict) -> str:
     """Resolve configured aliases and context suffixes for comparisons only."""
     model = re.sub(r"\[(?:1m|200k)\]$", "", model)
     family_env_key = CLAUDE_DEFAULT_MODEL_ENV_KEYS.get(model)
@@ -3607,6 +3607,10 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     )
     managed_path = _managed_settings_path()
     managed = read_json_safe(managed_path) if managed_path is not None else {}
+    managed_env = managed.get("env")
+    managed_env = managed_env if isinstance(managed_env, dict) else {}
+    managed_model = managed_env.get("ANTHROPIC_MODEL")
+    managed_model = managed_model if isinstance(managed_model, str) else None
     auto_mode = auto_mode_enabled() and options.launch_smart_routing
     if not auto_mode:
         from ucode.agents.claude_auto import (
@@ -3616,8 +3620,6 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
             model_available,
         )
 
-        managed_env = managed.get("env")
-        managed_env = managed_env if isinstance(managed_env, dict) else {}
         saved = read_json_safe(CLAUDE_USER_SETTINGS_PATH).get("model")
         if (
             isinstance(saved, str)
@@ -3672,6 +3674,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 user_settings_path=CLAUDE_USER_SETTINGS_PATH,
                 launch_model=pinned_model,
                 default_model=session_model,
+                orchestrator_root_model=managed_model,
                 compose_settings=functools.partial(
                     _compose_v2_settings, server_side_web_search=server_side_search
                 ),
@@ -3709,11 +3712,11 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
             settings_env = read_json_safe(CLAUDE_SETTINGS_PATH).get("env")
             settings_env = settings_env if isinstance(settings_env, dict) else {}
             available_models = {
-                _resolve_picker_model_id(model, settings_env) for model in picker_models
+                resolve_picker_model_id(model, settings_env) for model in picker_models
             }
             if (
                 not isinstance(saved_model, str)
-                or _resolve_picker_model_id(saved_model, settings_env) not in available_models
+                or resolve_picker_model_id(saved_model, settings_env) not in available_models
             ):
                 # Launch on a valid discovered model without turning it into a managed default or
                 # overwriting the user's saved selection. This also prevents Claude from appending

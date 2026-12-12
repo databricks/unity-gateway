@@ -806,7 +806,7 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
     requests = []
 
-    def endpoint_rates(workspace, token, models):
+    def endpoint_rates(workspace, token, models, **_kwargs):
         requests.append((workspace, token, set(models)))
         return [
             {

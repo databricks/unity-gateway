@@ -4539,6 +4539,7 @@ class TestClaudeLaunch:
             user_settings_path=claude.CLAUDE_USER_SETTINGS_PATH,
             launch_model=None,
             default_model=None,
+            orchestrator_root_model=None,
             compose_settings=ANY,
             launch_model_args=claude._launch_model_args,
             model_name=claude._maybe_add_1m_suffix,
@@ -4548,6 +4549,27 @@ class TestClaudeLaunch:
         compose = launch_v2.call_args.kwargs["compose_settings"]
         assert compose.func is claude._compose_v2_settings
         assert compose.keywords == {"server_side_web_search": False}
+
+    def test_v2_launch_forwards_managed_env_model_as_orchestrator_root(self, monkeypatch, tmp_path):
+        managed_path = tmp_path / "managed-settings.json"
+        managed_path.write_text(
+            json.dumps({"env": {"ANTHROPIC_MODEL": "system.ai.claude-opus-4-8"}})
+        )
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed_path)
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+        launch_v2 = Mock()
+        monkeypatch.setattr(v2, "launch_claude", launch_v2)
+
+        claude.launch(
+            {"workspace": WS},
+            ["fix this bug"],
+            options=LaunchOptions(launch_smart_routing=True),
+        )
+
+        launch_v2.assert_called_once()
+        assert launch_v2.call_args.kwargs["orchestrator_root_model"] == (
+            "system.ai.claude-opus-4-8"
+        )
 
     def test_gateway_discovery_uses_direct_gateway(self, monkeypatch):
         calls: list[list[str]] = []
