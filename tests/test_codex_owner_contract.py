@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -568,6 +569,85 @@ def test_a_prompt_hook_during_publication_keeps_the_current_turns_task(monkeypat
     assert orchestrator.with_verbatim_brief(spawn, agent=AGENT_CODEX)["tool_input"]["message"] == (
         f"{current['prompt']}\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Inspect the parser"
     )
+
+
+def test_the_interposer_records_the_routed_root_model(monkeypatch):
+    from ucode.smart_routing import codex_interposer, routing
+
+    _feature_on(monkeypatch)
+    session = codex_interposer._Session(
+        target_model=None,
+        log=lambda _message: None,
+        route_decision=lambda _prompt: (routing.RoutingDecision(model="system.ai.glm-5.3"), None),
+    )
+    session.on_tui_frame(
+        json.dumps(
+            {
+                "method": "turn/start",
+                "params": {
+                    "threadId": "s-root",
+                    "model": "databricks-claude-opus-5-5",
+                    "input": "Fix the failing test.",
+                },
+            }
+        )
+    )
+    assert (
+        orchestrator._session_root_model({"session_id": "s-root"}, AGENT_CODEX)
+        == "system.ai.glm-5.3"
+    )
+
+
+@pytest.mark.parametrize("prompt", ["Fix the failing test.", ""])
+def test_resumed_codex_fallback_does_not_reuse_the_previous_routed_root(monkeypatch, prompt):
+    from ucode.smart_routing import codex_interposer
+
+    _feature_on(monkeypatch)
+    payload = {"session_id": "resumed-root"}
+    launch_root = "system.ai.gpt-6-2-sol"
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, launch_root)
+    assert orchestrator.record_session_root_model(payload, "system.ai.glm-5.3", agent=AGENT_CODEX)
+    assert orchestrator._session_root_model(payload, AGENT_CODEX) == "system.ai.glm-5.3"
+    session = codex_interposer._Session(
+        target_model=None,
+        log=lambda _message: None,
+        route_decision=lambda _prompt: (None, "selection failed"),
+    )
+    session.on_tui_frame(
+        json.dumps(
+            {
+                "method": "turn/start",
+                "params": {
+                    "threadId": payload["session_id"],
+                    "model": launch_root,
+                    "input": prompt,
+                },
+            }
+        )
+    )
+    assert orchestrator._session_root_model(payload, AGENT_CODEX) == launch_root
+
+
+def test_resumed_codex_clears_stale_root_while_orchestration_is_off(monkeypatch):
+    from ucode.smart_routing import codex_interposer
+
+    _feature_on(monkeypatch)
+    payload = {"session_id": "resumed-root-off"}
+    launch_root = "system.ai.gpt-6-2-sol"
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, launch_root)
+    assert orchestrator.record_session_root_model(payload, "system.ai.glm-5.3", agent=AGENT_CODEX)
+    assert session_env.set_session_environment({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "0"})
+    session = codex_interposer._Session(target_model=None, log=lambda _message: None)
+    session.on_tui_frame(
+        json.dumps(
+            {
+                "method": "turn/start",
+                "params": {"threadId": payload["session_id"], "model": launch_root, "input": ""},
+            }
+        )
+    )
+    assert session_env.set_session_environment({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"})
+    assert orchestrator._session_root_model(payload, AGENT_CODEX) == launch_root
 
 
 def test_async_routes_and_native_markers_are_isolated_by_conversation(monkeypatch):

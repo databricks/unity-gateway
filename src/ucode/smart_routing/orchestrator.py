@@ -2721,6 +2721,13 @@ def _attachment_context_id(attachment: dict) -> str | None:
     return None
 
 
+def clear_session_root_model(payload: dict, *, agent: str) -> None:
+    """Discard a previous launch's root before this launch selects one."""
+    path = _session_file(payload, "root-model")
+    if path is not None:
+        _remove_state_file(path)
+
+
 def record_session_root_model(payload: dict, model: str, *, agent: str) -> bool:
     """Record the session's current root model beside its controls."""
     if not _orchestrating(agent):

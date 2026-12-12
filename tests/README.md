@@ -1192,6 +1192,9 @@ delegated-owner markers, the complete workflow with its truncation self-heal, co
 delivery, the fail-closed behavior for unreadable or marker-corrupt skills, and the
 hash-bound contract the library extracts. The actual bundled skill
 is checked for both contract delivery and the absence of an unsupported capability claim.
+Root-model checks exercise the attribution reader after successful routing and after resumed
+first turns with failed routing, no prompt, or orchestration off before a later re-enable; each
+must use the launch root rather than a stale pick.
 The proxy tests exercise a local relay with a simulated upstream gateway;
 none of these component checks is a live Codex, gateway, or quality run.
 
