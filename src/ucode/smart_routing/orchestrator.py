@@ -1891,24 +1891,23 @@ def prompt_route_claim(payload: dict, *, agent: str) -> bool:
     starts a fresh turn. Without any turn identity every invocation routes.
     """
     digest = _prompt_claim_digest(payload)
-    if digest is None:
-        return True
-    claim = _session_file(payload, f"prompt-routed-{digest[:16]}")
-    if claim is None:
-        return True
-    try:
-        with claim.open("x", encoding="utf-8") as handle:
-            handle.write(str(os.getpid()))
-    except FileExistsError:
-        held = _session_file(payload, f"prompt-held-{digest[:16]}")
-        if held is None:
-            return False
+    claim = _session_file(payload, f"prompt-routed-{digest[:16]}") if digest else None
+    if digest is not None and claim is not None:
         try:
-            held.unlink()  # the held prompt's replay: exactly one hook claims it
+            with claim.open("x", encoding="utf-8") as handle:
+                handle.write(str(os.getpid()))
+        except FileExistsError:
+            held = _session_file(payload, f"prompt-held-{digest[:16]}")
+            if held is None:
+                return False
+            try:
+                held.unlink()  # the held prompt's replay: exactly one hook claims it
+            except OSError:
+                return False
         except OSError:
-            return False
-    except OSError:
-        pass
+            pass
+    if agent == AGENT_CLAUDE:
+        _write_turn_path(payload, agent=agent, native=False)
     return True
 
 

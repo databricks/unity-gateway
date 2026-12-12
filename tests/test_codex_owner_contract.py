@@ -845,6 +845,20 @@ def test_the_claude_native_turn_marker_keeps_its_mod_visible_name(monkeypatch):
     assert not marker.exists()
 
 
+def test_new_prompt_claim_clears_the_previous_native_turn_marker(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    first = _route_payload("claude-new-turn")
+    assert orchestrator.prompt_route_claim(first, agent=AGENT_CLAUDE)
+    orchestrator.prompt_route_output(first, "databricks-claude-opus-5-5", "r", agent=AGENT_CLAUDE)
+    assert orchestrator.native_turn(first, agent=AGENT_CLAUDE)
+    assert not orchestrator.prompt_route_claim(first, agent=AGENT_CLAUDE)
+    assert orchestrator.native_turn(first, agent=AGENT_CLAUDE)
+
+    second = {**first, "turn_id": "turn-2", "prompt": "next request"}
+    assert orchestrator.prompt_route_claim(second, agent=AGENT_CLAUDE)
+    assert not orchestrator.native_turn(second, agent=AGENT_CLAUDE)
+
+
 def test_a_session_disabled_orchestrator_routes_no_prompt(monkeypatch):
     _feature_on(monkeypatch)
     orchestrator._write_turn_path(_route_payload("off-s1"), agent=AGENT_CLAUDE, native=True)
