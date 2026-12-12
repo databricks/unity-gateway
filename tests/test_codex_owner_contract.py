@@ -948,6 +948,22 @@ def test_a_corrupt_pending_marker_does_not_block_the_next_route(monkeypatch):
     assert orchestrator.route_pending(payload)
 
 
+def test_await_route_does_not_return_a_newer_turns_decision(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CODEX)
+    payload = _route_payload("await-newer")
+    orchestrator.begin_async_route(payload)
+
+    def next_turn(_delay):
+        nonce = orchestrator.begin_async_route(payload)
+        orchestrator.finish_async_route(
+            payload, "databricks-glm-5-3-flash", "new", agent=AGENT_CODEX, nonce=nonce
+        )
+
+    monkeypatch.setattr(orchestrator.time, "sleep", next_turn)
+    assert orchestrator.await_route(payload, timeout=1) is None
+    assert orchestrator.route_pending(payload)
+
+
 @pytest.mark.parametrize("wait", ["settle", "discard"])
 def test_a_waiter_never_consumes_a_newer_turns_marker(monkeypatch, wait):
     _routed_session(monkeypatch, AGENT_CODEX)
