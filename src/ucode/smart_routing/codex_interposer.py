@@ -140,7 +140,15 @@ class _Session:
         return self.effort_plan.restore if self.effort_plan is not None else None
 
     def _record_root_model(self, thread_id: str | None, model: str | None) -> None:
-        if not model or not thread_id:
+        # The Auto picker rewrites settings frames to its synthetic id for the TUI
+        # chip before the interposer sees them, so that id never displaces the
+        # recorded launch model.
+        if (
+            not model
+            or not thread_id
+            or model == session_env.AUTO_MODEL
+            or model.startswith("ug-auto-")
+        ):
             return
         from ucode.smart_routing import orchestrator
 

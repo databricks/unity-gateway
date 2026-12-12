@@ -851,6 +851,37 @@ def test_interposer_model_switch_updates_only_its_conversation_root(monkeypatch)
     assert orchestrator._session_root_model({"session_id": "b"}, AGENT_CODEX) == "system.ai.glm-5-3"
 
 
+def test_interposer_auto_model_never_becomes_the_recorded_root(monkeypatch):
+    from ucode.smart_routing import codex_interposer
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    session = codex_interposer._Session(target_model=None, log=lambda _message: None)
+    session.on_engine_frame(
+        json.dumps(
+            {
+                "method": "thread/settings/updated",
+                "params": {
+                    "threadId": "a",
+                    "threadSettings": {"model": "system.ai.gpt-6-luna"},
+                },
+            }
+        )
+    )
+    # The Auto picker rewrites settings frames to its synthetic id for the TUI
+    # chip before the interposer sees them, so that id must not displace the root.
+    session.on_engine_frame(
+        json.dumps(
+            {
+                "method": "thread/settings/updated",
+                "params": {"threadId": "a", "threadSettings": {"model": session_env.AUTO_MODEL}},
+            }
+        )
+    )
+    assert (
+        orchestrator._session_root_model({"session_id": "a"}, AGENT_CODEX) == "system.ai.gpt-6-luna"
+    )
+
+
 def test_async_routes_and_native_markers_are_isolated_by_conversation(monkeypatch):
     _routed_session(monkeypatch, AGENT_CODEX)
     first = _route_payload("conversation-a")
