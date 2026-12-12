@@ -1105,6 +1105,7 @@ class TestLaunchCodex:
     ):
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
         monkeypatch.setenv("UG_CODEX_CALLER_OWNS_APP_SERVER", "1")
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
         requests = []
         observed_prices = []
 
@@ -1141,7 +1142,7 @@ class TestLaunchCodex:
         environment = result["config"]["shell_environment_policy"]["set"]
         assert environment["UCODE_ORCHESTRATOR_ROOT_MODEL"] == expected
         assert environment["UCODE_ORCHESTRATOR_PRICE_CACHE"] == str(
-            pricing.price_cache_path(result["output"].parent, WS)
+            pricing.price_cache_path(v2.APP_DIR / "price-cache", WS)
         )
         if expected.startswith("system.ai."):
             assert expected in requests[0]
