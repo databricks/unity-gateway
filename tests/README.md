@@ -209,8 +209,6 @@ these controlled AX-boundary tests do not establish a native macOS recovery.
 and subagent routing with provider catalogs and managed static lists. Component checks
 verify subscription credential precedence, user-scope exclusion, MCP forwarding,
 provider-scoped selection, proxy lifetime, and cleanup/fallback after routing errors.
-First-prompt checks verify that a valid hold writes its selection and replay marker, while
-an invalid model writes neither.
 The three launch modes share provider-catalog coverage; one subagent case also checks the
 managed static catalog.
 These use controlled transport and process boundaries; they do not establish live inference.

@@ -1186,65 +1186,6 @@ def owner_task_digest(payload: dict) -> str | None:
         return None
 
 
-def _prompt_claim_digest(payload: dict) -> str | None:
-    """The routing claim's identity: session, prompt, and the event's turn identity."""
-    session = payload.get("session_id")
-    prompt = payload.get("prompt")
-    if not isinstance(session, str) or not session or not isinstance(prompt, str):
-        return None
-    turn = _prompt_event_identity(payload)
-    if turn is None:
-        return None
-    return hashlib.sha256(f"{session}\0{turn}\0{prompt}".encode()).hexdigest()[:32]
-
-
-def record_held_prompt_pick(payload: dict, model: str) -> None:
-    """Keep the first-prompt hold's selection for the replayed prompt's route.
-
-    The hold already routed this prompt once; the replayed event reuses that
-    selection instead of paying for a second router call.
-    """
-    digest = _prompt_claim_digest(payload)
-    path = _session_file(payload, f"prompt-held-pick-{digest[:16]}") if digest else None
-    if path is None:
-        return
-    try:
-        _write_private_text(path, model)
-    except OSError:
-        return
-
-
-def allow_prompt_route_replay(payload: dict) -> None:
-    """Let the replay of a held first prompt claim its routing call once more.
-
-    Claude discards a blocked prompt without writing it to the transcript, so the replay
-    carries the held event's turn identity and would otherwise read as a duplicate.
-    """
-    digest = _prompt_claim_digest(payload)
-    marker = _session_file(payload, f"prompt-held-{digest[:16]}") if digest else None
-    if marker is None:
-        return
-    try:
-        marker.touch()
-    except OSError:
-        return
-
-
-def _prompt_event_identity(payload: dict) -> str | None:
-    """The prompt event's turn identity shared by every hook invocation for that event."""
-    for key in ("turn_id", "prompt_id"):
-        value = payload.get(key)
-        if isinstance(value, (str, int)) and str(value):
-            return f"{key}:{value}"
-    transcript = payload.get("transcript_path")
-    if isinstance(transcript, str) and transcript:
-        try:
-            return f"transcript:{Path(transcript).stat().st_size}"
-        except OSError:
-            return None
-    return None
-
-
 def pinned_pick(
     payload: dict, *, agent: str, request_cache: dict[str, str | None] | None = None
 ) -> RoutingDecision | None:

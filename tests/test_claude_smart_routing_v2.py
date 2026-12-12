@@ -983,55 +983,6 @@ class TestFirstPromptHook:
             stop.set()
 
     @requires_pty
-    def test_first_prompt_hold_writes_pick_and_replay_marker(self, tmp_path, monkeypatch):
-        controls: dict[str, str] = {}
-        session_env.start_session(controls)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
-        socket_path = tmp_path / "first.sock"
-        stop, ready = threading.Event(), threading.Event()
-        server = claude_pty.serve_first_prompt_socket(
-            socket_path,
-            lambda _prompt: claude_pty.FirstPromptRoute(
-                model="sonnet", display_model="sonnet", rationale="Narrow task"
-            ),
-            lambda *_args: None,
-            stop,
-            log=lambda message: ready.set() if message.startswith("[READY]") else None,
-        )
-        payload = {"session_id": "s1", "turn_id": "turn1", "prompt": "fix the parser"}
-        try:
-            assert ready.wait(5)
-            response = claude_pty.request_first_prompt_route(socket_path, payload)
-            assert response["action"] == "block"
-            digest = orchestrator._prompt_claim_digest(payload)
-            pick = orchestrator._session_file(payload, f"prompt-held-pick-{digest[:16]}")
-            marker = orchestrator._session_file(payload, f"prompt-held-{digest[:16]}")
-            assert pick.read_text(encoding="utf-8") == "sonnet"
-            assert marker.is_file()
-        finally:
-            stop.set()
-            server.join(5)
-            assert not server.is_alive()
-
-    def test_invalid_hold_model_writes_no_pick_or_replay_marker(self, tmp_path, monkeypatch):
-        controls: dict[str, str] = {}
-        session_env.start_session(controls)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
-        payload = {"session_id": "s1", "turn_id": "turn1", "prompt": "fix the parser"}
-        client = Mock()
-        client.__enter__ = Mock(return_value=client)
-        client.__exit__ = Mock(return_value=False)
-        client.makefile.return_value = io.BytesIO(b'{"action":"block","model":"bad model"}\n')
-        monkeypatch.setattr(claude_pty.socket, "socket", lambda *_args: client)
-        response = claude_pty.request_first_prompt_route(tmp_path / "first.sock", payload)
-        assert claude_pty.first_prompt_hook_output(response) is None
-        digest = orchestrator._prompt_claim_digest(payload)
-        assert not orchestrator._session_file(payload, f"prompt-held-pick-{digest[:16]}").exists()
-        assert not orchestrator._session_file(payload, f"prompt-held-{digest[:16]}").exists()
-
-    @requires_pty
     def test_orchestrator_context_survives_the_first_prompt_hold(self, tmp_path, monkeypatch):
         monkeypatch.setenv(
             "SMART_ROUTER_CONFIG_VERSION", config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY
