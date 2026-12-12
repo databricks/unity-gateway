@@ -1907,7 +1907,8 @@ class TestV2Launch:
             auto_variant(rows[0]): models[0]
         }
         # The session starts on the alias; the launch model it reports is the main model.
-        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == models[0]
+        # The managed picker names a row, not a configured default, so the marker stays empty.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == ""
 
     def test_auto_launch_serves_configured_static_catalog_row(self, tmp_path, monkeypatch):
         """A managed static Auto catalog drives the mod without a custom-model slot.

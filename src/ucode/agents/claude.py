@@ -3117,6 +3117,33 @@ def _compose_v2_settings(
     return settings, remaining
 
 
+def _claude_settings_default_model() -> str | None:
+    """The `model` (or `env.ANTHROPIC_MODEL`) Claude's settings files set, in Claude's precedence:
+    managed, project-local, project, then user. Auto aliases are skipped; their target is
+    resolved from the launch's own configuration."""
+    from ucode.agents.claude_auto import is_auto_model
+
+    cwd_claude = Path.cwd() / ".claude"
+    paths = [
+        _managed_settings_path(),
+        cwd_claude / "settings.local.json",
+        cwd_claude / "settings.json",
+        CLAUDE_USER_SETTINGS_PATH,
+    ]
+    for path in paths:
+        if path is None:
+            continue
+        document = read_json_safe(path)
+        env = document.get("env")
+        for model in (
+            document.get("model"),
+            env.get("ANTHROPIC_MODEL") if isinstance(env, dict) else None,
+        ):
+            if isinstance(model, str) and model and not is_auto_model(model):
+                return model
+    return None
+
+
 def _launch_model_args(tool_args: list[str], launch_model: str | None) -> list[str]:
     if not launch_model or has_explicit_model_arg(tool_args):
         return []
@@ -3587,11 +3614,11 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         relayed_start_model = options.user_pinned_model or options.launch_model
         if relayed_start_model:
             relayed_start_model = maybe_add_gpt_1m_suffix(relayed_start_model)
-        # The marker carries ug's configured default for the session; a caller's `--model`
-        # never changes it, and an empty marker lets the mod report what the session
-        # actually starts on.
+        # The configured default only; a caller's `--model` never feeds the marker.
         os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = (
-            maybe_add_gpt_1m_suffix(options.launch_model) if options.launch_model else ""
+            maybe_add_gpt_1m_suffix(options.launch_model)
+            if options.launch_model
+            else _claude_settings_default_model() or ""
         )
         _launch_relayed(
             state, binary, [*_launch_model_args(tool_args, relayed_start_model), *tool_args]
@@ -3678,6 +3705,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 user_settings_path=CLAUDE_USER_SETTINGS_PATH,
                 launch_model=pinned_model,
                 default_model=session_model,
+                settings_default_model=_claude_settings_default_model(),
                 compose_settings=functools.partial(
                     _compose_v2_settings, server_side_web_search=server_side_search
                 ),
@@ -3736,7 +3764,9 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         settings_override = _merge_claude_settings(settings_override or {}, {"env": fallback_env})
         os.environ.update(fallback_env)
     # The configured default, never the user's `--model`; empty when none is configured.
-    os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = session_model or ""
+    os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = (
+        session_model or _claude_settings_default_model() or ""
+    )
     if relayed:
         _launch_relayed(
             state,

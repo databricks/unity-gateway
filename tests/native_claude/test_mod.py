@@ -794,7 +794,9 @@ DEFAULT_MODEL_REPLY = {
 }
 
 
-def test_default_model_is_the_pinned_opus_default(native_binary, tmp_path):
+def test_default_model_is_absent_without_a_configured_default(native_binary, tmp_path):
+    """Without ug's marker there is no configured default, so the session's own Opus model is
+    not reported; the field stays absent."""
     with Session(
         native_binary,
         tmp_path / "default",
@@ -807,23 +809,16 @@ def test_default_model_is_the_pinned_opus_default(native_binary, tmp_path):
     ) as session:
         session.send("Reply OK.", expect_error=True)
         launched = session.observe()
-    # With no `--model`, Default resolves through the Opus default this test pins; Claude
-    # versions differ on keeping its `[1m]` context hint, which the gateway strips either way.
-    body = dict(launched["body"])
-    assert body.pop("default_model") in {
-        "system.ai.claude-opus-9-9[1m]",
-        "system.ai.claude-opus-9-9",
-    }
-    assert body == {"caller_field": "keep", "smart_router_recipe_name": "task_v3"}
+    assert dict(launched["body"]) == {"caller_field": "keep", "smart_router_recipe_name": "task_v3"}
 
 
 @pytest.mark.parametrize(
     ("session_env", "extra_env", "default_model", "recipe", "switch_model"),
     [
-        # The session's model at start rides the body beside the recipe.
+        # The configured default from ug's marker rides the body beside the recipe.
         (
             {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"},
-            {},
+            {"UG_CLAUDE_LAUNCH_MODEL": "claude-sonnet-4-6"},
             "claude-sonnet-4-6",
             "task_v3",
             True,
@@ -845,14 +840,14 @@ def test_default_model_is_the_pinned_opus_default(native_binary, tmp_path):
             False,
         ),
     ],
-    ids=["wire", "opt-out", "marker-only"],
+    ids=["marker-routed", "opt-out", "marker-only"],
 )
 def test_default_model_reaches_the_gateway_request_body(
     native_binary, tmp_path, session_env, extra_env, default_model, recipe, switch_model
 ):
-    """The launch model rides the /v1/messages body the gateway receives — the marker's value
-    when ug pinned one, else the session's model at start — and a `/model` switch between
-    turns does not rewrite it. Uses the savings tests' messages_api recorder."""
+    """The configured default from ug's marker rides the /v1/messages body the gateway receives,
+    and a `/model` switch between turns does not rewrite it. Uses the savings tests'
+    messages_api recorder."""
     turns = 2 if switch_model else 1
     with (
         messages_api([DEFAULT_MODEL_REPLY] * turns) as (api, requests),

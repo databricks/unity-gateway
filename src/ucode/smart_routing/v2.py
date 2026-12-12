@@ -1130,6 +1130,7 @@ def launch_claude(
     launch_model_args: Callable[[list[str], str | None], list[str]],
     model_name: Callable[[str], str],
     default_model: str | None = None,
+    settings_default_model: str | None = None,
     relayed: bool = False,
     discovery_catalog: AnthropicModelCatalog | None = None,
 ) -> NoReturn:
@@ -1445,17 +1446,10 @@ def launch_claude(
                 start_model = auto_config["model"]
             if auto_picker and start_model == AUTO_MODEL:
                 start_model = auto_config["model"]
-            # The marker carries ug's configured default for the session — the model it
-            # would start on before first-prompt routing picks one. Auto keeps its
-            # alias-to-main-model mapping; static Auto without a launch model starts on the
-            # saved main model, which only the routing mod holds, so none is reported. A
-            # caller's `--model` never changes it; an empty marker lets the mod report what
-            # the session actually starts on.
-            report_model = default_model or ""
-            if auto_picker and (
-                is_auto_model(report_model)
-                or (not report_model and not has_explicit_model_arg(remaining) and not resuming)
-            ):
+            # The configured default: ug's, the workspace's or Claude's settings. A `--model`
+            # never feeds it; Auto's alias resolves to its main model.
+            report_model = default_model or settings_default_model or ""
+            if auto_picker and is_auto_model(report_model):
                 report_model = "" if auto_config.get("preferSaved") else auto_config["mainModel"]
             os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = report_model
             model_args = launch_model_args(remaining, start_model)

@@ -4045,6 +4045,8 @@ class TestClaudeLaunch:
         native_binary.touch()
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(claude.os, "name", "nt")
+        # The simulated os.name makes pathlib build WindowsPath on Linux; not under test here.
+        monkeypatch.setattr(claude, "_claude_settings_default_model", lambda: None)
         monkeypatch.setattr(claude.shutil, "which", lambda _binary: str(shim))
         launch_v2 = Mock()
         monkeypatch.setattr(claude.smart_routing_v2, "launch_claude", launch_v2)
@@ -4101,6 +4103,8 @@ class TestClaudeLaunch:
         prompt = 'keep "quotes" & pipes | and %PATH% literal'
         calls: list[list[str]] = []
         monkeypatch.setattr(claude.os, "name", "nt")
+        # The simulated os.name makes pathlib build WindowsPath on Linux; not under test here.
+        monkeypatch.setattr(claude, "_claude_settings_default_model", lambda: None)
         monkeypatch.setattr(claude.shutil, "which", lambda _binary: str(native_binary))
         monkeypatch.setattr(
             claude, "exec_or_spawn", lambda argv: _capture_claude_launch(calls, argv)
@@ -4246,6 +4250,68 @@ class TestClaudeLaunch:
 
         assert launch_v2.call_args.kwargs["launch_model"] == "caller-model"
         assert launch_v2.call_args.kwargs["default_model"] == "system.ai.claude-haiku-4-5"
+
+    @pytest.mark.parametrize(
+        ("settings", "tool_args", "expected"),
+        [
+            pytest.param({"managed": "team.managed"}, [], "team.managed", id="managed"),
+            pytest.param({"user": "team.user"}, [], "team.user", id="user"),
+            pytest.param(
+                {"managed": "team.managed", "user": "team.user"},
+                [],
+                "team.managed",
+                id="managed-beats-user",
+            ),
+            pytest.param(
+                {"user": "team.user"},
+                ["--model", "caller-model"],
+                "team.user",
+                id="forwarded-model-keeps-setting",
+            ),
+            pytest.param({}, ["--model", "caller-model"], "", id="forwarded-model-no-setting"),
+        ],
+    )
+    def test_claude_settings_model_is_the_launch_marker(
+        self, monkeypatch, tmp_path, settings, tool_args, expected
+    ):
+        """The marker is the default from Claude's settings files (managed, then user), and a
+        `--model` on the command line never feeds it."""
+        managed = tmp_path / "managed-settings.json"
+        user = tmp_path / "user-settings.json"
+        if "managed" in settings:
+            managed.write_text(json.dumps({"model": settings["managed"]}))
+        if "user" in settings:
+            user.write_text(json.dumps({"env": {"ANTHROPIC_MODEL": settings["user"]}}))
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
+        monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", user)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+        monkeypatch.delenv("ANTHROPIC_DEFAULT_MODEL", raising=False)
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "token")
+        monkeypatch.setattr(claude, "exec_or_spawn", lambda argv: None)
+
+        claude.launch({"workspace": WS}, tool_args, options=LaunchOptions())
+
+        assert os.environ[claude.CLAUDE_LAUNCH_MODEL_ENV_VAR] == expected
+
+    def test_auto_alias_reports_its_main_model(self, monkeypatch, tmp_path):
+        from ucode.agents.claude_auto import auto_variant
+
+        alias = auto_variant({"model": "team.main"})
+        managed = tmp_path / "managed-settings.json"
+        managed.write_text(json.dumps({"modelOverrides": {alias: "team.main"}}))
+        user = tmp_path / "user-settings.json"
+        user.write_text(json.dumps({"model": alias}))
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
+        monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", user)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "token")
+        monkeypatch.setattr(claude, "exec_or_spawn", lambda argv: None)
+
+        claude.launch({"workspace": WS}, [], options=LaunchOptions())
+
+        assert os.environ[claude.CLAUDE_LAUNCH_MODEL_ENV_VAR] == "team.main"
 
     def test_launch_only_model_reaches_smart_routing_model_flag(self, monkeypatch):
         """With smart routing, the budget pick still rides `--model` unless routing picks its own."""
@@ -4604,6 +4670,7 @@ class TestClaudeLaunch:
             user_settings_path=claude.CLAUDE_USER_SETTINGS_PATH,
             launch_model=None,
             default_model=None,
+            settings_default_model=None,
             compose_settings=ANY,
             launch_model_args=claude._launch_model_args,
             model_name=claude._maybe_add_1m_suffix,

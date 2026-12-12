@@ -1,6 +1,6 @@
 import type { EngineInterface, On } from 'claude-code';
 import {
-  DEFAULT_MODEL_FIELD, DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD, envDisabled, isAutoModel,
+  DEFAULT_MODEL_FIELD, DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD, envDisabled,
 } from './constants.ts';
 import { mergeExtraBody } from './extra-body.ts';
 import { isRoutingEnabled } from './routing-state.ts';
@@ -49,67 +49,6 @@ async function applyEntrypoint($: EngineInterface, interactive: boolean | undefi
   }
 }
 
-interface LaunchModel { value?: string; read?: boolean; gate?: boolean }
-
-// Per-session keys, like `cowork:`: no shared read-modify-write can drop another session's entry.
-const launchModelKey = (id: string): string => `launch-model:${id}`;
-
-async function captureLaunchModel($: EngineInterface, launch: LaunchModel, reported: unknown): Promise<void> {
-  if (launch.read) return;
-  launch.read = true;
-  try {
-    // The launch's own model beats the session's report, which routing may have switched.
-    if (typeof reported === 'string' && reported && !isAutoModel(reported)) {
-      launch.value = reported;
-      return;
-    }
-    const model = await $.session.model();
-    if (typeof model !== 'string' || !model) return;
-    if (!isAutoModel(model)) launch.value = model;
-  } catch {
-    // A session that cannot report its model still starts; the field is just skipped.
-  }
-}
-
-// Resolves the launch gate and model (marker, then snapshot, then one session read); a module
-// loaded after session.start resolves it lazily from apply instead.
-async function resolveLaunchModel(
-  $: EngineInterface,
-  launch: LaunchModel,
-  flags?: Record<string, unknown> | null,
-): Promise<void> {
-  // The gate is a launch property with no mid-session writer, unlike the routing flags.
-  launch.gate = !envDisabled(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'));
-  if (!launch.gate) return;
-  // The marker is read once here and threaded through the capture. A session that is not
-  // ug's never sends the field, so it captures nothing and writes no snapshot.
-  const reported = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
-  const knownFlags = flags === undefined ? await routingFlags($) : flags;
-  if (typeof reported !== 'string' && knownFlags === null) return;
-  try {
-    // Keyed by session id so reloads preserve the first capture; '' records no model.
-    const key = launchModelKey(await $.session.id());
-    const saved = await $.store.get(key);
-    // The marker names this launch's model, so it also updates a resume that kept
-    // the id; without one (a reload) the snapshot keeps the first capture.
-    if (typeof reported === 'string' && reported && !isAutoModel(reported)) {
-      launch.read = true;
-      launch.value = reported;
-      if (saved !== reported) await $.store.set(key, reported);
-    } else if (typeof saved === 'string') {
-      launch.read = true;
-      launch.value = saved || undefined;
-    } else {
-      // A stored value of any other shape reads as absent, so the capture overwrites it.
-      await captureLaunchModel($, launch, reported);
-      await $.store.set(key, launch.value ?? '');
-    }
-  } catch {
-    // A store that cannot answer still starts the session: capture plainly.
-    await captureLaunchModel($, launch, reported);
-  }
-}
-
 async function routingFlags($: EngineInterface): Promise<Record<string, unknown> | null> {
   // Claude's capability scanner requires literal environment-variable names.
   const environment: Record<string, unknown> = {
@@ -149,7 +88,6 @@ async function childStateKey($: EngineInterface, agentId: string): Promise<strin
 
 async function apply(
   $: EngineInterface,
-  launch: LaunchModel,
   flags?: Record<string, unknown> | null,
   recordDisabledRecipe = false,
 ): Promise<void> {
@@ -159,7 +97,6 @@ async function apply(
   // session is not ug's, and its body is left alone. The marker is inherited by a plain
   // claude subprocess of a ug session, which counts as part of that session.
   if (flags === null && typeof launchModel !== 'string') return;
-  if (launch.gate === undefined) await resolveLaunchModel($, launch, flags);
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
   let body: Record<string, unknown>;
   try {
@@ -182,12 +119,12 @@ async function apply(
   } else if (flags !== null && RECIPE_FIELD in body) {
     recipe = DISABLED_RECIPE;
   }
-  // The model field: sent by a launch that captured one unless it opted out, and dropped
-  // from any body ug manages that would keep a stale one instead.
+  // The model field is the launch marker, which ug resolves from settings; an empty marker or
+  // the opt-out drops any inherited field.
   const fields: Record<string, unknown> = {};
   if (recipe !== undefined && body[RECIPE_FIELD] !== recipe) fields[RECIPE_FIELD] = recipe;
-  if (launch.gate && launch.value) {
-    if (body[DEFAULT_MODEL_FIELD] !== launch.value) fields[DEFAULT_MODEL_FIELD] = launch.value;
+  if (!envDisabled(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL')) && typeof launchModel === 'string' && launchModel) {
+    if (body[DEFAULT_MODEL_FIELD] !== launchModel) fields[DEFAULT_MODEL_FIELD] = launchModel;
   } else if (DEFAULT_MODEL_FIELD in body) {
     fields[DEFAULT_MODEL_FIELD] = undefined; // Dropped by the JSON merge.
   }
@@ -198,7 +135,6 @@ async function apply(
 }
 
 export function register(on: On): void {
-  const launch: LaunchModel = {};
   const mainTurns = new Map<string, Record<string, unknown>>();
   const children = new Map<string, Record<string, unknown>>();
   let currentMainTurn: string | undefined;
@@ -212,7 +148,7 @@ export function register(on: On): void {
       const flags = await routingFlags($);
       if (flags) {
         if (currentMainTurn) mainTurns.set(currentMainTurn, flags);
-        await apply($, launch, flags, true);
+        await apply($, flags, true);
         coworkInitialized = true;
       }
     }
@@ -237,13 +173,7 @@ export function register(on: On): void {
       runningVersion = undefined;
     }
     await applyEntrypoint($, interactive, runningVersion);
-    // Every start is a launch of its own (a resume or `/clear` re-enters here), so the
-    // previous capture never leaks; a reload keeps the id and restores the snapshot below.
-    launch.read = false;
-    launch.value = undefined;
-    const flags = await routingFlags($);
-    await resolveLaunchModel($, launch, flags);
-    await apply($, launch, flags);
+    await apply($, await routingFlags($));
     return next(e);
   });
   // Claude rebuilds its client per request and a settings reload resets the variable, so add the
@@ -266,9 +196,9 @@ export function register(on: On): void {
       }
       if (flags) states.set(key, flags);
       if (!e.agentId && states.size > 128) states.delete(states.keys().next().value!);
-      await apply($, launch, flags ?? null, true);
+      await apply($, flags ?? null, true);
     } else {
-      await apply($, launch);
+      await apply($);
     }
     return yield* next(e);
   });
