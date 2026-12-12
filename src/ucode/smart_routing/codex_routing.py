@@ -233,10 +233,8 @@ def route_pre_tool_use(
                 **({"provider": provider} if provider else {}),
             )
         )
-        # A failed router call has no pick to price-check, so the spawn falls back
-        # to normal delegation on its original model instead of being denied as
-        # unpriced — the same fallback Claude's spawn path uses. An unpriced or
-        # root-priced pick the router did return stays fail-closed.
+        # An unknown price does not establish that the pick costs at least the root;
+        # a failed router call likewise leaves the original delegation unchanged.
         decline = (
             orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
             if decision is not None
