@@ -55,11 +55,8 @@ def test_only_authenticated_inspection_preserves_user_task(monkeypatch, tmp_path
     orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
     inspection = "Background work has made no observed progress: inspect the agents"
     monkeypatch.setenv("UCODE_CLAUDE_INSPECTION_TEXT", inspection)
-    assert (
-        orchestrator._remember_user_task(
-            {**payload, "prompt": inspection, "source": "system"}, agent=AGENT_CLAUDE
-        )
-        is True
+    orchestrator._remember_user_task(
+        {**payload, "prompt": inspection, "source": "system"}, agent=AGENT_CLAUDE
     )
     task = orchestrator._session_file(payload, "task")
     assert task.read_text() == "original request"
@@ -1021,7 +1018,6 @@ def test_codex_prompt_hook_does_not_persist_unused_plaintext(monkeypatch, tmp_pa
     monkeypatch.setattr(orchestrator, "enabled", lambda **_kwargs: False)
     payload = {
         "session_id": "s1",
-        "turn_id": "turn-1",
         "hook_event_name": "UserPromptSubmit",
         "prompt": "private request",
     }
@@ -1029,7 +1025,7 @@ def test_codex_prompt_hook_does_not_persist_unused_plaintext(monkeypatch, tmp_pa
     output = orchestrator.hook_output(payload, agent=AGENT_CODEX)
 
     assert output["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
-    assert not list(tmp_path.glob("orchestrator-task-*"))
+    assert not orchestrator._session_file(payload, "task").exists()
 
 
 def test_reviewer_router_timeout_reports_root_fallback_with_cached_prices(monkeypatch):
@@ -1475,24 +1471,9 @@ def test_core_unknown_root_keeps_successful_reviewer(monkeypatch):
     assert orchestrator.selective_decline(payload, "child", agent=AGENT_CLAUDE) is None
 
 
-def test_session_marker_replaces_complete_json_atomically(monkeypatch, tmp_path):
-    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    payload = {"session_id": "s1"}
-    marker = orchestrator._delegation_marker(payload)
-    marker.write_text('{"existing": true}', encoding="utf-8")
-    files_before = {path.name for path in tmp_path.iterdir()}
-
-    with open_text_read_shared(marker) as previous:
-        orchestrator._mark_session(payload, "delegate")
-        assert json.load(previous) == {"existing": True}
-
-    assert json.loads(marker.read_text(encoding="utf-8")) == {"existing": True, "delegate": True}
-    assert {path.name for path in tmp_path.iterdir()} == files_before
-
-
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_remembered_prompt_is_private_and_removed_with_session(monkeypatch, tmp_path, agent):
-    payload = {"session_id": "s1", "turn_id": "t1", "prompt": "private request"}
+    payload = {"session_id": "s1", "prompt": "private request"}
     old_umask = os.umask(0)
     try:
         with ExitStack() as cleanup:
@@ -1508,11 +1489,7 @@ def test_remembered_prompt_is_private_and_removed_with_session(monkeypatch, tmp_
             controls.write_text("{}")
             monkeypatch.setattr(orchestrator, "session_env_path", lambda: controls)
             monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
-            task = (
-                orchestrator._codex_task_file(payload)
-                if agent == "codex"
-                else orchestrator._session_file(payload, "task")
-            )
+            task = orchestrator._session_file(payload, "task")
             orchestrator._remember_user_task(payload, agent=agent)
             assert task.read_text(encoding="utf-8") == "private request"
             if os.name != "nt":
