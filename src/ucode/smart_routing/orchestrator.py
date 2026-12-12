@@ -42,6 +42,7 @@ from ucode.smart_routing.claude_routing import is_spawn_agent_tool
 from ucode.smart_routing.config import resolve_environment
 from ucode.smart_routing.hooks import sync_managed_hooks
 from ucode.smart_routing.session_env import (
+    CLAUDE_NATIVE_MARKER_FILE,
     effective_environment,
     session_env_path,
 )
@@ -173,10 +174,6 @@ REVIEW_NO_ROUTE_DECLINE_REASON = (
     "The requested reviewer would not be cheaper than this session's root model. "
     "Review the task in this session."
 )
-
-
-# The Claude mod reads this marker beside the session controls.
-TURN_NATIVE_MARKER = "orchestrator-turn-native"
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -1001,35 +998,6 @@ def _write_private_text(path: Path, text: str) -> None:
             _remove_state_file(temporary)
 
 
-def _turn_marker(payload: dict, agent: str) -> Path | None:
-    """The native-turn marker's path: session-keyed on Codex, mod-visible on Claude.
-
-    One launch directory serves several Codex conversations, so theirs is keyed by
-    session id like every other turn file. Claude's native mod reads the marker by its
-    fixed name beside the session controls, so that one stays unkeyed.
-    """
-    if agent == AGENT_CODEX:
-        return _session_file(payload, "turn-native")
-    try:
-        return session_env_path().parent / TURN_NATIVE_MARKER
-    except RuntimeError:
-        return None
-
-
-def _write_turn_path(payload: dict, *, agent: str, native: bool) -> None:
-    """Record this conversation's path; Claude retains its mod-visible launch marker."""
-    marker = _turn_marker(payload, agent)
-    if marker is None:
-        return
-    try:
-        if native:
-            _write_private_text(marker, "1")
-        else:
-            marker.unlink(missing_ok=True)
-    except OSError:
-        return
-
-
 def _remember_user_task(payload: dict, *, agent: str) -> None:
     """Keep the user prompt being answered for this turn's child briefs.
 
@@ -1800,6 +1768,11 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
     event = payload.get("hook_event_name")
+    if agent == AGENT_CLAUDE and (
+        event == "SessionEnd" or (event == "SessionStart" and payload.get("source") != "compact")
+    ):
+        with suppress(RuntimeError):
+            _remove_state_file(session_env_path().parent / CLAUDE_NATIVE_MARKER_FILE)
     if event == "SessionEnd" and agent == AGENT_CLAUDE:
         task = _session_file(payload, "task")
         if task is not None:

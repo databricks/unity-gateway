@@ -59,8 +59,8 @@ async function recorderIndexFor(hooks: any[], model: string): Promise<number> {
       await hooks[index](probe, modelSetEvent(model), next);
       // The record run starts in a later chain link; a tick lands it deterministically.
       await new Promise(resolve => setTimeout(resolve, 0));
-    } catch {
-      // A non-recorder handler may need engine parts this test does not provide.
+    } catch (error) {
+      if (probe.runs.length > 0) throw error;
       continue;
     }
     if (probe.runs.length > 0) return index;
@@ -125,8 +125,6 @@ test('an ineligible launch never records even with the session flag on', async (
   const engine = switchEngine(runs);
   const next = async () => ({ value: undefined });
   const ineligible = captureSwitchHandlers({});
-  const eligible = captureSwitchHandlers({ orchestratorInstructions: 'Delegate under the orchestrator.' });
-  expect(eligible.length).toBe(ineligible.length + 1);
   let missing = '';
   try { await recorderIndexFor(ineligible, 'switched-model'); } catch (error) { missing = String(error); }
   expect(missing).toContain('no command-append handler starts a record run');

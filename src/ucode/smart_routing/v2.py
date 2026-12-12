@@ -109,6 +109,7 @@ from ucode.smart_routing.config import (
     selected_version,
 )
 from ucode.smart_routing.session_env import (
+    CLAUDE_NATIVE_MARKER_FILE,
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
@@ -473,7 +474,7 @@ def _claude_mod_launch_options(
             if source.get(SESSION_ENV_VAR, "").strip()
             else ""
         ),
-        "orchestratorTurnMarker": orchestrator.TURN_NATIVE_MARKER,
+        "orchestratorTurnMarker": CLAUDE_NATIVE_MARKER_FILE,
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",

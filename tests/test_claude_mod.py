@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import config, orchestrator, route_validation, routing, v2
+from ucode.smart_routing import config, route_validation, routing, v2
 
 
 def test_plugin_contains_mod_entry_point(tmp_path):
@@ -180,7 +180,7 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": "",
-        "orchestratorTurnMarker": orchestrator.TURN_NATIVE_MARKER,
+        "orchestratorTurnMarker": v2.CLAUDE_NATIVE_MARKER_FILE,
         "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
@@ -209,7 +209,7 @@ def test_launch_options_preserve_empty_and_absent_values():
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": "",
-        "orchestratorTurnMarker": orchestrator.TURN_NATIVE_MARKER,
+        "orchestratorTurnMarker": v2.CLAUDE_NATIVE_MARKER_FILE,
         "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
