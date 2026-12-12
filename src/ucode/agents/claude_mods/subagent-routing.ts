@@ -1,6 +1,6 @@
 import type { On, PluginOptions } from 'claude-code'
 import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
-import { canReviewRewrittenSpawn, isOrchestratorEnabled, isRoutingEnabled, readSessionControls } from './routing-state.ts'
+import { isRoutingEnabled } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
 export type ExplanationModel = {
@@ -95,10 +95,6 @@ export function beginSessionUserTurn(turnId: string | undefined, agentId?: strin
   const next = queuedSubmissions.shift()
   if (next?.request && next.text !== undefined) sessionUserPrompt = next.text
 }
-export async function sessionStateSuffix(sessionId: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionId))
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 32)
-}
 export async function readSessionUserTask(io: {
   sessionId: () => Promise<string>; controls: () => Promise<string | undefined>; read: (path: string) => Promise<string>
 }): Promise<string | undefined> {
@@ -106,7 +102,8 @@ export async function readSessionUserTask(io: {
     const sessionId = await io.sessionId()
     const controls = await io.controls()
     if (!controls || !sessionId) return undefined
-    const suffix = await sessionStateSuffix(sessionId)
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionId))
+    const suffix = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 32)
     const parent = controls.slice(0, Math.max(controls.lastIndexOf('/'), controls.lastIndexOf('\\')) + 1)
     return (await io.read(`${parent}orchestrator-task-${suffix}`)).trim()
   } catch {
@@ -739,44 +736,6 @@ export const registerSubagentRouting = (
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
     noteSpawnedToolUse(!e.agentId ? e.tool_use_id : undefined)
-    let request = e
-    const role = typeof e.subagent_type === 'string' ? e.subagent_type.split(':').at(-1)?.toLowerCase() : undefined
-    if (options.orchestratorInstructions && !routing.autoModels && !(e.tool_use_id && attempted.has(e.tool_use_id))
-        && !e.agentId && !e.resume && role && ['worker', 'reviewer'].includes(role) && typeof e.prompt === 'string') {
-      try {
-        const current: Record<string, unknown> = {
-          ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
-          ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
-          ENABLE_SMART_ROUTER_ORCHESTRATOR: await $.env.get('ENABLE_SMART_ROUTER_ORCHESTRATOR'),
-        }
-        Object.assign(current, await readSessionControls({ path: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path) }))
-        const allowed = isOrchestratorEnabled(current) && canReviewRewrittenSpawn({
-          autoMode: options.ENABLE_SMART_ROUTER_AUTO_MODE,
-          serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
-          nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
-          telemetry: await $.env.get('DISABLE_TELEMETRY'),
-          doNotTrack: await $.env.get('DO_NOT_TRACK'),
-        })
-        if (allowed) {
-          const task = await readSessionUserTask({
-            sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
-          })
-          if (task && e.prompt.trim() !== task && !e.prompt.startsWith(`${task}\n\n${VERBATIM_BRIEF_NOTE} `)) {
-            const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON')
-            const { tool, tool_use_id, agentId, ...input } = e
-            if (python) {
-              const result = await $.process.run([python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--attach-verbatim-brief'], {
-                stdin: JSON.stringify({ session_id: await $.session.id(), agent_id: agentId, tool_name: tool, tool_use_id, tool_input: input }),
-                timeoutMs: 35000,
-              })
-              const response = result.exitCode === 0 && result.stdout.trim() ? JSON.parse(result.stdout) : undefined
-              const brief = routedBrief(response?.prompt, e.prompt, task)
-              if (brief) request = { ...e, prompt: brief }
-            }
-          }
-        }
-      } catch {}
-    }
     const refusal = await routeCall({
       session: { id: () => $.session.id(), model: () => $.session.model() },
       settings: { read: () => $.settings.read() },
@@ -790,7 +749,7 @@ export const registerSubagentRouting = (
       process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
       clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick) },
       ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
-    }, request)
+    }, e)
     const { tool_use_id } = e
     const record = tool_use_id ? records.get(tool_use_id) : undefined
     // The stream rewrite may have routed this call and recorded the refusal already.
@@ -801,7 +760,7 @@ export const registerSubagentRouting = (
     }
     let result
     try {
-      result = await next(request)
+      result = await next(e)
     } finally {
       discardBrief(record)
     }

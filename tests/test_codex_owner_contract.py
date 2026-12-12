@@ -409,9 +409,10 @@ def test_registers_exactly_the_shipped_roles(monkeypatch, tmp_path):
         )
 
 
-def test_codex_startup_removes_only_its_session_state(monkeypatch, tmp_path):
+@pytest.mark.parametrize("event,source", [("SessionStart", "startup"), ("SessionEnd", None)])
+def test_codex_lifecycle_removes_only_its_session_state(monkeypatch, tmp_path, event, source):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    own = {"session_id": "old", "hook_event_name": "SessionStart", "source": "startup"}
+    own = {"session_id": "old", "hook_event_name": event, "source": source}
     other = {"session_id": "other"}
     own_task = orchestrator._session_file(own, "task-turn")
     other_task = orchestrator._session_file(other, "task-turn")

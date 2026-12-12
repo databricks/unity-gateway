@@ -42,7 +42,6 @@ from ucode.smart_routing.claude_routing import is_spawn_agent_tool
 from ucode.smart_routing.config import resolve_environment
 from ucode.smart_routing.hooks import sync_managed_hooks
 from ucode.smart_routing.session_env import (
-    CLAUDE_NATIVE_MARKER_FILE,
     effective_environment,
     session_env_path,
 )
@@ -50,7 +49,6 @@ from ucode.smart_routing.session_env import (
 if TYPE_CHECKING:
     from ucode.smart_routing.routing import RoutingDecision
 
-TURN_NATIVE_MARKER = CLAUDE_NATIVE_MARKER_FILE
 HOOK_MODULE = "ucode.smart_routing.orchestrator"
 CLAUDE_AGENT_DESCRIPTION = """Launch a subagent to own a complete task under the active Smart Router Orchestrator workflow.
 
@@ -148,11 +146,6 @@ _PROMPT_AGENT_TOKEN_LIMIT = 64
 _SKILL_BODY_MARKER = "Base directory for this skill: "
 
 
-COMPACT_WORKFLOW = """Workflow (compact):
-- Give each child the goal, context, constraints, and acceptance criteria. A child executes
-  its assignment directly and never delegates again.
-- Do not duplicate a child's work. Wait for its result, review it, then answer.
-- Read the full workflow file named above only for a situation these rules do not cover."""
 THIN_ROOT_GUIDANCE = """Thin root: once the delegation gate says delegate, dispatch on your first
 turn with the user's task and a compact brief; do not gather evidence first. When the child
 returns, make one final turn that relays its result. Run at most one verification command, and
@@ -168,12 +161,6 @@ VERBATIM_BRIEF_NOTE = "Parent note:"
 REVIEW_ROLE_GUIDANCE = """Review spawns: when the task is a code review (it asks you to review a
 pull request, diff, or change for defects), spawn the owner as the reviewer role: Codex
 spawn_agent with agent_type "reviewer"; Claude subagent_type ug-smart-router:reviewer."""
-# One prompt-time routing decision picks the session's path before the root runs.
-NATIVE_TURN_INSTRUCTION = (
-    "Smart Router routed this whole task to you directly for this turn: do all of the work "
-    "yourself in this session, and do not spawn or delegate any part of it. A later turn "
-    "routes again, so this supersedes the standing delegation workflow for this turn only."
-)
 SELECTIVE_DECLINE_REASON = (
     "Smart Router picked a model that is not cheaper than this session for this task, so handle "
     "this task yourself: do the whole task directly here and do not delegate it again."
@@ -941,21 +928,15 @@ def _log_state_failure(operation: str, error: Exception) -> None:
     )
 
 
-def _session_digest(payload: dict) -> str | None:
+def _session_file(payload: dict, kind: str) -> Path | None:
     session = payload.get("session_id")
     if not isinstance(session, str) or not session:
-        return None
-    return hashlib.sha256(session.encode("utf-8")).hexdigest()[:32]
-
-
-def _session_file(payload: dict, kind: str) -> Path | None:
-    digest = _session_digest(payload)
-    if digest is None:
         return None
     try:
         controls = session_env_path()
     except RuntimeError:
         return None
+    digest = hashlib.sha256(session.encode("utf-8")).hexdigest()[:32]
     return controls.parent / f"orchestrator-{kind}-{digest}"
 
 
@@ -1014,23 +995,23 @@ def _write_private_text(path: Path, text: str) -> None:
             _remove_state_file(temporary)
 
 
-def _remember_user_task(payload: dict, *, agent: str) -> bool:
+def _remember_user_task(payload: dict, *, agent: str) -> None:
     """Keep the user prompt being answered for this turn's child briefs.
 
-    With the orchestrator off the remembered prompt is cleared, so no later brief carries
-    it. Reports whether this turn's task is remembered: a publication failure reports
-    False, so a route never promises an attach with nothing to attach.
+    With the orchestrator off the remembered prompt is cleared, so no later brief carries it.
     """
     if synthetic_prompt(payload):
-        # A completion notice continues the turn, even with the orchestrator off.
-        return True
+        # A completion notice continues the turn; the user's request stays the task, even
+        # with the orchestrator off. Checked first so a prompt reads the spawn history
+        # at most once.
+        return
     path = _session_file(payload, "task")
     if path is None:
-        return False
+        return
     prompt = payload.get("prompt")
     if not _orchestrating(agent) or not isinstance(prompt, str) or not prompt.strip():
         _remove_state_file(path)
-        return False
+        return
     for kind in ("delegated", "pick"):
         previous = _session_file(payload, kind)
         if previous is not None:
@@ -1039,8 +1020,7 @@ def _remember_user_task(payload: dict, *, agent: str) -> bool:
         _write_private_text(path, prompt)
     except OSError as error:
         _log_state_failure("task write", error)
-        return False
-    return True
+        return
 
 
 # Claude Code delivers a background agent's completion as a UserPromptSubmit event: a complete
@@ -1125,20 +1105,6 @@ def synthetic_prompt(payload: dict) -> bool:
     return match.group("tool_use_id") in spawned
 
 
-def _compact_workflow_context() -> str:
-    """The compact workflow with its file pointer, for deliveries that must fit Claude's cap."""
-    try:
-        directory = skill_directory()
-        entrypoint = skills.skill_entrypoint(directory, AGENT_CLAUDE)
-        pointer = (
-            f"Skill directory: {directory}. Full workflow file: {entrypoint.name} in that "
-            "directory."
-        )
-    except (OSError, ValueError):
-        return COMPACT_WORKFLOW
-    return f"{pointer}\n\n{COMPACT_WORKFLOW}"
-
-
 def _answer_delivery_context() -> str:
     marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
     if marker.is_file():
@@ -1218,123 +1184,6 @@ def owner_task_digest(payload: dict) -> str | None:
     except OSError as error:
         _log_state_failure("task identity read", error)
         return None
-
-
-def _turn_marker(payload: dict, agent: str) -> Path | None:
-    """Return this prompt's marker prefix, scoped to its conversation."""
-    if agent == AGENT_CODEX:
-        return _session_file(payload, "turn-native")
-    session = _session_digest(payload)
-    prompt_id = payload.get("prompt_id")
-    if session is None or not isinstance(prompt_id, str) or not prompt_id:
-        return None
-    prompt = hashlib.sha256(prompt_id.encode("utf-8")).hexdigest()[:16]
-    try:
-        return session_env_path().parent / f"{TURN_NATIVE_MARKER}-{session}-{prompt}"
-    except RuntimeError:
-        return None
-
-
-def native_turn(payload: dict, *, agent: str) -> bool:
-    """Whether this conversation's current turn was routed to native work."""
-    marker = _turn_marker(payload, agent)
-    if marker is None:
-        if agent == AGENT_CLAUDE and payload.get("source") == "compact":
-            return _native_turn_in_current_window(payload)
-        return False
-    try:
-        if agent != AGENT_CLAUDE:
-            return marker.read_text(encoding="utf-8").strip() == "1"
-        for path in marker.parent.glob(f"{marker.name}-*"):
-            try:
-                record = json.loads(path.read_text(encoding="utf-8"))
-                if (
-                    isinstance(record, dict)
-                    and record.get("session_id") == payload.get("session_id")
-                    and isinstance(record.get("written_at_ms"), (int, float))
-                ):
-                    return True
-            except (OSError, UnicodeError, ValueError):
-                continue
-        return False
-    except (OSError, UnicodeError):
-        return False
-
-
-def _native_turn_in_current_window(payload: dict) -> bool:
-    session = _session_digest(payload)
-    if session is None:
-        return False
-    try:
-        directory = session_env_path().parent
-        window_path = _session_file(payload, "native-window")
-        if window_path is None:
-            return False
-        window = json.loads(window_path.read_text(encoding="utf-8"))
-        if not isinstance(window, dict) or window.get("session_id") != payload.get("session_id"):
-            return False
-        start = window.get("started_at_ms")
-        end = window.get("ends_before_ms")
-        if not isinstance(start, (int, float)) or (
-            end is not None and not isinstance(end, (int, float))
-        ):
-            return False
-        for path in directory.glob(f"{TURN_NATIVE_MARKER}-{session}-*"):
-            try:
-                record = json.loads(path.read_text(encoding="utf-8"))
-                written = record.get("written_at_ms") if isinstance(record, dict) else None
-                if (
-                    record.get("session_id") == payload.get("session_id")
-                    and isinstance(written, (int, float))
-                    and written >= start
-                    and (end is None or written < end)
-                ):
-                    return True
-            except (OSError, UnicodeError, ValueError, AttributeError):
-                continue
-    except (OSError, RuntimeError, UnicodeError, ValueError):
-        return False
-    return False
-
-
-def record_native_window(payload: dict) -> None:
-    path = _session_file(payload, "native-window")
-    start = payload.get("started_at_ms")
-    end = payload.get("ends_before_ms")
-    if (
-        path is None
-        or (start is not None and not isinstance(start, (int, float)))
-        or (end is not None and not isinstance(end, (int, float)))
-    ):
-        return
-    try:
-        _write_private_text(
-            path,
-            json.dumps(
-                {"session_id": payload["session_id"], "started_at_ms": start, "ends_before_ms": end}
-            ),
-        )
-    except OSError:
-        return
-
-
-def cleanup_native_markers(payload: dict, *, before_ms: float) -> None:
-    """Remove this session's expired markers without touching queued prompts."""
-    session = _session_digest(payload)
-    if session is None:
-        return
-    try:
-        directory = session_env_path().parent
-        for path in directory.glob(f"{TURN_NATIVE_MARKER}-{session}-*"):
-            try:
-                record = json.loads(path.read_text(encoding="utf-8"))
-                written = record.get("written_at_ms") if isinstance(record, dict) else None
-                if isinstance(written, (int, float)) and written < before_ms:
-                    _remove_state_file(path)
-            except (OSError, UnicodeError, ValueError):
-                continue
-    except (OSError, RuntimeError):
-        return
 
 
 def pinned_pick(
@@ -1931,24 +1780,12 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             if marker is not None:
                 _remove_state_file(marker)
         return None
-    if agent == AGENT_CLAUDE and (
-        event == "SessionEnd" or (event == "SessionStart" and payload.get("source") != "compact")
-    ):
-        with suppress(RuntimeError):
-            session = _session_digest(payload)
-            if session is not None:
-                directory = session_env_path().parent
-                for marker in directory.glob(f"{CLAUDE_NATIVE_MARKER_FILE}-{session}-*"):
-                    _remove_state_file(marker)
-                window = _session_file(payload, "native-window")
-                if window is not None:
-                    _remove_state_file(window)
     if event == "SessionEnd":
         task = _session_file(payload, "task")
         if task is not None:
             suffix = task.name.removeprefix("orchestrator-task-")
             if agent == AGENT_CODEX:
-                marker = _turn_marker(payload, agent)
+                marker = _session_file(payload, "turn-native")
                 if marker is not None:
                     _remove_state_file(marker)
                 for path in task.parent.glob(f"orchestrator-task-*-{suffix}"):
@@ -1966,13 +1803,8 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
                     _remove_state_file(path)
                     if kind in ("pick", "spawned-tool-uses", "explorer-filter"):
                         _remove_state_file(path.with_name(path.name + ".lock"))
-            for family in (
-                "orchestrator-mod-route",
-                "orchestrator-prompt-routed",
-                "orchestrator-prompt-held",
-            ):
-                for marker in task.parent.glob(f"{family}-*-{suffix}"):
-                    _remove_state_file(marker)
+            for marker in task.parent.glob(f"orchestrator-mod-route-*-{suffix}"):
+                _remove_state_file(marker)
         return None
     if event == "UserPromptSubmit":
         if agent == AGENT_CLAUDE:
@@ -2003,13 +1835,12 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             installed_skill_active(payload)
             or (event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload))
         )
-        caller_agents = agent == AGENT_CLAUDE and not skill and caller_agents_active(payload)
         remind = True
         if agent == AGENT_CLAUDE:
             if skill:
                 context = INSTALLED_SKILL_CONTEXT
                 remind = False
-            elif caller_agents:
+            elif caller_agents_active(payload):
                 context = CALLER_AGENTS_CONTEXT
                 remind = False
             elif event == "UserPromptSubmit" and _prompt_targets_caller_agent(payload):
@@ -2020,25 +1851,6 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         if agent == AGENT_CLAUDE:
             # Answer delivery concerns the output surface, so it applies under a skill too.
             context = f"{_answer_delivery_context()}\n\n{context}"
-        if (
-            not skill
-            and not caller_agents
-            and event == "SessionStart"
-            and payload.get("source") == "compact"
-            and native_turn(payload, agent=agent)
-        ):
-            # A compaction inside a native turn must not re-teach delegation: the turn-scoped
-            # instruction supersedes the standing guidance again, over the compact workflow
-            # on Claude, whose standing context already fills CLAUDE_ADDITIONAL_CONTEXT_LIMIT.
-            # Caller-owned sessions keep their step-aside instead: re-delivering the
-            # native-turn instruction would re-teach delegation over the caller's protocol.
-            if agent == AGENT_CLAUDE:
-                context = (
-                    f"{_answer_delivery_context()}\n\n{NATIVE_TURN_INSTRUCTION}\n\n"
-                    f"{_compact_workflow_context()}"
-                )
-            else:
-                context = f"{context}\n\n{NATIVE_TURN_INSTRUCTION}"
     if agent == AGENT_CLAUDE:
         return claude_hook_output(payload, f"{note}{context}", remind=remind)
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
@@ -2126,29 +1938,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent", choices=(AGENT_CLAUDE, AGENT_CODEX), required=True)
     parser.add_argument("--record-root-model", dest="record_root_model")
-    parser.add_argument("--cleanup-native-markers-before", type=float)
-    parser.add_argument("--record-native-window", action="store_true")
-    parser.add_argument("--attach-verbatim-brief", action="store_true")
     args = parser.parse_args()
     try:
         payload = json.load(sys.stdin)
     except (OSError, UnicodeError, ValueError):
-        return
-    if args.attach_verbatim_brief:
-        if isinstance(payload, dict) and args.agent == AGENT_CLAUDE:
-            updated = with_verbatim_brief(payload, agent=args.agent)
-            if updated is not payload:
-                print(json.dumps({"prompt": updated["tool_input"]["prompt"]}))
-            elif installed_skill_active(payload) or not _delegating_turn(payload, args.agent):
-                print(json.dumps({"skip": True}))
-        return
-    if args.record_native_window:
-        if isinstance(payload, dict) and args.agent == AGENT_CLAUDE:
-            record_native_window(payload)
-        return
-    if args.cleanup_native_markers_before is not None:
-        if isinstance(payload, dict):
-            cleanup_native_markers(payload, before_ms=args.cleanup_native_markers_before)
         return
     if args.record_root_model is not None:
         if not isinstance(payload, dict) or not record_session_root_model(
