@@ -983,96 +983,53 @@ class TestFirstPromptHook:
             stop.set()
 
     @requires_pty
-    def test_invalid_hold_model_does_not_enable_replay(self, tmp_path, monkeypatch):
+    def test_first_prompt_hold_writes_pick_and_replay_marker(self, tmp_path, monkeypatch):
+        controls: dict[str, str] = {}
+        session_env.start_session(controls)
+        for key, value in controls.items():
+            monkeypatch.setenv(key, value)
+        socket_path = tmp_path / "first.sock"
+        stop, ready = threading.Event(), threading.Event()
+        server = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            lambda _prompt: claude_pty.FirstPromptRoute(
+                model="sonnet", display_model="sonnet", rationale="Narrow task"
+            ),
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        payload = {"session_id": "s1", "turn_id": "turn1", "prompt": "fix the parser"}
+        try:
+            assert ready.wait(5)
+            response = claude_pty.request_first_prompt_route(socket_path, payload)
+            assert response["action"] == "block"
+            digest = orchestrator._prompt_claim_digest(payload)
+            pick = orchestrator._session_file(payload, f"prompt-held-pick-{digest[:16]}")
+            marker = orchestrator._session_file(payload, f"prompt-held-{digest[:16]}")
+            assert pick.read_text(encoding="utf-8") == "sonnet"
+            assert marker.is_file()
+        finally:
+            stop.set()
+            server.join(5)
+            assert not server.is_alive()
+
+    def test_invalid_hold_model_writes_no_pick_or_replay_marker(self, tmp_path, monkeypatch):
         controls: dict[str, str] = {}
         session_env.start_session(controls)
         for key, value in controls.items():
             monkeypatch.setenv(key, value)
         payload = {"session_id": "s1", "turn_id": "turn1", "prompt": "fix the parser"}
-        assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-
         client = Mock()
         client.__enter__ = Mock(return_value=client)
         client.__exit__ = Mock(return_value=False)
         client.makefile.return_value = io.BytesIO(b'{"action":"block","model":"bad model"}\n')
         monkeypatch.setattr(claude_pty.socket, "socket", lambda *_args: client)
-
         response = claude_pty.request_first_prompt_route(tmp_path / "first.sock", payload)
         assert claude_pty.first_prompt_hook_output(response) is None
-        assert orchestrator.held_prompt_pick(payload) is None
-        assert not orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-
-    @requires_pty
-    def test_first_prompt_hold_preserves_pick_for_one_replay(self, tmp_path, monkeypatch):
-        controls: dict[str, str] = {}
-        session_env.start_session(controls)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
-        socket_path = tmp_path / "first.sock"
-        stop = threading.Event()
-        ready = threading.Event()
-        claude_pty.serve_first_prompt_socket(
-            socket_path,
-            lambda _prompt: claude_pty.FirstPromptRoute(
-                model="sonnet", display_model="sonnet", rationale="Narrow task"
-            ),
-            lambda _prompt, _model: None,
-            stop,
-            log=lambda message: ready.set() if message.startswith("[READY]") else None,
-        )
-        payload = {"session_id": "s1", "turn_id": "turn1", "prompt": "fix the parser"}
-        try:
-            assert ready.wait(5)
-            assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-            assert not orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-            assert claude_pty.request_first_prompt_route(socket_path, payload)["action"] == "block"
-            assert orchestrator.held_prompt_pick(payload) == "sonnet"
-            assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-            assert not orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-        finally:
-            stop.set()
-
-    @requires_pty
-    def test_replay_makes_no_second_router_call(self, tmp_path, monkeypatch):
-        controls: dict[str, str] = {}
-        session_env.start_session(controls)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
-        socket_path = tmp_path / "first.sock"
-        stop = threading.Event()
-        ready = threading.Event()
-        router_calls: list[str] = []
-
-        def route_once(prompt: str) -> claude_pty.FirstPromptRoute:
-            router_calls.append(prompt)
-            return claude_pty.FirstPromptRoute(
-                model="sonnet", display_model="sonnet", rationale="Narrow task"
-            )
-
-        claude_pty.serve_first_prompt_socket(
-            socket_path,
-            route_once,
-            lambda _prompt, _model: None,
-            stop,
-            log=lambda message: ready.set() if message.startswith("[READY]") else None,
-        )
-        payload = {"session_id": "s1", "turn_id": "turn1", "prompt": "fix the parser"}
-        try:
-            assert ready.wait(5)
-            assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-            first = claude_pty.request_first_prompt_route(socket_path, payload)
-            assert first["action"] == "block"
-            # The hold's selection is kept for the replayed prompt's route: the stacked
-            # hook consumer reuses this pick instead of paying a second router call.
-            assert orchestrator.held_prompt_pick(payload) == "sonnet"
-            replay = claude_pty.request_first_prompt_route(socket_path, payload)
-            assert replay == {"action": "allow"}
-            # The hold routed this prompt once; the replay is allowed through without
-            # consulting the router again, so no second call can pick a different model.
-            assert router_calls == ["fix the parser"]
-            assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-        finally:
-            stop.set()
+        digest = orchestrator._prompt_claim_digest(payload)
+        assert not orchestrator._session_file(payload, f"prompt-held-pick-{digest[:16]}").exists()
+        assert not orchestrator._session_file(payload, f"prompt-held-{digest[:16]}").exists()
 
     @requires_pty
     def test_orchestrator_context_survives_the_first_prompt_hold(self, tmp_path, monkeypatch):
@@ -4723,32 +4680,6 @@ def test_unknown_auto_alias_is_not_used_as_a_serving_root(tmp_path, monkeypatch,
             lambda *_a, **_k: {v2.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR: "ug-auto-unmapped"},
         )
     assert orchestrator._session_root_model(payload, AGENT_CLAUDE) == ""
-
-
-@pytest.mark.parametrize(
-    "event,source", [("SessionEnd", None), ("SessionStart", "resume"), ("SessionStart", "startup")]
-)
-def test_new_claude_session_does_not_reuse_native_turn_marker(tmp_path, monkeypatch, event, source):
-    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    payload = {"session_id": "s1", "prompt_id": "p1", "hook_event_name": event, "source": source}
-    orchestrator._write_turn_path(payload, agent=AGENT_CLAUDE, native=True)
-    assert orchestrator.native_turn(payload, agent=AGENT_CLAUDE)
-    orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
-    assert not orchestrator.native_turn(payload, agent=AGENT_CLAUDE)
-
-
-def test_compaction_keeps_native_turn_marker(tmp_path, monkeypatch):
-    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "enabled", lambda **_kwargs: False)
-    payload = {
-        "session_id": "s1",
-        "prompt_id": "p1",
-        "hook_event_name": "SessionStart",
-        "source": "compact",
-    }
-    orchestrator._write_turn_path(payload, agent=AGENT_CLAUDE, native=True)
-    orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
-    assert orchestrator.native_turn(payload, agent=AGENT_CLAUDE)
 
 
 def test_session_end_removes_private_task_and_completed_markers(tmp_path, monkeypatch):
