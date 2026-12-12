@@ -158,7 +158,8 @@ def route_pre_tool_use(
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
     # A delegating turn's owner receives the verbatim user request: compose the brief
     # before routing so the router and the child both see it, as the Claude path does.
-    original = payload
+    # A spawn the router skips — the caller named a model, or routing declined —
+    # stays the native flow's call: the hook voices no permission decision for it.
     payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)
     record = None
     attribution = routing.attribution_headers(
@@ -194,7 +195,7 @@ def route_pre_tool_use(
     # policy layer is opted into; missing state just leaves the field out.
     policy_version = routing.configured_policy_version()
     user_instruction = _latest_user_instruction() if policy_version else None
-    routed = routing.route_spawn_tool(
+    return routing.route_spawn_tool(
         payload,
         is_spawn_agent=is_spawn_agent_tool,
         decision_fn=lambda task: request_routing_decision(
@@ -214,19 +215,6 @@ def route_pre_tool_use(
         ),
         record_decision=record,
     )
-    if routed is not None:
-        return routed
-    # The spawn stays unrouted — the caller named a model, or the router declined —
-    # yet a delegating turn's owner still receives the verbatim brief.
-    if payload is not original and is_spawn_agent_tool(payload.get("tool_name")):
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": payload["tool_input"],
-            }
-        }
-    return None
 
 
 def is_spawn_agent_tool(tool_name: Any) -> bool:

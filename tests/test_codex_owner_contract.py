@@ -448,7 +448,7 @@ def test_codex_spawn_hook_attaches_the_verbatim_task_on_a_delegating_turn(monkey
     )
 
 
-def test_an_unrouted_codex_spawn_still_receives_the_verbatim_brief(monkeypatch):
+def test_an_unrouted_codex_spawn_defers_to_the_native_flow(monkeypatch):
     from ucode.smart_routing import codex_routing
 
     _routed_session(monkeypatch, AGENT_CODEX)
@@ -472,13 +472,9 @@ def test_an_unrouted_codex_spawn_still_receives_the_verbatim_brief(monkeypatch):
         token="token",
         available_models=["databricks-gpt-5-5"],
     )
-    # An unrouted spawn on a delegating turn still carries the user's request: the
-    # hook hands back the composed brief instead of dropping it with the route.
-    updated = output["hookSpecificOutput"]["updatedInput"]
-    assert updated["message"] == (
-        f"{payload['prompt']}\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Do the task."
-    )
-    assert updated["model"] == "gpt-5-5"
+    # A spawn the router skips keeps the native permission flow: the hook voices no
+    # decision for it, so no attach path may override what that flow allows.
+    assert output is None
 
 
 def test_the_standing_hook_keeps_a_routed_prompt_state(monkeypatch):
