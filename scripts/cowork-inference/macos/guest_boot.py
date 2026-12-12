@@ -4,7 +4,9 @@ import json
 import os
 import re
 import threading
+import time
 from datetime import UTC, datetime
+from typing import Any
 
 # The console can contain task output. Only these fixed boot markers are retained.
 MARKERS = {
@@ -21,6 +23,9 @@ SAMPLE_LIMIT = 2 * 1024 * 1024
 TIMELINE_LIMIT = 128
 TIMELINE_MARKERS = {marker: name for name, marker in MARKERS.items() if name != "kernel_output"}
 TIMELINE_PATTERN = re.compile(b"|".join(re.escape(marker) for marker in TIMELINE_MARKERS))
+HOST_LOAD_INTERVAL_SECONDS = 15
+# shortcut: load samples stop after 32 minutes, increase the cap if truncation recurs.
+HOST_LOAD_SAMPLE_LIMIT = 128
 
 
 class GuestBootObserver:
@@ -34,7 +39,8 @@ class GuestBootObserver:
         self.carry = b""
         self.seen_data = False
         self.events = {}
-        self.state = {
+        self.next_host_load = 0
+        self.state: dict[str, Any] = {
             "capability": capability,
             "runId": os.environ.get("GITHUB_RUN_ID"),
             "runAttempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
@@ -45,6 +51,7 @@ class GuestBootObserver:
             "finished": False,
             "events": self.events,
             "timeline": [],
+            "hostLoad": {"logicalCpus": os.cpu_count(), "samples": []},
         }
         try:
             stat = source.stat()
@@ -66,6 +73,21 @@ class GuestBootObserver:
             pass
 
     def observe(self):
+        now = time.monotonic()
+        if now >= self.next_host_load:
+            self.next_host_load = now + HOST_LOAD_INTERVAL_SECONDS
+            host_load = self.state["hostLoad"]
+            if len(host_load["samples"]) >= HOST_LOAD_SAMPLE_LIMIT:
+                host_load["truncated"] = True
+            else:
+                try:
+                    load = os.getloadavg()
+                except (AttributeError, OSError):
+                    host_load["unavailable"] = True
+                else:
+                    host_load["samples"].append(
+                        {"observedAt": datetime.now(UTC).isoformat(), "averages1m5m15m": load}
+                    )
         if self.state["status"] == "checkpoint_unavailable":
             try:
                 stat = self.source.stat()

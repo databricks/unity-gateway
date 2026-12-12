@@ -1,4 +1,5 @@
 import json
+import os
 import runpy
 import subprocess
 import sys
@@ -9,6 +10,26 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/macos"
 GUEST_BOOT = runpy.run_path(str(SCRIPTS / "guest_boot.py"))
 GuestBootObserver = GUEST_BOOT["GuestBootObserver"]
 TIMELINE_LIMIT = GUEST_BOOT["TIMELINE_LIMIT"]
+
+
+def test_guest_boot_observer_records_host_load_when_guest_log_is_missing(tmp_path):
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(tmp_path / "missing", output, "inference-file")
+    observer.observe()
+    observer.observe()
+
+    result = json.loads(output.read_text())
+    assert result["status"] == "missing"
+    host_load = result["hostLoad"]
+    assert host_load["logicalCpus"] == os.cpu_count()
+    if host_load.get("unavailable"):
+        assert host_load["samples"] == []
+    else:
+        assert len(host_load["samples"]) == 1
+        sample = host_load["samples"][0]
+        assert sample["observedAt"]
+        assert len(sample["averages1m5m15m"]) == 3
+        assert all(value >= 0 for value in sample["averages1m5m15m"])
 
 
 def test_guest_boot_observer_retains_only_new_milestones_after_log_removal(tmp_path):
@@ -280,4 +301,5 @@ else:
     evidence = json.loads(text)
     assert "kernel_panic" in evidence["events"]
     assert [event["event"] for event in evidence["timeline"]] == ["kernel_panic", "coworkd_started"]
+    assert evidence["hostLoad"]["samples"] or evidence["hostLoad"]["unavailable"]
     assert "private-token" not in text
