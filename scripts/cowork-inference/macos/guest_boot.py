@@ -72,22 +72,27 @@ class GuestBootObserver:
         except OSError:
             pass
 
-    def observe(self):
-        now = time.monotonic()
-        if now >= self.next_host_load:
-            self.next_host_load = now + HOST_LOAD_INTERVAL_SECONDS
-            host_load = self.state["hostLoad"]
-            if len(host_load["samples"]) >= HOST_LOAD_SAMPLE_LIMIT:
-                host_load["truncated"] = True
+    def sample_host_load(self, now, read_load):
+        if now < self.next_host_load:
+            return
+        self.next_host_load = now + HOST_LOAD_INTERVAL_SECONDS
+        host_load = self.state["hostLoad"]
+        if len(host_load["samples"]) >= HOST_LOAD_SAMPLE_LIMIT:
+            host_load["truncated"] = True
+        elif read_load is None:
+            host_load["unavailable"] = True
+        else:
+            try:
+                load = read_load()
+            except OSError:
+                host_load["unavailable"] = True
             else:
-                try:
-                    load = os.getloadavg()
-                except (AttributeError, OSError):
-                    host_load["unavailable"] = True
-                else:
-                    host_load["samples"].append(
-                        {"observedAt": datetime.now(UTC).isoformat(), "averages1m5m15m": load}
-                    )
+                host_load["samples"].append(
+                    {"observedAt": datetime.now(UTC).isoformat(), "averages1m5m15m": load}
+                )
+
+    def observe(self):
+        self.sample_host_load(time.monotonic(), getattr(os, "getloadavg", None))
         if self.state["status"] == "checkpoint_unavailable":
             try:
                 stat = self.source.stat()

@@ -32,6 +32,47 @@ def test_guest_boot_observer_records_host_load_when_guest_log_is_missing(tmp_pat
         assert all(value >= 0 for value in sample["averages1m5m15m"])
 
 
+def test_host_load_sampling_respects_interval_and_cap(tmp_path):
+    observer = GuestBootObserver(tmp_path / "missing", tmp_path / "evidence.json", "inference-file")
+
+    def read_load():
+        return (1.0, 2.0, 3.0)
+
+    observer.sample_host_load(0, read_load)
+    observer.sample_host_load(14, read_load)
+    assert len(observer.state["hostLoad"]["samples"]) == 1
+
+    for second in range(15, 128 * 15, 15):
+        observer.sample_host_load(second, read_load)
+    host_load = observer.state["hostLoad"]
+    assert len(host_load["samples"]) == 128
+    assert not host_load.get("truncated")
+
+    def unexpected_read():
+        raise AssertionError("must not read after reaching the cap")
+
+    observer.sample_host_load(128 * 15, unexpected_read)
+    assert len(host_load["samples"]) == 128
+    assert host_load["truncated"] is True
+
+
+def test_host_load_sampling_preserves_failed_read_and_recovers(tmp_path):
+    observer = GuestBootObserver(tmp_path / "missing", tmp_path / "evidence.json", "inference-file")
+
+    def unavailable():
+        raise OSError("private error details")
+
+    observer.sample_host_load(0, None)
+    observer.sample_host_load(15, unavailable)
+    observer.sample_host_load(30, lambda: (1.0, 2.0, 3.0))
+    observer.save()
+    text = (tmp_path / "evidence.json").read_text()
+    host_load = json.loads(text)["hostLoad"]
+    assert host_load["unavailable"] is True
+    assert [sample["averages1m5m15m"] for sample in host_load["samples"]] == [[1.0, 2.0, 3.0]]
+    assert "private error details" not in text
+
+
 def test_guest_boot_observer_retains_only_new_milestones_after_log_removal(tmp_path):
     log = tmp_path / "coworkd.log"
     log.write_bytes(b"[KERNEL] Run /init as init process old-secret\n")
