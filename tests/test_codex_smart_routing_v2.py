@@ -2434,6 +2434,22 @@ class TestInterposerSession:
         sess.on_tui_frame(self._turn_start("gpt-6-astra"))
         assert sess.routed_effort == "max"
 
+    def test_hosted_model_variant_resolves_its_effort_by_family_prefix(self, monkeypatch):
+        monkeypatch.setitem(codex_interposer.CODEX_HOSTED_MODEL_EFFORTS, "glm-5-2", ("high", "max"))
+        sess = self._routed_effort_session(
+            effort="max", thread_effort="high", routed_model="system.ai.databricks-glm-5-2-fast"
+        )
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort == "max"
+
+    def test_custom_uc_model_with_hosted_catalog_name_gets_no_effort(self):
+        sess = self._routed_effort_session(
+            effort="max", thread_effort="low", routed_model="kimi-k3.prod.custom"
+        )
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort is None
+        assert sess.take_upstream_requests() == []
+
     def test_model_reporting_no_levels_gets_no_effort(self):
         sess = self._routed_effort_session(
             effort="max", thread_effort="low", routed_model="my-none-model"

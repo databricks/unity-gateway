@@ -30,6 +30,7 @@ from ucode.constants import (
     CODEX_HOSTED_MODEL_EFFORTS,
     MODEL_PROVIDER_SERVICE_HEADER,
     ROUTER_POLICIES_VERSION_ENV_VAR,
+    match_codex_hosted_model,
 )
 from ucode.smart_routing.rationale import format_rationale
 from ucode.string_utils import unqualified_model_name
@@ -59,7 +60,7 @@ def codex_effort_level(effort: str | None, model: str) -> str | None:
     """
     if effort is None:
         return None
-    hosted = CODEX_HOSTED_MODEL_EFFORTS.get(codex_model_key(model), ())
+    hosted = match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS) or ()
     return effort if effort in hosted else None
 
 
