@@ -1020,11 +1020,10 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     def complete(output: dict | None) -> dict | None:
-        # A missing _legacy_hook_registered comes from a caller predating the contract
-        # (the mod on main), which cannot vouch that no legacy PreToolUse hook is
-        # registered: the marker is written so such a hook cannot route the same spawn
-        # a second time. Only an explicit False, sent once the mod has read the
-        # session settings and verified no legacy hook is registered, skips it.
+        # Only an explicit False (the mod verified no legacy hook) skips the dedupe
+        # marker; a missing flag cannot vouch, so the marker is written. The marker
+        # must not depend on the orchestrator feature: routing stays on with the
+        # orchestrator off, and a legacy hook would then route the spawn twice.
         if not hook_output and payload.get("_legacy_hook_registered") is not False:
             orchestrator.note_mod_route(payload)
         return output
@@ -1093,19 +1092,16 @@ def _route_claude_subagent(
                 else None
             )
             fallback = named_model or orchestrator._session_root_model(payload, AGENT_CLAUDE)
-            if (
-                routing_attempted
-                and "reviewer" in orchestrator.spawn_roles(payload)
-                and not orchestrator.installed_skill_active(payload)
-                and orchestrator._delegating_turn(payload, AGENT_CLAUDE)
-            ):
+            # selective_decline itself checks the reviewer role, an installed skill and a
+            # delegating turn, so its verdict on the fallback prices decides both branches.
+            fallback_decline = orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
+            if routing_attempted and fallback_decline:
+                # The router is down, so the pick falls back to the session's root; deny only
+                # when the price gates would decline that fallback anyway. Unknown prices keep
+                # the spawn, exactly as selective_decline treats them.
                 decline = orchestrator.REVIEW_ROUTER_FAILURE_REASON
             else:
-                decline = (
-                    orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
-                    if named_model or routing_attempted
-                    else None
-                )
+                decline = fallback_decline if (named_model or routing_attempted) else None
                 if decline == orchestrator.SELECTIVE_DECLINE_REASON:
                     decline = orchestrator.REVIEW_NO_ROUTE_DECLINE_REASON
             if decline:

@@ -45,6 +45,12 @@ let sessionUserPrompt: string | undefined
 let queuedSubmissions: SessionSubmission[] = []
 let activeMainTurn: string | undefined
 let mainTurnActive = false
+export function resetSessionUserPrompt(): void {
+  sessionUserPrompt = undefined
+  queuedSubmissions = []
+  mainTurnActive = false
+  activeMainTurn = undefined
+}
 // A whole, well-formed notification envelope whose tool-use id names a spawn this
 // session routed, matching the task file's synthetic_prompt rule: it answers an
 // earlier request rather than starting one, so it never becomes the remembered
@@ -55,7 +61,10 @@ const ROUTED_TASK_NOTIFICATION = /^\s*<task-notification>\s*<task-id>[^<]+<\/tas
 // routing gates skip, still has its completion notice recognised.
 const spawnedToolUses = new Set<string>()
 export function noteSpawnedToolUse(toolUseId: unknown): void {
-  if (typeof toolUseId === 'string' && toolUseId) spawnedToolUses.add(toolUseId)
+  if (typeof toolUseId !== 'string' || !toolUseId) return
+  spawnedToolUses.delete(toolUseId)
+  spawnedToolUses.add(toolUseId)
+  if (spawnedToolUses.size > 256) spawnedToolUses.delete(spawnedToolUses.values().next().value!)
 }
 export function isRoutedTaskNotification(text: unknown): boolean {
   if (typeof text !== 'string') return false
@@ -86,12 +95,26 @@ export function beginSessionUserTurn(turnId: string | undefined, agentId?: strin
   const next = queuedSubmissions.shift()
   if (next?.request && next.text !== undefined) sessionUserPrompt = next.text
 }
-const routedBrief = (brief: unknown, original: unknown): string | undefined => {
+export async function readSessionUserTask(io: {
+  sessionId: () => Promise<string>; controls: () => Promise<string | undefined>; read: (path: string) => Promise<string>
+}): Promise<string | undefined> {
+  try {
+    const sessionId = await io.sessionId()
+    const controls = await io.controls()
+    if (!controls || !sessionId) return undefined
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionId))
+    const suffix = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 32)
+    const parent = controls.slice(0, Math.max(controls.lastIndexOf('/'), controls.lastIndexOf('\\')) + 1)
+    return (await io.read(`${parent}orchestrator-task-${suffix}`)).trim()
+  } catch {
+    return undefined
+  }
+}
+const routedBrief = (brief: unknown, original: unknown, task: unknown): string | undefined => {
   if (typeof brief !== 'string' || brief.length > MAX_BRIEF_CHARS
-      || typeof original !== 'string' || !original.trim()) return undefined
+      || typeof original !== 'string' || !original.trim() || typeof task !== 'string' || !task.trim()) return undefined
   const suffix = `\n\n${VERBATIM_BRIEF_NOTE} ${original.trim()}`
-  if (!brief.endsWith(suffix)) return undefined
-  return brief.slice(0, -suffix.length) === sessionUserPrompt ? brief : undefined
+  return brief.endsWith(suffix) && brief.slice(0, -suffix.length).trim() === task.trim() ? brief : undefined
 }
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -486,11 +509,11 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
     attempted.delete(id)
   }
   if (!agentId) {
-    // The main turn ended; a submission queued mid-turn belongs to the next one.
-    // An aborted turn takes none of its queued submissions, so they are dropped.
+    // A queued submission can still run after an abort, but the interrupted
+    // request must not carry into a later turn.
     mainTurnActive = false
     activeMainTurn = undefined
-    if (aborted) queuedSubmissions.length = 0
+    if (aborted) sessionUserPrompt = undefined
   }
   if (!aborted) return
   cards.unplaced = []
@@ -596,7 +619,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   if (tool_use_id) {
     pending.delete(tool_use_id)
     if (route) {
-      const brief = routedBrief(route.prompt, input.prompt)
+      const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, await $.readTask()) : undefined
       records.set(tool_use_id, {
         name: names.get(tool_use_id)!,
         title: taskTitle(input),
@@ -649,7 +672,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
         await routeCall($, { ...input, tool: call.tool, tool_use_id: call.id, agentId: step.agentId })
         const record = records.get(call.id)
         if (!record) return
-        const brief = routedBrief(record.prompt, input.prompt)
+        const brief = record.prompt
         const label = { ...input, description: heading(record) }
         let changed = label
         if (brief && typeof $.reviewableRewrite === 'function') {
@@ -704,10 +727,7 @@ export const registerSubagentRouting = (
   routing.waitForRoot = waitForRoot
   routing.autoModels = auto?.models.map(row => row.autoModel)
   // A fresh registration is a fresh session: no remembered or queued user request.
-  sessionUserPrompt = undefined
-  queuedSubmissions = []
-  mainTurnActive = false
-  activeMainTurn = undefined
+  resetSessionUserPrompt()
   spawnedToolUses.clear()
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
@@ -719,6 +739,9 @@ export const registerSubagentRouting = (
     const refusal = await routeCall({
       session: { id: () => $.session.id(), model: () => $.session.model() },
       settings: { read: () => $.settings.read() },
+      readTask: () => readSessionUserTask({
+        sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
+      }),
       routingEnabled: async () => isRoutingEnabled({
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
@@ -914,6 +937,8 @@ export const registerSubagentRouting = (
     return Box({ flexDirection: 'column', children: [...ids.map((id) => card($, e, records.get(id)!)), original] })
   })
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
+    resetSessionUserPrompt()
+    spawnedToolUses.clear()
     routedModels.reset()
     if (e.reason === 'clear') {
       routedDisplays.records.clear()

@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from controls import (
     matches_labels,
     model_option_label,
 )
-from desktop_session import DesktopSession
+from desktop_session import DesktopExited, DesktopSession
 from diagnostics import ProbeStopped, record_prompt_failure, redact
 from terminal import PROBE_TIMEOUT_SECONDS, VM_STARTUP_TIMEOUT_SECONDS, VM_WARMUP_TIMEOUT_SECONDS
 
@@ -49,6 +50,7 @@ VM_LOG_EVENT_LIMIT = 64
 VM_STARTUP_ATTEMPTS = 5
 VM_WARMUP_PROMPT = "Reply with only READY. Do not use tools or subagents."
 CONNECTOR_READY_TIMEOUT_SECONDS = 300
+STARTUP_DEADLINE = None
 ROUTING_BOOTSTRAP_ENV = "UG_COWORK_ROUTING_BOOTSTRAP"
 PROMPT = (
     "Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools."
@@ -56,6 +58,14 @@ PROMPT = (
 TEMP = Path(os.environ["RUNNER_TEMP"])
 BASE_EVIDENCE = TEMP / "macos-cowork-evidence"
 EVIDENCE = BASE_EVIDENCE
+
+
+class SetupReadinessError(RuntimeError):
+    pass
+
+
+class DesktopHealthError(RuntimeError):
+    pass
 
 
 def save(name, text):
@@ -72,13 +82,22 @@ def save(name, text):
 def ui(*args, wait_until_enabled=True, timeout=45):
     if wait_until_enabled and args[0] in ("click", "type"):
         wait_for(args[1], enabled=True)
-    result = process.run(
-        [str(TEMP / "desktop-ui"), *args],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-        timeout=timeout,
-    )
+    if STARTUP_DEADLINE is not None:
+        timeout = min(timeout, STARTUP_DEADLINE - time.monotonic())
+        if timeout <= 0:
+            raise SetupReadinessError("Desktop setup deadline expired")
+    try:
+        result = process.run(
+            [str(TEMP / "desktop-ui"), *args],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        if STARTUP_DEADLINE is not None and args[0] != "snapshot":
+            raise SetupReadinessError("Desktop setup Accessibility call timed out") from None
+        raise
     if result.returncode:
         error = result.stderr.strip()
         if args[:2] == ("type", "Write your prompt to Claude") and error == (
@@ -319,9 +338,9 @@ def wait_for_vm_startup(log, checkpoint, app, report, phase, timeout=VM_STARTUP_
         )
         save("vm-startup.json", json.dumps(phases, indent=2))
         if events & {"guest_vsock_timeout", "startup_failed", "auto_reinstall", "shutdown_started"}:
-            raise RuntimeError(f"VM startup failed during {phase}; see vm-startup.json")
+            raise DesktopHealthError(f"VM startup failed during {phase}; see vm-startup.json")
         if observation["appExitCode"] is not None:
-            raise RuntimeError(f"Desktop exited before {phase}")
+            raise DesktopHealthError(f"Desktop exited before {phase}")
         if summary["status"] not in {"available", "missing"}:
             raise RuntimeError(
                 f"VM startup evidence is incomplete during {phase}; see vm-startup.json"
@@ -360,6 +379,8 @@ def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
     global handled_vm_restarts
     started = time.monotonic()
     deadline = started + timeout
+    if STARTUP_DEADLINE is not None:
+        deadline = min(deadline, STARTUP_DEADLINE)
     next_log = started + 30
     condition = {
         "labels": sorted(label) if not isinstance(label, str) else label,
@@ -374,8 +395,12 @@ def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
             last = ui("snapshot", timeout=min(45, remaining))
             if matches_labels(last, label, require_all=require_all, enabled=enabled, role=role):
                 return last
-        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        except RuntimeError as exc:
+            if STARTUP_DEADLINE is not None and claude_unavailable_details(str(exc)) is None:
+                raise
             last = str(exc)
+        except subprocess.TimeoutExpired:
+            last = "Accessibility snapshot timed out"
         count = vm_restarts()
         restarted = count > handled_vm_restarts
         # A rotated log lowers the count; rebase so the next marker still registers.
@@ -384,6 +409,8 @@ def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
             grace = VM_RESTART_GRACE_SECONDS
             # One grace period per wait, even if Desktop keeps failing VM startup.
             extended = min(time.monotonic() + grace, started + timeout + grace)
+            if STARTUP_DEADLINE is not None:
+                extended = min(extended, STARTUP_DEADLINE)
             if extended > deadline:
                 deadline = extended
                 print(
@@ -396,13 +423,13 @@ def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
         time.sleep(min(2, max(0, deadline - time.monotonic())))
     record_wait(condition, started, last)
     save("last-ui.json", last)
-    raise RuntimeError(f"Timed out waiting for {label}")
+    raise SetupReadinessError(f"Timed out waiting for {label}")
 
 
 def open_cowork():
     navigation_labels = ("Cowork", "Scheduled")
     entry_labels = ("Get started", "Continue", "Show sidebar", *navigation_labels)
-    deadline = time.monotonic() + 60
+    startup_ui_deadline = time.monotonic() + 120
     navigation = wait_for(entry_labels, enabled=True)
     save("initial-ui.json", navigation)
     while not matches_labels(navigation, navigation_labels, enabled=True):
@@ -416,7 +443,7 @@ def open_cowork():
                 raise
         navigation = wait_for(
             tuple(value for value in entry_labels if value != label),
-            timeout=max(0, deadline - time.monotonic()),
+            timeout=max(0, min(60, startup_ui_deadline - time.monotonic())),
             enabled=True,
         )
     save("navigation-ui.json", navigation)
@@ -587,6 +614,49 @@ def configured_model_label(profile):
     return label
 
 
+def save_pat_diagnostics(stderr, status):
+    events = []
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", errors="replace")
+    for line in (stderr or "").splitlines():
+        if not line.startswith("desktop-pat-create "):
+            continue
+        try:
+            event = json.loads(line.removeprefix("desktop-pat-create "))
+        except ValueError:
+            continue
+        if (
+            not isinstance(event, dict)
+            or not isinstance(event.get("phase"), str)
+            or event["phase"]
+            not in {
+                "attempt",
+                "bearer_lookup",
+                "http_request",
+                "response_body",
+                "failed",
+                "persist",
+            }
+        ):
+            continue
+        safe = {"phase": event["phase"]}
+        for key in ("elapsedSeconds", "attempt"):
+            value = event.get(key)
+            if type(value) in (int, float) and 0 <= value <= 3600:
+                safe[key] = value
+        if event.get("errorType") in {
+            "URLError",
+            "HTTPError",
+            "TimeoutError",
+            "OSError",
+            "IncompleteRead",
+            "JSONDecodeError",
+        }:
+            safe["errorType"] = event["errorType"]
+        events.append(safe)
+    save("desktop-pat-create.json", json.dumps({"status": status, "events": events[-32:]}))
+
+
 def configure():
     workspace = os.environ.get("UCODE_TEST_WORKSPACE", "")
     if not workspace or not os.environ.get("DATABRICKS_BEARER"):
@@ -596,24 +666,30 @@ def configure():
     config = Path.home() / ".databrickscfg"
     # Desktop gives connectors a near-empty environment, so MCP lanes use a PAT profile on disk.
     if MCP_SERVICE:
-        minted = process.run(
-            [
-                sys.executable,
-                str(Path(__file__).parents[1] / "desktop-pat.py"),
-                "create",
-                "--config",
-                str(config),
-                "--state",
-                str(TEMP / "cowork-pat-id"),
-            ],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=60,
-        )
+        try:
+            minted = process.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).parents[1] / "desktop-pat.py"),
+                    "create",
+                    "--config",
+                    str(config),
+                    "--state",
+                    str(TEMP / "cowork-pat-id"),
+                ],
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=120,
+            )
+        except subprocess.TimeoutExpired as exc:
+            save_pat_diagnostics(exc.stderr, "timeout")
+            raise RuntimeError(
+                "Desktop PAT creation timed out; token creation outcome is unknown"
+            ) from None
+        save_pat_diagnostics(minted.stderr, "failed" if minted.returncode else "returned")
         if minted.returncode or not minted.stdout.strip():
-            save("desktop-pat-stderr.txt", minted.stderr)
-            raise RuntimeError("Could not mint the Desktop PAT: " + redact(minted.stderr)[-500:])
+            raise RuntimeError("Could not mint the Desktop PAT; see desktop-pat-create.json")
         os.environ["UG_COWORK_PAT"] = minted.stdout.strip()
     else:
         config.write_text(f"[desktop-ci]\nhost = {workspace}\nauth_type = databricks-cli\n")
@@ -739,7 +815,7 @@ def prepare_shared_routing(raw_log):
 
 
 def main(private, capability="inference", shared_app=None, mcp_state=None, vm_state=None):
-    global EVIDENCE
+    global EVIDENCE, STARTUP_DEADLINE
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
     baseline_evidence = EVIDENCE
@@ -912,7 +988,10 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
             prepare_shared_routing(raw_log)
         owns_launch = app is None
         startup_deadline = time.monotonic() + VM_STARTUP_TIMEOUT_SECONDS
+        STARTUP_DEADLINE = startup_deadline
+        ui_recoveries = 0
         for attempt in range(1, VM_STARTUP_ATTEMPTS + 1):
+            STARTUP_DEADLINE = startup_deadline
             if owns_launch and time.monotonic() >= startup_deadline:
                 raise RuntimeError("Cowork VM startup budget expired before launch")
             if owns_launch:
@@ -965,10 +1044,15 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                         raise RuntimeError("Cowork VM startup budget expired before readiness")
                     import tasks
 
+                    STARTUP_DEADLINE = min(
+                        time.monotonic() + VM_WARMUP_TIMEOUT_SECONDS,
+                        startup_deadline + VM_WARMUP_TIMEOUT_SECONDS,
+                    )
                     save(
                         "vm-warmup-ui.json",
                         wait_for("Claude finished the response", timeout=VM_WARMUP_TIMEOUT_SECONDS),
                     )
+                    STARTUP_DEADLINE = None
                     if capability != "mcp":
                         snapshot = tasks.new_task(sys.modules[__name__])
                 report["vmStartupAttempts"] = attempt if owns_launch else 0
@@ -977,9 +1061,13 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                 raise
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 summary = vm_event_summary(vm_log, vm_checkpoint)
-                retryable = bool(
-                    set(summary.get("eventTypes", []))
-                    & {"guest_vsock_timeout", "startup_failed", "auto_reinstall"}
+                ui_failure = isinstance(exc, SetupReadinessError)
+                retryable = summary.get("status") in {"available", "missing"} and (
+                    (ui_failure and ui_recoveries < 2)
+                    or bool(
+                        set(summary.get("eventTypes", []))
+                        & {"guest_vsock_timeout", "startup_failed", "auto_reinstall"}
+                    )
                 )
                 report.setdefault("vmStartupFailures", []).append(
                     {
@@ -987,6 +1075,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                         "error": str(exc),
                         "timeline": summary,
                         "retryable": retryable,
+                        "category": "desktop_ui_not_ready" if ui_failure else "vm_startup",
                     }
                 )
                 save("vm-startup-failures.json", json.dumps(report["vmStartupFailures"], indent=2))
@@ -998,13 +1087,23 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                 ):
                     raise
                 save(f"startup-attempt-{attempt}.log", raw_log.read_text(errors="replace"))
-                try:
-                    app.wait(timeout=30)
-                except subprocess.TimeoutExpired:
+                if ui_failure and (EVIDENCE / "last-ui.json").exists():
+                    save(
+                        f"startup-attempt-{attempt}-ui.json",
+                        (EVIDENCE / "last-ui.json").read_text(),
+                    )
+                if ui_failure:
+                    ui_recoveries += 1
                     stop_app(app)
+                else:
+                    try:
+                        app.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        stop_app(app)
                 stop_desktop_processes()
                 app = None
                 print(f"Cowork wait: retrying VM startup after attempt {attempt}", flush=True)
+        STARTUP_DEADLINE = None
         if capability == "mcp":
             deadline = time.monotonic() + CONNECTOR_READY_TIMEOUT_SECONDS
             tasks.wait_for_connector(desktop_log, log_offset, log_prefix, deadline)
@@ -1061,6 +1160,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
         report["responseAsserted"] = False
         print("Cowork probe error: " + redact(str(exc)), flush=True)
     finally:
+        STARTUP_DEADLINE = None
         signal.alarm(0)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         try:
@@ -1084,6 +1184,13 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                         wait_for_vm_startup(
                             vm_log, vm_checkpoint, app, report, "startup-before-handoff", timeout=0
                         )
+                        report["handoffId"] = uuid.uuid4().hex
+                        runtime.last_check = {
+                            "capability": capability,
+                            "handoffId": report["handoffId"],
+                            "failed": report["responseAsserted"] is False,
+                            "idle": task is not None and task_work_is_idle(report),
+                        }
                         runtime.save(app, vm_checkpoint, mcp_state)
                         retained = True
                     except (OSError, RuntimeError) as exc:
@@ -1116,14 +1223,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                     try:
                         report["exitCode"] = stop_app(app)
                         shutdown_confirmed = app.poll() is not None
-                        if (
-                            runtime
-                            or policy_backup.exists()
-                            or any(
-                                failure["retryable"]
-                                for failure in report.get("vmStartupFailures", [])
-                            )
-                        ):
+                        if runtime or policy_backup.exists() or report.get("vmStartupFailures"):
                             shutdown_confirmed = False
                             stop_desktop_processes()
                             shutdown_confirmed = True
@@ -1301,6 +1401,22 @@ def run_inference_task(private, capability):
                 print(message, file=sys.stderr, flush=True)
 
 
+def failed_quarantined_handoff(runtime):
+    check = runtime.last_check
+    if not check or check["failed"] is not True or check["idle"] is not True:
+        return False
+    decisions = json.loads(os.environ.get("UG_COWORK_FAILED_QUARANTINED_CHECKS", "{}"))
+    if not isinstance(decisions, dict) or decisions.get(check["capability"]) is not True:
+        return False
+    result = json.loads((BASE_EVIDENCE / check["capability"] / "result.json").read_text())
+    return (
+        result.get("handoffId") == check["handoffId"]
+        and result.get("responseAsserted") is False
+        and task_work_is_idle(result)
+        and not any(key.endswith("Error") for key in result)
+    )
+
+
 def finish_desktop_session():
     runtime = DesktopSession(TEMP)
     if not runtime.state_path.exists():
@@ -1311,9 +1427,11 @@ def finish_desktop_session():
     checkpoint = None
     failure = None
     cleanup_errors = []
+    evidence_available = False
     try:
         app, checkpoint, _ = runtime.load()
     except Exception as exc:
+        checkpoint = runtime.vm_checkpoint
         failure = exc
         report["error"] = str(exc)
     if app is not None:
@@ -1330,20 +1448,50 @@ def finish_desktop_session():
         stop_desktop_processes()
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         cleanup_errors.append(str(exc))
-    runtime.clear()
+    try:
+        runtime.clear()
+    except OSError as exc:
+        cleanup_errors.append(str(exc))
     if cleanup_errors:
         report["cleanupError"] = "; ".join(cleanup_errors)
     if checkpoint is not None:
         summary = vm_event_summary(vm_log, checkpoint)
         report["vmStartupAfterCleanup"] = summary
-        if error := vm_startup_cleanup_error(summary):
-            failure = failure or RuntimeError(error)
+        evidence_available = summary.get(
+            "status"
+        ) == "available" and "startup_complete" in summary.get("eventTypes", [])
+        if not evidence_available:
+            evidence_error = RuntimeError(
+                "VM startup evidence is unavailable or incomplete during final cleanup"
+            )
+            failure = failure or evidence_error
+            report["vmEvidenceError"] = str(evidence_error)
+        elif error := vm_startup_cleanup_error(summary):
+            known_health_failure = bool(
+                {"guest_vsock_timeout", "startup_failed", "auto_reinstall"}
+                & set(summary.get("eventTypes", []))
+            )
+            failure = failure or (
+                DesktopHealthError(error) if known_health_failure else RuntimeError(error)
+            )
             report.setdefault("error", error)
+    softened = False
+    if (
+        evidence_available
+        and not cleanup_errors
+        and isinstance(failure, (DesktopExited, DesktopHealthError))
+    ):
+        try:
+            softened = failed_quarantined_handoff(runtime)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            failure = exc
+            report["provenanceError"] = str(exc)
+    report["quarantinePreserved"] = softened
     save("desktop-session-cleanup.json", json.dumps(report, indent=2))
-    if failure is not None:
-        raise failure
     if cleanup_errors:
-        raise RuntimeError("Could not confirm Desktop shutdown")
+        raise RuntimeError("Could not confirm Desktop shutdown and saved-state removal")
+    if failure is not None and not softened:
+        raise failure
 
 
 if __name__ == "__main__":
