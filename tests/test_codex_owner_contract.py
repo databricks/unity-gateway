@@ -436,7 +436,7 @@ def _routed_session(monkeypatch, agent: str) -> None:
     _feature_on(monkeypatch)
     _priced_root(monkeypatch, agent)
     # The delegate instruction's verbatim-brief promise needs the attach path on.
-    for name in orchestrator.BRIEF_ATTACHMENT_FLAGS:
+    for name in (*orchestrator.BRIEF_ATTACHMENT_FLAGS, "ENABLE_SMART_ROUTER_AUTO_MODE"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -889,6 +889,70 @@ def test_a_waiter_never_consumes_a_newer_turns_marker(monkeypatch, wait):
     assert orchestrator.await_route(payload, timeout=0)["done"] is True
 
 
+def test_spawn_brief_command_composes_the_current_user_request(monkeypatch, tmp_path, capsys):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    payload = _route_payload("shared-spawn")
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(
+        json.dumps({"type": "user", "message": {"content": payload["prompt"]}}) + "\n"
+    )
+    payload["transcript_path"] = str(transcript)
+    orchestrator.prompt_route_output(
+        payload, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CLAUDE
+    )
+    spawn = _owner_spawn(payload, AGENT_CLAUDE)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(spawn)))
+    monkeypatch.setattr(
+        sys, "argv", ["orchestrator", "--agent", AGENT_CLAUDE, "--attach-verbatim-brief"]
+    )
+    orchestrator.main()
+    assert (
+        json.loads(capsys.readouterr().out)["prompt"] == "fix the parser\n\nParent note: implement"
+    )
+
+
+def test_spawn_brief_command_defers_to_installed_skill(monkeypatch, capsys):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    payload = _route_payload("skill-owner")
+    orchestrator.prompt_route_output(
+        payload, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CLAUDE
+    )
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: True)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(_owner_spawn(payload, AGENT_CLAUDE))))
+    monkeypatch.setattr(
+        sys, "argv", ["orchestrator", "--agent", AGENT_CLAUDE, "--attach-verbatim-brief"]
+    )
+    orchestrator.main()
+    assert json.loads(capsys.readouterr().out) == {"skip": True}
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_reviewer_owner_reuses_prompt_pick(monkeypatch, agent):
+    _routed_session(monkeypatch, agent)
+    payload = _route_payload("review-owner")
+    orchestrator.prompt_route_output(payload, "databricks-glm-5-3-flash", "review", agent=agent)
+    spawn = _owner_spawn(payload, agent)
+    field = "subagent_type" if agent == AGENT_CLAUDE else "agent_type"
+    spawn["tool_input"][field] = "ug-smart-router:reviewer" if agent == AGENT_CLAUDE else "reviewer"
+    decision = orchestrator.pinned_pick(spawn, agent=agent)
+    assert decision is not None
+    assert decision.model == "databricks-glm-5-3-flash"
+
+
+def test_claude_auto_asks_the_root_for_the_full_reviewed_brief(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_AUTO_MODE", "1")
+    output = orchestrator.prompt_route_output(
+        _route_payload("auto-full-brief"),
+        "databricks-glm-5-3-flash",
+        "delegate",
+        agent=AGENT_CLAUDE,
+    )
+    assert output["hookSpecificOutput"]["additionalContext"].startswith(
+        orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CLAUDE]
+    )
+
+
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_a_cheap_pick_pins_the_owner_and_instructs_the_root_to_delegate(monkeypatch, agent):
     _routed_session(monkeypatch, agent)
@@ -1307,14 +1371,46 @@ def test_duplicate_prompt_hooks_claim_once_and_a_held_replay_reclaims(monkeypatc
     assert orchestrator.prompt_route_claim(loose, agent=AGENT_CLAUDE) is True
 
 
+def test_compaction_window_writer_keeps_sessions_separate(monkeypatch):
+    _feature_on(monkeypatch)
+
+    def record(session):
+        monkeypatch.setattr(
+            sys,
+            "stdin",
+            io.StringIO(
+                json.dumps({"session_id": session, "started_at_ms": 1000, "ends_before_ms": None})
+            ),
+        )
+        monkeypatch.setattr(
+            sys, "argv", ["orchestrator", "--agent", AGENT_CLAUDE, "--record-native-window"]
+        )
+        orchestrator.main()
+
+    record("one")
+    record("two")
+    for session in ("one", "two"):
+        payload = {"session_id": session, "prompt_id": "p1"}
+        monkeypatch.setattr(orchestrator.time, "time_ns", lambda: 1_001_000_000)
+        orchestrator._write_turn_path(payload, agent=AGENT_CLAUDE, native=True)
+        assert orchestrator.native_turn(
+            {"session_id": session, "source": "compact"}, agent=AGENT_CLAUDE
+        )
+    orchestrator.hook_output(
+        {"session_id": "one", "hook_event_name": "SessionEnd"}, agent=AGENT_CLAUDE
+    )
+    assert not orchestrator.native_turn(
+        {"session_id": "one", "source": "compact"}, agent=AGENT_CLAUDE
+    )
+    assert orchestrator.native_turn({"session_id": "two", "source": "compact"}, agent=AGENT_CLAUDE)
+
+
 @pytest.mark.parametrize("owner,removed", [("end-own", True), ("other", False)])
 def test_session_end_clears_only_its_own_native_window(monkeypatch, owner, removed):
     _routed_session(monkeypatch, AGENT_CLAUDE)
-    directory = orchestrator.session_env_path().parent
-    window = directory / f"{orchestrator.TURN_NATIVE_MARKER}-window"
-    window.write_text(
-        json.dumps({"session_id": owner, "started_at_ms": 1000, "ends_before_ms": None})
-    )
+    owner_payload = {"session_id": owner, "started_at_ms": 1000, "ends_before_ms": None}
+    orchestrator.record_native_window(owner_payload)
+    window = orchestrator._session_file(owner_payload, "native-window")
     orchestrator.hook_output(
         {"session_id": "end-own", "hook_event_name": "SessionEnd"}, agent=AGENT_CLAUDE
     )
@@ -1421,15 +1517,8 @@ def test_compaction_without_prompt_id_keeps_a_valid_context(monkeypatch):
     marker = orchestrator._turn_marker(active, AGENT_CLAUDE)
     (path,) = marker.parent.glob(f"{marker.name}-*")
     written = json.loads(path.read_text(encoding="utf-8"))["written_at_ms"]
-    window = marker.parent / f"{orchestrator.TURN_NATIVE_MARKER}-window"
-    window.write_text(
-        json.dumps(
-            {
-                "session_id": active["session_id"],
-                "started_at_ms": written - 1,
-                "ends_before_ms": None,
-            }
-        )
+    orchestrator.record_native_window(
+        {"session_id": active["session_id"], "started_at_ms": written - 1, "ends_before_ms": None}
     )
     compact = {
         "hook_event_name": "SessionStart",
@@ -1451,11 +1540,8 @@ def test_compaction_window_excludes_queued_and_other_session_markers(monkeypatch
     orchestrator._write_turn_path(other, agent=AGENT_CLAUDE, native=True)
     monkeypatch.setattr(orchestrator.time, "time_ns", lambda: 2_001_000_000)
     orchestrator._write_turn_path(queued, agent=AGENT_CLAUDE, native=True)
-    window = orchestrator.session_env_path().parent / f"{orchestrator.TURN_NATIVE_MARKER}-window"
-    window.write_text(
-        json.dumps(
-            {"session_id": active["session_id"], "started_at_ms": 1000, "ends_before_ms": 2000}
-        )
+    orchestrator.record_native_window(
+        {"session_id": active["session_id"], "started_at_ms": 1000, "ends_before_ms": 2000}
     )
     compact = {
         "session_id": active["session_id"],
