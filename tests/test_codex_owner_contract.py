@@ -325,7 +325,7 @@ def _routed_session(monkeypatch, agent: str) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def test_codex_task_is_saved_only_for_delegation_and_removed_after_use(monkeypatch):
+def test_codex_task_is_saved_only_for_delegation_and_cleared_at_turn_end(monkeypatch):
     _routed_session(monkeypatch, AGENT_CODEX)
     payload = {**_route_payload("codex-private"), "turn_id": "turn-1"}
     directory = session_env.session_env_path().parent
@@ -362,7 +362,14 @@ def test_codex_task_is_saved_only_for_delegation_and_removed_after_use(monkeypat
     assert brief["tool_input"]["message"] == (
         f"{payload['prompt']}\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Inspect the parser"
     )
-    assert not task.exists()
+    # The task stays published for the whole turn: a follow-up owner the one-owner
+    # note allows after a failed first owner receives the same verbatim request.
+    assert task.exists()
+    followup = {**spawn, "tool_input": {"agent_type": "worker", "message": "Retry the failure"}}
+    retried = orchestrator.with_verbatim_brief(followup, agent=AGENT_CODEX)
+    assert retried["tool_input"]["message"] == (
+        f"{payload['prompt']}\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Retry the failure"
+    )
 
     second = {**payload, "turn_id": "turn-2", "prompt": "another request"}
     orchestrator.prompt_route_output(
@@ -379,7 +386,7 @@ def test_codex_task_is_saved_only_for_delegation_and_removed_after_use(monkeypat
     assert composed["tool_input"]["message"] == (
         f"{second['prompt']}\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Mention another request in passing"
     )
-    assert not leftover.exists()
+    assert leftover.exists()
     third = {**payload, "turn_id": "turn-3", "prompt": "third request"}
     orchestrator.prompt_route_output(
         third, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CODEX
@@ -452,7 +459,7 @@ def test_codex_concurrent_prompt_cleanup_keeps_the_current_turn_task(monkeypatch
     assert orchestrator.with_verbatim_brief(spawn, agent=AGENT_CODEX)["tool_input"]["message"] == (
         f"{current['prompt']}\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Inspect the parser"
     )
-    assert not new_task.exists()
+    assert new_task.exists()
 
 
 def test_async_routes_and_native_markers_are_isolated_by_conversation(monkeypatch):

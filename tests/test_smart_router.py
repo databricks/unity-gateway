@@ -951,7 +951,7 @@ v2.launch_codex({'workspace': 'https://example.com'}, ['app-server'], binary=sys
 
 
 @pytest.mark.parametrize("simulate_windows", [False, True], ids=["native", "windows-launch"])
-def test_codex_app_server_consumes_private_task_before_exit(tmp_path, simulate_windows):
+def test_codex_app_server_keeps_the_turn_task_until_the_next_prompt(tmp_path, simulate_windows):
     from ucode.constants import (
         SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
         SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
@@ -982,14 +982,18 @@ if os.name != 'nt':
 spawn = {'session_id':'s1','turn_id':'turn-1','tool_name':'spawn_agent','tool_input':{'agent_type':'worker','message':'inspect'}}
 brief = orchestrator.with_verbatim_brief(spawn, agent='codex')
 assert brief['tool_input']['message'].startswith(payload['prompt'])
-assert not task.exists()
+assert task.exists()
+followup = {**spawn, 'tool_input': {'agent_type':'worker', 'message':'retry the failure'}}
+retried = orchestrator.with_verbatim_brief(followup, agent='codex')
+assert retried['tool_input']['message'].startswith(payload['prompt'])
 second = {**payload, 'turn_id':'turn-2', 'prompt':'second request'}
 orchestrator.prompt_route_output(second, 'databricks-glm-5-3-flash', 'test', agent='codex')
+assert not task.exists()
 leftover = orchestrator._codex_task_file(second)
 assert leftover.exists()
 orchestrator.hook_output({**payload, 'turn_id':'turn-3', 'prompt':'next request'}, agent='codex')
 assert not leftover.exists()
-print('TASK_REMOVED_WHILE_RUNNING=True')
+print('TASK_KEPT_UNTIL_NEXT_PROMPT=True')
 print('CONTROLS=' + os.environ['UCODE_SESSION_ENV_FILE'])
 """
     output = _run_codex_app_server_probe(
@@ -1003,7 +1007,7 @@ print('CONTROLS=' + os.environ['UCODE_SESSION_ENV_FILE'])
             SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR: "system.ai.gpt-6-2-sol",
         },
     )
-    assert "TASK_REMOVED_WHILE_RUNNING=True" in output
+    assert "TASK_KEPT_UNTIL_NEXT_PROMPT=True" in output
     controls_line = next(line for line in output.splitlines() if line.startswith("CONTROLS="))
     controls = Path(controls_line.removeprefix("CONTROLS="))
     assert not list(controls.parent.glob("orchestrator-task-*"))

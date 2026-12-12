@@ -153,27 +153,36 @@ def test_prompt_routed_sessions_get_no_verbatim_promise_in_the_standing_context(
     session_env.set_session_environment(
         {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0", "ENABLE_SMART_ROUTING_V2": "1"}
     )
-    payload = {"hook_event_name": "SessionStart", "source": "compact"}
-    for agent in ("claude", "codex"):
-        output = orchestrator.hook_output(payload, agent=agent)
-        assert output is not None
-        context = output["hookSpecificOutput"]["additionalContext"]
-        assert orchestrator.PROMPT_DELEGATE_CONTEXT[agent] not in context
-        workflow = orchestrator_session[agent].joinpath("SKILL.md").read_text()
-        assert workflow == f"{agent} instructions"
-        for marker in ("Verbatim brief:", "Terse root:", "attaches the user's request"):
-            assert marker not in context
-        # The process guidance stays: it describes how to run a turn, not what gets
-        # attached, so it never promises a delivery that did not happen.
-        if agent == "codex":
-            for text in (
-                orchestrator.THIN_ROOT_GUIDANCE,
-                orchestrator.FAST_DISPATCH_GUIDANCE,
-                orchestrator.REVIEW_ROLE_GUIDANCE,
-            ):
-                assert text in context
-        else:
-            assert orchestrator.THIN_ROOT_GUIDANCE not in context
+    events = (
+        {"hook_event_name": "SessionStart", "source": "compact"},
+        # A plain prompt turn is the path where an attach promise could actually leak;
+        # the compact event never builds the delegate instruction.
+        {"hook_event_name": "UserPromptSubmit", "prompt": "plain request"},
+    )
+    for payload in events:
+        for agent in ("claude", "codex"):
+            output = orchestrator.hook_output(payload, agent=agent)
+            assert output is not None
+            context = output["hookSpecificOutput"]["additionalContext"]
+            assert orchestrator.PROMPT_DELEGATE_CONTEXT[agent] not in context
+            assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[agent] not in context
+            workflow = orchestrator_session[agent].joinpath("SKILL.md").read_text()
+            assert workflow == f"{agent} instructions"
+            # The standing context positively carries the installed workflow, so a
+            # regression to any other delivery (e.g. the disabled context) fails here.
+            assert workflow in context
+            assert orchestrator.VERBATIM_BRIEF_NOTE not in context
+            # The process guidance stays: it describes how to run a turn, not what gets
+            # attached, so it never promises a delivery that did not happen.
+            if agent == "codex":
+                for text in (
+                    orchestrator.THIN_ROOT_GUIDANCE,
+                    orchestrator.FAST_DISPATCH_GUIDANCE,
+                    orchestrator.REVIEW_ROLE_GUIDANCE,
+                ):
+                    assert text in context
+            else:
+                assert orchestrator.THIN_ROOT_GUIDANCE not in context
 
 
 def _submit(transcript: Path, agent: str = "claude") -> str | None:

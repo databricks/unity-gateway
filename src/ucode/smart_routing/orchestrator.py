@@ -1696,10 +1696,9 @@ def reset_turn(payload: dict) -> None:
         directory = session_env_path().parent
     except RuntimeError:
         return
-    session = payload.get("session_id")
-    if not isinstance(session, str) or not session:
+    suffix = _session_digest(payload)
+    if suffix is None:
         return
-    suffix = hashlib.sha256(session.encode("utf-8")).hexdigest()[:32]
     keeps: set[str] = set()
     digest = _prompt_claim_digest(payload)
     if digest is not None:
@@ -2202,12 +2201,9 @@ def with_verbatim_brief(
         # An encrypted assignment must reach the child exactly as addressed; prepending
         # the task would break the token match the child relies on.
         return payload
-    if agent == AGENT_CODEX:
-        try:
-            path.unlink()
-        except OSError as error:
-            _log_state_failure("task consume", error)
-            return payload
+    # The task stays published for the whole turn: a follow-up owner after a failed first
+    # owner re-reads the same request, and the next prompt's _clear_previous_codex_tasks
+    # clears the file once the turn is over.
     if note == task or note.startswith(f"{task}\n\n{VERBATIM_BRIEF_NOTE} "):
         return payload
     brief = f"{task}\n\n{VERBATIM_BRIEF_NOTE} {note}"
