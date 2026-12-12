@@ -4259,8 +4259,8 @@ class TestClaudeLaunch:
             pytest.param(
                 {"managed": "team.managed", "user": "team.user"},
                 [],
-                "team.managed",
-                id="managed-beats-user",
+                "team.user",
+                id="env-beats-managed-model",
             ),
             pytest.param(
                 {"user": "team.user"},

@@ -173,7 +173,7 @@ export function register(on: On): void {
       runningVersion = undefined;
     }
     await applyEntrypoint($, interactive, runningVersion);
-    await apply($, await routingFlags($));
+    await apply($);
     return next(e);
   });
   // Claude rebuilds its client per request and a settings reload resets the variable, so add the

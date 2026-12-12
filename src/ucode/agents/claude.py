@@ -3130,18 +3130,21 @@ def _claude_settings_default_model() -> str | None:
         cwd_claude / "settings.json",
         CLAUDE_USER_SETTINGS_PATH,
     ]
-    for path in paths:
-        if path is None:
-            continue
-        document = read_json_safe(path)
-        env = document.get("env")
-        for model in (
-            document.get("model"),
-            env.get("ANTHROPIC_MODEL") if isinstance(env, dict) else None,
-        ):
-            if isinstance(model, str) and model and not is_auto_model(model):
-                return model
-    return None
+    documents = [read_json_safe(path) for path in paths if path is not None]
+    # Claude reads an env ANTHROPIC_MODEL ahead of any settings `model`, in any tier.
+    env_models = [
+        doc.get("env", {}).get("ANTHROPIC_MODEL") if isinstance(doc.get("env"), dict) else None
+        for doc in documents
+    ]
+    candidates = env_models + [doc.get("model") for doc in documents]
+    return next(
+        (
+            model
+            for model in candidates
+            if isinstance(model, str) and model and not is_auto_model(model)
+        ),
+        None,
+    )
 
 
 def _launch_model_args(tool_args: list[str], launch_model: str | None) -> list[str]:

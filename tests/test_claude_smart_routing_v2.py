@@ -1918,7 +1918,6 @@ class TestV2Launch:
         assert {k: v for k, v in captured["modelOverrides"].items() if is_auto_model(k)} == {
             auto_variant(rows[0]): models[0]
         }
-        # The session starts on the alias; the launch model it reports is the main model.
         # The managed picker names a row, not a configured default, so the marker stays empty.
         assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == ""
 

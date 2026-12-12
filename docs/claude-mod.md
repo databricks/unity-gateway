@@ -335,7 +335,7 @@ Every ug launch — a nested `ug claude` included — gets `default_model` merge
 routed or not. It is the default model from the session's settings: ug's or the workspace's
 configured default, Auto's main model, or Claude's settings `model` (managed, then project-local,
 project, and user). A `--model` on the command line, a resume's `--model`, and Claude's runtime
-model never feed it, and the field is absent when no setting exists. The launch resolves the
+model never feed it, and the field is absent when no setting exists. An `env.ANTHROPIC_MODEL` in a settings file is read ahead of any `model`, and a static-Auto launch with a saved preference reports none. The launch resolves the
 value into the marker, and the mod copies a non-empty marker into the body:
 
 - `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts a launch out; a launch the mod manages that opted
