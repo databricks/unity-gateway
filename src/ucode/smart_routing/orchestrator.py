@@ -1378,16 +1378,25 @@ def finish_async_route(
 def await_route(payload: dict, timeout: float | None = None) -> dict | None:
     """Read this conversation's decision, waiting up to ``timeout`` while pending."""
     path = _route_pending_path()
-    if path is None:
+    if path is None or _session_digest(payload) is None:
         return None
     deadline = time.monotonic() + (ROUTE_WAIT_SECONDS if timeout is None else timeout)
+    nonce = None
     while True:
         try:
-            state = _session_pending(path, payload)
-        except OSError:
+            with _route_lock(path):
+                state = _session_pending(path, payload)
+                if state is None:
+                    return None
+                nonce = state.get("nonce") if nonce is None else nonce
+                if not isinstance(nonce, str) or state.get("nonce") != nonce:
+                    return None
+                if state.get("done"):
+                    return state
+        except (OSError, RuntimeError, ValueError):
             return None
-        if state is None or state.get("done") or time.monotonic() >= deadline:
-            return state if state is not None and state.get("done") else None
+        if time.monotonic() >= deadline:
+            return None
         time.sleep(0.05)
 
 
