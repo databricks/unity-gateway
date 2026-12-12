@@ -645,9 +645,13 @@ def _codex_savings_launch(
         yield
         return
     workspace = state_workspace_key(state) or state["workspace"]
-    price_cache = pricing.price_cache_path(controls.parent, workspace)
+    price_cache = pricing.price_cache_path(
+        controls.parent if interactive else APP_DIR / "price-cache", workspace
+    )
     prepared: threading.Thread | None = None
     try:
+        if not interactive:
+            price_cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if interactive and show_savings:
             (controls.parent / "savings-spawns").mkdir(exist_ok=True)
             config_io.atomic_write_json(
@@ -1927,7 +1931,8 @@ def launch_codex(
         overlay[f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR}"] = (
             str(
                 pricing.price_cache_path(
-                    session_env_path.parent, state_workspace_key(state) or workspace
+                    APP_DIR / "price-cache" if app_server_launch else session_env_path.parent,
+                    state_workspace_key(state) or workspace,
                 )
             )
         )

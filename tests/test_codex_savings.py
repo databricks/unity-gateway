@@ -810,6 +810,7 @@ def test_savings_only_app_server_does_not_block_on_unused_prices(tmp_path, monke
 
 
 def test_orchestrated_app_server_does_not_wait_for_trickling_rates(tmp_path, monkeypatch):
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
     started = threading.Event()
     stop = threading.Event()
     finished = threading.Event()
@@ -870,6 +871,7 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_rates(tmp_path, mon
 
 
 def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypatch):
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
     release = threading.Event()
 
     def hang(_workspace, _token, _models, **_kwargs):
@@ -881,7 +883,7 @@ def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypat
     monkeypatch.setattr(v2, "APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS", 0.2)
     controls = tmp_path / "env.json"
     controls.write_text("{}")
-    cache = price_cache_path(controls.parent, WORKSPACE)
+    cache = price_cache_path(v2.APP_DIR / "price-cache", WORKSPACE)
     writes = SessionFileWrites()
     refresh = None
     try:
@@ -905,7 +907,56 @@ def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypat
     assert read_price_cache(cache) is None
 
 
+def test_orchestrated_app_server_reuses_prices_across_launches(tmp_path, monkeypatch):
+    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
+    requests = []
+
+    def rates(_workspace, _token, models, **_kwargs):
+        requests.append(set(models))
+        return [
+            {
+                "model_service": model,
+                "costs": [
+                    {"unit": "USD", "token_costs": [{"token_type": "TOKEN_TYPE_INPUT", "cost": 1}]}
+                ],
+            }
+            for model in models
+        ], None
+
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
+    launches = [
+        (WORKSPACE, [MAIN]),
+        (WORKSPACE, [MAIN, "system.ai.gpt-6-luna"]),
+        ("https://other-workspace.example", [MAIN]),
+    ]
+    for index, (workspace, models) in enumerate(launches):
+        session = tmp_path / f"session-{index}"
+        session.mkdir()
+        controls = session / "env.json"
+        controls.write_text("{}")
+        writes = SessionFileWrites()
+        try:
+            with v2._codex_savings_launch(
+                {"workspace": workspace},
+                controls,
+                "token",
+                models,
+                interactive=False,
+                file_writes=writes,
+            ):
+                pass
+        finally:
+            writes.close()
+    assert requests == [
+        {"system.ai.gpt-6-astra"},
+        {"system.ai.gpt-6-luna"},
+        {"system.ai.gpt-6-astra"},
+    ]
+
+
 def test_orchestrated_app_server_refreshes_only_missing_prices(tmp_path, monkeypatch):
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
     requests = []
 
@@ -930,7 +981,7 @@ def test_orchestrated_app_server_refreshes_only_missing_prices(tmp_path, monkeyp
     monkeypatch.setattr(v2, "fetch_endpoint_rates", endpoint_rates)
     controls = tmp_path / "env.json"
     controls.write_text("{}")
-    cache = price_cache_path(controls.parent, WORKSPACE)
+    cache = price_cache_path(v2.APP_DIR / "price-cache", WORKSPACE)
     writes = SessionFileWrites()
     try:
         # The first app-server launch caches prices before its first hook can fire.
@@ -1052,7 +1103,10 @@ def test_launch_refreshes_prices_for_savings_or_orchestration(
             ]
         elif refresh:
             if not interactive:
-                assert read_price_cache(price_cache_path(controls.parent, WORKSPACE)) is not None
+                assert (
+                    read_price_cache(price_cache_path(v2.APP_DIR / "price-cache", WORKSPACE))
+                    is not None
+                )
             wait_until(lambda: requests)
             assert requests[0][0] == WORKSPACE and requests[0][1] == "existing-token"
         else:
