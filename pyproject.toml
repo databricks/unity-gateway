@@ -76,6 +76,9 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
+markers = [
+    "real_validation_transport: route validation runs over the real HTTP transport (tests bring their own loopback router).",
+]
 testpaths = ["tests"]
 # One worker per CPU; tests/conftest.py keeps the live E2E suite serial.
 addopts = ["-n", "auto", "--reruns", "1"]

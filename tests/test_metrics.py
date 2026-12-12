@@ -70,6 +70,29 @@ def test_awaited_duration_targets_the_named_measurement_when_nested(metrics_reco
     assert "awaited_duration_ms" not in outer_attrs
 
 
+def test_without_measurement_drops_labels_but_keeps_the_workspace(metrics_recorder):
+    shared = "https://shared.cloud.databricks.com"
+    metrics.bind("https://first.example", "first-token")
+    with metrics.measure("route_validation_duration_ms", workspace=shared):
+        with metrics.without_measurement():
+            metrics.record(
+                metrics.HTTP_REQUEST_DURATION_MS,
+                12,
+                api_operation="routes_validate",
+                http_method="POST",
+            )
+            metrics.annotate(http_status_code=200)
+
+    # The detached record still attributes to the measured workspace instead of the
+    # first-bound one, and its annotation is dropped rather than labeling the measurement.
+    rows = list(metrics_recorder.pending)
+    assert len(rows) == 2
+    assert rows[0][0] == shared
+    assert rows[0][2] == 12
+    assert rows[1][1] == metrics.ROUTE_VALIDATION_DURATION_MS
+    assert "http_status_code" not in rows[1][3]
+
+
 def test_workspace_handoffs_do_not_mix_tokens_or_selected_ids(metrics_recorder, monkeypatch):
     shared = "https://shared.cloud.databricks.com"
     workspace.activate(shared, "111")

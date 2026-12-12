@@ -292,6 +292,19 @@ def _validation_path(config: dict, payload: dict) -> Path | None:
     return directory / f"{key}.json"
 
 
+def _validate_models(config: dict, token: str, *, retry_on_timeout: bool) -> dict:
+    # Only SessionStart has the 60 s hook budget that covers a second deadline; a retry
+    # that also times out still disables the session, and a spawn must not wait for one.
+    return route_validation.validate(
+        config["workspace"],
+        token,
+        routing.route_options_for(config["models"], "claude"),
+        router_name=config["router_name"],
+        provider=_provider(config),
+        retry_on_timeout=retry_on_timeout,
+    )
+
+
 def _validated(config: dict, payload: dict, token: str, controls_config: dict) -> bool:
     path = _validation_path(controls_config, payload)
     inputs = _validation_path(config, payload)
@@ -299,13 +312,8 @@ def _validated(config: dict, payload: dict, token: str, controls_config: dict) -
         return False
     verdict = config_io.read_json_safe(path)
     if verdict.get("routing_inputs_key") != inputs.stem:
-        verdict = route_validation.validate(
-            config["workspace"],
-            token,
-            routing.route_options_for(config["models"], "claude"),
-            router_name=config["router_name"],
-            provider=_provider(config),
-        )
+        retry = payload.get("hook_event_name") == "SessionStart"
+        verdict = _validate_models(config, token, retry_on_timeout=retry)
         verdict = {**verdict, "routing_inputs_key": inputs.stem}
         config_io.atomic_write_json(path, verdict)
         _prune_cache(path.parent)
