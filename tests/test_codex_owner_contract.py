@@ -839,6 +839,10 @@ def test_the_claude_native_turn_marker_keeps_its_mod_visible_name(monkeypatch):
     marker = orchestrator.session_env_path().parent / orchestrator.TURN_NATIVE_MARKER
     assert marker.read_text(encoding="utf-8").strip() == "1"
     assert orchestrator.native_turn(payload, agent=AGENT_CLAUDE) is True
+    orchestrator.hook_output(
+        {**payload, "hook_event_name": "SessionStart", "source": "resume"}, agent=AGENT_CLAUDE
+    )
+    assert not marker.exists()
 
 
 def test_a_session_disabled_orchestrator_routes_no_prompt(monkeypatch):

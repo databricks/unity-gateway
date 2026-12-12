@@ -51,6 +51,7 @@ from ucode.smart_routing.session_env import (
 if TYPE_CHECKING:
     from ucode.smart_routing.routing import RoutingDecision
 
+TURN_NATIVE_MARKER = CLAUDE_NATIVE_MARKER_FILE
 HOOK_MODULE = "ucode.smart_routing.orchestrator"
 CLAUDE_AGENT_DESCRIPTION = """Launch a subagent to own a complete task under the active Smart Router Orchestrator workflow.
 
