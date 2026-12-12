@@ -1149,6 +1149,9 @@ class TestLaunchCodex:
         elif expected == "gpt-6.2-sol":
             assert "system.ai.gpt-6-2-sol" in requests[0]
             assert "gpt-6-2-sol" in observed_prices[0]
+        else:
+            # An unpriceable root invents no service, so no rates are fetched for it.
+            assert requests == []
 
     def test_pruning_without_posix_user_ids_preserves_existing_sessions(
         self, tmp_path, monkeypatch

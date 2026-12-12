@@ -851,7 +851,8 @@ def test_interposer_model_switch_updates_only_its_conversation_root(monkeypatch)
     assert orchestrator._session_root_model({"session_id": "b"}, AGENT_CODEX) == "system.ai.glm-5-3"
 
 
-def test_interposer_auto_model_never_becomes_the_recorded_root(monkeypatch):
+@pytest.mark.parametrize("synthetic", [session_env.AUTO_MODEL, "ug-auto-1a2b3c4d5e6f-gpt-6-luna"])
+def test_interposer_auto_model_never_becomes_the_recorded_root(monkeypatch, synthetic):
     from ucode.smart_routing import codex_interposer
 
     _routed_session(monkeypatch, AGENT_CODEX)
@@ -873,7 +874,7 @@ def test_interposer_auto_model_never_becomes_the_recorded_root(monkeypatch):
         json.dumps(
             {
                 "method": "thread/settings/updated",
-                "params": {"threadId": "a", "threadSettings": {"model": session_env.AUTO_MODEL}},
+                "params": {"threadId": "a", "threadSettings": {"model": synthetic}},
             }
         )
     )
