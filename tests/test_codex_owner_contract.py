@@ -410,6 +410,74 @@ def test_a_previous_turns_spawn_never_attaches_after_a_new_prompt_begins(monkeyp
     assert _turn_brief(current, "Inspect the parser") is not None
 
 
+def test_codex_spawn_hook_attaches_the_verbatim_task_on_a_delegating_turn(monkeypatch):
+    from ucode.smart_routing import codex_routing
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    payload = _route_payload("codex-attach")
+    delegated = orchestrator.prompt_route_output(
+        payload, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CODEX
+    )
+    assert delegated["hookSpecificOutput"]["additionalContext"].startswith(
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CODEX]
+    )
+    monkeypatch.setattr(
+        codex_routing,
+        "request_routing_decision",
+        lambda *_args, **_kwargs: (
+            codex_routing.RoutingDecision(model="databricks-gpt-5-5", rationale="r"),
+            None,
+        ),
+    )
+    spawn = {
+        "session_id": payload["session_id"],
+        "turn_id": payload["turn_id"],
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "worker", "message": "Do the task."},
+    }
+    output = codex_routing.route_pre_tool_use(
+        spawn,
+        workspace="https://example.com",
+        token="token",
+        available_models=["databricks-gpt-5-5"],
+    )
+    # The delegate instruction tells the Codex root to send only the short note, so
+    # the spawn hook itself must attach the user's request to the owner's brief.
+    assert output["hookSpecificOutput"]["updatedInput"]["message"] == (
+        f"{payload['prompt']}\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Do the task."
+    )
+
+
+def test_the_standing_hook_keeps_a_routed_prompt_state(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    payload = _route_payload("standing-after-route")
+    assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
+    delegated = orchestrator.prompt_route_output(
+        payload, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CLAUDE
+    )
+    assert delegated["hookSpecificOutput"]["additionalContext"].startswith(
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+    )
+    # The standing context hook firing after the route hook (either registration
+    # order across the two registrations) must not wipe the routed turn's pinned
+    # pick and delegate marker as if they were the previous turn's leftovers.
+    orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
+    assert (
+        orchestrator.pinned_pick(_owner_spawn(payload, AGENT_CLAUDE), agent=AGENT_CLAUDE).model
+        == "databricks-glm-5-3-flash"
+    )
+
+
+def test_discard_route_drops_only_its_own_conversation(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CODEX)
+    first, second = _route_payload("discard-a"), _route_payload("discard-b")
+    assert orchestrator.begin_async_route(first)
+    assert orchestrator.begin_async_route(second)
+    orchestrator.discard_route(first)
+    assert not orchestrator.route_pending(first)
+    assert orchestrator.route_pending(second)
+
+
 def test_codex_concurrent_prompt_cleanup_keeps_the_current_turn_task(monkeypatch):
     import os
     import stat
@@ -767,20 +835,13 @@ def test_a_session_disabled_orchestrator_routes_no_prompt(monkeypatch):
 def test_a_failed_delegate_publication_marks_the_turn_native(monkeypatch, agent, failure):
     _routed_session(monkeypatch, agent)
     payload = _route_payload("fail-s1")
-    # The pick is the only write carrying a JSON model record, so the writer fails on
-    # that shape alone — the injection targets the failing write itself, not any
-    # file layout.
-    real_write = orchestrator._write_private_text
-
-    def fail_the_pick(path, text):
-        if '"model"' in str(text):
-            raise OSError("no space left")
-        return real_write(path, text)
-
+    # The failing publication is obstructed at the filesystem: the pick's (or the
+    # delegate marker's) destination path is a directory, so the write itself fails
+    # without patching any writer or matching any file content.
     if failure == "pick":
-        monkeypatch.setattr(orchestrator, "_write_private_text", fail_the_pick)
+        orchestrator._session_file(payload, "pick").mkdir()
     else:
-        monkeypatch.setattr(orchestrator, "_mark_session", lambda *_args: False)
+        orchestrator._delegation_marker(payload).mkdir()
 
     output = orchestrator.prompt_route_output(payload, "databricks-glm-5-3-flash", "r", agent=agent)
 
@@ -1064,7 +1125,7 @@ def test_duplicate_prompt_hooks_claim_once_and_a_held_replay_reclaims(monkeypatc
 
 
 def test_reset_turn_clears_stale_claims_and_held_prompt_state(monkeypatch):
-    _feature_on(monkeypatch)
+    _routed_session(monkeypatch, AGENT_CLAUDE)
     previous = {
         "hook_event_name": "UserPromptSubmit",
         "session_id": "reset-s1",
@@ -1077,19 +1138,31 @@ def test_reset_turn_clears_stale_claims_and_held_prompt_state(monkeypatch):
         "prompt": "second request",
         "turn_id": "turn-2",
     }
-    for prompt in (previous, current):
-        assert orchestrator.prompt_route_claim(prompt, agent=AGENT_CLAUDE) is True
-        orchestrator.record_held_prompt_pick(prompt, "databricks-glm-5-3-flash")
-        orchestrator.allow_prompt_route_replay(prompt)
-    orchestrator._mark_session(previous, "delegate")
+    # The earlier prompt is held and then runs as a real delegate turn: that
+    # publication is the state the next prompt's reset must clear.
+    assert orchestrator.prompt_route_claim(previous, agent=AGENT_CLAUDE) is True
+    orchestrator.record_held_prompt_pick(previous, "databricks-glm-5-3-flash")
+    orchestrator.allow_prompt_route_replay(previous)
+    assert orchestrator.prompt_route_output(
+        previous, "databricks-glm-5-3-flash", "held", agent=AGENT_CLAUDE
+    )["hookSpecificOutput"]["additionalContext"].startswith(
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+    )
+    # The next prompt is held while the earlier turn is still live.
+    assert orchestrator.prompt_route_claim(current, agent=AGENT_CLAUDE) is True
+    orchestrator.record_held_prompt_pick(current, "databricks-glm-5-3-flash")
+    orchestrator.allow_prompt_route_replay(current)
 
     orchestrator.reset_turn(current)
 
-    # The previous prompt's claim and held state are gone: its recorded pick is
-    # unreadable, and a fresh hook for it claims again instead of being deduplicated.
+    # The previous prompt's delegate publication and held state are gone: its recorded
+    # pick is unreadable, its pinned owner is unpinned, and a fresh hook for it claims
+    # again instead of being deduplicated.
     assert orchestrator.held_prompt_pick(previous) is None
     assert orchestrator.prompt_route_claim(previous, agent=AGENT_CLAUDE) is True
-    assert not orchestrator._delegating_turn(previous, AGENT_CLAUDE)
+    assert (
+        orchestrator.pinned_pick(_owner_spawn(previous, AGENT_CLAUDE), agent=AGENT_CLAUDE) is None
+    )
     # The current prompt's claim and held state survive its own reset: a duplicate hook
     # is still deduplicated after one held replay reclaims, and the replay reuses the
     # recorded pick instead of paying for a second router call.

@@ -156,6 +156,9 @@ def route_pre_tool_use(
     show_notice: bool = True,
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
+    # A delegating turn's owner receives the verbatim user request: compose the brief
+    # before routing so the router and the child both see it, as the Claude path does.
+    payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)
     record = None
     attribution = routing.attribution_headers(
         "codex",
