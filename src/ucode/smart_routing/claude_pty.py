@@ -228,9 +228,6 @@ def request_first_prompt_route(path: Path, payload: dict, *, timeout: float = 5.
         from ucode.smart_routing import orchestrator
 
         assert isinstance(model, str)
-        # The pick lands before the replay marker opens the claim: a hook claiming in
-        # between would otherwise find a claimable replay with no held model to reuse.
-        orchestrator.record_held_prompt_pick(payload, model)
         orchestrator.allow_prompt_route_replay(payload)
     return response
 
