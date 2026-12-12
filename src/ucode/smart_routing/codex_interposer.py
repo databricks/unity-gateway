@@ -171,6 +171,12 @@ class _Session:
         # calls are awaited one frame at a time.
         route: tuple[routing.RoutingDecision | None, str | None] | None = None
         no_prompt = False
+        if method == TURN_START and isinstance(params, dict) and not self.first_turn_seen:
+            from ucode.smart_routing import orchestrator
+
+            orchestrator.clear_session_root_model(
+                {"session_id": params.get("threadId")}, agent="codex"
+            )
         if (
             method == TURN_START
             and isinstance(params, dict)
