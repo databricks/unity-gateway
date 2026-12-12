@@ -1080,7 +1080,7 @@ class TestLaunchCodex:
                     "system.ai.flag-model",
                     "app-server",
                 ],
-                "system.ai.config-model",
+                "system.ai.flag-model",
             ),
             (
                 "managed-model",
@@ -1091,7 +1091,7 @@ class TestLaunchCodex:
                     "model=system.ai.config-model",
                     "app-server",
                 ],
-                "system.ai.config-model",
+                "system.ai.flag-model",
             ),
             (
                 "managed-model",

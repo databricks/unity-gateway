@@ -1957,10 +1957,10 @@ def launch_codex(
     else:
         session_env_path = _prepare_smart_router_session("codex", directory=app_server_directory)
     config_model = _codex_config_model(tool_args) if app_server_launch else None
+    # Codex applies --model as a ConfigOverride on top of -c values, so the
+    # flag model wins the exported root before the config and overlay defaults.
     root_model = (
-        config_model
-        if config_model is not None
-        else explicit_model_arg_value(tool_args) or overlay.get("model") or start_model
+        explicit_model_arg_value(tool_args) or config_model or overlay.get("model") or start_model
     )
     if orchestrator.feature_enabled(agent=AGENT_CODEX):
         overlay[f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR}"] = (
