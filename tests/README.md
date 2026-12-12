@@ -840,8 +840,9 @@ drawn as cards above the parent's next reply in call order (replies drawn before
 never used, calls still routing waiting for a later reply, cards kept across a turn that
 ends while a background agent runs and dropped on abort), distinct IDs for identical tasks,
 nothing above the prompt, pending row and turn-spinner routing timers, and disabled/failed
-routing. Brief tests check that clear, resume and session start discard the prior request and
-queued submissions. They do not establish live parallel-agent TUI or gateway coverage.
+routing. Brief tests cover session changes, restoring a saved request, aborts, routing toggles,
+and user text copied from an inspection. They do not establish live parallel-agent TUI or
+gateway coverage.
 
 The bottom-bar regression in the native mod suite checks the spawn's returned child ID
 against its transcript animal name, reverse completion order, a model-only spawn override,

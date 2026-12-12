@@ -45,7 +45,9 @@ let sessionUserPrompt: string | undefined
 let queuedSubmissions: SessionSubmission[] = []
 let activeMainTurn: string | undefined
 let mainTurnActive = false
+export let sessionUserPromptRevision = 0
 export function resetSessionUserPrompt(): void {
+  sessionUserPromptRevision += 1
   sessionUserPrompt = undefined
   queuedSubmissions = []
   mainTurnActive = false
@@ -61,7 +63,10 @@ const ROUTED_TASK_NOTIFICATION = /^\s*<task-notification>\s*<task-id>[^<]+<\/tas
 // routing gates skip, still has its completion notice recognised.
 const spawnedToolUses = new Set<string>()
 export function noteSpawnedToolUse(toolUseId: unknown): void {
-  if (typeof toolUseId === 'string' && toolUseId) spawnedToolUses.add(toolUseId)
+  if (typeof toolUseId !== 'string' || !toolUseId) return
+  spawnedToolUses.delete(toolUseId)
+  spawnedToolUses.add(toolUseId)
+  if (spawnedToolUses.size > 256) spawnedToolUses.delete(spawnedToolUses.values().next().value!)
 }
 export function isRoutedTaskNotification(text: unknown): boolean {
   if (typeof text !== 'string') return false
@@ -494,11 +499,11 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
     attempted.delete(id)
   }
   if (!agentId) {
-    // The main turn ended; a submission queued mid-turn belongs to the next one.
-    // An aborted turn takes none of its queued submissions, so they are dropped.
+    // A queued submission can still run after an abort, but the interrupted
+    // request must not carry into a later turn.
     mainTurnActive = false
     activeMainTurn = undefined
-    if (aborted) queuedSubmissions.length = 0
+    if (aborted) sessionUserPrompt = undefined
   }
   if (!aborted) return
   cards.unplaced = []
@@ -920,6 +925,7 @@ export const registerSubagentRouting = (
   })
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
     resetSessionUserPrompt()
+    spawnedToolUses.clear()
     routedModels.reset()
     if (e.reason === 'clear') {
       routedDisplays.records.clear()
