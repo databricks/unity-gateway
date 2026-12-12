@@ -453,6 +453,27 @@ def _turn_brief(payload: dict, note: str) -> str | None:
     return composed["tool_input"]["message"]
 
 
+def test_codex_session_end_removes_its_task_files_only(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CODEX)
+    own = _route_payload("codex-end-own")
+    other = _route_payload("codex-end-other")
+    for payload in (own, other):
+        orchestrator.prompt_route_output(
+            payload, "databricks-glm-5-3-flash", "delegate", agent=AGENT_CODEX
+        )
+    own_task = orchestrator._codex_task_file(own)
+    other_task = orchestrator._codex_task_file(other)
+    assert own_task.is_file() and other_task.is_file()
+    settings = {}
+    orchestrator.sync_hooks(settings, agent=AGENT_CODEX)
+    assert settings["hooks"]["SessionEnd"]
+    orchestrator.hook_output(
+        {"session_id": own["session_id"], "hook_event_name": "SessionEnd"}, agent=AGENT_CODEX
+    )
+    assert not own_task.exists()
+    assert other_task.is_file()
+
+
 def test_codex_task_is_saved_only_for_delegation_and_cleared_at_turn_end(monkeypatch):
     _routed_session(monkeypatch, AGENT_CODEX)
     payload = {**_route_payload("codex-private"), "turn_id": "turn-1"}

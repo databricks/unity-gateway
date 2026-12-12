@@ -30,7 +30,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
 import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
-import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled } from './routing-state.ts';
+import { canReviewRewrittenSpawn, hasReviewGate, isOrchestratorEnabled, isRoutingEnabled } from './routing-state.ts';
 import {
   AUTO_RETRY_HINT,
   LOGS_COMMAND_TIMEOUT_MS,
@@ -553,7 +553,7 @@ async function readOrchestratorState($: EngineInterface, options: PluginOptions,
   if (!options.orchestratorInstructions) return false;
   const current = snapshot ?? await readSessionEnvironment($);
   // An installed skill supersedes the orchestrator workflow, so its advice steps aside.
-  return isRoutingEnabled(current) && current.ENABLE_SMART_ROUTER_ORCHESTRATOR === '1'
+  return isOrchestratorEnabled(current)
     && !await installedSkillActive($, options) && !await nativeOrchestratorTurn($, options, startedAt, endsBefore, cache);
 }
 

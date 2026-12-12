@@ -1,6 +1,6 @@
 import type { On, PluginOptions } from 'claude-code'
 import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
-import { canReviewRewrittenSpawn, isRoutingEnabled } from './routing-state.ts'
+import { canReviewRewrittenSpawn, isOrchestratorEnabled, isRoutingEnabled } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
 export type ExplanationModel = {
@@ -744,7 +744,19 @@ export const registerSubagentRouting = (
     if (options.orchestratorInstructions && !routing.autoModels
         && !e.agentId && !e.resume && role && ['worker', 'reviewer'].includes(role) && typeof e.prompt === 'string') {
       try {
-        const allowed = canReviewRewrittenSpawn({
+        const current: Record<string, unknown> = {
+          ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
+          ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
+          ENABLE_SMART_ROUTER_ORCHESTRATOR: await $.env.get('ENABLE_SMART_ROUTER_ORCHESTRATOR'),
+        }
+        const controls = await $.env.get('UCODE_SESSION_ENV_FILE')
+        if (controls) {
+          try {
+            const overrides = JSON.parse(await $.fs.read(controls))
+            for (const key of Object.keys(current)) if (typeof overrides?.[key] === 'string') current[key] = overrides[key]
+          } catch {}
+        }
+        const allowed = isOrchestratorEnabled(current) && canReviewRewrittenSpawn({
           autoMode: options.ENABLE_SMART_ROUTER_AUTO_MODE,
           serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
           nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),

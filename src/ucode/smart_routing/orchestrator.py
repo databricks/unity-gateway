@@ -351,10 +351,8 @@ def sync_hooks(doc: dict, *, agent: str) -> None:
     if agent == AGENT_CODEX:
         hook["command_windows"] = subprocess.list2cmdline(argv)
     groups = {}
-    if agent == AGENT_CLAUDE:
-        # SessionEnd also removes the mod-route dedupe markers routing writes with the
-        # orchestrator feature off, so its cleanup registers for every routed session;
-        # the context-delivery events stay gated on the feature.
+    if agent == AGENT_CLAUDE or feature_enabled(agent=agent):
+        # Claude also cleans mod-route state with orchestration off.
         groups["SessionEnd"] = [{"hooks": [hook]}]
     if feature_enabled(agent=agent):
         groups["UserPromptSubmit"] = [{"hooks": [hook]}]
@@ -2428,10 +2426,13 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
                 window = _session_file(payload, "native-window")
                 if window is not None:
                     _remove_state_file(window)
-    if event == "SessionEnd" and agent == AGENT_CLAUDE:
+    if event == "SessionEnd":
         task = _session_file(payload, "task")
         if task is not None:
             suffix = task.name.removeprefix("orchestrator-task-")
+            if agent == AGENT_CODEX:
+                for path in task.parent.glob(f"orchestrator-task-*-{suffix}"):
+                    _remove_state_file(path)
             for kind in (
                 "task",
                 "pick",

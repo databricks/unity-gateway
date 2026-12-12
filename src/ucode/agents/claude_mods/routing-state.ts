@@ -4,6 +4,10 @@ export function isRoutingEnabled(environment: Readonly<Record<string, unknown>>)
   return environment[SMART_ROUTING_KEY] === '1' || environment[SUBAGENT_ONLY_KEY] === '1';
 }
 
+export function isOrchestratorEnabled(environment: Readonly<Record<string, unknown>>): boolean {
+  return isRoutingEnabled(environment) && environment.ENABLE_SMART_ROUTER_ORCHESTRATOR === '1';
+}
+
 type ReviewGuard = {
   autoMode?: unknown;
   serverReview: unknown;
