@@ -17,6 +17,7 @@ function switchEngine(
   };
   return {
     session: { model: async () => model, id: async () => 'session-1' },
+    clock: { after: () => ({ cancel() {} }) },
     env: { get: async (name: string) => env[name] },
     process: {
       run: async (argv: readonly string[], init: { stdin: unknown }) => {
