@@ -2620,12 +2620,13 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             installed_skill_active(payload)
             or (event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload))
         )
+        caller_agents = agent == AGENT_CLAUDE and not skill and caller_agents_active(payload)
         remind = True
         if agent == AGENT_CLAUDE:
             if skill:
                 context = INSTALLED_SKILL_CONTEXT
                 remind = False
-            elif caller_agents_active(payload):
+            elif caller_agents:
                 context = CALLER_AGENTS_CONTEXT
                 remind = False
             elif event == "UserPromptSubmit" and _prompt_targets_caller_agent(payload):
