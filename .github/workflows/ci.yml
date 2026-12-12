@@ -494,7 +494,9 @@ jobs:
           # fixtures on some xdist workers. Run both and fail on either.
           status=0
           uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py tests/native_claude/test_poll_hold.py "${cowork_tests[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml" || status=$?
-          uv run pytest tests/test_native_mod_diagnostics.py -q || status=$?
+          if [ "${{ matrix.managed-policy }}" = true ]; then
+            uv run pytest tests/test_native_mod_diagnostics.py -q --junitxml="$RUNNER_TEMP/diagnostics-junit.xml" || status=$?
+          fi
           exit "$status"
       - name: Retain native mod timeout diagnostics
         # Reruns can turn a timed-out test green, and a job cancelled at its
