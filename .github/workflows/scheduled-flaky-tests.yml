@@ -202,9 +202,11 @@ jobs:
           mapfile -t ids < "$RUNNER_TEMP/flaky-plan/unit-ids.txt"
           test ${#ids[@]} -gt 0
           # Inverted quarantine mode (tests/quarantine.py): run exactly the quarantined
-          # cases for real, deselecting everything else.
+          # cases for real, deselecting everything else. The native-mod diagnostics
+          # timeout test only runs where the feature is enabled, so enable it here too.
           export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
           export UG_QUARANTINE_ONLY=1
+          export UCODE_NATIVE_MOD_DIAGNOSTICS="$RUNNER_TEMP/native-mod-diagnostics"
           "$VENV_BIN/python" -m pytest "${ids[@]}" --reruns 0 --junitxml="$RUNNER_TEMP/junit.xml"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: ${{ !cancelled() }}
