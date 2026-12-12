@@ -1224,11 +1224,6 @@ ROUTE_PENDING_FILE = "orchestrator-route-pending"
 ROUTE_WAIT_SECONDS = 25.0
 
 
-def async_route_enabled(agent: str) -> bool:
-    """The async prompt-time route applies to this launch (Codex only, on platforms that can fork a worker)."""
-    return agent == AGENT_CODEX and hasattr(os, "fork")
-
-
 def _route_pending_path() -> Path | None:
     try:
         return session_env_path().parent / ROUTE_PENDING_FILE
@@ -1840,7 +1835,16 @@ def _write_turn_path(payload: dict, *, agent: str, native: bool) -> None:
         return
     try:
         if native:
-            _write_private_text(marker, "1")
+            if agent == AGENT_CLAUDE:
+                session = payload.get("session_id")
+                if not isinstance(session, str) or not session:
+                    return
+                value = json.dumps(
+                    {"session_id": session, "written_at_ms": time.time_ns() / 1_000_000}
+                )
+            else:
+                value = "1"
+            _write_private_text(marker, value)
         else:
             marker.unlink(missing_ok=True)
     except OSError:
@@ -1853,8 +1857,13 @@ def native_turn(payload: dict, *, agent: str) -> bool:
     if marker is None:
         return False
     try:
-        return marker.read_text(encoding="utf-8").strip() == "1"
-    except (OSError, UnicodeError):
+        value = marker.read_text(encoding="utf-8")
+        if agent != AGENT_CLAUDE:
+            return value.strip() == "1"
+        session = payload.get("session_id")
+        record = json.loads(value)
+        return isinstance(record, dict) and bool(session) and record.get("session_id") == session
+    except (OSError, UnicodeError, ValueError):
         return False
 
 

@@ -645,18 +645,22 @@ test('a removed installed-skill record restores the orchestrator advice', { opti
 
 test('a turn UG routed to native work drops the orchestrator advice without touching the session flag', { options: ORCHESTRATED }, async ($, on) => {
   const { env, writes } = setup(on);
+  const clock = mock.clock(on);
   env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
-  let turn = '1';
+  let marker = JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 });
   let missing = false;
   on('fs.read', ($, e) => {
     if (e.path !== '/controls/orchestrator-turn-native') return { value: '{}' };
-    return missing ? { deny: 'marker missing' } : { value: turn };
+    return missing ? { deny: 'marker missing' } : { value: marker };
   });
+  on('prompt.submit', ($, e) => ({ text: e.text }));
   on('tool.describe', ($, e) => ({ description: e.description }));
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'do work' });
   const host = 'Host Agent tool instructions.';
   const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
   expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
-  turn = '0';
+  marker = '0';
   expect(await describe()).toContain('Delegate under the orchestrator.');
   missing = true;
   expect(await describe()).toContain('Delegate under the orchestrator.');
@@ -665,21 +669,84 @@ test('a turn UG routed to native work drops the orchestrator advice without touc
 
 test('a native-turn marker read beside a Windows-style session path still lands', { options: ORCHESTRATED }, async ($, on) => {
   const { env } = setup(on);
+  const clock = mock.clock(on);
   env.UCODE_SESSION_ENV_FILE = 'C:\\controls\\session-env.json';
   let readable = true;
   const paths: string[] = [];
   on('fs.read', ($, e) => {
     paths.push(e.path);
     if (!e.path.endsWith('C:\\controls\\orchestrator-turn-native')) return { value: '{}' };
-    if (readable) return { value: '1' };
+    if (readable) return { value: JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 }) };
     throw new Error('marker unreadable');
   });
+  on('prompt.submit', ($, e) => ({ text: e.text }));
   on('tool.describe', ($, e) => ({ description: e.description }));
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'do work' });
   const host = 'Host Agent tool instructions.';
   const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
   const description = await describe();
   expect(paths.some(path => path.endsWith('C:\\controls\\orchestrator-turn-native'))).toBe(true);
   expect(description).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
   readable = false;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('a stale native marker cannot suppress a later prompt or another session', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  const clock = mock.clock(on);
+  env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
+  let marker = JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 });
+  on('fs.read', ($, e) => ({ value: e.path.endsWith('orchestrator-turn-native') ? marker : '{}' }));
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: 'Host' })).description;
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'same request' });
+  expect(await describe()).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
+  await clock.set(2000);
+  await $.prompt.submit({ text: 'same request' });
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  marker = JSON.stringify({ session_id: 'other-session', written_at_ms: 2001 });
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('ending a session forgets the active native marker time', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  const clock = mock.clock(on);
+  env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
+  on('fs.read', ($, e) => ({ value: e.path.endsWith('orchestrator-turn-native') ? JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 }) : '{}' }));
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('session.end', () => ({ sessionId: 'session-1' }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: 'Host' })).description;
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'request' });
+  expect(await describe()).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
+  await $.session.end({ reason: 'clear', sessionId: 'session-1' });
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('a queued prompt changes marker freshness only when its turn begins', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  const clock = mock.clock(on);
+  env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
+  on('fs.read', ($, e) => ({ value: e.path.endsWith('orchestrator-turn-native') ? JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 }) : '{}' }));
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  on('turn.step', async function* (_$, e) {
+    if (e.turnId === 'first') {
+      await clock.set(2000);
+      await $.prompt.submit({ text: 'queued request' });
+    }
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], usage: null };
+  });
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: 'Host' })).description;
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'first request' });
+  await $.turn.step({ turnId: 'first', index: 0, messageCount: 1, model: 'root' }).next();
+  expect(await describe()).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
+  await $.turn.step({ turnId: 'second', index: 0, messageCount: 1, model: 'root' }).next();
   expect(await describe()).toContain('Delegate under the orchestrator.');
 });

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -812,10 +813,10 @@ def test_a_sessionless_prompt_cannot_pin_and_runs_native(monkeypatch):
     # With no session identity there is no pick to pin, so the turn is native, not a
     # standing-delegation turn with no pin.
     assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
-    assert orchestrator.native_turn(
+    assert not orchestrator.native_turn(
         {"hook_event_name": "UserPromptSubmit", "prompt": "fix the parser"}, agent=AGENT_CLAUDE
     )
-    assert orchestrator.native_turn({}, agent=AGENT_CLAUDE)
+    assert not orchestrator.native_turn({}, agent=AGENT_CLAUDE)
 
 
 def test_a_native_turn_verdict_stays_scoped_to_its_conversation(monkeypatch):
@@ -837,7 +838,9 @@ def test_the_claude_native_turn_marker_keeps_its_mod_visible_name(monkeypatch):
     payload = _route_payload("claude-marker-s1")
     orchestrator.prompt_route_output(payload, "databricks-claude-opus-5-5", "r", agent=AGENT_CLAUDE)
     marker = orchestrator.session_env_path().parent / orchestrator.TURN_NATIVE_MARKER
-    assert marker.read_text(encoding="utf-8").strip() == "1"
+    record = json.loads(marker.read_text(encoding="utf-8"))
+    assert record["session_id"] == payload["session_id"]
+    assert isinstance(record["written_at_ms"], (int, float))
     assert orchestrator.native_turn(payload, agent=AGENT_CLAUDE) is True
     orchestrator.hook_output(
         {**payload, "hook_event_name": "SessionStart", "source": "resume"}, agent=AGENT_CLAUDE
@@ -854,7 +857,7 @@ def test_new_prompt_claim_clears_the_previous_native_turn_marker(monkeypatch):
     assert not orchestrator.prompt_route_claim(first, agent=AGENT_CLAUDE)
     assert orchestrator.native_turn(first, agent=AGENT_CLAUDE)
 
-    second = {**first, "turn_id": "turn-2", "prompt": "next request"}
+    second = {**first, "turn_id": "turn-2", "prompt_id": "prompt-2", "prompt": "next request"}
     assert orchestrator.prompt_route_claim(second, agent=AGENT_CLAUDE)
     assert not orchestrator.native_turn(second, agent=AGENT_CLAUDE)
 
