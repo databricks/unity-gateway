@@ -371,7 +371,7 @@ test('the band is gone by the second turn after either toggle', { options: ROUTE
   }
 });
 
-const ORCHESTRATED = { ...ROUTED, orchestratorInstructions: 'Delegate under the orchestrator.' };
+const ORCHESTRATED = { ...ROUTED, orchestratorInstructions: 'Delegate under the orchestrator.', orchestratorTurnMarker: 'orchestrator-turn-native' };
 const RECORDED = { ...ORCHESTRATED, installedSkillRecord: '/session/env.installed-skills.json' };
 const CONTINUE = 'To continue a previously spawned agent, use SendMessage';
 const ROUTING_GUIDANCE = "Smart Router selects the execution model for each task-role subagent. This tool's built-in model choices are not Smart Router's model catalog. Do not infer that a requested model is unavailable because it is absent from this tool's choices. For a requested name outside those choices, launch a general-purpose subagent without the model argument. Do not refuse a requested spawn on that basis. After launch, use the launch receipt to identify the model actually used. In ordinary progress updates and answers, identify only the model actually launched. Do not repeat or contrast the requested model, or discuss model availability or tool limitations, unless the user explicitly asks about that difference.";
@@ -640,4 +640,287 @@ test('a removed installed-skill record restores the orchestrator advice', { opti
   expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
   present = false;
   expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+
+const nativeMarkerName = 'orchestrator-turn-native-session-prompt-1001';
+const nativeMarkerEntry = (name = nativeMarkerName) => ({ name, kind: 'file' as const, size: 0, mtimeMs: 0, isLink: false });
+
+test('a turn UG routed to native work drops the orchestrator advice without touching the session flag', { options: ORCHESTRATED }, async ($, on) => {
+  const { env, writes } = setup(on);
+  const clock = mock.clock(on);
+  env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
+  on('fs.list', () => ({ value: [nativeMarkerEntry()] }));
+  let marker = JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 });
+  let missing = false;
+  on('fs.read', ($, e) => {
+    if (e.path !== `/controls/${nativeMarkerName}`) return { value: '{}' };
+    return missing ? { deny: 'marker missing' } : { value: marker };
+  });
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'do work' });
+  const host = 'Host Agent tool instructions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+  marker = '0';
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  missing = true;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  expect(writes).not.toContain('ENABLE_SMART_ROUTER_ORCHESTRATOR');
+});
+
+test('a native-turn marker read beside a Windows-style session path still lands', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  const clock = mock.clock(on);
+  env.UCODE_SESSION_ENV_FILE = 'C:\\controls\\session-env.json';
+  on('fs.list', () => ({ value: [nativeMarkerEntry()] }));
+  let readable = true;
+  const paths: string[] = [];
+  on('fs.read', ($, e) => {
+    paths.push(e.path);
+    if (!e.path.endsWith(`C:\\controls\\${nativeMarkerName}`)) return { value: '{}' };
+    if (readable) return { value: JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 }) };
+    throw new Error('marker unreadable');
+  });
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'do work' });
+  const host = 'Host Agent tool instructions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  const description = await describe();
+  expect(paths.some(path => path.endsWith(`C:\\controls\\${nativeMarkerName}`))).toBe(true);
+  expect(description).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+  readable = false;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('a stale native marker cannot suppress a later prompt or another session', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  const clock = mock.clock(on);
+  env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
+  on('fs.list', () => ({ value: [nativeMarkerEntry()] }));
+  let marker = JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 });
+  on('fs.read', ($, e) => ({ value: e.path.endsWith(nativeMarkerName) ? marker : '{}' }));
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: 'Host' })).description;
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'same request' });
+  expect(await describe()).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
+  await clock.set(2000);
+  await $.prompt.submit({ text: 'same request' });
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  marker = JSON.stringify({ session_id: 'other-session', written_at_ms: 2001 });
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('ending a session forgets the active native marker time', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  const clock = mock.clock(on);
+  env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
+  on('fs.list', () => ({ value: [nativeMarkerEntry()] }));
+  on('fs.read', ($, e) => ({ value: e.path.endsWith(nativeMarkerName) ? JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 }) : '{}' }));
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('session.end', () => ({ sessionId: 'session-1' }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: 'Host' })).description;
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'request' });
+  expect(await describe()).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
+  await $.session.end({ reason: 'clear', sessionId: 'session-1' });
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('a queued prompt changes marker freshness only when its turn begins', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  const clock = mock.clock(on);
+  env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
+  on('fs.list', () => ({ value: [nativeMarkerEntry()] }));
+  on('fs.read', ($, e) => ({ value: e.path.endsWith(nativeMarkerName) ? JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 }) : '{}' }));
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  on('turn.step', async function* (_$, e) {
+    if (e.turnId === 'first') {
+      await clock.set(2000);
+      await $.prompt.submit({ text: 'queued request' });
+    }
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], usage: null };
+  });
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: 'Host' })).description;
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'first request' });
+  await $.turn.step({ turnId: 'first', index: 0, messageCount: 1, model: 'root' }).next();
+  expect(await describe()).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
+  await $.turn.step({ turnId: 'second', index: 0, messageCount: 1, model: 'root' }).next();
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('a queued native marker cannot affect the current turn', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  const clock = mock.clock(on);
+  env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
+  on('fs.list', () => ({ value: [nativeMarkerEntry()] }));
+  let marker = '{}';
+  on('fs.read', ($, e) => ({ value: e.path.endsWith(nativeMarkerName) ? marker : '{}' }));
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  on('turn.step', async function* (_$, e) {
+    if (e.turnId === 'first') {
+      await clock.set(2000);
+      await $.prompt.submit({ text: 'queued request' });
+      marker = JSON.stringify({ session_id: 'session-1', written_at_ms: 2001 });
+    }
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], usage: null };
+  });
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: 'Host' })).description;
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'first request' });
+  await $.turn.step({ turnId: 'first', index: 0, messageCount: 1, model: 'root' }).next();
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  await $.turn.step({ turnId: 'second', index: 0, messageCount: 1, model: 'root' }).next();
+  expect(await describe()).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
+});
+
+test('queued native turns retain distinct marker windows and clean the finished turn', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  const clock = mock.clock(on);
+  env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  const secondName = 'orchestrator-turn-native-session-next-2001';
+  const markers: Record<string, string> = {
+    [nativeMarkerName]: JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 }),
+  };
+  let cleanup: readonly string[] = [];
+  let finished!: () => void;
+  const cleaned = new Promise<void>(resolve => { finished = resolve; });
+  on('fs.list', () => ({ value: Object.keys(markers).map(name => nativeMarkerEntry(name)) }));
+  on('fs.read', ($, e) => ({ value: markers[e.path.split('/').at(-1)!] ?? '{}' }));
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  on('process.run', ($, e) => {
+    if (e.argv.includes('--cleanup-native-markers-before')) { cleanup = e.argv; finished(); }
+    return { value: { exitCode: 0, stdout: '', stderr: '' } };
+  });
+  on('turn.complete', () => ({ text: '' }));
+  on('turn.step', async function* (_$, e) {
+    if (e.turnId === 'first') {
+      await clock.set(2000);
+      await $.prompt.submit({ text: 'queued request' });
+      markers[secondName] = JSON.stringify({ session_id: 'session-1', written_at_ms: 2001 });
+    }
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], usage: null };
+  });
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: 'Host' })).description;
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'first request' });
+  await $.turn.step({ turnId: 'first', index: 0, messageCount: 1, model: 'root' }).next();
+  expect(await describe()).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
+  delete markers[nativeMarkerName];
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  markers[nativeMarkerName] = JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 });
+  await $.turn.complete({ answer: '', isAborted: false });
+  await cleaned;
+  expect(cleanup.at(-1)).toBe('2000');
+  await $.turn.step({ turnId: 'second', index: 0, messageCount: 1, model: 'root' }).next();
+  expect(await describe()).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
+});
+
+test('a fresh idle submission discards unused queued marker windows', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  const clock = mock.clock(on);
+  env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
+  const marker = JSON.stringify({ session_id: 'session-1', written_at_ms: 2101 });
+  on('fs.list', () => ({ value: [nativeMarkerEntry()] }));
+  on('fs.read', ($, e) => ({ value: e.path.endsWith(nativeMarkerName) ? marker : '{}' }));
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  on('turn.complete', () => ({ text: '' }));
+  on('turn.step', async function* (_$, e) {
+    if (e.turnId === 'first') {
+      await clock.set(2000);
+      await $.prompt.submit({ text: 'first queued' });
+      await clock.set(2100);
+      await $.prompt.submit({ text: 'second queued' });
+    }
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], usage: null };
+  });
+  const step = async (turnId: string) => { await $.turn.step({ turnId, index: 0, messageCount: 1, model: 'root' }).next(); };
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'first request' });
+  await step('first');
+  await step('merged');
+  await $.turn.complete({ answer: '', isAborted: false });
+  await clock.set(3000);
+  await $.prompt.submit({ text: 'fresh request' });
+  await step('fresh');
+  expect((await $.tool.describe({ tool: 'Agent', description: 'Host' })).description).toContain('Delegate under the orchestrator.');
+});
+
+test('an unclocked queued prompt cannot reuse a native marker', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
+  let clockUnavailable = false;
+  on('clock.now', () => clockUnavailable ? { deny: 'clock unavailable' } : { value: 1000 });
+  on('fs.list', () => ({ value: [nativeMarkerEntry()] }));
+  on('fs.read', ($, e) => ({ value: e.path.endsWith(nativeMarkerName) ? JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 }) : '{}' }));
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  on('turn.step', async function* (_$, e) {
+    if (e.turnId === 'first') {
+      clockUnavailable = true;
+      await $.prompt.submit({ text: 'queued request' });
+      clockUnavailable = false;
+    }
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], usage: null };
+  });
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: 'Host' })).description;
+  await $.prompt.submit({ text: 'first request' });
+  await $.turn.step({ turnId: 'first', index: 0, messageCount: 1, model: 'root' }).next();
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  await $.turn.step({ turnId: 'second', index: 0, messageCount: 1, model: 'root' }).next();
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('a queued completion notice retains the active native marker', { options: { ...ORCHESTRATED, ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } }, async ($, on) => {
+  const { env } = setup(on);
+  const clock = mock.clock(on);
+  env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  let present = true;
+  on('fs.list', () => ({ value: present ? [nativeMarkerEntry()] : [] }));
+  on('fs.read', ($, e) => ({ value: e.path.endsWith(nativeMarkerName) ? JSON.stringify({ session_id: 'session-1', written_at_ms: 1001 }) : '{}' }));
+  on('session.model', () => ({ value: 'root' }));
+  on('tool.check', () => ({ decision: 'ask' }));
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  on('process.run', ($, e) => {
+    if (e.argv.includes('--cleanup-native-markers-before')) present = false;
+    return { value: { exitCode: 0, stdout: JSON.stringify({ model: 'sonnet', rationale: '' }), stderr: '' } };
+  });
+  on('turn.complete', () => ({ text: '' }));
+  on('turn.step', async function* (_$, e) {
+    if (e.turnId === 'first') {
+      yield { kind: 'tool', index: 0, id: 'aux-spawn', name: 'Agent' };
+      yield { kind: 'input', index: 0, json: JSON.stringify({ prompt: 'inspect', description: 'Inspect', subagent_type: 'worker' }) };
+      yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    }
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], usage: null };
+  });
+  const drain = async (turnId: string) => { for await (const _ of $.turn.step({ turnId, index: 0, messageCount: 1, model: 'root' })) {} };
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'first request' });
+  await drain('first');
+  await $.prompt.submit({ text: '<task-notification><task-id>task-1</task-id><tool-use-id>aux-spawn</tool-use-id>done</task-notification>' });
+  await $.turn.complete({ answer: '', isAborted: false });
+  await drain('notice');
+  expect((await $.tool.describe({ tool: 'Agent', description: 'Host' })).description).toBe(`Host\n\n${ROUTING_GUIDANCE}`);
 });

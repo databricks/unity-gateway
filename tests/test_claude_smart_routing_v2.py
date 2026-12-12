@@ -4633,6 +4633,32 @@ def test_unknown_auto_alias_is_not_used_as_a_serving_root(tmp_path, monkeypatch,
     assert orchestrator._session_root_model(payload, AGENT_CLAUDE) == ""
 
 
+@pytest.mark.parametrize(
+    "event,source", [("SessionEnd", None), ("SessionStart", "resume"), ("SessionStart", "startup")]
+)
+def test_new_claude_session_does_not_reuse_native_turn_marker(tmp_path, monkeypatch, event, source):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    payload = {"session_id": "s1", "prompt_id": "p1", "hook_event_name": event, "source": source}
+    orchestrator._write_turn_path(payload, agent=AGENT_CLAUDE, native=True)
+    assert orchestrator.native_turn(payload, agent=AGENT_CLAUDE)
+    orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
+    assert not orchestrator.native_turn(payload, agent=AGENT_CLAUDE)
+
+
+def test_compaction_keeps_native_turn_marker(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "enabled", lambda **_kwargs: False)
+    payload = {
+        "session_id": "s1",
+        "prompt_id": "p1",
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+    }
+    orchestrator._write_turn_path(payload, agent=AGENT_CLAUDE, native=True)
+    orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
+    assert orchestrator.native_turn(payload, agent=AGENT_CLAUDE)
+
+
 def test_session_end_removes_private_task_and_completed_markers(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     payload = {"session_id": "s1", "tool_use_id": "t1", "hook_event_name": "SessionEnd"}

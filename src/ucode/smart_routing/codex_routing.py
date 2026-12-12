@@ -156,6 +156,11 @@ def route_pre_tool_use(
     show_notice: bool = True,
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
+    # A delegating turn's owner receives the verbatim user request: compose the brief
+    # before routing so the router and the child both see it, as the Claude path does.
+    # A spawn the router skips — the caller named a model, or routing declined —
+    # stays the native flow's call: the hook voices no permission decision for it.
+    payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)
     record = None
     attribution = routing.attribution_headers(
         "codex",
@@ -190,10 +195,12 @@ def route_pre_tool_use(
     # policy layer is opted into; missing state just leaves the field out.
     policy_version = routing.configured_policy_version()
     user_instruction = _latest_user_instruction() if policy_version else None
-    return routing.route_spawn_tool(
-        payload,
-        is_spawn_agent=is_spawn_agent_tool,
-        decision_fn=lambda task: request_routing_decision(
+
+    def decide(task: str) -> tuple[RoutingDecision | None, str | None]:
+        pinned = orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
+        if pinned is not None:
+            return pinned, None
+        return request_routing_decision(
             workspace,
             token,
             task,
@@ -203,7 +210,12 @@ def route_pre_tool_use(
             policy_version=policy_version,
             latest_user_instruction=user_instruction,
             **({"provider": provider} if provider else {}),
-        ),
+        )
+
+    return routing.route_spawn_tool(
+        payload,
+        is_spawn_agent=is_spawn_agent_tool,
+        decision_fn=decide,
         model_id_mapper=codex_model_id,
         notice_config=replace(
             SUBAGENT_NOTICE_CONFIG, name_suffix=name_suffix, show_message=show_notice
