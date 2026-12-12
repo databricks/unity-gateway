@@ -1033,6 +1033,36 @@ class TestFirstPromptHook:
             stop.set()
 
     @requires_pty
+    def test_hold_records_the_pick_before_replay_can_claim(self, tmp_path, monkeypatch):
+        controls: dict[str, str] = {}
+        session_env.start_session(controls)
+        for key, value in controls.items():
+            monkeypatch.setenv(key, value)
+        payload = {"session_id": "s1", "turn_id": "turn1", "prompt": "fix the parser"}
+        assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
+
+        pick_at_allow: list[str | None] = []
+        real_allow = orchestrator.allow_prompt_route_replay
+
+        def allow_after_pick(p: dict) -> None:
+            pick_at_allow.append(orchestrator.held_prompt_pick(p))
+            real_allow(p)
+
+        monkeypatch.setattr(orchestrator, "allow_prompt_route_replay", allow_after_pick)
+
+        client = Mock()
+        client.__enter__ = Mock(return_value=client)
+        client.__exit__ = Mock(return_value=False)
+        client.makefile.return_value = io.BytesIO(b'{"action":"block","model":"sonnet"}\n')
+        monkeypatch.setattr(claude_pty.socket, "socket", lambda *_args: client)
+
+        response = claude_pty.request_first_prompt_route(tmp_path / "first.sock", payload)
+        assert response["action"] == "block"
+        # The held pick is already recorded when the replay marker opens the claim, so
+        # a hook that claims immediately finds the model instead of re-routing blind.
+        assert pick_at_allow == ["sonnet"]
+
+    @requires_pty
     def test_orchestrator_context_survives_the_first_prompt_hold(self, tmp_path, monkeypatch):
         monkeypatch.setenv(
             "SMART_ROUTER_CONFIG_VERSION", config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY
