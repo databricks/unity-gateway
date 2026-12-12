@@ -2723,10 +2723,9 @@ def _attachment_context_id(attachment: dict) -> str | None:
 
 def clear_session_root_model(payload: dict, *, agent: str) -> None:
     """Discard a previous launch's root before this launch selects one."""
-    if _orchestrating(agent):
-        path = _session_file(payload, "root-model")
-        if path is not None:
-            _remove_state_file(path)
+    path = _session_file(payload, "root-model")
+    if path is not None:
+        _remove_state_file(path)
 
 
 def record_session_root_model(payload: dict, model: str, *, agent: str) -> bool:
