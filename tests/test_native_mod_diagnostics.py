@@ -10,6 +10,13 @@ import pytest
 from tests.native_claude.command_diagnostics import run_native_mod_command
 
 
+# The timeout path always burns its full deadline, so run it only in the native-mod
+# CI job, which sets UCODE_NATIVE_MOD_DIAGNOSTICS and lists this file in its pytest
+# call — not in every unit shard or default local run.
+@pytest.mark.skipif(
+    not os.environ.get("UCODE_NATIVE_MOD_DIAGNOSTICS"),
+    reason="timeout-path test runs only in the native-mod CI job",
+)
 def test_native_mod_diagnostics_records_timeout_without_output(tmp_path):
     # Warm the interpreter first so the child's start is quick and deterministic;
     # the helper times the child's whole lifetime from communicate(), so a slow
