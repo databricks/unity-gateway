@@ -5378,3 +5378,98 @@ def test_staging_cowork_build_isolation_uses_transferred_windows_wheels():
     assert "'--no-deps', '--no-index', '--find-links'" in cached
     assert "(Join-Path $runtime 'build-wheels')" in cached
     assert "--no-build-isolation" not in installer
+
+
+def test_release_creates_the_tag_atomically_at_the_tested_commit():
+    # `gh release create` silently reuses an existing tag and ignores --target, so
+    # a tag pushed mid-CI would release a different commit. The tag must be looked
+    # up and created explicitly via the API (which fails on an existing ref) before
+    # the release, and gh must be told to verify it instead of creating it. Same-SHA
+    # skip paths make re-running failed jobs safe.
+    job = _workflow("release.yml").split("\n  github-release:\n", 1)[1]
+    lookup = job.index("git/ref/tags/")
+    creation = job.index("git/refs")
+    release_create = job.index("gh release create")
+    assert lookup < creation < release_create
+    assert '-f sha="$GITHUB_SHA"' in job
+    assert "--verify-tag" in job
+    assert "--target" not in job
+    assert "skipping creation" in job
+    assert "gh release view" in job
+    assert "not the tested commit" in job
+
+
+def test_integration_concurrency_group_separates_reusable_workflow_callers():
+    # github.workflow is the caller's workflow name when integration.yml is called
+    # as a reusable workflow (ci.yml, fork-integration.yml, release.yml), so called
+    # runs get their own group and can't cancel or be cancelled by a direct
+    # workflow_dispatch of integration.yml on the same ref.
+    concurrency = (
+        _workflow("integration.yml").split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]
+    )
+    assert (
+        "group: integration-${{ github.event.pull_request.number "
+        "|| github.event.issue.number || github.ref }}-${{ github.workflow }}"
+        "-${{ github.event_name }}" in concurrency
+    )
+    assert "cancel-in-progress: ${{ github.event_name != 'schedule' }}" in concurrency
+
+
+def test_pyproject_renders_prerelease_stages_in_built_versions():
+    # A pre-release tag (e.g. v0.2.2rc1) must not build as the final version: the
+    # format-jinja template renders the PEP 440 stage + revision in both the
+    # tagged (distance 0) and the off-tag local-segment branches.
+    pyproject = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text()
+    format_jinja = re.search(r'(?m)^format-jinja = "(.*)"$', pyproject).group(1)
+    stage_render = "{% if stage in ['a', 'b', 'rc'] %}{{ stage }}{{ revision }}{% endif %}"
+    assert format_jinja.count(stage_render) == 2
+    assert format_jinja.index(stage_render) < format_jinja.index("+{{ distance }}")
+
+
+def test_macos_cleanup_bounds_preserve_setup_allowance_and_quarantine_outcomes():
+    job = _cowork_jobs()["cowork-inference-macos"]
+    ceilings = {
+        "Verify and finish the shared Desktop session": 3,
+        "Stop desktop processes": 2,
+        "Restore Cowork MCP policy": 2,
+        "Revoke the Desktop PAT": 2,
+        "Upload Cowork inference evidence": 3,
+    }
+    for name, ceiling in ceilings.items():
+        step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
+        assert f"timeout-minutes: {ceiling}\n" in step
+        assert "if: always()" in step
+    finalizer = job.split("      - name: Verify and finish the shared Desktop session\n", 1)[
+        1
+    ].split("      - name: ", 1)[0]
+    assert "continue-on-error" not in finalizer
+    for capability in ("file", "skill", "routing-on", "routing-off", "mcp"):
+        assert (
+            f"inputs.strict != true && steps.quarantine.outputs.{capability} == 'true' && steps.cowork-{capability}.outcome == 'failure'"
+            in finalizer
+        )
+        assert f"id: cowork-{capability}\n" in job
+    assert "steps.cowork-stop.outcome" in job
+    previous = {
+        "databricks": 340,
+        "anthropic-relay": 230,
+        "databricks-gpt": 130,
+        "databricks-oss": 130,
+    }
+    for source in _cowork_input_default("macos_sources"):
+        assert source["timeout"] >= previous[source["id"]] + sum(ceilings.values())
+
+
+def test_release_api_jobs_run_on_the_protected_runner_group():
+    # The GitHub API is IP-allowlisted for the org, so the validate and
+    # github-release jobs must run on the protected runner pool; hosted runners
+    # get HTTP 403. The build job only builds and stays on hosted runners.
+    release = _workflow("release.yml")
+    validate = release.split("\n  validate:\n", 1)[1].split("\n  ci:\n", 1)[0]
+    release_job = release.split("\n  github-release:\n", 1)[1]
+    for job in (validate, release_job):
+        assert "group: databricks-protected-runner-group\n" in job
+        assert "labels: linux-ubuntu-latest\n" in job
+    build = release.split("\n  build:\n", 1)[1].split("\n  github-release:\n", 1)[0]
+    assert "runs-on: ubuntu-latest" in build
+    assert "databricks-protected-runner-group" not in build

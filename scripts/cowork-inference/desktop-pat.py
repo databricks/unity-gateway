@@ -47,13 +47,35 @@ class RevokeRequestError(Exception):
     pass
 
 
+def create_diagnostic(phase, started, **fields):
+    print(
+        "desktop-pat-create "
+        + json.dumps(
+            {
+                "phase": phase,
+                "elapsedSeconds": round(time.monotonic() - started, 2),
+                **fields,
+            }
+        ),
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def call(path, payload, *, deadline=None):
     workspace = os.environ["UCODE_TEST_WORKSPACE"].rstrip("/")
+    started = time.monotonic()
+    creating = path == "/api/2.0/token/create"
+    if creating:
+        create_diagnostic("bearer_lookup", started)
+    bearer = get_databricks_token(workspace)
+    if creating:
+        create_diagnostic("http_request", started)
     request = urllib.request.Request(
         f"{workspace}{path}",
         data=json.dumps(payload).encode(),
         headers={
-            "Authorization": f"Bearer {get_databricks_token(workspace)}",
+            "Authorization": f"Bearer {bearer}",
             "Content-Type": "application/json",
         },
     )
@@ -61,16 +83,30 @@ def call(path, payload, *, deadline=None):
     if timeout <= 0:
         raise TimeoutError("Revoke deadline expired")
     with urllib.request.urlopen(request, timeout=timeout) as response:
+        if creating:
+            create_diagnostic("response_body", started)
         return json.load(response)
 
 
 def create(config, profile, state):
     # DNS failure precedes the request; other failures may already have minted a token.
-    created = _retry_dns_only(
-        lambda: call(
-            "/api/2.0/token/create", {"lifetime_seconds": LIFETIME_SECONDS, "comment": COMMENT}
-        )
-    )
+    started = time.monotonic()
+    attempt = 0
+
+    def request():
+        nonlocal attempt
+        attempt += 1
+        create_diagnostic("attempt", started, attempt=attempt)
+        try:
+            return call(
+                "/api/2.0/token/create", {"lifetime_seconds": LIFETIME_SECONDS, "comment": COMMENT}
+            )
+        except Exception as exc:
+            create_diagnostic("failed", started, attempt=attempt, errorType=type(exc).__name__)
+            raise
+
+    created = _retry_dns_only(request)
+    create_diagnostic("persist", started, attempt=attempt)
     state.write_text(created["token_info"]["token_id"])
     workspace = os.environ["UCODE_TEST_WORKSPACE"].rstrip("/")
     config.write_text(

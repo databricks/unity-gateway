@@ -13,7 +13,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { beginSessionUserTurn, endSubagentRoutingTurn, isRoutedTaskNotification, registerSubagentRouting, rememberSessionAuxPrompt, rememberSessionUserPrompt, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
+import { endSubagentRoutingTurn, isRoutedTaskNotification, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -161,7 +161,20 @@ async function tick($: EngineInterface, state: WaitState, epoch: number): Promis
     + 'Inspect these existing agents once and report any incomplete work. If a result has arrived, use it. '
     + 'Do not restart work, spawn a monitor, or poll repeatedly. Preserve permissions, stops and the caller\'s budget. '
     + `This inspection has at most ${MAX_INSPECTION_STEPS} parent model steps and ${GRACE_MS / 1000} seconds; the native finite wait limit remains active.`;
-  void $.prompt.submit({ text: state.inspectionText }).catch(() => {});
+  const inspectionText = state.inspectionText;
+  try { await $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', inspectionText); }
+  catch { $.ui.log('Could not identify the background inspection to Smart Router.'); return; }
+  if (epoch !== state.epoch) {
+    await $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', undefined).catch(() => {
+      $.ui.log('Could not clear the background inspection marker.');
+    });
+    return;
+  }
+  void $.prompt.submit({ text: inspectionText }).finally(() =>
+    $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', undefined).catch(() => {
+      $.ui.log('Could not clear the background inspection marker.');
+    }),
+  ).catch(() => {});
 }
 
 async function completeBackgroundWait($: EngineInterface, state: WaitState, agentId: string | undefined, aborted: boolean): Promise<void> {
@@ -927,11 +940,6 @@ export function register(on: On, options: PluginOptions): void {
   on('prompt.submit', async ($, e, next) => {
     startStatusBandTurn();
     await waitForRootPublication($, rootPublication.pending);
-    // The task file records the prompt the model actually takes: the task file's
-    // rule saves any submission, command or not, except a routed spawn's completion
-    // notice and the watchdog's inspection turn, so the remembered request is taken
-    // after the chain runs - a blocked or rewritten submission never displaces the
-    // request, and only the surviving text becomes it.
     const submission = e.isMeta ? undefined
       : carriesInspectionText(e.text, backgroundWait.inspectionText) || isRoutedTaskNotification(e.text) ? 'aux'
       : 'request';
@@ -954,16 +962,11 @@ export function register(on: On, options: PluginOptions): void {
       nativeTurnStartedAt = previousNativeTurnStart;
       queuedNativeTurnStarts.splice(0, queuedNativeTurnStarts.length, ...previousQueue);
     }
-    if (submission === 'request') rememberSessionUserPrompt(e.text);
-    else if (submission === 'aux') rememberSessionAuxPrompt();
     return result;
   });
 
   // Claude permits one unmatched turn.step handler, so orchestration and savings share it.
   on('turn.step', async function* ($, e, forward) {
-    // A main turn beginning takes the queued submission, if any, as its request, so
-    // prompts queued mid-turn never displace the request the running turn answers.
-    beginSessionUserTurn(e.turnId, e.agentId);
     if (!e.agentId && nativeTurnId !== e.turnId) {
       nativeTurnId = e.turnId;
       if (queuedNativeTurnStarts.length) {
@@ -1099,6 +1102,9 @@ export function register(on: On, options: PluginOptions): void {
     const routing = {
       session: {id: () => $.session.id(), model: () => $.session.model()},
       settings: {read: () => $.settings.read()},
+      readTask: () => readSessionUserTask({
+        sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
+      }),
       reviewableSpawn: async () => {
         try {
           return canReviewRewrittenSpawn({
@@ -2349,8 +2355,10 @@ async function waitForRootPublication(
   try { await Promise.race([pending, deadline]); } finally { timer?.cancel(); }
 }
 
-function scheduleRootPublication($: EngineInterface, auto: AutoPicker | undefined, state: RootPublicationState, selectedModel?: string): void {
-  const pending = recordOrchestratorRoot($, auto, selectedModel);
+function scheduleRootPublication($: EngineInterface, auto: AutoPicker | undefined, state: RootPublicationState, selectedModel?: string, after?: Promise<void>): void {
+  const pending = after
+    ? waitForRootPublication($, after).then(() => recordOrchestratorRoot($, auto, selectedModel))
+    : recordOrchestratorRoot($, auto, selectedModel);
   state.pending = pending;
   void pending.finally(() => { if (state.pending === pending) state.pending = undefined; });
 }
@@ -2565,12 +2573,24 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
       const modelText = Array.isArray(content) ? content.find(block =>
         block && block.type === 'text' && typeof block.text === 'string' && block.text.startsWith(MODEL_SET_PREFIX))?.text : undefined;
       const setModel = typeof modelText === 'string';
-      const confirmedModel = setModel ? /^<local-command-stdout>Set model to (`+)([^`\n]+)\1/.exec(modelText)?.[2] : undefined;
+      const selectedText = setModel ? modelText.slice(MODEL_SET_PREFIX.length) : '';
+      const confirmedModel = /^(`+)([^`\n]+)\1/.exec(selectedText)?.[2]
+        ?? /^[^<\n]+/.exec(selectedText)?.[0]?.trim();
+      let finishAppend: (() => void) | undefined;
       if (!e.agentId && setModel && options.orchestratorInstructions) {
-        scheduleRootPublication($, auto, rootPublication,
-          confirmedModel && /^\S+$/.test(confirmedModel) && /[-.:/\[]/.test(confirmedModel) ? confirmedModel : undefined);
+        if (confirmedModel && /^[a-z0-9][a-z0-9._:/\[\]-]*$/.test(confirmedModel)) {
+          scheduleRootPublication($, auto, rootPublication, confirmedModel);
+        } else {
+          const settled = new Promise<void>((resolve) => { finishAppend = resolve; });
+          scheduleRootPublication($, auto, rootPublication, undefined, settled);
+        }
       }
-      const result = await next(e);
+      let result;
+      try {
+        result = await next(e);
+      } finally {
+        finishAppend?.();
+      }
       if (!e.agentId && setModel && options.ENABLE_SMART_ROUTING_SAVINGS === '1') {
         await recordSavingsModelSwitch($, auto);
       }

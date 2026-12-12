@@ -62,6 +62,7 @@ def test_ci_subscriptions_cover_pr_queue_and_scheduled_main_checks():
         "merge_group",
         "schedule",
         "workflow_dispatch",
+        "workflow_call",  # release.yml calls this workflow as the release gate
     }
     assert "cron: '5 * * * *'" in triggers
     assert (
@@ -107,8 +108,10 @@ def test_fork_readiness_does_not_change_the_existing_job_conditions():
 def test_converting_to_draft_cancels_the_prior_pull_request_run():
     concurrency = CI.read_text().split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]
     assert (
-        "group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}"
-        in concurrency
+        # github.workflow is the caller's workflow name when ci.yml is called as a
+        # reusable workflow (release.yml), so called runs get their own group.
+        "group: ci-${{ github.event.pull_request.number || github.ref }}"
+        "-${{ github.workflow }}-${{ github.event_name }}" in concurrency
     )
     assert "cancel-in-progress: ${{ github.event_name != 'schedule' }}" in concurrency
     assert not _condition("e2e-shards", "pull_request", True)

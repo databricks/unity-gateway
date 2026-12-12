@@ -62,6 +62,7 @@ CODEX_HOSTED_MODEL_EFFORTS = {
     "glm-5-3": ("low", "high", "max"),
     "glm-5-3-flash": ("low", "high", "max"),
     "kimi-k3": ("low", "high", "max"),
+    "kimi-k3-1-pro": ("low", "high", "max"),
     "deepseek-v4-1-flash": ("low", "high", "xhigh", "max"),
     "deepseek-v4-1-flash-1017": ("low", "high", "xhigh", "max"),
 }
