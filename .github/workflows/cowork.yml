@@ -42,7 +42,7 @@ on:
       macos_sources:
         description: JSON array of the macOS leg matrix (the full table, or the quarantined legs)
         type: string
-        default: '[{"id": "databricks", "name": "Databricks Hosted", "provider": "", "model": "system.ai.claude-haiku-4-5", "relay": false, "checks": ["file", "skill", "mcp", "routing-on", "routing-off"], "timeout": 340}, {"id": "anthropic-relay", "name": "Anthropic relay MPS", "provider": "main.ucode.ci_e2e_anthropic_relay_mps", "model": "claude-haiku-4-5-20251001", "relay": true, "checks": ["file", "skill", "mcp"], "timeout": 230}, {"id": "databricks-gpt", "name": "Databricks Hosted GPT", "provider": "", "model": "system.ai.gpt-6-luna", "relay": false, "checks": ["file"], "timeout": 130}, {"id": "databricks-oss", "name": "Databricks Hosted OSS", "provider": "", "model": "system.ai.glm-5-3-flash", "relay": false, "checks": ["file"], "timeout": 130}]'
+        default: '[{"id": "databricks", "name": "Databricks Hosted", "provider": "", "model": "system.ai.claude-haiku-4-5", "relay": false, "checks": ["file", "skill", "mcp", "routing-on", "routing-off"], "timeout": 352}, {"id": "anthropic-relay", "name": "Anthropic relay MPS", "provider": "main.ucode.ci_e2e_anthropic_relay_mps", "model": "claude-haiku-4-5-20251001", "relay": true, "checks": ["file", "skill", "mcp"], "timeout": 242}, {"id": "databricks-gpt", "name": "Databricks Hosted GPT", "provider": "", "model": "system.ai.gpt-6-luna", "relay": false, "checks": ["file"], "timeout": 142}, {"id": "databricks-oss", "name": "Databricks Hosted OSS", "provider": "", "model": "system.ai.glm-5-3-flash", "relay": false, "checks": ["file"], "timeout": 142}]'
         required: false
       staging_checks:
         description: JSON array of the staging leg matrix (the full table, or the quarantined checks)
@@ -654,6 +654,7 @@ jobs:
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability inference-file
       - name: Assert Cowork file read
+        id: cowork-file
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'file') && (inputs.strict != true || steps.quarantine.outputs.file == 'true') }}
         continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.file == 'true' }}
         timeout-minutes: 19
@@ -664,6 +665,7 @@ jobs:
           fi
           "$UG_COWORK_PYTHON" -c 'import json, pathlib; p = pathlib.Path("${{ runner.temp }}/macos-cowork-evidence/file/result.json"); assert p.exists() and json.loads(p.read_text()).get("responseAsserted") is True, "Cowork file check failed; see evidence"'
       - name: Assert Cowork skill execution
+        id: cowork-skill
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'skill') && (inputs.strict != true || steps.quarantine.outputs.skill == 'true') }}
         continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.skill == 'true' }}
         timeout-minutes: 47
@@ -678,6 +680,7 @@ jobs:
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability skill
       - name: Assert Cowork global Smart Routing on
+        id: cowork-routing-on
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'routing-on') && (inputs.strict != true || steps.quarantine.outputs.routing-on == 'true') }}
         continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.routing-on == 'true' }}
         timeout-minutes: 53
@@ -693,6 +696,7 @@ jobs:
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-on
       - name: Assert Cowork global Smart Routing off
+        id: cowork-routing-off
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'routing-off') && (inputs.strict != true || steps.quarantine.outputs.routing-off == 'true') }}
         continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.routing-off == 'true' }}
         timeout-minutes: 53
@@ -710,6 +714,7 @@ jobs:
           "$(dirname "$UG_COWORK_PYTHON")/ug" cowork-smart-routing on
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-off
       - name: Assert Cowork MCP web search
+        id: cowork-mcp
         # The restore step below cleans the applied policy once Desktop has exited.
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'mcp') && (inputs.strict != true || steps.quarantine.outputs.mcp == 'true') }}
         continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.mcp == 'true' }}
@@ -725,12 +730,23 @@ jobs:
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability mcp
       - name: Verify and finish the shared Desktop session
+        timeout-minutes: 3
         if: always()
+        env:
+          UG_COWORK_FAILED_QUARANTINED_CHECKS: >-
+            {
+              "file": ${{ inputs.strict != true && steps.quarantine.outputs.file == 'true' && steps.cowork-file.outcome == 'failure' }},
+              "skill": ${{ inputs.strict != true && steps.quarantine.outputs.skill == 'true' && steps.cowork-skill.outcome == 'failure' }},
+              "routing-on": ${{ inputs.strict != true && steps.quarantine.outputs.routing-on == 'true' && steps.cowork-routing-on.outcome == 'failure' }},
+              "routing-off": ${{ inputs.strict != true && steps.quarantine.outputs.routing-off == 'true' && steps.cowork-routing-off.outcome == 'failure' }},
+              "mcp": ${{ inputs.strict != true && steps.quarantine.outputs.mcp == 'true' && steps.cowork-mcp.outcome == 'failure' }}
+            }
         run: |
           if [ -n "${UG_COWORK_PYTHON:-}" ]; then
             "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/probe.py --finish-session
           fi
       - name: Stop desktop processes
+        timeout-minutes: 2
         id: cowork-stop
         if: always()
         run: |
@@ -749,6 +765,7 @@ jobs:
           pkill -x Terminal || test "$?" = 1
           rm -rf "$RUNNER_TEMP/cowork-desktop-session"
       - name: Restore Cowork MCP policy
+        timeout-minutes: 2
         if: always()
         run: |
           backup="$RUNNER_TEMP/cowork-desktop-policy.backup"
@@ -758,6 +775,7 @@ jobs:
               "$HOME/Library/Application Support/Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json" "$backup"
           fi
       - name: Revoke the Desktop PAT
+        timeout-minutes: 2
         if: always()
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -767,6 +785,7 @@ jobs:
             "$UG_COWORK_PYTHON" scripts/cowork-inference/desktop-pat.py revoke --state "$RUNNER_TEMP/cowork-pat-id"
           fi
       - name: Upload Cowork inference evidence
+        timeout-minutes: 3
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:

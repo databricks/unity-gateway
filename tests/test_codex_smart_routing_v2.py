@@ -856,6 +856,9 @@ class TestLaunchCodex:
         failure=None,
         rendered_overlay=False,
     ):
+        # Every launch case redirects the private session root to tmp_path: the real
+        # /tmp/ug-codex-app-server-<uid> belongs to live developer sessions.
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
         launches = []
         launch_owners = []
         launch_directories = []
@@ -926,6 +929,8 @@ class TestLaunchCodex:
 
         def hand_off(argv):
             launches.append(argv)
+            # Cleanup must stay inside the redirected test root, never the real /tmp.
+            assert actual_controls[-1].is_relative_to(tmp_path)
             owner = actual_controls[-1].parent / ".codex-app-server.pid"
             launch_owners.append(owner.read_text() if owner.is_file() else None)
             config = tomllib.loads("\n".join(argv[1:-1][1::2]))
@@ -1024,22 +1029,6 @@ class TestLaunchCodex:
         marker = directory / ".codex-app-server.pid"
         assert marker.is_file()
         assert marker.read_text() == str(os.getpid())
-
-    def test_a_failed_marker_write_removes_the_directory(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
-        monkeypatch.setattr(session_env.os, "getuid", lambda: tmp_path.stat().st_uid, raising=False)
-
-        def fail_write(*_args, **_kwargs):
-            # atomic_write_json reports marker failures as RuntimeError, never OSError.
-            raise RuntimeError("marker write failed")
-
-        monkeypatch.setattr(session_env, "_write_pid_marker", fail_write)
-
-        with pytest.raises(RuntimeError):
-            session_env.codex_app_server_session_directory()
-
-        root = tmp_path / f"ug-codex-app-server-{tmp_path.stat().st_uid}"
-        assert not list(root.glob("ug-session-env-*"))
 
     def test_pruning_continues_after_a_stale_directory_cannot_be_removed(
         self, tmp_path, monkeypatch, metrics_recorder

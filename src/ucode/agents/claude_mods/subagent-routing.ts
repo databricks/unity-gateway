@@ -1,6 +1,6 @@
 import type { On, PluginOptions } from 'claude-code'
 import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
-import { isRoutingEnabled } from './routing-state.ts'
+import { canReviewRewrittenSpawn, isRoutingEnabled } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
 export type ExplanationModel = {
@@ -45,15 +45,31 @@ let sessionUserPrompt: string | undefined
 let queuedSubmissions: SessionSubmission[] = []
 let activeMainTurn: string | undefined
 let mainTurnActive = false
+export function resetSessionUserPrompt(): void {
+  sessionUserPrompt = undefined
+  queuedSubmissions = []
+  mainTurnActive = false
+  activeMainTurn = undefined
+}
 // A whole, well-formed notification envelope whose tool-use id names a spawn this
 // session routed, matching the task file's synthetic_prompt rule: it answers an
 // earlier request rather than starting one, so it never becomes the remembered
 // request. Text a person types or pastes never matches a routed spawn.
-const ROUTED_TASK_NOTIFICATION = /^<task-notification>\s*<task-id>[^<]+<\/task-id>\s*<tool-use-id>([A-Za-z0-9_-]+)<\/tool-use-id>[\s\S]*<\/task-notification>\s*$/
+const ROUTED_TASK_NOTIFICATION = /^\s*<task-notification>\s*<task-id>[^<]+<\/task-id>\s*<tool-use-id>([A-Za-z0-9_-]+)<\/tool-use-id>[\s\S]*<\/task-notification>\s*$/
+// Every main-thread orchestrated spawn's tool-use id, noted before routing decides
+// anything, matching the task file's note_spawn: a fork or resume spawn, or one the
+// routing gates skip, still has its completion notice recognised.
+const spawnedToolUses = new Set<string>()
+export function noteSpawnedToolUse(toolUseId: unknown): void {
+  if (typeof toolUseId !== 'string' || !toolUseId) return
+  spawnedToolUses.delete(toolUseId)
+  spawnedToolUses.add(toolUseId)
+  if (spawnedToolUses.size > 256) spawnedToolUses.delete(spawnedToolUses.values().next().value!)
+}
 export function isRoutedTaskNotification(text: unknown): boolean {
   if (typeof text !== 'string') return false
   const routed = ROUTED_TASK_NOTIFICATION.exec(text)
-  return routed !== null && (records.has(routed[1]) || attempted.has(routed[1]))
+  return routed !== null && spawnedToolUses.has(routed[1])
 }
 export function rememberSessionUserPrompt(text: unknown): void {
   const clean = typeof text === 'string' ? text.trim() : ''
@@ -79,12 +95,29 @@ export function beginSessionUserTurn(turnId: string | undefined, agentId?: strin
   const next = queuedSubmissions.shift()
   if (next?.request && next.text !== undefined) sessionUserPrompt = next.text
 }
-const routedBrief = (brief: unknown, original: unknown): string | undefined => {
+export async function sessionStateSuffix(sessionId: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionId))
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 32)
+}
+export async function readSessionUserTask(io: {
+  sessionId: () => Promise<string>; controls: () => Promise<string | undefined>; read: (path: string) => Promise<string>
+}): Promise<string | undefined> {
+  try {
+    const sessionId = await io.sessionId()
+    const controls = await io.controls()
+    if (!controls || !sessionId) return undefined
+    const suffix = await sessionStateSuffix(sessionId)
+    const parent = controls.slice(0, Math.max(controls.lastIndexOf('/'), controls.lastIndexOf('\\')) + 1)
+    return (await io.read(`${parent}orchestrator-task-${suffix}`)).trim()
+  } catch {
+    return undefined
+  }
+}
+const routedBrief = (brief: unknown, original: unknown, task: unknown): string | undefined => {
   if (typeof brief !== 'string' || brief.length > MAX_BRIEF_CHARS
-      || typeof original !== 'string' || !original.trim()) return undefined
+      || typeof original !== 'string' || !original.trim() || typeof task !== 'string' || !task.trim()) return undefined
   const suffix = `\n\n${VERBATIM_BRIEF_NOTE} ${original.trim()}`
-  if (!brief.endsWith(suffix)) return undefined
-  return brief.slice(0, -suffix.length) === sessionUserPrompt ? brief : undefined
+  return brief.endsWith(suffix) && brief.slice(0, -suffix.length).trim() === task.trim() ? brief : undefined
 }
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -101,6 +134,24 @@ function hasLegacyRoutingHook(settings: unknown, tool: string): boolean {
       && /(?:^|\s)['"]?claude-router-hook['"]?\s+['"]?route-subagent['"]?(?=\s|$)/.test(hook.command))
   })
 }
+
+async function legacyHookMayBeRegistered($: any, tool: string): Promise<boolean> {
+  let timer: { cancel: () => void } | undefined
+  try {
+    if (typeof $.settings?.read !== 'function') return true
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = $.clock.after(5000, () => resolve(undefined))
+    })
+    const read = Promise.resolve().then(() => $.settings.read())
+    const settings = await Promise.race([read, deadline])
+    return isObject(settings) ? hasLegacyRoutingHook(settings, tool) : true
+  } catch {
+    return true
+  } finally {
+    timer?.cancel()
+  }
+}
+
 export const safeText = (value: unknown, limit: number): string | undefined => {
   if (typeof value !== 'string') return undefined
   const clean = value
@@ -461,9 +512,11 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
     attempted.delete(id)
   }
   if (!agentId) {
-    // The main turn ended; a submission queued mid-turn belongs to the next one.
+    // A queued submission can still run after an abort, but the interrupted
+    // request must not carry into a later turn.
     mainTurnActive = false
     activeMainTurn = undefined
+    if (aborted) sessionUserPrompt = undefined
   }
   if (!aborted) return
   cards.unplaced = []
@@ -537,8 +590,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   try {
     const session_id = await $.session.id()
     sessionId = session_id
-    let legacyHookRegistered = false
-    try { legacyHookRegistered = hasLegacyRoutingHook(await $.settings?.read?.(), tool) } catch {}
+    const legacyHookRegistered = await legacyHookMayBeRegistered($, tool)
     const result = await $.process.run(command, {
       stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _legacy_hook_registered: legacyHookRegistered }),
       timeoutMs: 35000,
@@ -570,7 +622,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   if (tool_use_id) {
     pending.delete(tool_use_id)
     if (route) {
-      const brief = routedBrief(route.prompt, input.prompt)
+      const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, await $.readTask()) : undefined
       records.set(tool_use_id, {
         name: names.get(tool_use_id)!,
         title: taskTitle(input),
@@ -609,6 +661,9 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
   const release = async function* (): AsyncGenerator<any> {
     const inputs = new Map<number, Record<string, any>>()
     for (const [index, call] of calls) {
+      // Streamed orchestrated spawns are noted before any routing gate, like the
+      // tool.call path, so their completion notices are recognised either way.
+      if (!step.agentId && (call.tool === 'Agent' || call.tool === 'Task')) noteSpawnedToolUse(call.id)
       try { inputs.set(index, JSON.parse(call.json || '{}')) } catch { /* leave the call as the model wrote it */ }
     }
     const rewritten = new Map<number, string>()
@@ -620,7 +675,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
         await routeCall($, { ...input, tool: call.tool, tool_use_id: call.id, agentId: step.agentId })
         const record = records.get(call.id)
         if (!record) return
-        const brief = routedBrief(record.prompt, input.prompt)
+        const brief = record.prompt
         const label = { ...input, description: heading(record) }
         let changed = label
         if (brief && typeof $.reviewableRewrite === 'function') {
@@ -675,19 +730,64 @@ export const registerSubagentRouting = (
   routing.waitForRoot = waitForRoot
   routing.autoModels = auto?.models.map(row => row.autoModel)
   // A fresh registration is a fresh session: no remembered or queued user request.
-  sessionUserPrompt = undefined
-  queuedSubmissions = []
-  mainTurnActive = false
-  activeMainTurn = undefined
+  resetSessionUserPrompt()
+  spawnedToolUses.clear()
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
   denials.clear()
   unusedNames.splice(0, unusedNames.length, ...ANIMALS)
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
+    noteSpawnedToolUse(!e.agentId ? e.tool_use_id : undefined)
+    let request = e
+    let briefRequired = false
+    const role = typeof e.subagent_type === 'string' ? e.subagent_type.split(':').at(-1)?.toLowerCase() : undefined
+    if (options.orchestratorInstructions && !routing.autoModels && options.ENABLE_SMART_ROUTER_AUTO_MODE !== '1'
+        && !e.agentId && !e.resume && role && ['worker', 'reviewer'].includes(role) && typeof e.prompt === 'string') {
+      try {
+        const allowed = canReviewRewrittenSpawn({
+          serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
+          nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
+          telemetry: await $.env.get('DISABLE_TELEMETRY'),
+          doNotTrack: await $.env.get('DO_NOT_TRACK'),
+        })
+        if (allowed) {
+          if (e.prompt.trim() === 'Do the task.') {
+            const controls = await $.env.get('UCODE_SESSION_ENV_FILE')
+            const session = await $.session.id()
+            if (controls && session) {
+              const directory = controls.slice(0, Math.max(controls.lastIndexOf('/'), controls.lastIndexOf('\\')) + 1)
+              const marker = JSON.parse(await $.fs.read(`${directory}orchestrator-delegated-${await sessionStateSuffix(session)}`))
+              briefRequired = marker?.delegate === true
+            }
+          }
+          const task = await readSessionUserTask({
+            sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
+          })
+          if (task && (e.prompt.trim() === task || e.prompt.startsWith(`${task}\n\n${VERBATIM_BRIEF_NOTE} `))) briefRequired = false
+          if (task && e.prompt.trim() !== task && !e.prompt.startsWith(`${task}\n\n${VERBATIM_BRIEF_NOTE} `)) {
+            const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON')
+            const { tool, tool_use_id, agentId, ...input } = e
+            if (python) {
+              const result = await $.process.run([python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--attach-verbatim-brief'], {
+                stdin: JSON.stringify({ session_id: await $.session.id(), agent_id: agentId, tool_name: tool, tool_use_id, tool_input: input }),
+              })
+              const response = result.exitCode === 0 && result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+              if (response?.skip === true) briefRequired = false
+              const brief = routedBrief(response?.prompt, e.prompt, task)
+              if (brief) request = { ...e, prompt: brief }
+            }
+          }
+        }
+      } catch {}
+    }
+    if (briefRequired && request === e) return { deny: 'Smart Router could not attach the full task. Write the full task in the owner prompt.' }
     const refusal = await routeCall({
       session: { id: () => $.session.id(), model: () => $.session.model() },
       settings: { read: () => $.settings.read() },
+      readTask: () => readSessionUserTask({
+        sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
+      }),
       routingEnabled: async () => isRoutingEnabled({
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
@@ -695,7 +795,7 @@ export const registerSubagentRouting = (
       process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
       clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick) },
       ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
-    }, e)
+    }, request)
     const { tool_use_id } = e
     const record = tool_use_id ? records.get(tool_use_id) : undefined
     // The stream rewrite may have routed this call and recorded the refusal already.
@@ -706,7 +806,7 @@ export const registerSubagentRouting = (
     }
     let result
     try {
-      result = await next(e)
+      result = await next(request)
     } finally {
       discardBrief(record)
     }
@@ -883,6 +983,8 @@ export const registerSubagentRouting = (
     return Box({ flexDirection: 'column', children: [...ids.map((id) => card($, e, records.get(id)!)), original] })
   })
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
+    resetSessionUserPrompt()
+    spawnedToolUses.clear()
     routedModels.reset()
     if (e.reason === 'clear') {
       routedDisplays.records.clear()

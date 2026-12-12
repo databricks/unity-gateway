@@ -348,6 +348,11 @@ def test_mixed_destinations_use_only_shared_capabilities(bundled):
         (["gpt-6-astra", "gpt-5.6-sol"], "high", ["high"]),
         (["gpt-99", "gpt-98"], "medium", ["low", "medium", "high"]),
         (["gpt-99", "system.ai.kimi-k3"], "low", ["low", "high"]),
+        (
+            ["system.ai.databricks-kimi-k3", "system.ai.databricks-kimi-k3-1-pro"],
+            "max",
+            ["low", "high", "max"],
+        ),
     ],
 )
 def test_mixed_reasoning_uses_shared_native_or_fallback_levels(
@@ -599,6 +604,7 @@ def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
         ("glm-5-3", ["text"], ["low", "high", "max"]),
         ("system.ai.glm-5-3-flash", ["text", "image"], ["low", "high", "max"]),
         ("system.ai.kimi-k3", ["text", "image"], ["low", "high", "max"]),
+        ("system.ai.kimi-k3-1-pro", ["text", "image"], ["low", "high", "max"]),
         ("system.ai.deepseek-v4-1-flash", ["text", "image"], ["low", "high", "xhigh", "max"]),
         ("system.ai.deepseek-v4-1-flash-1017", ["text", "image"], ["low", "high", "xhigh", "max"]),
     ],
