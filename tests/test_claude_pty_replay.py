@@ -657,13 +657,14 @@ class TestOnSubmittedPromptCallback:
                 )["action"]
                 == "block"
             )
-            assert held.read_text(encoding="utf-8") != "private task"
+            assert held.read_text(encoding="utf-8") == hashlib.sha256(b"private task").hexdigest()
         finally:
             stop.set()
             thread.join()
         assert not held.exists()
 
     def test_failed_hold_record_does_not_claim_the_turn(self, tmp_path, monkeypatch):
+        from ucode.smart_routing import claude_hooks
         from ucode.smart_routing.claude_hooks import held_prompt_record
 
         socket_path = tmp_path / "first.sock"
@@ -678,6 +679,7 @@ class TestOnSubmittedPromptCallback:
             return write(self, text, *args, **kwargs)
 
         monkeypatch.setattr(Path, "write_text", fail_once)
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
         stop, ready = threading.Event(), threading.Event()
         thread = claude_pty.serve_first_prompt_socket(
             socket_path,
@@ -689,9 +691,43 @@ class TestOnSubmittedPromptCallback:
         try:
             assert ready.wait(5)
             first = claude_pty.request_first_prompt_route(socket_path, {"prompt": "first"})
-            second = claude_pty.request_first_prompt_route(socket_path, {"prompt": "second"})
             assert first["action"] == "allow"
+            # The publish failed, so the allowed prompt was never owned.
+            assert not claude_hooks.first_prompt_hold_owns("first")
+            second = claude_pty.request_first_prompt_route(socket_path, {"prompt": "second"})
             assert second["action"] == "block"
+            assert claude_hooks.first_prompt_hold_owns("second")
+            assert not claude_hooks.first_prompt_hold_owns("first")
+        finally:
+            stop.set()
+            thread.join()
+
+    def test_unroutable_first_prompt_is_allowed_and_unowned(self, tmp_path, monkeypatch):
+        from ucode.smart_routing import claude_hooks
+
+        def unroutable(_prompt: str) -> claude_pty.FirstPromptRoute:
+            return claude_pty.FirstPromptRoute(model="", display_model="", rationale="")
+
+        socket_path = tmp_path / "first.sock"
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        stop, ready = threading.Event(), threading.Event()
+        thread = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            unroutable,
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        try:
+            assert ready.wait(5)
+            assert (
+                claude_pty.request_first_prompt_route(socket_path, {"prompt": "private task"})[
+                    "action"
+                ]
+                == "allow"
+            )
+            # Routing fell back, so the hold owns nothing while the socket lives.
+            assert not claude_hooks.first_prompt_hold_owns("private task")
         finally:
             stop.set()
             thread.join()
@@ -814,8 +850,11 @@ class TestOnSubmittedPromptCallback:
                 == "block"
             )
             digest = hashlib.sha256(b"private task").hexdigest()
-            assert publications == [(digest, True)]
+            # The record lands whole by replace; until then the hold owns nothing,
+            # and no reader ever sees a partial digest.
+            assert publications == [(digest, False)]
             assert held.read_text(encoding="utf-8") == digest
+            assert claude_hooks.first_prompt_hold_owns("private task")
         finally:
             stop.set()
             thread.join()

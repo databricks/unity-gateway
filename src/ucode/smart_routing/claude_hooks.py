@@ -76,8 +76,9 @@ def first_prompt_hold_owns(prompt: object) -> bool:
     try:
         return held_prompt_record(path).read_text(encoding="utf-8") == held_prompt_digest(prompt)
     except FileNotFoundError:
-        # Retirement removes the socket before the record, so no socket means no hold.
-        return path.exists()
+        # No record: nothing is held (routing fell back, or nothing was claimed yet),
+        # or the hold retired with its socket. Either way the hold owns no prompt.
+        return False
     except (OSError, UnicodeError):
         return False
 

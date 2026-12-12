@@ -260,12 +260,18 @@ def _publish_hold_record(path: Path, text: str) -> None:
     # Readers see the old record or the new one, never a partial digest.
     record = held_prompt_record(path)
     staged = record.with_name(record.name + ".tmp")
-    staged.write_text(text, encoding="utf-8")
-    os.replace(staged, record)
+    try:
+        staged.write_text(text, encoding="utf-8")
+        os.replace(staged, record)
+    except OSError:
+        # A failed publish leaves no staged digest beside the hold.
+        with contextlib.suppress(OSError):
+            staged.unlink(missing_ok=True)
+        raise
 
 
 def _retire_hold(path: Path) -> None:
-    # A missing record reads as "owned" while the socket exists, so the socket goes too.
+    # Both halves of the hold go together; a missing record never reads as a claim.
     path.unlink(missing_ok=True)
     held_prompt_record(path).unlink(missing_ok=True)
 

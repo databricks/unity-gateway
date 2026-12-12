@@ -21,7 +21,8 @@ def test_first_prompt_hold_only_owns_its_held_prompt(tmp_path, monkeypatch):
     monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
     assert not claude_hooks.first_prompt_hold_owns("fix it")
     socket_path.touch()
-    assert claude_hooks.first_prompt_hold_owns("fix it")
+    # A socket alone owns nothing: only the record of a held prompt does.
+    assert not claude_hooks.first_prompt_hold_owns("fix it")
     held = claude_hooks.held_prompt_record(socket_path)
     held.write_text(hashlib.sha256(b"fix it").hexdigest(), encoding="utf-8")
     assert claude_hooks.first_prompt_hold_owns("fix it")
