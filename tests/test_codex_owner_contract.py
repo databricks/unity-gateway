@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -253,48 +255,159 @@ def test_codex_orchestrator_leaves_the_spawn_model_to_routing():
     assert "omit `model` on initial native `spawn_agent` calls" in normalized
 
 
+def _tool(name: str, **extra) -> dict:
+    return {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": name, **extra}
+
+
+# The measured per-token rates the price rules were tuned on, written to a launch-shaped
+# cache file so the orchestrator reads them the way it reads UG's live rate cache.
+_MEASURED_PRICES = {
+    "claude-haiku-5-5": {
+        "cache_read": "0.01",
+        "cache_write_5m": "0.125",
+        "input": "0.1",
+        "output": "0.5",
+    },
+    "claude-opus-5-5": {
+        "cache_read": "0.2",
+        "cache_write_5m": "5.0",
+        "input": "4.0",
+        "output": "20.0",
+    },
+    "claude-sonnet-5-5": {
+        "cache_read": "0.1",
+        "cache_write_5m": "2.5",
+        "input": "2.0",
+        "output": "10.0",
+    },
+    "glm-5-3": {"cache_read": "0.26", "cache_write_5m": "1.4", "input": "1.4", "output": "4.4"},
+    "glm-5-3-flash": {
+        "cache_read": "0.03",
+        "cache_write_5m": "0.15",
+        "input": "0.15",
+        "output": "0.5",
+    },
+    "gpt-6-1-sol": {
+        "cache_read": "0.1",
+        "cache_write_5m": "2.5",
+        "input": "2.0",
+        "output": "10.0",
+    },
+    "gpt-6-1-terra": {
+        "cache_read": "0.05",
+        "cache_write_5m": "1.25",
+        "input": "1.0",
+        "output": "5.0",
+    },
+    "gpt-6-2-astra": {
+        "cache_read": "0.4",
+        "cache_write_5m": "10.0",
+        "input": "8.0",
+        "output": "40.0",
+    },
+    "gpt-6-2-sol": {
+        "cache_read": "0.1",
+        "cache_write_5m": "2.5",
+        "input": "2.0",
+        "output": "10.0",
+    },
+    "gpt-6-astra": {
+        "cache_read": "1.0",
+        "cache_write_5m": "12.5",
+        "input": "10.0",
+        "output": "50.0",
+    },
+    "gpt-6-luna": {
+        "cache_read": "0.01",
+        "cache_write_5m": "0.125",
+        "input": "0.1",
+        "output": "0.5",
+    },
+    "kimi-k3-1-pro": {
+        "cache_read": "0.05",
+        "cache_write_5m": "1.25",
+        "input": "1.0",
+        "output": "5.0",
+    },
+}
+
+
+def _write_launch_price_cache(monkeypatch) -> Path:
+    """Write the measured rates as a live price cache and point the launch env at it."""
+    from ucode.smart_routing import pricing
+
+    prices = {
+        key: price
+        for key, raw in _MEASURED_PRICES.items()
+        if (price := pricing.load_price(raw)) is not None
+    }
+    cache = session_env.session_env_path().parent / "model-prices-launch-test.json"
+    pricing.write_price_cache(cache, prices)
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, str(cache))
+    return cache
+
+
+def test_hook_main_fails_open_on_a_malformed_payload(monkeypatch, capsys):
+    _feature_on(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["orchestrator", "--agent", "claude"])
+    for raw in (
+        '{"hook_event_name": "PreToolUse", "tool_name": 7, "tool_input": {"a": [1, 2]}}',
+        "[1]",
+        "{",
+    ):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(raw))
+        orchestrator.main()
+        assert capsys.readouterr().out == ""
+    monkeypatch.setattr(orchestrator, "hook_output", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"hook_event_name": "PreToolUse"}'))
+    orchestrator.main()
+    assert capsys.readouterr().out == ""
+
+
 def _feature_on(monkeypatch) -> None:
     _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
 
 
 def _priced_root(monkeypatch, agent: str) -> None:
-    from ucode.smart_routing import pricing
-
     root = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
     monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, root)
-    raw = {
-        "claude-haiku-5-5": {
-            "cache_read": "0.01",
-            "cache_write_5m": "0.125",
-            "input": "0.1",
-            "output": "0.5",
-        },
-        "claude-opus-5-5": {
-            "cache_read": "0.2",
-            "cache_write_5m": "5.0",
-            "input": "4.0",
-            "output": "20.0",
-        },
-        "glm-5-3-flash": {
-            "cache_read": "0.03",
-            "cache_write_5m": "0.15",
-            "input": "0.15",
-            "output": "0.5",
-        },
-        "gpt-6-2-sol": {
-            "cache_read": "0.1",
-            "cache_write_5m": "2.5",
-            "input": "2.0",
-            "output": "10.0",
-        },
-    }
-    prices = {
-        key: price for key, value in raw.items() if (price := pricing.load_price(value)) is not None
-    }
-    cache = session_env.session_env_path().parent / "model-prices-launch-test.json"
-    pricing.write_price_cache(cache, prices)
-    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, str(cache))
+    _write_launch_price_cache(monkeypatch)
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_model_switch_record_updates_only_its_session_root(monkeypatch, agent):
+    _feature_on(monkeypatch)
+    _priced_root(monkeypatch, agent)
+    payload = {"session_id": "switched"}
+    other = {"session_id": "other"}
+    old_root, _prices = orchestrator._orchestrator_context(other, agent)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    monkeypatch.setattr(
+        sys, "argv", ["orchestrator", "--agent", agent, "--record-root-model", "new-root"]
+    )
+
+    orchestrator.main()
+
+    assert orchestrator._orchestrator_context(payload, agent)[0] == "new-root"
+    assert orchestrator._orchestrator_context(other, agent)[0] == old_root
+
+
+def test_registers_exactly_the_shipped_roles(monkeypatch, tmp_path):
+    from ucode.smart_routing import v2
+
+    _feature_on(monkeypatch)
+    v2._write_routed_claude_plugin(tmp_path)
+    agents = sorted((tmp_path / "agents").glob("*.md"))
+    assert agents
+    assert [path.stem for path in agents] == sorted(
+        path.stem for path in (orchestrator.skill_directory() / "agents").glob("*.md")
+    )
+    for path in agents:
+        assert (
+            path.read_bytes()
+            == (orchestrator.skill_directory() / "agents" / path.name).read_bytes()
+        )
 
 
 # --- Prompt-time route (hook path) ---
@@ -423,14 +536,11 @@ def test_codex_spawn_hook_attaches_the_verbatim_task_on_a_delegating_turn(monkey
     assert delegated["hookSpecificOutput"]["additionalContext"].startswith(
         orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CODEX]
     )
-    monkeypatch.setattr(
-        codex_routing,
-        "request_routing_decision",
-        lambda *_args, **_kwargs: (
-            codex_routing.RoutingDecision(model="databricks-gpt-5-5", rationale="r"),
-            None,
-        ),
-    )
+
+    def no_second_route(*_args, **_kwargs):
+        raise AssertionError("the prompt-pinned owner must not be routed again")
+
+    monkeypatch.setattr(codex_routing, "request_routing_decision", no_second_route)
     spawn = {
         "session_id": payload["session_id"],
         "turn_id": payload["turn_id"],
@@ -443,6 +553,7 @@ def test_codex_spawn_hook_attaches_the_verbatim_task_on_a_delegating_turn(monkey
         token="token",
         available_models=["databricks-gpt-5-5"],
     )
+    assert output["hookSpecificOutput"]["updatedInput"]["model"] == "databricks-glm-5-3-flash"
     # The delegate instruction tells the Codex root to send only the short note, so
     # the spawn hook itself must attach the user's request to the owner's brief.
     assert output["hookSpecificOutput"]["updatedInput"]["message"] == (
@@ -1252,6 +1363,21 @@ def test_compaction_inside_a_native_turn_redelivers_the_turn_instruction(monkeyp
     else:
         # Codex keeps the standing context; the instruction only supersedes delegation.
         assert _delivered_skill() in context
+
+
+def test_compaction_without_prompt_id_keeps_a_valid_context(monkeypatch):
+    _feature_on(monkeypatch)
+    active = {"session_id": "compact-no-id", "prompt_id": "p1"}
+    orchestrator._write_turn_path(active, agent=AGENT_CLAUDE, native=True)
+    compact = {
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+        "session_id": "compact-no-id",
+    }
+    output = orchestrator.hook_output(compact, agent=AGENT_CLAUDE)
+    assert isinstance(output["hookSpecificOutput"]["additionalContext"], str)
+    assert not orchestrator.native_turn(compact, agent=AGENT_CLAUDE)
+    assert orchestrator.native_turn(active, agent=AGENT_CLAUDE)
 
 
 def test_compaction_inside_a_native_turn_keeps_the_caller_agents_workflow(monkeypatch):
