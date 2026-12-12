@@ -23,18 +23,23 @@ def test_version_timeout_records_bounded_metadata_and_keeps_failure(tmp_path):
             [sys.executable, "-c", f"import time; print({secret!r}, flush=True); time.sleep(30)"],
             cwd=tmp_path,
             env=os.environ.copy(),
-            timeout=0.2,
+            timeout=2,
             build_log=tmp_path / "install.log",
             redact=lambda value: value.replace(secret, "[redacted]"),
             probe=probe,
         )
     assert probe["phase"] == "command-timeout"
-    assert probe["timeout_seconds"] == 0.2
+    assert probe["timeout_seconds"] == 2
     assert probe["returncode_before_cleanup"] is None
     assert probe["returncode_after_cleanup"] is not None
-    assert probe["process_tree"]["status"] in {"captured", "unavailable", "unsupported-platform"}
+    expected = "captured" if os.name == "nt" else "unsupported-platform"
+    assert probe["process_tree"]["status"] == expected
+    if os.name == "nt":
+        assert any(process["pid"] == probe["pid"] for process in probe["process_tree"]["processes"])
     assert secret not in json.dumps(probe)
-    assert secret not in (tmp_path / "install.log").read_text()
+    log_text = (tmp_path / "install.log").read_text()
+    assert "[redacted]" in log_text
+    assert secret not in log_text
 
 
 def test_successful_version_command_does_not_capture_timeout(tmp_path):
