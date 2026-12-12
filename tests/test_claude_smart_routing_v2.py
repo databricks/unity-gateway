@@ -3755,6 +3755,52 @@ class TestInstalledSkillYield:
         transcript = _write_lines(skill_session / "t.jsonl", *_slash_command(name))
         assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is False
 
+    def test_a_slash_prompt_for_an_installed_skill_routes_the_turn_native(
+        self, skill_session, monkeypatch
+    ):
+        # The prompt fires before the transcript records the command, so the prompt-time
+        # route itself recognizes the installed skill and keeps the turn native.
+        transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
+        payload = _prompt_payload(transcript, prompt=f"/{_INSTALLED_SKILL} go")
+        assert _routed_prompt(monkeypatch, payload) is None
+        assert orchestrator.native_turn(payload, agent=AGENT_CLAUDE)
+
+    @pytest.mark.parametrize(
+        ("prompt", "installed"),
+        [("/tools:review now", True), ("/tools:deploy", False), ("/model", False)],
+    )
+    def test_prompt_route_defers_only_to_installed_skill(
+        self, skill_session, monkeypatch, prompt, installed
+    ):
+        skill = skill_session / "home" / ".claude" / "plugins" / "cache" / "market" / "tools"
+        (skill / "1.0.0" / "skills" / "review").mkdir(parents=True)
+        (skill / "1.0.0" / "skills" / "review" / "SKILL.md").write_text("# review\n")
+        transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
+        payload = _prompt_payload(transcript, prompt=prompt)
+        # The delegate instruction's verbatim-brief attach path needs the host's
+        # telemetry and auto-mode opt-outs off, like _routed_session clears them.
+        for name in (
+            "CLAUDE_CODE_AUTO_MODE_SERVER",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+            "DISABLE_TELEMETRY",
+            "DO_NOT_TRACK",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        routed = _routed_prompt(monkeypatch, payload)
+        if installed:
+            # An installed skill directs the turn: no delegation, the turn runs native.
+            assert routed is None
+            assert orchestrator.native_turn(payload, agent=AGENT_CLAUDE)
+        else:
+            # The delegate instruction leads; the workflow with its contract follows it.
+            assert routed["hookSpecificOutput"]["additionalContext"].startswith(
+                orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+            )
+            assert (
+                orchestrator.COMPACT_WORKFLOW in routed["hookSpecificOutput"]["additionalContext"]
+            )
+            assert not orchestrator.native_turn(payload, agent=AGENT_CLAUDE)
+
     def test_slash_prompt_on_the_same_turn_supersedes(self, skill_session):
         # UserPromptSubmit fires before the transcript records the command.
         transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
