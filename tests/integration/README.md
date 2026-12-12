@@ -1849,6 +1849,8 @@ Those component model-forwarding cases use a supported Codex version independent
 of the test runner's installed binaries.
 `../test_smart_router.py` checks orchestrator hook activation in fresh Python
 processes for both agents; this covers hook startup without live inference.
+Its reviewer-outage component cases keep the spawn during unavailable price refreshes
+and decline the fallback after root pricing is known; these are not live outage tests.
 The classifier reuses UG's model/config syntax; other native options with separate
 values retain their prior unrouted behavior rather than guessing their arity.
 Component tests also keep forwarded help/version and split/equals remote attachments

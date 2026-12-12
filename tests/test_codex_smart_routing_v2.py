@@ -15,7 +15,13 @@ import pytest
 from ucode import agents, codex_config, custom_oauth, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
-from ucode.smart_routing import codex_first_prompt_util, codex_interposer, codex_routing, v2
+from ucode.smart_routing import (
+    codex_first_prompt_util,
+    codex_interposer,
+    codex_routing,
+    session_env,
+    v2,
+)
 
 WS = "https://example.databricks.com"
 
@@ -850,7 +856,13 @@ class TestLaunchCodex:
         failure=None,
         rendered_overlay=False,
     ):
+        # Every launch case redirects the private session root to tmp_path: the real
+        # /tmp/ug-codex-app-server-<uid> belongs to live developer sessions.
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
         launches = []
+        launch_owners = []
+        launch_directories = []
+        actual_controls = []
         token_calls = []
         empty_discovery = source_model is None and catalog_source is None and failure is None
         if empty_discovery:
@@ -885,7 +897,15 @@ class TestLaunchCodex:
         monkeypatch.setattr(v2, "custom_catalog_path", lambda: catalogs.get(catalog_source))
         session_env_path = tmp_path / "launch" / "env.json"
         session_env_path.parent.mkdir()
-        monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: session_env_path)
+
+        def prepare_session(_agent, *, directory=None):
+            launch_directories.append(directory)
+            controls = directory / "env.json" if directory is not None else session_env_path
+            controls.write_text("{}")
+            actual_controls.append(controls)
+            return controls
+
+        monkeypatch.setattr(v2, "_prepare_smart_router_session", prepare_session)
         monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
 
         warnings = []
@@ -909,6 +929,10 @@ class TestLaunchCodex:
 
         def hand_off(argv):
             launches.append(argv)
+            # Cleanup must stay inside the redirected test root, never the real /tmp.
+            assert actual_controls[-1].is_relative_to(tmp_path)
+            owner = actual_controls[-1].parent / ".codex-app-server.pid"
+            launch_owners.append(owner.read_text() if owner.is_file() else None)
             config = tomllib.loads("\n".join(argv[1:-1][1::2]))
             if catalog := config.get("model_catalog_json"):
                 launch_catalogs[catalog] = json.loads(Path(catalog).read_text())
@@ -946,11 +970,293 @@ class TestLaunchCodex:
             "catalogs": catalogs,
             "config": config,
             "empty_discovery": empty_discovery,
-            "output": session_env_path.with_suffix(".models.json"),
+            "output": actual_controls[-1].with_suffix(".models.json"),
             "launch_catalogs": launch_catalogs,
+            "launch_directories": launch_directories,
+            "launch_owners": launch_owners,
             "token_calls": token_calls,
             "warnings": warnings,
         }
+
+    def test_pruning_without_posix_user_ids_preserves_existing_sessions(
+        self, tmp_path, monkeypatch
+    ):
+        session = tmp_path / "ug-codex-app-server-123" / "ug-session-env-existing"
+        session.mkdir(parents=True)
+        (session / ".codex-app-server.pid").write_text("424242")
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(session_env, "os", SimpleNamespace())
+        monkeypatch.setattr(Path, "glob", lambda *_args: pytest.fail("pruning must not scan"))
+
+        session_env.prune_stale_codex_app_server_sessions()
+
+        assert session.exists()
+
+    @pytest.mark.parametrize("unsafe", ["foreign-owner", "group-writable", "planted-symlink"])
+    def test_app_server_root_rejects_unsafe_roots(self, tmp_path, monkeypatch, unsafe):
+        owner_uid = tmp_path.stat().st_uid
+        session_uid = owner_uid + 1 if unsafe == "foreign-owner" else owner_uid
+        root = tmp_path / f"ug-codex-app-server-{session_uid}"
+        if unsafe == "planted-symlink":
+            victim = tmp_path / "victim"
+            victim.mkdir(mode=0o700)
+            sentinel = victim / "keep"
+            sentinel.write_text("do not delete")
+            root.symlink_to(victim, target_is_directory=True)
+        else:
+            root.mkdir(mode=0o700)
+            if unsafe == "group-writable":
+                root.chmod(0o777)
+            sentinel = root / "keep"
+            sentinel.write_text("do not delete")
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(
+            session_env, "os", SimpleNamespace(name="posix", getuid=lambda: session_uid)
+        )
+
+        with pytest.raises(PermissionError):
+            session_env.codex_app_server_session_directory()
+
+        assert sentinel.read_text() == "do not delete"
+
+    def test_session_directories_are_marked_at_creation(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(session_env.os, "getuid", lambda: tmp_path.stat().st_uid, raising=False)
+
+        directory = session_env.codex_app_server_session_directory()
+
+        assert directory is not None
+        marker = directory / ".codex-app-server.pid"
+        assert marker.is_file()
+        assert marker.read_text() == str(os.getpid())
+
+    def test_pruning_continues_after_a_stale_directory_cannot_be_removed(
+        self, tmp_path, monkeypatch, metrics_recorder
+    ):
+        root = tmp_path / "sessions"
+        root.mkdir()
+        blocked = root / "ug-session-env-blocked"
+        removable = root / "ug-session-env-removable"
+        for directory in (blocked, removable):
+            directory.mkdir()
+            (directory / ".codex-app-server.pid").write_text("424242")
+        monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
+        monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
+        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: False)
+        remove = session_env.shutil.rmtree
+
+        def remove_session(path):
+            if path == blocked:
+                raise PermissionError("read-only stale session")
+            remove(path)
+
+        monkeypatch.setattr(session_env.shutil, "rmtree", remove_session)
+        session_env.prune_stale_codex_app_server_sessions()
+
+        assert blocked.exists()
+        assert not removable.exists()
+        assert any(
+            labels["error_code"] == "permission_denied"
+            and labels["continued_with_fallback"] is True
+            for _, metric, _, labels in metrics_recorder.pending
+            if metric == v2.metrics.UG_CLI_ERROR
+        )
+
+    def test_process_alive_maps_kill_signals_to_liveness(self, monkeypatch):
+        monkeypatch.setattr(session_env.os, "kill", lambda *_args: None)
+        assert session_env._process_alive(424242) is True
+
+        def exited(_pid, _signal):
+            raise ProcessLookupError
+
+        monkeypatch.setattr(session_env.os, "kill", exited)
+        assert session_env._process_alive(424242) is False
+
+        def unsignalable(_pid, _signal):
+            # A live process owned by another user; os.kill's PermissionError is not death.
+            raise PermissionError
+
+        monkeypatch.setattr(session_env.os, "kill", unsignalable)
+        assert session_env._process_alive(424242) is True
+
+    def test_pruning_preserves_a_session_with_a_live_foreign_process(self, tmp_path, monkeypatch):
+        root = tmp_path / "sessions"
+        root.mkdir()
+        session = root / "ug-session-env-foreign-live"
+        session.mkdir()
+        (session / ".codex-app-server.pid").write_text("424242")
+        (session / "orchestrator-task-example").write_text("private prompt")
+        monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
+        monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
+        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: True)
+
+        session_env.prune_stale_codex_app_server_sessions()
+
+        assert (session / "orchestrator-task-example").read_text() == "private prompt"
+
+    def test_pruning_never_follows_symlinked_session_entries(
+        self, tmp_path, monkeypatch, metrics_recorder
+    ):
+        root = tmp_path / "sessions"
+        root.mkdir()
+        target = tmp_path / "keep"
+        target.mkdir()
+        (target / ".codex-app-server.pid").write_text("424242")
+        (target / "orchestrator-task-example").write_text("private prompt")
+        link = root / "ug-session-env-link"
+        link.symlink_to(target, target_is_directory=True)
+        aliased = root / "ug-session-env-aliased"
+        aliased.mkdir()
+        (aliased / "orchestrator-task-example").write_text("private prompt")
+        planted = root / "planted-pid"
+        planted.write_text("424242")
+        (aliased / ".codex-app-server.pid").symlink_to(planted)
+        monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
+        monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
+        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: False)
+
+        session_env.prune_stale_codex_app_server_sessions()
+
+        assert (target / "orchestrator-task-example").read_text() == "private prompt"
+        assert (aliased / "orchestrator-task-example").read_text() == "private prompt"
+        assert link.is_symlink()
+        assert not metrics_recorder.pending
+
+    @pytest.mark.parametrize(
+        ("step", "error_type", "error_code"),
+        [
+            ("prune", PermissionError, "permission_denied"),
+            ("mark", RuntimeError, "operation_failed"),
+            ("marker", RuntimeError, "operation_failed"),
+        ],
+    )
+    def test_app_server_launch_survives_cleanup_step_failure(
+        self, tmp_path, monkeypatch, native_catalog, metrics_recorder, step, error_type, error_code
+    ):
+        def fail(*_args, **_kwargs):
+            raise error_type("cleanup unavailable")
+
+        if step == "prune":
+            monkeypatch.setattr(v2, "prune_stale_codex_app_server_sessions", fail)
+        elif step == "mark":
+            monkeypatch.setattr(v2, "mark_codex_app_server_session", fail)
+        else:
+            monkeypatch.setattr(session_env, "_write_pid_marker", fail)
+        uid = tmp_path.stat().st_uid
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(session_env.os, "getuid", lambda: uid, raising=False)
+        monkeypatch.setattr(v2, "os", SimpleNamespace(name="posix", environ=os.environ))
+        result = self._run_app_server_launch_case(
+            tmp_path,
+            monkeypatch,
+            native_catalog,
+            source_model=None,
+            catalog_source=None,
+            launch_source=None,
+        )
+
+        # The marker exists from creation, so only a failed marker write falls back
+        # to the default session directory; a failed prune or late mark keeps it.
+        assert result["launch_owners"] == ([str(os.getpid())] if step != "marker" else [None])
+        if step == "marker":
+            # atomic_write_json reports the write failure as RuntimeError; the launch must
+            # fall back, and the failed directory must not leak in the private root.
+            root = tmp_path / f"ug-codex-app-server-{uid}"
+            assert not list(root.glob("ug-session-env-*"))
+        assert any("cleanup" in warning.lower() for warning in result["warnings"])
+        assert any(
+            labels["error_code"] == error_code and labels["continued_with_fallback"] is True
+            for _, metric, _, labels in metrics_recorder.pending
+            if metric == v2.metrics.UG_CLI_ERROR
+        )
+
+    def test_app_server_launch_survives_unsafe_session_root(
+        self, tmp_path, monkeypatch, native_catalog, metrics_recorder
+    ):
+        foreign_uid = tmp_path.stat().st_uid + 1
+        root = tmp_path / f"ug-codex-app-server-{foreign_uid}"
+        root.mkdir(mode=0o700)
+        sentinel = root / "keep"
+        sentinel.write_text("do not delete")
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(session_env.os, "getuid", lambda: foreign_uid, raising=False)
+        monkeypatch.setattr(
+            v2, "prune_stale_codex_app_server_sessions", lambda: pytest.fail("pruned")
+        )
+        monkeypatch.setattr(v2, "os", SimpleNamespace(name="posix", environ=os.environ))
+        result = self._run_app_server_launch_case(
+            tmp_path,
+            monkeypatch,
+            native_catalog,
+            source_model=None,
+            catalog_source=None,
+            launch_source=None,
+        )
+
+        assert result["launch_directories"] == [None]
+        assert result["launch_owners"] == [None]
+        assert sentinel.read_text() == "do not delete"
+        assert any("automatic cleanup" in warning.lower() for warning in result["warnings"])
+        failures = [
+            labels
+            for _, metric, _, labels in metrics_recorder.pending
+            if metric == v2.metrics.UG_CLI_ERROR
+        ]
+        assert any(
+            labels["error_code"] == "permission_denied"
+            and labels["continued_with_fallback"] is True
+            for labels in failures
+        )
+
+    def test_app_server_launch_prunes_only_dead_marked_sessions(
+        self, tmp_path, monkeypatch, native_catalog
+    ):
+        owner_uid = tmp_path.stat().st_uid
+        root = tmp_path / f"ug-codex-app-server-{owner_uid}"
+        root.mkdir(mode=0o700)
+        dead = root / "ug-session-env-dead"
+        live = root / "ug-session-env-live"
+        unmarked = root / "ug-session-env-unmarked"
+        outside = tmp_path / "ug-session-env-outside"
+        for directory in (dead, live, unmarked, outside):
+            directory.mkdir(mode=0o700)
+            (directory / "orchestrator-task-example").write_text("private prompt")
+        (dead / ".codex-app-server.pid").write_text("424242")
+        (live / ".codex-app-server.pid").write_text("424243")
+        (outside / ".codex-app-server.pid").write_text("424242")
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(session_env.os, "getuid", lambda: owner_uid, raising=False)
+        original_glob = Path.glob
+
+        def scoped_glob(directory, pattern):
+            assert directory != tmp_path, "must not scan the shared temp root"
+            return original_glob(directory, pattern)
+
+        monkeypatch.setattr(Path, "glob", scoped_glob)
+
+        def check_process(pid):
+            # Only the recorded dead session exits; every other pid, including this
+            # launch's own live session, counts as alive.
+            return pid != 424242
+
+        monkeypatch.setattr(session_env, "_process_alive", check_process)
+        monkeypatch.setattr(v2, "os", SimpleNamespace(name="posix", environ=os.environ))
+        result = self._run_app_server_launch_case(
+            tmp_path,
+            monkeypatch,
+            native_catalog,
+            source_model=None,
+            catalog_source=None,
+            launch_source=None,
+        )
+
+        assert not dead.exists()
+        assert (live / "orchestrator-task-example").read_text() == "private prompt"
+        assert (unmarked / "orchestrator-task-example").read_text() == "private prompt"
+        assert (outside / "orchestrator-task-example").read_text() == "private prompt"
+        [launch_directory] = result["launch_directories"]
+        assert launch_directory.parent == root
+        assert result["launch_owners"] == [str(os.getpid())]
 
     @pytest.mark.parametrize(
         ("source_model", "catalog_source", "launch_source", "expected_source"),
