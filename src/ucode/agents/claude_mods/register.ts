@@ -30,7 +30,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
 import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
-import { canReviewRewrittenSpawn, hasReviewGate, isOrchestratorEnabled, isRoutingEnabled } from './routing-state.ts';
+import { canReviewRewrittenSpawn, hasReviewGate, isOrchestratorEnabled, isRoutingEnabled, readSessionControls as readRoutingControls } from './routing-state.ts';
 import {
   AUTO_RETRY_HINT,
   LOGS_COMMAND_TIMEOUT_MS,
@@ -400,28 +400,7 @@ async function readEnvironment($: EngineInterface): Promise<Environment> {
 }
 
 async function readSessionControls($: EngineInterface): Promise<Environment> {
-  const current: Environment = {};
-  const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
-  if (sessionFile) {
-    try {
-      const overrides = JSON.parse(await $.fs.read(sessionFile));
-      for (const key of [
-        'ENABLE_SMART_ROUTING_V2',
-        'ENABLE_SMART_ROUTING_SUBAGENT_ONLY',
-        'ENABLE_SMART_ROUTER_ORCHESTRATOR',
-        'ENABLE_SMART_ROUTING_SAVINGS',
-        'ENABLE_SMART_ROUTER_AUTO_MODE',
-        'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI',
-        'ENABLE_SMART_ROUTING_EFFORT',
-        'ROUTER_POLICIES_VERSION',
-      ]) {
-        if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
-      }
-    } catch {
-      // Match the routing hooks' inherited-environment fallback for unreadable controls.
-    }
-  }
-  return current;
+  return readRoutingControls({ path: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path) });
 }
 
 type NativeMarkerCache = { value?: { session: string; directory: string; startedAt: number; endsBefore?: number; path: string; size: number; mtimeMs: number } };
@@ -473,6 +452,10 @@ async function cleanupNativeTurnMarkers($: EngineInterface, before: number): Pro
 }
 
 async function publishNativeTurnWindow($: EngineInterface, options: PluginOptions, state: NativeWindowPublication, generation: number, startedAt?: number, endsBefore?: number | null): Promise<void> {
+  if (!isOrchestratorEnabled(await readSessionEnvironment($))) {
+    if (state.generation === generation) state.key = undefined;
+    return;
+  }
   const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON');
   const marker = options.orchestratorTurnMarker;
   const session = await $.session.id();

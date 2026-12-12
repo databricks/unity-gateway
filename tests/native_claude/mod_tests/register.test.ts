@@ -1043,3 +1043,19 @@ test('a queued native window cannot be written under a new session', { options: 
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(writes).toEqual([]);
 });
+
+test('orchestration-off prompts do not publish a native window', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  const clock = mock.clock(on);
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.ENABLE_SMART_ROUTER_ORCHESTRATOR = '0';
+  const writes: string[] = [];
+  on('process.run', ($, e) => { if (e.argv.includes('--record-native-window')) writes.push(e.init.stdin); return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
+  on('prompt.submit', ($, e) => ({ text: e.text }));
+  on('turn.step', async function* ($, e) { return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], usage: null }; });
+  await clock.set(1000);
+  await $.prompt.submit({ text: 'request' });
+  await $.turn.step({ turnId: 'off', index: 0, messageCount: 1, model: 'root' }).next();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(writes).toEqual([]);
+});

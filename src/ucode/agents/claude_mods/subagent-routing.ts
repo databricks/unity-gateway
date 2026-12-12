@@ -1,6 +1,6 @@
 import type { On, PluginOptions } from 'claude-code'
 import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
-import { canReviewRewrittenSpawn, isOrchestratorEnabled, isRoutingEnabled } from './routing-state.ts'
+import { canReviewRewrittenSpawn, isOrchestratorEnabled, isRoutingEnabled, readSessionControls } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
 export type ExplanationModel = {
@@ -741,7 +741,7 @@ export const registerSubagentRouting = (
     noteSpawnedToolUse(!e.agentId ? e.tool_use_id : undefined)
     let request = e
     const role = typeof e.subagent_type === 'string' ? e.subagent_type.split(':').at(-1)?.toLowerCase() : undefined
-    if (options.orchestratorInstructions && !routing.autoModels
+    if (options.orchestratorInstructions && !routing.autoModels && !(e.tool_use_id && attempted.has(e.tool_use_id))
         && !e.agentId && !e.resume && role && ['worker', 'reviewer'].includes(role) && typeof e.prompt === 'string') {
       try {
         const current: Record<string, unknown> = {
@@ -749,13 +749,7 @@ export const registerSubagentRouting = (
           ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
           ENABLE_SMART_ROUTER_ORCHESTRATOR: await $.env.get('ENABLE_SMART_ROUTER_ORCHESTRATOR'),
         }
-        const controls = await $.env.get('UCODE_SESSION_ENV_FILE')
-        if (controls) {
-          try {
-            const overrides = JSON.parse(await $.fs.read(controls))
-            for (const key of Object.keys(current)) if (typeof overrides?.[key] === 'string') current[key] = overrides[key]
-          } catch {}
-        }
+        Object.assign(current, await readSessionControls({ path: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path) }))
         const allowed = isOrchestratorEnabled(current) && canReviewRewrittenSpawn({
           autoMode: options.ENABLE_SMART_ROUTER_AUTO_MODE,
           serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
