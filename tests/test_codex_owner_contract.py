@@ -282,6 +282,12 @@ def _priced_root(monkeypatch, agent: str) -> None:
             "input": "0.15",
             "output": "0.5",
         },
+        "gpt-6-2-astra": {
+            "cache_read": "0.4",
+            "cache_write_5m": "10.0",
+            "input": "8.0",
+            "output": "40.0",
+        },
         "gpt-6-2-sol": {
             "cache_read": "0.1",
             "cache_write_5m": "2.5",
@@ -803,6 +809,78 @@ def test_resumed_codex_fallback_does_not_reuse_the_previous_routed_root(monkeypa
         )
     )
     assert orchestrator._session_root_model(payload, AGENT_CODEX) == launch_root
+
+
+def test_codex_prompt_model_drives_root_price_for_its_conversation(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CODEX)
+    first = {**_route_payload("a"), "model": "system.ai.gpt-6-luna"}
+    second = {**_route_payload("b"), "model": "system.ai.gpt-6-2-astra"}
+    output = orchestrator.prompt_route_output(
+        first, "system.ai.gpt-6-luna", "same model", agent=AGENT_CODEX
+    )
+    assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
+    orchestrator.hook_output(second, agent=AGENT_CODEX)
+    first_root, first_prices = orchestrator._orchestrator_context(first, AGENT_CODEX)
+    second_root, second_prices = orchestrator._orchestrator_context(second, AGENT_CODEX)
+    assert first_root == "system.ai.gpt-6-luna"
+    assert second_root == "system.ai.gpt-6-2-astra"
+    assert str(first_prices["gpt-6-luna"].input) == "0.100000"
+    assert str(second_prices["gpt-6-2-astra"].input) == "8.000000"
+    child = {**first, "agent_id": "child", "model": "system.ai.glm-5-3"}
+    orchestrator.hook_output(child, agent=AGENT_CODEX)
+    assert orchestrator._orchestrator_context(first, AGENT_CODEX)[0] == first["model"]
+
+
+def test_interposer_model_switch_updates_only_its_conversation_root(monkeypatch):
+    from ucode.smart_routing import codex_interposer
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    session = codex_interposer._Session(target_model=None, log=lambda _message: None)
+    for thread, model in (("a", "system.ai.gpt-6-luna"), ("b", "system.ai.glm-5-3")):
+        session.on_engine_frame(
+            json.dumps(
+                {
+                    "method": "thread/settings/updated",
+                    "params": {"threadId": thread, "threadSettings": {"model": model}},
+                }
+            )
+        )
+    assert (
+        orchestrator._session_root_model({"session_id": "a"}, AGENT_CODEX) == "system.ai.gpt-6-luna"
+    )
+    assert orchestrator._session_root_model({"session_id": "b"}, AGENT_CODEX) == "system.ai.glm-5-3"
+
+
+@pytest.mark.parametrize("synthetic", [session_env.AUTO_MODEL, "ug-auto-1a2b3c4d5e6f-gpt-6-luna"])
+def test_interposer_auto_model_never_becomes_the_recorded_root(monkeypatch, synthetic):
+    from ucode.smart_routing import codex_interposer
+
+    _routed_session(monkeypatch, AGENT_CODEX)
+    session = codex_interposer._Session(target_model=None, log=lambda _message: None)
+    session.on_engine_frame(
+        json.dumps(
+            {
+                "method": "thread/settings/updated",
+                "params": {
+                    "threadId": "a",
+                    "threadSettings": {"model": "system.ai.gpt-6-luna"},
+                },
+            }
+        )
+    )
+    # The Auto picker rewrites settings frames to its synthetic id for the TUI
+    # chip before the interposer sees them, so that id must not displace the root.
+    session.on_engine_frame(
+        json.dumps(
+            {
+                "method": "thread/settings/updated",
+                "params": {"threadId": "a", "threadSettings": {"model": synthetic}},
+            }
+        )
+    )
+    assert (
+        orchestrator._session_root_model({"session_id": "a"}, AGENT_CODEX) == "system.ai.gpt-6-luna"
+    )
 
 
 def test_async_routes_and_native_markers_are_isolated_by_conversation(monkeypatch):

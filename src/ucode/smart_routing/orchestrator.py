@@ -1502,6 +1502,12 @@ def deliver_route(payload: dict, *, agent: str) -> dict | None:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context}}
 
 
+def _record_codex_prompt_root(payload: dict, agent: str) -> None:
+    model = payload.get("model")
+    if agent == AGENT_CODEX and not payload.get("agent_id") and isinstance(model, str):
+        record_session_root_model(payload, model, agent=agent)
+
+
 # The prompt-time route acts on this prompt's own decision. The prompt hook makes the
 # routes:select call (reusing the first-prompt hold's recorded pick on its replay), records
 # the decision synchronously here, and returns any turn instruction as this event's
@@ -1551,6 +1557,7 @@ def prompt_route_output(
         _write_turn_path(payload, agent=agent, native=False)
         return None
     task_recorded = _remember_user_task(payload, agent=agent) if agent == AGENT_CLAUDE else True
+    _record_codex_prompt_root(payload, agent)
     root, prices = _orchestrator_context(payload, agent)
     root_cost = _blended(prices, root) if root else None
     child = _blended(prices, model) if root_cost is not None and model else None
@@ -2594,6 +2601,7 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             _remember_user_task(payload, agent=agent)
         elif agent == AGENT_CODEX and not synthetic_prompt(payload):
             _clear_previous_codex_tasks(payload)
+            _record_codex_prompt_root(payload, agent)
     elif not (
         event == "SessionStart"
         and (
