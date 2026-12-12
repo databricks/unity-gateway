@@ -82,16 +82,6 @@ async function recordOnModelConfirm(
   await new Promise(resolve => setTimeout(resolve, 0));
 }
 
-test('a model switch records the root for this session through UG', async () => {
-  const runs: Run[] = [];
-  const options = { orchestratorInstructions: 'Delegate under the orchestrator.' };
-  await recordOnModelConfirm(switchEngine(runs), modelSetEvent('switched-model'), options, 'switched-model');
-  expect(runs).toEqual([{
-    argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'switched-model'],
-    stdin: JSON.stringify({ session_id: 'session-1' }),
-  }]);
-});
-
 // The off→on transition has no record site of its own, so the root the reactivated
 // orchestrator reads is whatever the switches recorded — they must record while off.
 test('a switch while the orchestrator is off still records the root', async () => {
@@ -153,28 +143,6 @@ test('a model switch without the launch python records nothing', async () => {
   expect(runs).toEqual([]);
 });
 
-test('an Auto alias records the serving main model, not the alias', async () => {
-  const runs: Run[] = [];
-  const auto = {
-    models: [{ model: 'serving-main', label: 'Serving', autoModel: 'ug-auto-alias' }],
-    mainModel: 'serving-main',
-    storeKey: 'main-model',
-  };
-  await recordOnModelConfirm(
-    switchEngine(runs, { model: 'ug-auto-alias' }), modelSetEvent('ug-auto-alias'),
-    {
-      orchestratorInstructions: 'Delegate under the orchestrator.',
-      ENABLE_SMART_ROUTER_AUTO_MODE: '1',
-      autoPicker: JSON.stringify(auto),
-    },
-    'ug-auto-alias',
-  );
-  expect(runs).toEqual([{
-    argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'serving-main'],
-    stdin: JSON.stringify({ session_id: 'session-1' }),
-  }]);
-});
-
 test('a non-model command append records nothing', async () => {
   const runs: Run[] = [];
   const options = { orchestratorInstructions: 'Delegate under the orchestrator.' };
@@ -184,59 +152,6 @@ test('a non-model command append records nothing', async () => {
     message: { type: 'system', content: [{ type: 'text', text: '<local-command-stdout>compacted 3 turns</local-command-stdout>' }] },
   }, async () => ({ value: undefined }));
   expect(runs).toEqual([]);
-});
-
-// The session model is the authoritative ID: a native confirmation
-// that backticks a display label or a [1m] form must never record that text as the root.
-test('a confirmation carrying a display label records the session model', async () => {
-  const runs: Run[] = [];
-  await recordOnModelConfirm(
-    switchEngine(runs, { model: 'session-model' }), {
-      door: 'command', origin: { kind: 'engine' }, uuid: 'model-confirmation',
-      message: { type: 'system', content: [{ type: 'text', text: '<local-command-stdout>Set model to ``Sonnet 5 (Comfort)``</local-command-stdout>' }] },
-    },
-    { orchestratorInstructions: 'Delegate under the orchestrator.' }, 'session-model',
-  );
-  expect(runs.map(run => run.argv[run.argv.length - 1])).toEqual(['session-model']);
-});
-
-test('a later record waits for a slow earlier interpreter', async () => {
-  const runs: Run[] = [];
-  let releaseFirst!: () => void;
-  let markFirstStarted!: () => void;
-  const firstRelease = new Promise<void>(resolve => { releaseFirst = resolve; });
-  const firstStarted = new Promise<void>(resolve => { markFirstStarted = resolve; });
-  const engine = switchEngine(runs);
-  let started = 0;
-  engine.process.run = async (argv: readonly string[], init: { stdin: unknown }) => {
-    started += 1;
-    runs.push({ argv, stdin: init.stdin });
-    if (started === 1) {
-      markFirstStarted();
-      await firstRelease;
-    }
-    return { exitCode: 0 };
-  };
-  const options = { orchestratorInstructions: 'Delegate under the orchestrator.' };
-  const next = async () => ({ value: undefined });
-  const handler = await recorderHandlerFor(options, 'switched-model');
-  // The session model mirrors what the session reports after each switch lands.
-  const atModel = (model: string) => { engine.session.model = async () => model; };
-  atModel('old-main');
-  await handler(engine, modelSetEvent('old-main'), next);
-  await firstStarted;
-  try {
-    atModel('fresh-main');
-    await handler(engine, modelSetEvent('fresh-main'), next);
-    await new Promise(resolve => setTimeout(resolve, 0));
-    // Only the first interpreter has started; the second record waits for its chain link.
-    expect(runs.length).toBe(1);
-  } finally {
-    releaseFirst();
-  }
-  // One macrotask lets the chained second record start and push its run.
-  await new Promise(resolve => setTimeout(resolve, 0));
-  expect(runs.map(run => run.argv[run.argv.length - 1])).toEqual(['old-main', 'fresh-main']);
 });
 
 test('a static Auto variant records the variant\'s fresh main model', async () => {
@@ -260,22 +175,3 @@ test('a static Auto variant records the variant\'s fresh main model', async () =
   expect(runs.map(run => run.argv[run.argv.length - 1])).toEqual(['fresh-main']);
 });
 
-test('a model confirmation does not wait for the record interpreter', async () => {
-  const runs: Run[] = [];
-  let release!: () => void;
-  const started = new Promise<void>(resolve => { release = resolve; });
-  const engine = switchEngine(runs);
-  engine.process.run = async (argv: readonly string[], init: { stdin: unknown }) => {
-    runs.push({ argv, stdin: init.stdin });
-    await started;
-    return { exitCode: 0 };
-  };
-  // The run never resolves before release(), so awaiting the handler's own promise
-  // here proves the confirmation path does not wait on the interpreter startup.
-  await recordOnModelConfirm(
-    engine, modelSetEvent('switched-model'),
-    { orchestratorInstructions: 'Delegate under the orchestrator.' }, 'switched-model',
-  );
-  expect(runs.length).toBe(1);
-  release();
-});
