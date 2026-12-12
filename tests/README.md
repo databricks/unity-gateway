@@ -3097,7 +3097,8 @@ collaboration receipts, disabled turns, first-prompt baselines,
 nested spawns, model changes while children run, extra cost, workspace/session isolation,
 absent child events, cold-resume suppression, malformed snapshots, recovery after
 collector startup failures, footer write failures and queue overflow, delayed controls
-reads, and missing/expired rates. Asynchronous footer polls retry transient read-sharing errors
+reads, missing/expired rates, and reuse of workspace prices across app-server launches with a
+partial cache miss. Asynchronous footer polls retry transient read-sharing errors
 within their unchanged four-second deadline, preserve persistent permission errors, and still fail
 invalid JSON immediately. Fresh-session checks use one polled snapshot for both identity and values.
 `test_codex_metadata.py` checks registered hook receipts, opt-in raw events,

@@ -147,6 +147,8 @@ CLAUDE_TARGET_MODEL = "system.ai.claude-sonnet-4-6[1m]"  # TODO(lilly): replace 
 CLAUDE_PTY_LOG = APP_DIR / "claude-v2-pty.log"
 
 APP_SERVER_READY_TIMEOUT_SECONDS = 30
+# Bound the rate fetch required before the app-server's first orchestrator hook.
+APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS = 8
 PROCESS_SHUTDOWN_TIMEOUT_SECONDS = 5
 OAUTH_TOKEN_ENV_VAR = "OAUTH_TOKEN"
 # The TUI reads the interposer's session token from this variable, keeping it off argv.
@@ -634,29 +636,61 @@ def _codex_savings_launch(
     interactive: bool,
     file_writes: SessionFileWrites,
 ):
-    """Optional per-launch rates and accounting configuration for the native footer."""
-    if not interactive or not savings_enabled(agent=AGENT_CODEX):
+    """Prepare rates for orchestration and optional native savings accounting."""
+    show_savings = savings_enabled(agent=AGENT_CODEX)
+    orchestration_enabled = orchestrator.feature_enabled(agent=AGENT_CODEX)
+    if not (show_savings or orchestration_enabled) or (
+        not interactive and not orchestration_enabled
+    ):
         yield
         return
     workspace = state_workspace_key(state) or state["workspace"]
-    price_cache = pricing.price_cache_path(controls.parent, workspace)
+    price_cache = pricing.price_cache_path(
+        controls.parent if interactive else APP_DIR / "price-cache", workspace
+    )
+    prepared: threading.Thread | None = None
     try:
-        (controls.parent / "savings-spawns").mkdir(exist_ok=True)
-        config_io.atomic_write_json(
-            codex_savings.config_path(controls),
-            {
-                "usage_directory": str(
-                    savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
-                ),
-                "price_cache": str(price_cache),
-                "first_prompt": first_prompt_routing_enabled(agent=AGENT_CODEX),
-            },
-            create_parent=False,
-        )
+        if not interactive:
+            price_cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if interactive and show_savings:
+            (controls.parent / "savings-spawns").mkdir(exist_ok=True)
+            config_io.atomic_write_json(
+                codex_savings.config_path(controls),
+                {
+                    "usage_directory": str(
+                        savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
+                    ),
+                    "price_cache": str(price_cache),
+                    "first_prompt": first_prompt_routing_enabled(agent=AGENT_CODEX),
+                },
+                create_parent=False,
+            )
         services = {service for model in models if (service := _savings_model_service(model))}
-        _start_savings_price_refresh(
-            workspace, token, sorted(services), price_cache, file_writes=file_writes
-        )
+        if interactive:
+            _start_savings_price_refresh(
+                workspace, token, sorted(services), price_cache, file_writes=file_writes
+            )
+        else:
+            # The first app-server hook needs prices cached before the client can submit a
+            # prompt, and a POSIX launch execs this process away, so the fetch cannot
+            # outlive startup: refresh only what the fresh cache lacks, bounded in time.
+            cached = pricing.read_price_cache(price_cache) or {}
+            missing = {service for service in services if pricing.model_key(service) not in cached}
+            if missing:
+                prepared = threading.Thread(
+                    target=_refresh_savings_prices,
+                    args=(workspace, token, sorted(missing), price_cache),
+                    kwargs={
+                        "file_writes": file_writes,
+                        "request_timeout": APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS,
+                    },
+                    name="ug-app-server-prices",
+                    daemon=True,
+                )
+                prepared.start()
+                # A slow rates API may still be mid-response when this bound expires; that
+                # session routes without those prices until the next launch refreshes them.
+                prepared.join(APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS)
     except (OSError, RuntimeError, ValueError) as exc:
         metrics.failure(
             metrics.SAVINGS_SETUP_OPERATION,
@@ -664,7 +698,7 @@ def _codex_savings_launch(
             continued_with_fallback=True,
             workspace=workspace,
         )
-    yield
+    yield prepared
 
 
 def _claude_mod_launch_args(options: Mapping[str, object]) -> list[str]:
@@ -1893,6 +1927,15 @@ def launch_codex(
         session_env_path = _prepare_smart_router_session("codex")
     else:
         session_env_path = _prepare_smart_router_session("codex", directory=app_server_directory)
+    if orchestrator.feature_enabled(agent=AGENT_CODEX):
+        overlay[f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR}"] = (
+            str(
+                pricing.price_cache_path(
+                    APP_DIR / "price-cache" if app_server_launch else session_env_path.parent,
+                    state_workspace_key(state) or workspace,
+                )
+            )
+        )
     # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
     # and orchestration stay on as the version set them.
     auto_picker = (
