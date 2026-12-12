@@ -21,7 +21,7 @@ from auto_validation import AUTO_VALIDATION_CASES, check_auto_validation_case
 from session import Session, install_header_mod
 from test_credentials import _STREAM
 
-from tests.native_claude.command_diagnostics import run_native_mod_command
+from tests.command_diagnostics import run_native_mod_command
 from tests.native_claude.messages_api import messages_api
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant

@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from tests.native_claude.command_diagnostics import run_native_mod_command
+from tests.command_diagnostics import run_native_mod_command
 
 
 # The timeout path always burns its full deadline, so run it only in the native-mod
