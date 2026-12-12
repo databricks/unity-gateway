@@ -977,6 +977,16 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
 
     With the orchestrator off the remembered prompt is cleared, so no later brief carries it.
     """
+    inspection = os.environ.get("UCODE_CLAUDE_INSPECTION_TEXT")
+    prompt = payload.get("prompt")
+    if (
+        agent == AGENT_CLAUDE
+        and payload.get("source") == "system"
+        and inspection
+        and isinstance(prompt, str)
+        and inspection in prompt
+    ):
+        return
     if synthetic_prompt(payload):
         # A completion notice continues the turn; the user's request stays the task, even
         # with the orchestrator off. Checked first so a prompt reads the spawn history
