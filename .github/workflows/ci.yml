@@ -149,7 +149,7 @@ jobs:
           python=python3
           if [ "$RUNNER_OS" = Windows ]; then python=python; fi
           reports=()
-          for report in "$RUNNER_TEMP/junit.xml" "$RUNNER_TEMP/ug-integration/junit.xml" "$RUNNER_TEMP/cuj-junit.xml"; do
+          for report in "$RUNNER_TEMP/junit.xml" "$RUNNER_TEMP/diagnostics-junit.xml" "$RUNNER_TEMP/ug-integration/junit.xml" "$RUNNER_TEMP/cuj-junit.xml"; do
             if [ -f "$report" ]; then reports+=(--junit "$report"); fi
           done
           if [ -f "$RUNNER_TEMP/ug-integration/versions.json" ]; then
@@ -440,10 +440,12 @@ jobs:
           - claude-version: '2.1.290'
             os: ubuntu-latest
             managed-policy: false
+            run-diagnostics: true
           # The managed-policy test needs unprivileged user namespaces.
           - claude-version: '2.1.325'
             os: ubuntu-22.04
             managed-policy: true
+            run-diagnostics: false
     env:
       BUDGET_WORKFLOW: ci
       BUDGET_JOB_NAME: Claude mod · ${{ matrix.claude-version }}
@@ -494,7 +496,7 @@ jobs:
           # fixtures on some xdist workers. Run both and fail on either.
           status=0
           uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py tests/native_claude/test_poll_hold.py "${cowork_tests[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml" || status=$?
-          if [ "${{ matrix.managed-policy }}" = true ]; then
+          if [ "${{ matrix.run-diagnostics }}" = true ]; then
             uv run pytest tests/test_native_mod_diagnostics.py -q --junitxml="$RUNNER_TEMP/diagnostics-junit.xml" || status=$?
           fi
           exit "$status"

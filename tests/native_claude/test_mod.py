@@ -102,7 +102,6 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
     shutil.copyfile(test_file, test_path)
     diagnostics = os.environ.get("UCODE_NATIVE_MOD_DIAGNOSTICS")
     for command in ("validate", "test"):
-        started = time.monotonic()
         try:
             result = run_native_mod_command(
                 [native_binary, "plugin", command, str(path)],
@@ -113,26 +112,8 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
             )
         except subprocess.TimeoutExpired as exc:
             # Pytest's exception repr truncates output needed to locate a slow native
-            # case. With diagnostics enabled the payload artifact carries this
-            # metadata; without it, print it so local runs keep the record.
-            if diagnostics is None:
-                try:
-                    affinity = sorted(os.sched_getaffinity(0))
-                except (AttributeError, OSError):
-                    affinity = None
-                print(
-                    json.dumps(
-                        {
-                            "native_mod_command": command,
-                            "native_mod_test_file": str(test_file.relative_to(_MOD_TEST_ROOT)),
-                            "elapsed_seconds": time.monotonic() - started,
-                            "worker": os.environ.get("PYTEST_XDIST_WORKER"),
-                            "worker_count": os.environ.get("PYTEST_XDIST_WORKER_COUNT"),
-                            "cpu_count": os.cpu_count(),
-                            "affinity": affinity,
-                        }
-                    )
-                )
+            # case; the timeout metadata record is built once by the helper, printed
+            # without diagnostics or written as the artifact with them.
             for output in (exc.stdout, exc.stderr):
                 if output:
                     print(

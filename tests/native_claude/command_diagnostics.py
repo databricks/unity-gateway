@@ -94,44 +94,46 @@ def run_native_mod_command(
                 exc.stdout, exc.stderr = process.communicate()
             else:
                 process.wait()
-            if diagnostics_dir is not None:
-                try:
+            try:
+                run_id = _safe_env("GITHUB_RUN_ID", r"\d{1,20}")
+                repository = _safe_env("GITHUB_REPOSITORY", r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+                payload = {
+                    "event": "timeout",
+                    "started_at": started,
+                    "observed_at": observed,
+                    "run_id": run_id,
+                    "run_url": (
+                        f"https://github.com/{repository}/actions/runs/{run_id}"
+                        if repository and run_id
+                        else None
+                    ),
+                    "run_attempt": _safe_env("GITHUB_RUN_ATTEMPT", r"\d{1,10}"),
+                    "job": _safe_env("GITHUB_JOB", r"[A-Za-z0-9_-]{1,100}"),
+                    "commit": _safe_env("GITHUB_SHA", r"[0-9a-f]{40}"),
+                    "native_version": _safe_env("UCODE_TEST_CLAUDE_VERSION", r"[0-9.]{1,32}"),
+                    "command": command,
+                    "test_file": test_name,
+                    "elapsed_seconds": observed - started,
+                    "worker": _safe_env("PYTEST_XDIST_WORKER", r"gw\d{1,5}"),
+                    "worker_count": _safe_env("PYTEST_XDIST_WORKER_COUNT", r"\d{1,5}"),
+                    "cpu_count": os.cpu_count(),
+                    "affinity": affinity,
+                    "pid": process.pid,
+                    "procfs_available": Path("/proc/self/stat").exists(),
+                    "processes": snapshot,
+                    "process_snapshot_truncated": truncated,
+                    "cpu_ticks_per_second": os.sysconf("SC_CLK_TCK")
+                    if hasattr(os, "sysconf")
+                    else None,
+                }
+                if diagnostics_dir is None:
+                    print(json.dumps(payload))
+                else:
                     diagnostics_dir.mkdir(parents=True, exist_ok=True)
-                    run_id = _safe_env("GITHUB_RUN_ID", r"\d{1,20}")
-                    repository = _safe_env("GITHUB_REPOSITORY", r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-                    payload = {
-                        "event": "timeout",
-                        "started_at": started,
-                        "observed_at": observed,
-                        "run_id": run_id,
-                        "run_url": (
-                            f"https://github.com/{repository}/actions/runs/{run_id}"
-                            if repository and run_id
-                            else None
-                        ),
-                        "run_attempt": _safe_env("GITHUB_RUN_ATTEMPT", r"\d{1,10}"),
-                        "job": _safe_env("GITHUB_JOB", r"[A-Za-z0-9_-]{1,100}"),
-                        "commit": _safe_env("GITHUB_SHA", r"[0-9a-f]{40}"),
-                        "native_version": _safe_env("UCODE_TEST_CLAUDE_VERSION", r"[0-9.]{1,32}"),
-                        "command": command,
-                        "test_file": test_name,
-                        "elapsed_seconds": observed - started,
-                        "worker": _safe_env("PYTEST_XDIST_WORKER", r"gw\d{1,5}"),
-                        "worker_count": _safe_env("PYTEST_XDIST_WORKER_COUNT", r"\d{1,5}"),
-                        "cpu_count": os.cpu_count(),
-                        "affinity": affinity,
-                        "pid": process.pid,
-                        "procfs_available": Path("/proc/self/stat").exists(),
-                        "processes": snapshot,
-                        "process_snapshot_truncated": truncated,
-                        "cpu_ticks_per_second": os.sysconf("SC_CLK_TCK")
-                        if hasattr(os, "sysconf")
-                        else None,
-                    }
                     target = diagnostics_dir / f"timeout-{process.pid}-{time.time_ns()}.json"
                     target.write_text(json.dumps(payload), encoding="utf-8")
-                except Exception as error:
-                    print(f"Native mod timeout diagnostics unavailable: {type(error).__name__}")
+            except Exception as error:
+                print(f"Native mod timeout diagnostics unavailable: {type(error).__name__}")
             raise
         except BaseException:
             process.kill()
