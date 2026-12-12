@@ -358,10 +358,12 @@ jobs:
           - claude-version: '2.1.290'
             os: ubuntu-latest
             managed-policy: false
+            run-diagnostics: true
           # The managed-policy test needs unprivileged user namespaces.
           - claude-version: '2.1.325'
             os: ubuntu-22.04
             managed-policy: true
+            run-diagnostics: false
     env:
       UV_INDEX_URL: https://pypi.org/simple
       UCODE_TEST_CLAUDE_VERSION: ${{ matrix.claude-version }}
