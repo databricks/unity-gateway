@@ -22,9 +22,11 @@ def test_guest_boot_observer_records_host_load_when_guest_log_is_missing(tmp_pat
     assert result["status"] == "missing"
     host_load = result["hostLoad"]
     assert host_load["logicalCpus"] == os.cpu_count()
-    if host_load.get("unavailable"):
+    if not hasattr(os, "getloadavg"):
+        assert host_load["unavailable"] is True
         assert host_load["samples"] == []
     else:
+        assert not host_load.get("unavailable")
         assert len(host_load["samples"]) == 1
         sample = host_load["samples"][0]
         assert sample["observedAt"]
