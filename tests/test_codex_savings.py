@@ -333,8 +333,13 @@ def test_custom_service_lookup_failure_preserves_verified_price_until_expiry(
     before = events.display()["savings"]
     assert before == {"saved": True, "amount": "$9.90", "percent": "90%"}
     if failure == "deadline":
-        clock = iter([0, 11])
-        monkeypatch.setattr(v2, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+        clock = [0.0]
+
+        def monotonic():
+            clock[0] += 11
+            return clock[0] - 11
+
+        monkeypatch.setattr(v2, "time", SimpleNamespace(monotonic=monotonic))
     else:
         monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, "HTTP 503"))
 
