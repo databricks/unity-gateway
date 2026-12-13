@@ -436,7 +436,7 @@ jobs:
   cowork-inference-macos:
     needs: [cowork-build-wheels]
     name: Cowork desktop tasks · macOS · ${{ matrix.source.name }}
-    runs-on: macos-15-intel
+    runs-on: macos-15-large
     if: ${{ inputs.macos_sources != '[]' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     # Each source's ceiling covers the sum of its check steps plus setup margin.
     timeout-minutes: ${{ matrix.source.timeout }}
