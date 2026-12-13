@@ -17,7 +17,7 @@ if [ "${COWORK_VERIFIED_APP_CACHE_HIT:-}" = true ] &&
 else
   archive="$RUNNER_TEMP/Claude.zip"
   if [ ! -f "$archive" ]; then
-    curl --fail --location --retry 2 --max-time 300 \
+    curl --fail --location --retry 4 --retry-delay 30 --retry-max-time 600 --max-time 300 \
       "$CLAUDE_DESKTOP_MACOS_URL" \
       --output "$archive"
   fi
