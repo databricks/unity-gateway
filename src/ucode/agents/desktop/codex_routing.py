@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -19,9 +20,9 @@ from typing import BinaryIO, NamedTuple
 
 import tomlkit
 
-from ucode import config_io, workspace
+from ucode import config_io, managed_config, workspace
 from ucode.codex_config import ModelVisibility, catalog_slugs, codex_managed_config_path
-from ucode.custom_oauth import state_cli_profile
+from ucode.custom_oauth import launch_token, state_cli_profile
 from ucode.databricks import build_tool_base_url
 from ucode.managed_files import codex_system_config_path, machine_wide_only
 from ucode.os_compatibility.file_io_cross_os import replace_file
@@ -144,7 +145,107 @@ def configured_native_models(home: Path | None = None) -> list[str]:
         catalog = _document(_read_bytes(Path(reference)), Path(reference))
     except (OSError, RuntimeError) as exc:
         raise NativeConfigError(f"Cannot read native model catalog {reference}.") from exc
-    return catalog_slugs(catalog, required_visibility=ModelVisibility.LIST)
+    return _catalog_native_models(catalog)
+
+
+def _catalog_native_models(catalog: dict) -> list[str]:
+    rows = catalog.get("models")
+    if not isinstance(rows, list):
+        return []
+    return catalog_slugs(
+        {
+            "models": [
+                row
+                for row in rows
+                if isinstance(row, dict)
+                and row.get("visibility") in {ModelVisibility.LIST, ModelVisibility.HIDE}
+            ]
+        }
+    )
+
+
+class CatalogPolicyError(RuntimeError):
+    pass
+
+
+def _catalog_candidates(state: dict) -> tuple[list[str], bool]:
+    from ucode.agents.model_sources import is_model_source_wildcard
+    from ucode.managed_resolve import (
+        managed_enabled_tools,
+        managed_provider_service,
+        managed_static_models,
+        managed_unity_catalog_location,
+    )
+
+    selected = workspace.state_workspace_key(state)
+    try:
+        managed_config.managed_launch_workspace(selected)
+    except RuntimeError as exc:
+        raise CatalogPolicyError(str(exc)) from exc
+    policy = managed_config.load_managed_state(selected)
+    if managed_config.MANAGED_CONFIG_PATH.exists() and not policy:
+        raise CatalogPolicyError(
+            "Cannot read the installed workspace policy; configure Codex first."
+        )
+    if policy:
+        if "codex" not in managed_enabled_tools(policy):
+            raise CatalogPolicyError("Codex is not enabled by the installed workspace policy.")
+        if managed_provider_service(policy, "codex") or managed_unity_catalog_location(
+            policy, "codex"
+        ):
+            raise CatalogPolicyError(
+                "Desktop routing does not support this managed provider or model-location source."
+            )
+        names = managed_static_models(policy, "codex")
+        if names:
+            if any(is_model_source_wildcard(name) or "*" in name for name in names):
+                raise CatalogPolicyError(
+                    "Desktop routing needs an explicit managed model list; wildcard sources are unsupported."
+                )
+            return names, True
+    return routing_models(state), False
+
+
+def _prepare_native_catalog(
+    state: dict, home: Path, names: list[str], *, restricted: bool
+) -> tuple[list[str], list[tuple[Path, bytes | None, bytes | None]]]:
+    from ucode.agents import codex
+    from ucode.agents.codex_catalog import prepare_codex_catalog
+
+    settings = _native_config(home)
+    if settings.get("model_catalog_json") is not None:
+        return configured_native_models(home), []
+    if not names:
+        raise RuntimeError("No configured routing models are available; configure Codex first.")
+    binary = shutil.which(codex.SPEC["binary"])
+    if binary is None:
+        raise RuntimeError("Codex is not installed; run ug configure --agents codex first.")
+    path = home / "config.toml"
+    before = _read_bytes(path)
+    catalog_before = _read_bytes(codex.CODEX_MODEL_CATALOG_PATH)
+    host = state["workspace"]
+    if state.get("workspace_id"):
+        workspace.pin(host, state["workspace_id"])
+    catalog = prepare_codex_catalog(
+        os.path.abspath(binary),
+        names,
+        workspace=workspace.state_workspace_key(state),
+        get_token=lambda: launch_token(state, host),
+        include_bundled=not restricted,
+    )
+    if _native_config(home) != settings:
+        raise RuntimeError("Codex configuration changed while preparing the catalog; retry.")
+    document = tomlkit.parse(before.decode("utf-8-sig")) if before else tomlkit.document()
+    document["model_catalog_json"] = str(codex.CODEX_MODEL_CATALOG_PATH)
+    changes = [
+        (
+            codex.CODEX_MODEL_CATALOG_PATH,
+            catalog_before,
+            _encode(catalog),
+        ),
+        (path, before, tomlkit.dumps(document).encode("utf-8")),
+    ]
+    return _catalog_native_models(catalog), changes
 
 
 def native_compatible_models(configured: list[str], native: list[str]) -> list[str]:
@@ -302,12 +403,13 @@ def _configure_locked(state: dict) -> None:
     if not state.get("workspace") or not state_cli_profile(state):
         raise RuntimeError("Run ug configure --agents codex with an explicit profile first.")
     home = hooks_path().parent
+    names, restricted = _catalog_candidates(state)
     if not _provider_matches(home, state):
         raise RuntimeError(
             "Desktop must use the configured Databricks gateway provider before enabling routing."
         )
-    native_models = configured_native_models(home)
-    models = native_compatible_models(routing_models(state), native_models)
+    native_models, changes = _prepare_native_catalog(state, home, names, restricted=restricted)
+    models = native_compatible_models(names, native_models)
     if not models:
         raise RuntimeError(
             "No configured models match Desktop's native catalog; reconfigure Codex first."
@@ -318,7 +420,6 @@ def _configure_locked(state: dict) -> None:
     paths = [hooks_path()]
     if previous:
         paths.insert(0, Path(previous["home"]) / "hooks.json")
-    changes = []
     for path in dict.fromkeys(paths):
         before = _read_bytes(path)
         document = _document(before, path)
@@ -393,15 +494,18 @@ def refresh(state: dict) -> None:
             return
         reason = None
         try:
+            names, _ = _catalog_candidates(state)
             if not _owned_hook_present(record):
                 reason = "the owned hook was removed or edited"
             elif not _same_workspace(record, state) or not _provider_matches(
                 hooks_path().parent, state
             ):
                 reason = "the workspace or provider changed"
-            elif not native_compatible_models(routing_models(state), configured_native_models()):
+            elif _native_config(hooks_path().parent).get(
+                "model_catalog_json"
+            ) is not None and not native_compatible_models(names, configured_native_models()):
                 reason = "no configured models match Desktop's native catalog"
-        except NativeConfigError as exc:
+        except (NativeConfigError, CatalogPolicyError) as exc:
             reason = str(exc)
         if reason is not None:
             _remove_locked(record)
@@ -470,6 +574,9 @@ def runtime_models(
         or record.get("models") != models
         or not _owned_hook_present(record)
     ):
+        return []
+    names, _ = _catalog_candidates(state)
+    if any(model not in names for model in models):
         return []
     metadata, context = _session_context(payload, home)
     if (

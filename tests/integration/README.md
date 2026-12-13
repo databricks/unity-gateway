@@ -3277,5 +3277,7 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 
 Codex Desktop routing setup is covered as a local component workflow only: configure/on/off/status,
 user-only scope rejection, native catalog precedence, hook provenance, rollback, and plaintext
-fallbacks are exercised with temporary files. No integration test claims native Desktop launch,
+fallbacks are exercised with temporary files. Missing-catalog preparation runs the real builder
+with an isolated native-command seam, including managed current/legacy model restrictions and
+transactional config rollback. No integration test claims native Desktop launch,
 hook approval, or live router availability.

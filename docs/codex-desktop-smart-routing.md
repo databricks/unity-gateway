@@ -22,8 +22,17 @@ reports that routing is unchanged. Pass dry-run as a root option:
 The command writes a UG-owned handler in `~/.codex/hooks.json` (or the active
 `CODEX_HOME/hooks.json`) and an ownership record in `~/.ucode/codex-desktop-routing.json`.
 The record contains no credentials and tracks one configured home/workspace per user.
-It validates candidates against the configured native Codex catalog,
-not the workspace model inventory. Missing catalogs, unsupported models, malformed hook files,
+When no native catalog is configured, `on` builds the normal UG catalog, validates it with the
+installed Codex executable, and adds its `model_catalog_json` reference to the user's native
+config. This preserves the selected parent model, provider, and unrelated settings. Catalog,
+config, hook, and ownership changes roll back together on failure. Existing catalog references
+remain unchanged. The installed workspace policy controls the candidate list; managed static
+lists do not gain extra bundled models. Unsupported managed sources or a different managed
+workspace require correcting configuration before enabling routing.
+
+Candidates must match exact IDs in the native catalog, including hidden canonical GPT aliases;
+an inventory entry alone is insufficient. After setup, missing catalogs, unsupported models,
+malformed hook files,
 authentication/router failures, encrypted assignments, and rejected selections preserve the
 original native input. A router-selected model is emitted only when its exact canonical native
 ID is present in that catalog.
@@ -52,7 +61,9 @@ Use `ug codex-desktop-smart-routing off --user` to remove only the handler owned
 user edits are preserved. Edited groups remain on disk, but disabling the ownership record
 makes their retained UG helper commands no-op. Re-enabling refuses conflicting edits.
 `off` keeps the disabled ownership record to recognize edits and keep retained commands
-disabled. A successful `ug revert` deletes the record when no retained routing handler
+disabled. It also leaves the normal UG model catalog available. Full `ug revert` removes the
+UG-owned catalog reference and catalog through ordinary Codex cleanup.
+A successful `ug revert` deletes the record when no retained routing handler
 needs it; edited hooks keep a disabled record. The lock file remains so concurrent commands
 use the same lock.
 `--global` is intentionally rejected: native Desktop hooks are
@@ -71,8 +82,9 @@ payload supplies `session_id`, `transcript_path`, `cwd`, and `model`; it does no
 [`command_input`](https://github.com/openai/codex/blob/rust-v0.174.0-alpha.17/codex-rs/hooks/src/events/pre_tool_use.rs).
 
 Catalog precedence is managed, user, then system. The CLI-only `ucode.config.toml` is excluded.
-This first version supports the standard Databricks gateway provider and an explicit native
-catalog. Selected native profiles, project `.codex/config.toml` overrides, subscription relay
+This first version supports the standard Databricks gateway provider and a native
+catalog, preparing one at opt-in when absent. Selected native profiles, project
+`.codex/config.toml` overrides, subscription relay
 providers, dynamic workspace-selector headers, and v2 are unsupported and fail open without routing.
 The Desktop and helper processes can have different environments, so environment-backed
 workspace selectors cannot establish which workspace receives native inference.

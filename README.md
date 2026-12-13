@@ -286,7 +286,9 @@ skips plugin setup until that directory exists. See
 Codex Desktop has a separate, explicit v1-only opt-in for native subagent routing. Run
 `ug codex-desktop-smart-routing on --user` after configuring Codex. It installs one owned
 `PreToolUse` handler in the user's `~/.codex/hooks.json`, validates candidates against the actual
-native Codex catalog, and leaves the parent model and native settings unchanged. Approve only
+native Codex catalog, and leaves the parent model unchanged. If no catalog is configured, it
+builds and validates the normal UG catalog and adds its native config reference. Managed model
+restrictions still apply. Approve only
 that handler in Desktop, then quit and reopen Desktop. `off` and `ug revert` remove only the
 owned handler; `--global` is rejected because native Desktop hooks are user-only. See
 [Codex Desktop subagent Smart Routing](docs/codex-desktop-smart-routing.md).

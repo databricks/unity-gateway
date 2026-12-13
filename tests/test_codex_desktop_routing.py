@@ -84,6 +84,259 @@ def root_dry_run_command(action):
     return CliRunner().invoke(cli.app, ["--dry-run", "codex-desktop-smart-routing", action])
 
 
+@pytest.fixture
+def missing_catalog(device, monkeypatch):
+    from ucode.agents import codex, codex_catalog
+
+    path = device.home / "config.toml"
+    document = tomlkit.parse(path.read_text())
+    document.pop("model_catalog_json")
+    document["model"] = PARENT
+    document["user_setting"] = "preserved"
+    path.write_text(tomlkit.dumps(document))
+    device.state["codex_models"] = [PARENT, CHILD, "system.ai.gpt-6-1-sol"]
+    target = device.root / "ug" / "codex-model-catalog.json"
+    monkeypatch.setattr(codex, "CODEX_MODEL_CATALOG_PATH", target)
+    monkeypatch.setattr(desktop.shutil, "which", lambda name: str(device.root / "bin" / name))
+    calls = []
+    bundled = {
+        "models": [
+            {
+                "slug": "gpt-6.1-sol",
+                "display_name": "GPT 6.1 Sol",
+                "tool_mode": None,
+                "priority": 0,
+                "visibility": "list",
+            }
+        ]
+    }
+
+    def native(binary, args, home):
+        assert Path(binary).is_absolute()
+        assert Path(home) != device.home
+        calls.append((binary, args))
+        if args[0] == "-c":
+            candidate = Path(json.loads(args[1].split("=", 1)[1]))
+            assert json.loads(candidate.read_text())["models"]
+        return subprocess.CompletedProcess([binary, *args], 0, json.dumps(bundled), "")
+
+    monkeypatch.setattr(codex_catalog, "_run_catalog_command", native)
+    monkeypatch.setattr(
+        desktop, "launch_token", lambda *a, **k: pytest.fail("hosted catalog fetched a token")
+    )
+    return SimpleNamespace(target=target, calls=calls)
+
+
+def write_policy(state, model_config=None, *, enabled=True):
+    from ucode import managed_config
+
+    raw = {
+        "spec_version": 1,
+        "enabled_agents": [
+            {"agent": "CODING_AGENT_CODEX", "config": {"models": model_config or {}}}
+        ]
+        if enabled
+        else [],
+    }
+    path = managed_config.MANAGED_CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"workspace": desktop.workspace.state_workspace_key(state), "config": raw})
+    )
+    return path
+
+
+def test_on_prepares_and_validates_missing_catalog_without_changing_parent(device, missing_catalog):
+    original = tomlkit.parse((device.home / "config.toml").read_text()).unwrap()
+    result = command("on")
+    assert result.exit_code == 0, result.output
+    settings = tomlkit.parse((device.home / "config.toml").read_text()).unwrap()
+    assert settings == {**original, "model_catalog_json": str(missing_catalog.target)}
+    assert missing_catalog.calls
+    assert any(args[0] == "-c" for _, args in missing_catalog.calls)
+    assert desktop.status() == (True, True)
+    assert "gpt-6.1-sol" in desktop.configured_native_models()
+    before = missing_catalog.target.read_bytes()
+    missing_catalog.calls.clear()
+    assert command("on").exit_code == 0
+    assert not missing_catalog.calls
+    assert missing_catalog.target.read_bytes() == before
+
+
+@pytest.mark.parametrize("action", ["on", "off"])
+def test_missing_catalog_dry_run_does_not_prepare_or_write(device, missing_catalog, action):
+    before = (device.home / "config.toml").read_bytes()
+    result = root_dry_run_command(action)
+    assert result.exit_code == 0, result.output
+    assert (device.home / "config.toml").read_bytes() == before
+    assert not missing_catalog.calls
+    assert not missing_catalog.target.exists()
+    assert not desktop.hooks_path().exists()
+
+
+def test_refresh_reprepares_catalog_removed_by_configure(device, missing_catalog):
+    assert command("on").exit_code == 0
+    path = device.home / "config.toml"
+    document = tomlkit.parse(path.read_text())
+    document.pop("model_catalog_json")
+    path.write_text(tomlkit.dumps(document))
+    missing_catalog.calls.clear()
+    desktop.refresh(device.state)
+    assert missing_catalog.calls
+    assert tomlkit.parse(path.read_text())["model_catalog_json"] == str(missing_catalog.target)
+    assert desktop.status() == (True, True)
+
+
+def test_catalog_preparation_preserves_concurrent_native_edit(device, missing_catalog, monkeypatch):
+    from ucode.agents import codex_catalog
+
+    real = codex_catalog._run_catalog_command
+    path = device.home / "config.toml"
+    edits = []
+
+    def native(binary, args, home):
+        result = real(binary, args, home)
+        if args[0] == "-c":
+            document = tomlkit.parse(path.read_text())
+            document["model_catalog_json"] = "/user/new-catalog.json"
+            path.write_text(tomlkit.dumps(document))
+            edits.append(path.read_bytes())
+        return result
+
+    monkeypatch.setattr(codex_catalog, "_run_catalog_command", native)
+    result = command("on")
+    assert result.exit_code == 1, result.output
+    assert edits and path.read_bytes() == edits[-1]
+    assert not missing_catalog.target.exists()
+    assert not desktop.RECORD_PATH.exists()
+
+
+def test_foreign_catalog_is_preserved_without_preparation(device, missing_catalog):
+    path = device.home / "config.toml"
+    document = tomlkit.parse(path.read_text())
+    foreign = device.home / "user-models.json"
+    foreign.write_text(json.dumps({"models": [{"slug": CHILD, "visibility": "list"}]}))
+    document["model_catalog_json"] = str(foreign)
+    path.write_text(tomlkit.dumps(document))
+    before = path.read_bytes(), foreign.read_bytes()
+    assert command("on").exit_code == 0
+    assert (path.read_bytes(), foreign.read_bytes()) == before
+    assert not missing_catalog.calls
+    assert not missing_catalog.target.exists()
+
+
+def test_hidden_native_alias_is_usable_for_routed_gpt(device, routed, monkeypatch):
+    catalog = device.home / "models.json"
+    document = json.loads(catalog.read_text())
+    document["models"] += [
+        {"slug": "system.ai.gpt-6-1-sol", "visibility": "list"},
+        {"slug": "gpt-6.1-sol", "visibility": "hide"},
+    ]
+    catalog.write_text(json.dumps(document))
+    assert command("on").exit_code == 0
+    assert "system.ai.gpt-6-1-sol" in desktop._record()["models"]
+    requests = []
+
+    def choose(*args, **kwargs):
+        requests.append((args, kwargs))
+        return routing.RoutingDecision(
+            model="system.ai.gpt-6-1-sol", rationale="selected", raw_rationale="selected"
+        ), None
+
+    monkeypatch.setattr(routing, "request_routing_decision", choose)
+    argv = shlex.split(desktop._record()["group"]["hooks"][0]["command"])
+    result = CliRunner().invoke(cli.app, argv[3:], input=json.dumps(transcript(device)))
+    assert result.exit_code == 0, result.output
+    assert requests
+    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["model"] == "gpt-6.1-sol"
+
+
+@pytest.mark.parametrize("model_list_key", ["sources", "model_services"])
+def test_on_uses_policy_allowlist_instead_of_cached_inventory(
+    device, missing_catalog, model_list_key
+):
+    write_policy(device.state, {model_list_key: [CHILD]})
+    result = command("on")
+    assert result.exit_code == 0, result.output
+    assert desktop.configured_native_models() == [CHILD]
+    assert desktop._record()["models"] == [CHILD]
+
+
+@pytest.mark.parametrize(
+    "failure", ["workspace", "missing-policy", "disabled", "provider", "schema", "wildcard"]
+)
+def test_missing_catalog_respects_managed_workspace_and_source(device, missing_catalog, failure):
+    path = write_policy(device.state, {"sources": [CHILD]})
+    if failure in {"workspace", "missing-policy"}:
+        document = json.loads(path.read_text())
+        if failure == "workspace":
+            document["workspace"] = "https://managed.example"
+        else:
+            document.pop("config")
+        path.write_text(json.dumps(document))
+    elif failure == "disabled":
+        write_policy(device.state, enabled=False)
+    else:
+        key, value = {
+            "provider": ("model_provider_service", "main.models.provider"),
+            "schema": ("unity_catalog_location", "main.models"),
+            "wildcard": ("sources", ["system.ai.*"]),
+        }[failure]
+        write_policy(device.state, {key: value})
+    before = (device.home / "config.toml").read_bytes()
+    result = command("on")
+    assert result.exit_code == 1, result.output
+    assert (device.home / "config.toml").read_bytes() == before
+    assert not missing_catalog.calls
+    assert not missing_catalog.target.exists()
+    assert not desktop.RECORD_PATH.exists()
+
+
+@pytest.mark.parametrize("failure", ["validation", "record"])
+def test_missing_catalog_failure_preserves_all_user_files(
+    device, missing_catalog, monkeypatch, failure
+):
+    from ucode.agents import codex_catalog
+
+    before = (device.home / "config.toml").read_bytes()
+    if failure == "validation":
+
+        def reject(binary, args, home):
+            raise subprocess.CalledProcessError(1, [binary, *args])
+
+        monkeypatch.setattr(codex_catalog, "_run_catalog_command", reject)
+    else:
+        write = desktop._atomic_bytes
+
+        def reject_record(path, *args):
+            if path == desktop.RECORD_PATH:
+                raise OSError("record write failed")
+            write(path, *args)
+
+        monkeypatch.setattr(desktop, "_atomic_bytes", reject_record)
+    result = command("on")
+    assert result.exit_code == 1, result.output
+    assert (device.home / "config.toml").read_bytes() == before
+    assert not missing_catalog.target.exists()
+    assert not desktop.hooks_path().exists()
+    assert not desktop.RECORD_PATH.exists()
+
+
+@pytest.mark.parametrize("model_list_key", ["sources", "model_services"])
+def test_runtime_stops_before_auth_when_policy_model_list_changes(
+    device, routed, monkeypatch, model_list_key
+):
+    payload = transcript(device)
+    write_policy(device.state, {model_list_key: [PARENT]})
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *a: pytest.fail("stale policy authenticated")
+    )
+    result = invoke_hook(payload)
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert not routed
+
+
 def transcript(device, *, origin="Codex Desktop", version="v1", provider="Databricks", session="s"):
     path = device.home / "sessions" / "rollout.jsonl"
     path.parent.mkdir(exist_ok=True)
