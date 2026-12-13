@@ -2476,14 +2476,10 @@ def _price_cache_path(payload: dict, agent: str) -> Path | None:
     try:
         # The per-call workspace key outranks the launch-time cache path: on a host that
         # serves several workspaces, a selector change mid-session must price with the
-        # new workspace's rates, not the ones the launch recorded. A workspace with no
-        # recorded rates yet falls back to the launch cache — its rates are the best
-        # known for the session.
+        # new workspace's rates, not the ones the launch recorded.
         workspace = payload.get("_orchestrator_workspace")
         if isinstance(workspace, str) and workspace.strip():
-            per_workspace = pricing.price_cache_path(session_env_path().parent, workspace)
-            if per_workspace.is_file():
-                return per_workspace
+            return pricing.price_cache_path(session_env_path().parent, workspace)
         source = effective_environment(None, agent=agent)
         configured = source.get(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, "").strip()
         if configured:
@@ -2640,17 +2636,6 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             _remember_user_task(payload, agent=agent)
         elif agent == AGENT_CODEX and not synthetic_prompt(payload):
             _clear_previous_codex_tasks(payload)
-            # A route publication for this prompt owns the task write; the standing hook
-            # publishes the task only when no publication holds it.
-            prompt = payload.get("prompt")
-            task = _codex_task_file(payload) if isinstance(prompt, str) else None
-            if (
-                not isinstance(prompt, str)
-                or task is None
-                or not task.is_file()
-                or task.read_text(encoding="utf-8") != prompt
-            ):
-                _remember_user_task(payload, agent=agent)
             _record_codex_prompt_root(payload, agent)
     elif not (
         event == "SessionStart"

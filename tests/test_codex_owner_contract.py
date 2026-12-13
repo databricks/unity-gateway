@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -3107,8 +3108,17 @@ def test_the_user_task_is_attached_verbatim_to_owner_briefs(monkeypatch, agent, 
         f"fix the parser\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Own the parser fix."
     )
     assert spawn["tool_input"][field] == "Own the parser fix."
-    # A later prompt is the task its own turn's briefs carry.
-    orchestrator.hook_output({**_prompt_payload(), "prompt": "add a test"}, agent=agent)
+    # A later prompt is the task its own turn's briefs carry: the standing hook
+    # never persists it, so the later prompt's own route records the new task.
+    if agent == AGENT_CODEX:
+        orchestrator.prompt_route_output(
+            {**_prompt_payload(), "prompt": "add a test"},
+            "databricks-glm-5-3-flash",
+            "r",
+            agent=agent,
+        )
+    else:
+        orchestrator.hook_output({**_prompt_payload(), "prompt": "add a test"}, agent=agent)
     assert orchestrator.with_verbatim_brief(spawn, agent=agent)["tool_input"][field] == (
         f"add a test\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Own the parser fix."
     )
@@ -3816,9 +3826,27 @@ def test_the_one_owner_note_rides_on_both_the_sync_and_the_async_delegate_contex
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_an_explorer_with_no_cheap_model_is_pinned_to_the_root(monkeypatch, agent):
-    from ucode.smart_routing import codex_routing, v2
+    from ucode.smart_routing import codex_routing, pricing, v2
+    from ucode.smart_routing.session_env import session_env_path
+    from ucode.smart_routing.v2 import (
+        SELECTOR_HEADER_NAMES,
+        split_workspace_key,
+        workspace_headers,
+        workspace_key,
+    )
 
     _delegating_turn(monkeypatch, agent)
+    # A real launch records its rates at the workspace key its routes carry, so the
+    # per-call workspace cache the routes price from must hold the launch's rates too.
+    configured = Path(os.environ[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR])
+    rates = pricing.read_price_cache(configured)
+    for ws in ("https://x", "https://example.com"):
+        host, workspace_id = split_workspace_key(ws)
+        workspace_id = workspace_id or workspace_headers(host).get(SELECTOR_HEADER_NAMES[1])
+        pricing.write_price_cache(
+            pricing.price_cache_path(session_env_path().parent, workspace_key(host, workspace_id)),
+            rates,
+        )
     root = orchestrator._session_root_model({"session_id": "s1"}, agent)
     over_cap = ["databricks-claude-opus-5-5", "databricks-claude-sonnet-5-5"]
     explorer = {
@@ -3851,9 +3879,24 @@ def test_an_explorer_with_no_cheap_model_is_pinned_to_the_root(monkeypatch, agen
 
 
 def test_a_declined_claude_reviewer_is_still_audited(monkeypatch, tmp_path):
-    from ucode.smart_routing import claude_routing, routing, session_log, v2
+    from ucode.smart_routing import claude_routing, pricing, routing, session_log, v2
+    from ucode.smart_routing.session_env import session_env_path
+    from ucode.smart_routing.v2 import (
+        SELECTOR_HEADER_NAMES,
+        split_workspace_key,
+        workspace_headers,
+        workspace_key,
+    )
 
     _delegating_turn(monkeypatch, AGENT_CLAUDE)
+    # The route prices from the per-workspace cache a real launch records for it.
+    configured = Path(os.environ[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR])
+    host, workspace_id = split_workspace_key("https://x")
+    workspace_id = workspace_id or workspace_headers(host).get(SELECTOR_HEADER_NAMES[1])
+    pricing.write_price_cache(
+        pricing.price_cache_path(session_env_path().parent, workspace_key(host, workspace_id)),
+        pricing.read_price_cache(configured),
+    )
     decisions = tmp_path / "decisions.jsonl"
     monkeypatch.setattr(claude_routing, "DECISIONS_PATH", decisions)
     logged = []

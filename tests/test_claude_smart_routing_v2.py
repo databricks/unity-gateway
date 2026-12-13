@@ -5085,6 +5085,7 @@ def _routed_prompt(monkeypatch, payload: dict) -> dict | None:
     )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY routing is POSIX-only")
 def test_the_prompt_route_defers_the_held_first_prompt_to_the_hold(tmp_path, monkeypatch):
     """Both prompt hooks fire for the held first prompt; only the hold may route it."""
     import socket as socket_module
