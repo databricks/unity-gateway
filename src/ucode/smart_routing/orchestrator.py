@@ -1509,8 +1509,10 @@ def prompt_route_output(
 ):
     """Act on this prompt's routing decision for the turn it answers.
 
-    A pick at or above half the root's rate (or no pick) runs the turn as plain native: the
-    root gets one short instruction to do the work itself this turn. A cheaper pick is
+    A pick at or above half the root's rate runs the turn as plain native: the root
+    gets one short instruction to do the work itself this turn. A route that fails —
+    no pick, or a root without rates — answers with the standing context instead. A
+    cheaper pick is
     pinned for the turn's owner spawn and the root gets one short delegation instruction.
     Each new prompt starts from a clean turn state, so an earlier turn's path, pin, or
     owner count never carries over. The session's orchestrator setting is never written
@@ -1526,15 +1528,15 @@ def prompt_route_output(
     if not _orchestrating(agent):
         return None
     task_recorded = _remember_user_task(payload, agent=agent) if agent == AGENT_CLAUDE else True
-    _record_codex_prompt_root(payload, agent)
     root, prices = _orchestrator_context(payload, agent)
     root_cost = _blended(prices, root) if root else None
     child = _blended(prices, model) if root_cost is not None and model else None
-    if model is None:
-        # The router picked nothing — a failed token, a network error, an empty menu:
-        # not a verdict. The standing delegation context answers the turn.
+    if model is None or root_cost is None:
+        # The router picked nothing, or the root itself is unpriced — a failed token,
+        # a network error, an empty menu, missing rates: not a verdict. The standing
+        # delegation context answers the turn.
         return None
-    if child is None or root_cost is None or child >= root_cost * PROMPT_ROUTE_MIN_SHARE:
+    if child is None or child >= root_cost * PROMPT_ROUTE_MIN_SHARE:
         return _native_turn_output()
     # The turn's context carries the workflow with its bound owner contract, so
     # the root can put the contract in every child brief without waiting for a compaction.
@@ -1654,28 +1656,34 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             # The user's installed skill or the caller's own agents direct this turn:
             # no router call at all, and the standing hook delivers their context.
             return None
-        if agent == AGENT_CODEX:
-            handoff = take_codex_first_prompt_decision(payload)
-            if handoff is not None:
-                # The interposer already routed this first prompt between the TUI and
-                # the app-server; its selection is the turn's decision, so no second
-                # call.
-                return prompt_route_output(
-                    payload,
-                    handoff["model"],
-                    handoff["rationale"],
-                    agent=agent,
-                    route_options=handoff["route_options"],
-                    reasoning_effort=handoff.get("reasoning_effort"),
-                )
-        from ucode.smart_routing import prompt_route
-
-        # The pricing context is read before the router call: without the root's
-        # identity or its rates the price gate cannot run at all, so the router is
-        # not called and the standing context answers the turn.
+        # The prompt's own model becomes the session's root record before the
+        # pricing context is read: a launch without an explicit root still learns it
+        # from the first prompt that carries one, and the record survives a turn this
+        # gate leaves to the standing context.
+        _record_codex_prompt_root(payload, agent)
+        # The interposer's handoff is consumed first — it belongs to this prompt, so
+        # a turn the gate leaves to the standing context must not leak it to a later
+        # one — and it needs no router call of its own.
+        handoff = take_codex_first_prompt_decision(payload) if agent == AGENT_CODEX else None
+        # The pricing context gates every route, the handoff included: without the
+        # root's identity or its rates the price gate cannot run at all, so no router
+        # call is made and the standing context answers the turn.
         root, prices = _orchestrator_context(payload, agent)
         if not root or not prices:
             return None
+        if handoff is not None:
+            # The interposer already routed this first prompt between the TUI and the
+            # app-server; its selection is the turn's decision, so no second call.
+            return prompt_route_output(
+                payload,
+                handoff["model"],
+                handoff["rationale"],
+                agent=agent,
+                route_options=handoff["route_options"],
+                reasoning_effort=handoff.get("reasoning_effort"),
+            )
+        from ucode.smart_routing import prompt_route
+
         decision = prompt_route.prompt_route_decision(
             payload,
             agent,

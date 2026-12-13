@@ -96,9 +96,7 @@ def _routing_hook_argv(
 
 def route_args(state: dict, models: list[str]) -> list[str]:
     """The shared options builder, with this agent's launch provider spelling."""
-    from ucode.smart_routing.hooks import route_args as shared_route_args
-
-    return shared_route_args(
+    return hooks.route_args(
         {**state, "launch_provider": state.get("_codex_launch_provider")}, models
     )
 
