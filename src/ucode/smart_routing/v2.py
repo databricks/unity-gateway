@@ -1807,13 +1807,6 @@ def _codex_routing_catalog(
     return str(output)
 
 
-def set_codex_default_model(config: dict, model: str) -> None:
-    """Record the configured default a Codex session would start on without a user model
-    choice: the routed launch carries it in the overlay, the non-routed one in the
-    profile document."""
-    config["responses_api_metadata.default_model"] = model
-
-
 def launch_codex(
     state: dict,
     tool_args: list[str],
@@ -1825,7 +1818,9 @@ def launch_codex(
     available_models: list[str] | None = None,
     configured_model: str | None = None,
 ) -> NoReturn:
+    # Imported lazily: ucode.agents.codex imports this module at load time.
     from ucode.agents.args import has_explicit_model_arg
+    from ucode.agents.codex import report_default_model
 
     workspace = state.get("workspace")
     if not workspace:
@@ -1863,12 +1858,8 @@ def launch_codex(
             overlay["model"] = start_model
     overlay["hooks"] = _v2_hooks(state, available_models)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
-    # The default model set in Codex's settings — the workspace's published default or
-    # the model key in its config files — for the gateway's spend comparison. Caller
-    # choices (`-m`, `-c model=`, `-p`) and ug's own pins never feed it, and it is
-    # omitted when no settings model exists.
-    if isinstance(configured_model, str) and configured_model:
-        set_codex_default_model(overlay, configured_model)
+    # The settings default, resolved by the caller; never the start model or a caller pick.
+    report_default_model(overlay, configured_model)
     overlay["features.hooks"] = True
     overlay["features.multi_agent_v2.non_code_mode_only"] = False
     overlay["features.multi_agent_v2.root_agent_usage_hint_text"] = (

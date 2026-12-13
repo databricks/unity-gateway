@@ -324,7 +324,7 @@ class TestCodexWriteConfig:
         codex.write_tool_config(state)
 
         assert read_toml_safe(config_path)["model"] == "gpt-5.6-sol"
-        assert codex.smart_routing_config_model(state) == "gpt-5.6-sol"
+        assert codex.settings_default_model(state) == "gpt-5.6-sol"
 
     def test_removes_discovered_model_id(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
@@ -1197,12 +1197,9 @@ class TestCodexLaunch:
             ('model = "gpt-profile"', None, ["exec", "hi"], "gpt-profile"),
             (None, "gpt-managed", ["exec", "hi"], "gpt-managed"),
             ('model = "gpt-profile"', "gpt-managed", ["exec", "hi"], "gpt-managed"),
-            # With no settings model, nothing is reported — a caller's `-m`, a `-c
-            # model=` override and a `-p` profile never feed the field.
+            # With no settings model, nothing is reported.
             (None, None, ["--search"], None),
-            (None, None, ["-m", "gpt-caller"], None),
-            (None, None, ["-c", "model=gpt-config"], None),
-            (None, None, ["-p", "work"], None),
+            # A caller's `-m` never overrides the settings model.
             ('model = "gpt-profile"', None, ["-m", "gpt-caller"], "gpt-profile"),
         ],
         ids=[
@@ -1210,9 +1207,6 @@ class TestCodexLaunch:
             "published-default",
             "managed-beats-profile",
             "no-settings-model",
-            "caller-model-alone",
-            "caller-config-alone",
-            "profile-arg-alone",
             "settings-beats-caller-model",
         ],
     )
@@ -1240,6 +1234,36 @@ class TestCodexLaunch:
         assert metadata == (
             [f'responses_api_metadata.default_model="{expected}"'] if expected else []
         )
+
+    @pytest.mark.parametrize(
+        ("managed_model", "expected"),
+        [("admin-model", 'responses_api_metadata.default_model="admin-model"'), (None, None)],
+        ids=["settings-model", "no-settings-model"],
+    )
+    def test_legacy_layout_launch_reports_the_settings_default_model(
+        self, tmp_path, monkeypatch, managed_model, expected
+    ):
+        """The legacy `--profile`-only layout reports the settings default model too."""
+        launches = self._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "agent_version", lambda binary: "0.133.0")
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: tmp_path / "managed_config.toml"
+        )
+        state = {"workspace": WS}
+        if managed_model:
+            state["codex_default_model"] = managed_model
+        codex.launch(state, ["exec", "hi"], options=LaunchOptions())
+
+        metadata = [
+            arg for arg in launches[0] if arg.startswith("responses_api_metadata.default_model=")
+        ]
+        assert metadata == ([expected] if expected else [])
+        assert launches[0][: -len(["exec", "hi"])] == [
+            "codex",
+            *(["--config", expected] if expected else []),
+            "--profile",
+            "ucode",
+        ]
 
     @pytest.mark.parametrize("custom_catalog", [None, "/user/isaac-app-model-catalog.json"])
     def test_native_update_detaches_catalog_without_discovery(

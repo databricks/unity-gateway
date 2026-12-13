@@ -64,24 +64,27 @@ def codex_config_precedence_paths(
     return tuple(path for path in (managed_config, cli_config, default_config) if path is not None)
 
 
-def custom_catalog_path() -> Path | None:
-    """Resolve the configured model catalog using Codex config precedence."""
+def first_config_value(managed_path: Path | None, profile_path: Path, key: str) -> str | None:
+    """The first non-empty string ``key`` across Codex's config precedence paths."""
     try:
-        paths = codex_config_precedence_paths(
-            codex_managed_config_path(),
-            DEFAULT_CODEX_CONFIG_PATH,
-        )
+        paths = codex_config_precedence_paths(managed_path, profile_path)
     except OSError:
         return None
     for path in paths:
         if not path.is_file():
             continue
-        settings = read_toml_safe(path)
-        catalog_ref = settings.get("model_catalog_json")
-        if not isinstance(catalog_ref, str) or not catalog_ref.strip():
-            continue
-        return Path(catalog_ref).expanduser()
+        value = read_toml_safe(path).get(key)
+        if isinstance(value, str) and value.strip():
+            return value
     return None
+
+
+def custom_catalog_path() -> Path | None:
+    """Resolve the configured model catalog using Codex config precedence."""
+    catalog_ref = first_config_value(
+        codex_managed_config_path(), DEFAULT_CODEX_CONFIG_PATH, "model_catalog_json"
+    )
+    return Path(catalog_ref).expanduser() if catalog_ref else None
 
 
 def provider_http_headers() -> dict[str, str]:

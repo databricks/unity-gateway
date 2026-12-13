@@ -29,9 +29,9 @@ from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
     catalog_slugs,
     codex_config_args,
-    codex_config_precedence_paths,
     codex_managed_config_path,
     custom_catalog_models,
+    first_config_value,
     is_codex_app_server_launch,
     strip_hook_trust_state,
 )
@@ -1980,31 +1980,24 @@ def default_model(state: dict) -> str | None:
     if isinstance(state.get("codex_default_model"), str):
         return state["codex_default_model"]
     if smart_routing_v2.smart_routing_enabled(None, default=False, agent=AGENT_CODEX):
-        return smart_routing_config_model(state)
+        return settings_default_model(state)
     return None
 
 
-def smart_routing_config_model(state: dict) -> str | None:
-    """The default model set in Codex's settings: the workspace's published default, then
-    the ``model`` key in the managed config, ug's profile file, and the user's config, in
-    Codex's own precedence. This is the only source ``default_model`` reports."""
+def settings_default_model(state: dict) -> str | None:
+    """The default model set in Codex's settings: the workspace's published default, else
+    the ``model`` key across Codex's config precedence."""
     model = state.get("codex_default_model")
     if isinstance(model, str) and model.strip():
         return model
-
-    for path in config_precedence_paths():
-        model = read_toml_safe(path).get("model")
-        if isinstance(model, str) and model.strip():
-            return model
-    return None
+    return first_config_value(codex_managed_config_path(), CODEX_CONFIG_PATH, "model")
 
 
-def config_precedence_paths() -> tuple[Path, ...]:
-    """Return Codex config paths in managed, profile, then user precedence."""
-    return codex_config_precedence_paths(
-        codex_managed_config_path(),
-        CODEX_CONFIG_PATH,
-    )
+def report_default_model(config: dict, model: str | None) -> None:
+    """Record the settings default model a launch reports in ``responses_api_metadata``
+    for the gateway's spend comparison; nothing when no settings model exists."""
+    if model:
+        config["responses_api_metadata.default_model"] = model
 
 
 def clear_model_preferences(state: dict) -> bool:
@@ -2661,9 +2654,13 @@ def launch(
             f"{LEGACY_LAYOUT_CODEX_VERSION_TEXT} or newer, then run `codex --version` to verify "
             "the active installation."
         )
+        # The legacy layout has no profile document to layer, so report the settings
+        # default as ordinary config overrides alongside `--profile`.
+        legacy_doc: dict = {}
+        report_default_model(legacy_doc, settings_default_model(state))
         _run_codex(
             state,
-            [binary, "--profile", CODEX_PROFILE_NAME],
+            [binary, *codex_config_args(legacy_doc), "--profile", CODEX_PROFILE_NAME],
             tool_args,
             otel_tracing=otel_tracing,
             workspace=workspace,
@@ -2773,8 +2770,7 @@ def launch(
         provider_config["base_url"] = f"http://{LOOPBACK_HOST}:{port}/v1"
     # The default model set in Codex's settings — the same resolution the routed launch
     # reports; a caller's `-m`, `-c model=` or `-p` never feeds it.
-    if default_model := smart_routing_config_model(state):
-        smart_routing_v2.set_codex_default_model(profile_doc, default_model)
+    report_default_model(profile_doc, settings_default_model(state))
     _run_codex(
         state,
         [binary, *codex_config_args(profile_doc)],
@@ -2794,7 +2790,7 @@ def _launch_smart_routing(
 ) -> None:
     """Launch the Codex TUI through the smart-routing interposer."""
     binary = SPEC["binary"]
-    settings_model = smart_routing_config_model(state)
+    settings_model = settings_default_model(state)
     # Prefer the custom catalog if it exists.
     models = (
         available_models
