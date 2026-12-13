@@ -1190,28 +1190,43 @@ class TestCodexLaunch:
         assert launches[0][-1] == "--search"
 
     @pytest.mark.parametrize(
-        ("profile_model", "managed_model", "tool_args", "expected"),
+        ("profile_model", "managed_file_model", "managed_model", "tool_args", "expected"),
         [
             # The model set in Codex's settings is reported, on the profile file, the
-            # workspace's published default, or the managed config alike.
-            ('model = "gpt-profile"', None, ["exec", "hi"], "gpt-profile"),
-            (None, "gpt-managed", ["exec", "hi"], "gpt-managed"),
-            ('model = "gpt-profile"', "gpt-managed", ["exec", "hi"], "gpt-managed"),
+            # managed config file, or the workspace's published default alike.
+            ('model = "gpt-profile"', None, None, ["exec", "hi"], "gpt-profile"),
+            (None, None, "gpt-published", ["exec", "hi"], "gpt-published"),
+            (
+                'model = "gpt-profile"',
+                'model = "gpt-managed-file"',
+                None,
+                ["exec", "hi"],
+                "gpt-managed-file",
+            ),
+            ('model = "gpt-profile"', None, "gpt-published", ["exec", "hi"], "gpt-published"),
             # With no settings model, nothing is reported.
-            (None, None, ["--search"], None),
+            (None, None, None, ["--search"], None),
             # A caller's `-m` never overrides the settings model.
-            ('model = "gpt-profile"', None, ["-m", "gpt-caller"], "gpt-profile"),
+            ('model = "gpt-profile"', None, None, ["-m", "gpt-caller"], "gpt-profile"),
         ],
         ids=[
             "profile-settings-model",
             "published-default",
-            "managed-beats-profile",
+            "managed-file-beats-profile",
+            "published-default-beats-profile",
             "no-settings-model",
             "settings-beats-caller-model",
         ],
     )
-    def test_launch_reports_the_model_codex_starts_on(
-        self, tmp_path, monkeypatch, profile_model, managed_model, tool_args, expected
+    def test_launch_reports_the_settings_default_model(
+        self,
+        tmp_path,
+        monkeypatch,
+        profile_model,
+        managed_file_model,
+        managed_model,
+        tool_args,
+        expected,
     ):
         """A non-routed launch reports the model set in Codex's settings, and nothing
         otherwise — caller model choices never feed it."""
@@ -1220,6 +1235,10 @@ class TestCodexLaunch:
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: tmp_path / "managed_config.toml"
         )
+        if managed_file_model:
+            (tmp_path / "managed_config.toml").write_text(
+                f"{managed_file_model}\n", encoding="utf-8"
+            )
         if profile_model:
             path = codex.CODEX_CONFIG_PATH
             path.write_text(f"{profile_model}\n" + path.read_text(), encoding="utf-8")
@@ -1429,6 +1448,10 @@ class TestCodexLaunch:
         )
 
         assert 'model="gpt-primary"' in launches[0]
+        # The launch-only catalog pin picks the start model, never a reported default.
+        assert not any(
+            arg.startswith("responses_api_metadata.default_model=") for arg in launches[0]
+        )
 
     @pytest.mark.parametrize("model_args", [["--model", "gpt-chosen"], ["-m", "gpt-chosen"]])
     def test_provider_does_not_override_user_model(self, tmp_path, monkeypatch, model_args):

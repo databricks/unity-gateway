@@ -831,10 +831,9 @@ class TestLaunchCodex:
             v2.routing.configured_router_name()
         )
         # The settings model — the workspace's published default here — is reported
-        # whatever the caller passes, so their `-c model=` pick is excluded; with no
-        # settings model there is nothing to compare against.
+        # whatever the caller passes, so their `-c model="gpt-5-5"` pick is excluded;
+        # with no settings model there is nothing to compare against.
         assert config["responses_api_metadata"].get("default_model") == managed_model
-        assert "gpt-5-5" not in config["responses_api_metadata"]
         assert config["shell_environment_policy"]["set"] == {
             "UCODE_SESSION_ENV_FILE": os.environ["UCODE_SESSION_ENV_FILE"],
             "UCODE_SMART_ROUTER_PYTHON": os.environ["UCODE_SMART_ROUTER_PYTHON"],

@@ -33,6 +33,7 @@ from ucode.codex_config import (
     custom_catalog_models,
     first_config_value,
     is_codex_app_server_launch,
+    report_default_model,
     strip_hook_trust_state,
 )
 from ucode.config_io import (
@@ -1991,13 +1992,6 @@ def settings_default_model(state: dict) -> str | None:
     if isinstance(model, str) and model.strip():
         return model
     return first_config_value(codex_managed_config_path(), CODEX_CONFIG_PATH, "model")
-
-
-def report_default_model(config: dict, model: str | None) -> None:
-    """Record the settings default model a launch reports in ``responses_api_metadata``
-    for the gateway's spend comparison; nothing when no settings model exists."""
-    if model:
-        config["responses_api_metadata.default_model"] = model
 
 
 def clear_model_preferences(state: dict) -> bool:

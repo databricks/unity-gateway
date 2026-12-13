@@ -30,6 +30,7 @@ from ucode.codex_config import (
     custom_catalog_models,
     custom_catalog_path,
     is_codex_app_server_launch,
+    report_default_model,
 )
 from ucode.config_io import (
     APP_DIR,
@@ -1818,9 +1819,7 @@ def launch_codex(
     available_models: list[str] | None = None,
     configured_model: str | None = None,
 ) -> NoReturn:
-    # Imported lazily: ucode.agents.codex imports this module at load time.
     from ucode.agents.args import has_explicit_model_arg
-    from ucode.agents.codex import report_default_model
 
     workspace = state.get("workspace")
     if not workspace:

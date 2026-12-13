@@ -87,6 +87,13 @@ def custom_catalog_path() -> Path | None:
     return Path(catalog_ref).expanduser() if catalog_ref else None
 
 
+def report_default_model(config: dict, model: str | None) -> None:
+    """Record the settings default model a launch reports in ``responses_api_metadata``
+    for the gateway's spend comparison; nothing when no settings model exists."""
+    if model:
+        config["responses_api_metadata.default_model"] = model
+
+
 def provider_http_headers() -> dict[str, str]:
     """The Databricks provider's request headers, merged across Codex's config layers."""
     try:
