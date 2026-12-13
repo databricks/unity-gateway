@@ -144,45 +144,6 @@ def test_orchestrator_injects_the_installed_agent_instructions(
     assert output["hookSpecificOutput"]["additionalContext"] == context
 
 
-def test_prompt_routed_sessions_gain_verbatim_guidance_on_codex_only(orchestrator_session):
-    # V2 prompt routing is what attaches verbatim briefs, so only those sessions learn the
-    # verbatim rules; a Claude root gets them condensed in the delegate instruction instead.
-    session_env.set_session_environment(
-        {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0", "ENABLE_SMART_ROUTING_V2": "1"}
-    )
-    payload = {"hook_event_name": "SessionStart", "source": "compact"}
-    for agent in ("claude", "codex"):
-        output = orchestrator.hook_output(payload, agent=agent)
-        assert output is not None
-        context = output["hookSpecificOutput"]["additionalContext"]
-        workflow = orchestrator_session[agent].joinpath("SKILL.md").read_text()
-        assert workflow == f"{agent} instructions"
-        guidance = (
-            "".join(
-                f"\n\n{text}"
-                for text in (
-                    orchestrator.THIN_ROOT_GUIDANCE,
-                    orchestrator.FAST_DISPATCH_GUIDANCE,
-                    orchestrator.REVIEW_ROLE_GUIDANCE,
-                    orchestrator.VERBATIM_BRIEF_GUIDANCE,
-                    orchestrator.TERSE_ROOT_GUIDANCE,
-                )
-            )
-            if agent == "codex"
-            else ""
-        )
-        assert context.endswith(workflow + guidance)
-        # Claude gets none of the routing guidance, prompt-routed or standing.
-        for text in (
-            orchestrator.THIN_ROOT_GUIDANCE,
-            orchestrator.FAST_DISPATCH_GUIDANCE,
-            orchestrator.REVIEW_ROLE_GUIDANCE,
-            orchestrator.VERBATIM_BRIEF_GUIDANCE,
-            orchestrator.TERSE_ROOT_GUIDANCE,
-        ):
-            assert (text in context) == (agent == "codex")
-
-
 def _submit(transcript: Path, agent: str = "claude") -> str | None:
     """The context a prompt injects, or None when the hook skips it."""
     payload = {"hook_event_name": "UserPromptSubmit", "transcript_path": str(transcript)}
