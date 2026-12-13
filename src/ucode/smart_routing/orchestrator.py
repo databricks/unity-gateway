@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -1521,10 +1522,10 @@ def prompt_route_output(
     owner count never carries over. The session's orchestrator setting is never written
     here; a user who turns the orchestrator off gets no routing at all.
 
-    The caller guarantees the payload is the user's own prompt event: a child's brief
-    or a completion notice never reaches here, so its turn state is kept untouched.
-    The caller has also already reset the previous turn's state, so a router that
-    fails leaves a clean turn behind.
+    The caller guarantees the payload is the user's own prompt event — a child's
+    brief, a completion notice, and a turn the user's installed skill or the caller's
+    own agents direct never reach here — and has already reset the previous turn's
+    state, so a router that fails leaves a clean turn behind.
     """
     if not feature_enabled(agent=agent):
         return None
@@ -1535,25 +1536,7 @@ def prompt_route_output(
     root, prices = _orchestrator_context(payload, agent)
     root_cost = _blended(prices, root) if root else None
     child = _blended(prices, model) if root_cost is not None and model else None
-    skill = agent == AGENT_CLAUDE and (
-        installed_skill_active(payload) or _prompt_invokes_installed_skill(payload)
-    )
-    # The caller's own agents direct the turn like an installed skill: the standing hook
-    # already yields to their protocol, so a cheap pick never pins the whole task to one
-    # model and their case-specific spawns keep their own routing and brief.
-    caller = agent == AGENT_CLAUDE and (
-        caller_agents_active(payload) or _prompt_targets_caller_agent(payload)
-    )
-    if (
-        skill
-        or caller
-        or child is None
-        or root_cost is None
-        or child >= root_cost * PROMPT_ROUTE_MIN_SHARE
-    ):
-        if skill or caller:
-            # The user's installed skill or caller agents own the session's spawns this turn.
-            return None
+    if child is None or root_cost is None or child >= root_cost * PROMPT_ROUTE_MIN_SHARE:
         return _native_turn_output()
     # The turn's context carries the workflow with its bound owner contract, so
     # the root can put the contract in every child brief without waiting for a compaction.
@@ -1628,14 +1611,40 @@ def prompt_route_output(
     }
 
 
+def first_prompt_belongs_to_hold(payload: dict) -> bool:
+    """Whether this event is the session's first prompt and the launch's hold owns it.
+
+    The claim is an O_EXCL create of the session's first-prompt-seen file, so exactly
+    one module-hook invocation — the one that sees the session's first
+    UserPromptSubmit — can defer to the hold, and only while the hold's socket is
+    live. Every later event loses the claim and routes normally, whatever its text:
+    ownership never depends on matching prompt text against hold state.
+    """
+    from ucode.smart_routing.claude_hooks import first_prompt_hold_active
+
+    path = _session_file(payload, "first-prompt-seen")
+    if path is None:
+        return False
+    try:
+        with path.open("x", encoding="utf-8") as handle:
+            handle.write(str(os.getpid()))
+    except OSError:
+        # Not created — a duplicate of this session's first event, a later one, or a
+        # claim that cannot be written — so the module hook does not defer.
+        return False
+    return first_prompt_hold_active()
+
+
 def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> dict | None:
     """The prompt-time route's hook output for this event, or None when this prompt does not route.
 
     The synchronous path of the CLI wiring piece: a child's or a completion notice's
     prompt keeps the current turn, sessions without V2 prompt routing never call the
-    router, a prompt the launch's first-prompt hold owns routes no second call of its
-    own, and only then does the claim drop duplicate hooks for one event — a prompt that
-    never routes writes no claim, so the standing hook still clears the last turn's state.
+    router, the session's first prompt defers to the launch's hold while its socket is
+    live, a turn the user's installed skill or the caller's own agents direct makes no
+    router call at all, and only then does the claim drop duplicate hooks for one
+    event — a prompt that never routes writes no claim, so the standing hook still
+    clears the last turn's state.
     """
     if launch is None:
         return None
@@ -1647,12 +1656,19 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
         # orchestrator hook supplies the standing context instead.
         return None
     if agent == AGENT_CLAUDE:
-        from ucode.smart_routing.claude_hooks import first_prompt_hold_owns
-
-        if first_prompt_hold_owns(payload.get("prompt")):
-            # The first-prompt hold routes this event and blocks it; its replay reuses
-            # the hold's pick, so this event makes no router call of its own.
-            # A hold that later fails completes the turn's native outcome itself.
+        if first_prompt_belongs_to_hold(payload):
+            # The session's first UserPromptSubmit belongs to the launch's first-prompt
+            # hold while its socket is live; every later event — the replay included —
+            # routes normally, whatever its text.
+            return None
+        if (
+            installed_skill_active(payload)
+            or _prompt_invokes_installed_skill(payload)
+            or caller_agents_active(payload)
+            or _prompt_targets_caller_agent(payload)
+        ):
+            # The user's installed skill or the caller's own agents direct this turn:
+            # no router call at all, and the standing hook delivers their context.
             return None
     if not prompt_route_claim(payload, agent=agent):
         # A duplicate hook for a prompt that is already being routed.
@@ -1684,6 +1700,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
         bool(launch.get("use_pat")),
         launch.get("models") or [],
         launch.get("provider"),
+        started_at=launch.get("started_at"),
     )
     return prompt_route_output(
         payload,
@@ -2551,6 +2568,9 @@ def record_session_root_model(payload: dict, model: str, *, agent: str) -> bool:
 
 
 def main() -> None:
+    # The registered timeout covers this process from its launch, so the routing
+    # budget is measured from here, before any other work spends it.
+    started_at = time.monotonic()
     # This ``python -m`` module makes routes:select requests, so the trust store applies
     # to the whole process before any of them (AGENTS.md).
     tls.apply()
@@ -2586,6 +2606,7 @@ def main() -> None:
             "use_pat": args.use_pat,
             "provider": args.provider,
             "models": args.model or [],
+            "started_at": started_at,
         }
     try:
         output = hook_output(payload, agent=args.agent, launch=launch)

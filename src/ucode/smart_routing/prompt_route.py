@@ -44,20 +44,19 @@ PROMPT_HOOK_TIMEOUT_S = 35.0
 ROUTE_SELECTION_TIMEOUT_S = 20.0
 # The grace a killed refresh child gets between terminate and kill.
 REFRESH_KILL_GRACE_S = 2.0
-# The hook process is registered with PROMPT_HOOK_TIMEOUT_S from its launch; this
-# module imports early in that process, so its import time stands in for process
-# start. The emission margin keeps the output inside the registration, and the kill
-# reserve leaves room to terminate an abandoned refresh after the routing deadline,
-# so the whole route — startup, token, router call, kill — stays strictly under the
-# registered timeout instead of just the post-import remainder.
-_STARTED_AT = time.monotonic()
+# The hook process is registered with PROMPT_HOOK_TIMEOUT_S from its launch, and the
+# caller measures that start (``orchestrator.main`` captures it before anything else
+# and passes it in). The emission margin keeps the output inside the registration,
+# and the kill reserve leaves room to terminate an abandoned refresh after the routing
+# deadline, so the whole route — startup, token, router call, kill — stays strictly
+# under the registered timeout.
 EMISSION_MARGIN_S = 2.0
 KILL_RESERVE_S = 2 * REFRESH_KILL_GRACE_S + 1.0
 
 
-def _routing_deadline() -> float:
-    """The absolute deadline for every routing step, measured from process start."""
-    return _STARTED_AT + PROMPT_HOOK_TIMEOUT_S - EMISSION_MARGIN_S - KILL_RESERVE_S
+def _routing_deadline(started_at: float) -> float:
+    """The absolute deadline for every routing step, measured from the hook's start."""
+    return started_at + PROMPT_HOOK_TIMEOUT_S - EMISSION_MARGIN_S - KILL_RESERVE_S
 
 
 # A new session gives the refresh child its own process group, so the whole
@@ -195,16 +194,19 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool, refresh_be
     )
 
 
-def prompt_route_decision(payload, agent, host, profile, use_pat, models, provider):
+def prompt_route_decision(
+    payload, agent, host, profile, use_pat, models, provider, started_at=None
+):
     """The router's pick for this prompt, or None when no pick can be made.
 
-    Authentication and routing share one absolute deadline: the request gets only the
-    budget the refresh left, and a deadline the refresh already exhausted emits the
-    turn's native outcome without a request at all. The request itself never outlives
-    ``ROUTE_SELECTION_TIMEOUT_S`` on either agent.
+    Authentication and routing share one absolute deadline, measured from the hook's
+    own start: the request gets only the budget the refresh left, and a deadline the
+    refresh already exhausted emits the turn's native outcome without a request at
+    all. The request itself never outlives ``ROUTE_SELECTION_TIMEOUT_S`` on either
+    agent.
     """
     prompt = payload.get("prompt")
-    deadline = _routing_deadline()
+    deadline = _routing_deadline(started_at if started_at is not None else time.monotonic())
     token = _router_hook_token(host, profile, use_pat, deadline) if host else None
     if not (host and token and isinstance(prompt, str) and prompt.strip()):
         return None

@@ -565,7 +565,7 @@ def test_missing_token_makes_no_router_call_and_does_not_crash(monkeypatch, agen
 
 
 def test_hold_owned_prompt_writes_no_claim_and_no_route(monkeypatch):
-    """A prompt the first-prompt hold owns routes no second call and claims nothing."""
+    """The session's first prompt defers to a live hold and claims nothing."""
     from ucode.smart_routing import claude_hooks, codex_routing, v2
     from ucode.smart_routing import prompt_route as prompt_route_module
 
@@ -573,7 +573,8 @@ def test_hold_owned_prompt_writes_no_claim_and_no_route(monkeypatch):
     _prompt_routing_on(monkeypatch)
     _priced_root(monkeypatch, agent)
     monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
-    monkeypatch.setattr(claude_hooks, "first_prompt_hold_owns", lambda _prompt: True)
+    # The session's first event, with the launch's hold socket live.
+    monkeypatch.setattr(claude_hooks, "first_prompt_hold_active", lambda: True)
     monkeypatch.setattr(
         v2, "request_claude_routing_decision", lambda *_a, **_k: pytest.fail("routed")
     )
@@ -858,7 +859,6 @@ def test_prompt_route_bounds_the_router_call_for_both_agents(monkeypatch, agent)
     # handed the whole remaining deadline. The deadline is anchored on the module's
     # process-start stand-in, so the test moves that anchor to now.
     monkeypatch.setattr(prompt_route_module, "PROMPT_HOOK_TIMEOUT_S", 10.0)
-    monkeypatch.setattr(prompt_route_module, "_STARTED_AT", time.monotonic())
     monkeypatch.setattr(prompt_route_module, "ROUTE_SELECTION_TIMEOUT_S", 0.5)
     handed: list[float] = []
 
@@ -1030,9 +1030,9 @@ def test_claim_write_failure_fails_closed(monkeypatch, tmp_path):
 def test_hung_refresh_finishes_inside_the_registered_timeout(monkeypatch):
     """A refresh that ignores termination still dies inside the registered timeout.
 
-    The routing budget is measured from process start (the module's import stands in
-    for it) with the kill grace reserved inside it, so even a child that ignores
-    SIGTERM cannot push the hook past its own registration.
+    The routing budget is measured from the hook's start with the kill grace
+    reserved inside it, so even a child that ignores SIGTERM cannot push the hook
+    past its own registration. Scaled budgets keep the test under a second.
     """
     from ucode.smart_routing import prompt_route
 
@@ -1040,8 +1040,10 @@ def test_hung_refresh_finishes_inside_the_registered_timeout(monkeypatch):
     monkeypatch.delenv("OAUTH_TOKEN", raising=False)
     monkeypatch.setattr(prompt_route, "load_full_state", lambda: {"workspaces": {}})
     monkeypatch.setattr(prompt_route, "TOKEN_REFRESH_SUBPROCESS_S", 0.0)
-    monkeypatch.setattr(prompt_route, "PROMPT_HOOK_TIMEOUT_S", 12.0)
-    monkeypatch.setattr(prompt_route, "_STARTED_AT", time.monotonic())
+    monkeypatch.setattr(prompt_route, "PROMPT_HOOK_TIMEOUT_S", 0.9)
+    monkeypatch.setattr(prompt_route, "EMISSION_MARGIN_S", 0.05)
+    monkeypatch.setattr(prompt_route, "KILL_RESERVE_S", 0.15)
+    monkeypatch.setattr(prompt_route, "REFRESH_KILL_GRACE_S", 0.05)
     monkeypatch.setattr(
         prompt_route,
         "_refresh_token_child_argv",
@@ -1053,9 +1055,77 @@ def test_hung_refresh_finishes_inside_the_registered_timeout(monkeypatch):
     )
     start = time.monotonic()
     token = prompt_route._router_hook_token(
-        "https://w", None, False, prompt_route._routing_deadline()
+        "https://w", None, False, prompt_route._routing_deadline(start)
     )
     elapsed = time.monotonic() - start
     assert token is None
     # The terminate-wait and kill-wait ran inside the registered budget, not past it.
     assert elapsed < prompt_route.PROMPT_HOOK_TIMEOUT_S
+    assert elapsed < 1.0
+
+
+@pytest.mark.parametrize(
+    "active", ["installed_skill_active", "caller_agents_active"], ids=["skill", "caller"]
+)
+def test_skill_and_caller_prompts_make_no_router_call(monkeypatch, active):
+    """A turn an installed skill or the caller's agents directs never calls the router."""
+    from ucode.smart_routing import codex_routing, routing, v2
+    from ucode.smart_routing import prompt_route as prompt_route_module
+
+    _prompt_routing_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(orchestrator, active, lambda payload: True)
+    calls: list[str] = []
+
+    def route(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
+        calls.append(prompt)
+        return routing.RoutingDecision(model="databricks-claude-haiku-5-5"), None
+
+    monkeypatch.setattr(v2, "request_claude_routing_decision", route)
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: pytest.fail("routed")
+    )
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn1",
+        "prompt": "fix the parser",
+    }
+    output = orchestrator.hook_output(
+        payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+    )
+    assert calls == []
+    assert output is not None
+    assert not orchestrator._session_file(payload, "pick").exists()
+
+
+def test_routing_budget_runs_from_the_hook_start(monkeypatch):
+    """The routing deadline is measured from the start the hook passes in."""
+    from ucode.smart_routing import codex_routing, routing, v2
+    from ucode.smart_routing import prompt_route as prompt_route_module
+
+    _prompt_routing_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    calls: list[str] = []
+
+    def route(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
+        calls.append(prompt)
+        return routing.RoutingDecision(model="databricks-claude-haiku-5-5"), None
+
+    monkeypatch.setattr(v2, "request_claude_routing_decision", route)
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: pytest.fail("routed")
+    )
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn1",
+        "prompt": "fix the parser",
+    }
+    launch = {**_routing_launch(AGENT_CLAUDE), "started_at": time.monotonic() - 3600}
+    output = orchestrator.hook_output(payload, agent=AGENT_CLAUDE, launch=launch)
+    # The long-spent start leaves no budget for a router call: the turn runs native.
+    assert calls == []
+    assert orchestrator.NATIVE_TURN_INSTRUCTION in output["hookSpecificOutput"]["additionalContext"]

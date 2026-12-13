@@ -61,7 +61,7 @@ def sync_first_prompt_hook(doc: dict, executable: str) -> None:
 
 
 def held_prompt_record(socket_path: Path) -> Path:
-    """The hold's record of the prompt it blocked, consumed once its replay is submitted."""
+    """The hold's record of the prompt it blocked, empty once its replay is submitted."""
     return socket_path.with_name(socket_path.name + ".held")
 
 
@@ -69,27 +69,32 @@ def held_prompt_digest(prompt: str) -> str:
     return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
 
 
-# The hold's record once its held prompt has been submitted: the consumed digest. The
-# module hook runs for the replay event in parallel with the hold's own release, so
-# ownership must not depend on which read lands first. The marker is one shot: the
-# first read it defers also releases it, so a later turn that repeats the held text
-# routes normally instead of deferring forever.
-HOLD_CONSUMED_PREFIX = "consumed:"
+def first_prompt_hold_active() -> bool:
+    """Whether the launch's first-prompt hold socket is live, whatever its record says.
 
-
-def consumed_hold_record(prompt: str) -> str:
-    """The hold's record once its held prompt has been submitted: the consumed digest."""
-    return f"{HOLD_CONSUMED_PREFIX}{held_prompt_digest(prompt)}"
-
-
-def _release_consumed_record(path: Path) -> None:
-    """Release the consumed marker so no later turn reads it as owning its prompt."""
-    from contextlib import suppress
-
-    from ucode.smart_routing.orchestrator import _write_private_text
-
-    with suppress(OSError):
-        _write_private_text(held_prompt_record(path), "")
+    Ownership of a prompt is decided per event, not per text: the module hook claims
+    the session's first UserPromptSubmit for itself and defers it only while this
+    socket is live. The hold's record stays the serve loop's own protocol state.
+    """
+    socket_path = os.environ.get(FIRST_PROMPT_SOCKET_ENV)
+    if not socket_path:
+        return False
+    path = Path(socket_path)
+    if not path.exists():
+        return False
+    if not hasattr(socket, "AF_UNIX"):
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.setblocking(False)
+            return probe.connect_ex(str(path)) in (
+                0,
+                errno.EAGAIN,
+                errno.EWOULDBLOCK,
+                errno.EINPROGRESS,
+            )
+    except OSError:
+        return False
 
 
 def first_prompt_hold_owns(prompt: object) -> bool:
@@ -115,8 +120,7 @@ def first_prompt_hold_owns(prompt: object) -> bool:
         record = HOLD_PENDING
     except (OSError, UnicodeError):
         return False
-    consumed = record.startswith(HOLD_CONSUMED_PREFIX) and record[len(HOLD_CONSUMED_PREFIX) :]
-    if record != HOLD_PENDING and record != digest and consumed != digest:
+    if record != HOLD_PENDING and record != digest:
         return False
     # A stale socket and digest can survive failed cleanup; only a live hold owns a prompt.
     if not hasattr(socket, "AF_UNIX"):
@@ -124,7 +128,7 @@ def first_prompt_hold_owns(prompt: object) -> bool:
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
             probe.setblocking(False)
-            owned = probe.connect_ex(str(path)) in (
+            return probe.connect_ex(str(path)) in (
                 0,
                 errno.EAGAIN,
                 errno.EWOULDBLOCK,
@@ -132,11 +136,6 @@ def first_prompt_hold_owns(prompt: object) -> bool:
             )
     except OSError:
         return False
-    if owned and consumed == digest:
-        # One shot: the replay's read defers and releases the marker, so a later turn
-        # that repeats the held text routes normally.
-        _release_consumed_record(path)
-    return owned
 
 
 def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:

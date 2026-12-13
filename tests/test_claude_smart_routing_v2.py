@@ -975,12 +975,13 @@ class TestFirstPromptHook:
             server.join(5)
 
     @requires_pty
-    def test_replay_after_the_hold_released_still_defers(self, tmp_path, monkeypatch):
-        """The module hook defers the replay even when it reads after the release.
+    def test_only_the_first_prompt_defers_to_the_hold(self, tmp_path, monkeypatch):
+        """The hold owns the session's first prompt event; later events route, any text.
 
-        Claude runs the first-prompt hook and the module hook for the replay event in
-        parallel: the hold records the prompt it consumed, so whichever order the
-        module hook's read lands in, that one prompt never pays a second router call.
+        Both orders of the parallel race hold: while the hold is mid-flight the first
+        event defers (read-before-release), and once the hold has released the replay
+        the later events route (read-after-release), including a turn that repeats the
+        held text.
         """
         from ucode.smart_routing import claude_pty
 
@@ -1019,32 +1020,25 @@ class TestFirstPromptHook:
             "turn_id": "turn1",
             "prompt": "fix the parser",
         }
+        launch = {"host": "https://w", "models": ["databricks-claude-haiku-5-5"]}
         try:
             assert ready.wait(5)
             monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
             assert claude_pty.request_first_prompt_route(socket_path, payload)["action"] == (
                 "block"
             )
-            # The replay is submitted: the hold releases its prompt and answers allow.
-            assert claude_pty.request_first_prompt_route(socket_path, payload) == {
-                "action": "allow"
-            }
-            # The module hook reads the record only now, after the release: the
-            # consumed marker still owns exactly this prompt.
+            # Read-before-release: the module hook runs for the first event while the
+            # hold is mid-flight, and defers — the hold's call is the only one.
             monkeypatch.setattr(
                 v2,
                 "request_claude_routing_decision",
                 lambda *_args, **_kwargs: pytest.fail("second router call"),
             )
-            output = orchestrator.hook_output(
-                payload,
-                agent="claude",
-                launch={"host": "https://w", "models": ["databricks-claude-haiku-5-5"]},
-            )
+            assert orchestrator.hook_output(payload, agent="claude", launch=launch) is not None
             assert hold_calls == ["fix the parser"]
-            assert output is not None
-            # A later, different prompt routes normally: the marker owns only the
-            # prompt it names.
+
+            # Read-after-release: the replay is submitted and the hold released it;
+            # the replay event routes through the module hook like any later prompt.
             routed: list[str] = []
 
             def route_next(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
@@ -1052,23 +1046,16 @@ class TestFirstPromptHook:
                 return routing.RoutingDecision(model="databricks-claude-haiku-5-5"), None
 
             monkeypatch.setattr(v2, "request_claude_routing_decision", route_next)
-            later = {**payload, "turn_id": "turn2", "prompt": "fix the tests"}
-            orchestrator.hook_output(
-                later, agent="claude", launch={"host": "https://w", "models": ["x"]}
-            )
-            assert routed == ["fix the tests"]
-            assert hold_calls == ["fix the parser"]
-            # A later turn that repeats the held text routes normally too: the
-            # consumed marker is one shot, released by the replay's read, and the
-            # hold never rewrites it for a later prompt.
-            repeated = {**payload, "turn_id": "turn3", "prompt": "fix the parser"}
-            assert claude_pty.request_first_prompt_route(socket_path, repeated) == {
+            assert claude_pty.request_first_prompt_route(socket_path, payload) == {
                 "action": "allow"
             }
-            orchestrator.hook_output(
-                repeated, agent="claude", launch={"host": "https://w", "models": ["x"]}
-            )
-            assert routed == ["fix the tests", "fix the parser"]
+            replay = {**payload, "turn_id": "turn2"}
+            orchestrator.hook_output(replay, agent="claude", launch=launch)
+            # A later turn repeating the held text routes too: ownership is by
+            # event, never by matching prompt text.
+            repeated = {**payload, "turn_id": "turn3"}
+            orchestrator.hook_output(repeated, agent="claude", launch=launch)
+            assert routed == ["fix the parser", "fix the parser"]
             assert hold_calls == ["fix the parser"]
         finally:
             stop.set()
