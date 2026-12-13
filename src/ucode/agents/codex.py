@@ -416,6 +416,7 @@ def _has_legacy_ucode_entries(doc: dict) -> bool:
     providers = doc.get("model_providers")
     return (
         doc.get("profile") == CODEX_PROFILE_NAME
+        or doc.get("model_provider") == LEGACY_CODEX_MODEL_PROVIDER_NAME
         or (isinstance(profiles, dict) and CODEX_PROFILE_NAME in profiles)
         or (isinstance(providers, dict) and LEGACY_CODEX_MODEL_PROVIDER_NAME in providers)
     )
@@ -440,6 +441,10 @@ def _strip_legacy_ucode_entries(path: Path) -> bool:
 
     if doc.get("profile") == CODEX_PROFILE_NAME:
         doc.pop("profile", None)
+        changed = True
+
+    if doc.get("model_provider") == LEGACY_CODEX_MODEL_PROVIDER_NAME:
+        doc.pop("model_provider", None)
         changed = True
 
     profiles = doc.get("profiles")
