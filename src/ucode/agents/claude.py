@@ -1998,9 +1998,7 @@ def write_tool_config(
     # ug owns the OTLP trace keys (and drops an admin's OTEL passthrough) only while it writes
     # them, matching the conditionally-reserved `tracing` entries in ownership/claude.toml.
     otel_reserved_paths = (
-        [["env", key] for key in CLAUDE_OTEL_TRACE_ENV_KEYS] + [["otelHeadersHelper"]]
-        if should_write_tracing_settings
-        else []
+        [list(path) for path in CLAUDE_OTEL_TRACE_PATHS] if should_write_tracing_settings else []
     )
     managed_file_keys = list(managed_keys)
     for path in (

@@ -2284,11 +2284,14 @@ class TestWriteToolConfigManagedSettings:
         claude.write_tool_config(state, "databricks-claude-sonnet-4")
         assert "otel-headers" in json.loads(managed_path.read_text())["otelHeadersHelper"]
 
-        # Only the admin's endpoint passes through: ug's leftover helper (which sends the
-        # developer's token to whatever collector is configured) must not survive it.
+        # Admin sets its endpoint plus an exporter key matching ug's own value ("otlp"):
+        # ug's leftover helper and other trace keys must drop while both admin keys survive.
         state.pop("claude_otel_tracing")
         state[claude.SETTINGS_PASSTHROUGH_STATE_KEY] = {
-            "env": {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://admin.example/traces"}
+            "env": {
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://admin.example/traces",
+                "OTEL_TRACES_EXPORTER": "otlp",
+            }
         }
         claude.write_tool_config(state, "databricks-claude-sonnet-4")
 
@@ -2296,11 +2299,12 @@ class TestWriteToolConfigManagedSettings:
         assert (
             written["env"]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == "https://admin.example/traces"
         )
+        assert written["env"]["OTEL_TRACES_EXPORTER"] == "otlp"
         assert "otelHeadersHelper" not in written
         assert not any(
             key in written["env"]
             for key in claude.CLAUDE_OTEL_TRACE_ENV_KEYS
-            if key != "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+            if key not in ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_TRACES_EXPORTER")
         )
 
     def test_tracing_turned_off_with_full_otel_passthrough_replaces_ug_values(
