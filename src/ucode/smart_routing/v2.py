@@ -624,21 +624,27 @@ def _refresh_savings_prices(
     if not model_services:
         return
     try:
+        deadline = time.monotonic() + request_timeout if request_timeout is not None else None
+        # App-server startup has one allowance for both phases. Reserve at least
+        # half for hosted rates even when a custom service lookup times out.
         aliases, unavailable = _savings_billing_models(
-            workspace, token, model_services, timeout=request_timeout or 10
+            workspace,
+            token,
+            model_services,
+            timeout=request_timeout / 2 if request_timeout is not None else 10,
         )
         hosted = {name for name in model_services if name.startswith("system.ai.")}
         hosted.update(aliases.values())
-        rates, reason = (
-            fetch_endpoint_rates(
-                workspace,
-                token,
-                sorted(hosted),
-                timeout=request_timeout or routing.REQUEST_TIMEOUT_S,
-            )
-            if hosted
-            else ([], None)
+        rates_timeout = (
+            deadline - time.monotonic() if deadline is not None else routing.REQUEST_TIMEOUT_S
         )
+        rates, reason = [], None
+        if hosted:
+            rates, reason = (
+                fetch_endpoint_rates(workspace, token, sorted(hosted), timeout=rates_timeout)
+                if rates_timeout > 0
+                else ([], "endpoint rates lookup timed out")
+            )
         if reason is not None:
             metrics.failure(
                 metrics.SAVINGS_PRICE_REFRESH_OPERATION,

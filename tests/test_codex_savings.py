@@ -1214,6 +1214,49 @@ def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypat
     assert read_price_cache(cache) is None
 
 
+@pytest.mark.parametrize(("rate_delay", "priced"), [(1.0, True), (8.0, False)])
+def test_bounded_price_refresh_reserves_time_for_hosted_rates(
+    tmp_path, monkeypatch, rate_delay, priced
+):
+    now = [0.0]
+    monkeypatch.setattr(v2, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    def unavailable_service(_name, _workspace, _token, *, timeout):
+        now[0] += timeout
+        return None, "model service lookup timed out"
+
+    def rates(_workspace, _token, models, *, timeout):
+        now[0] += min(rate_delay, timeout)
+        if rate_delay > timeout:
+            return [], "endpoint rates timed out"
+        return [
+            {
+                "model_service": model,
+                "costs": [
+                    {"unit": "USD", "token_costs": [{"token_type": "TOKEN_TYPE_INPUT", "cost": 1}]}
+                ],
+            }
+            for model in models
+        ], None
+
+    monkeypatch.setattr(v2, "get_model_service", unavailable_service)
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
+    cache = price_cache_path(tmp_path, WORKSPACE)
+    v2._refresh_savings_prices(
+        WORKSPACE,
+        "token",
+        [f"system.ai.{MAIN}", "team.models.worker"],
+        cache,
+        request_timeout=v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS,
+    )
+    # Custom metadata and rates share the startup allowance. A failed lookup
+    # cannot consume the time needed to cache otherwise available hosted prices.
+    assert now[0] <= v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
+    assert read_price_cache(cache) == ({MAIN: ModelPrice(input=Decimal(1))} if priced else None)
+    # Both failures remain retryable on the next app-server launch.
+    assert pricing.read_price_cache_keys(cache) == ({MAIN} if priced else set())
+
+
 def test_orchestrated_app_server_reuses_prices_across_launches(tmp_path, monkeypatch):
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
