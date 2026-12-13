@@ -20,6 +20,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlparse
 
 from rich.markup import escape
 
@@ -104,11 +105,13 @@ from ucode.managed_files import (
     reconcile_privileged_files,
     record_settings_passthrough,
     record_ug_picker,
+    record_ug_tracing,
     remove_privileged_tree,
     revert_managed_file,
     warn_managed_write_skipped,
     warn_skipped_settings_passthrough,
     windows_claude_managed_settings_path,
+    withdraw_ug_written_paths,
     withdrawn_list_items,
 )
 from ucode.mcp_oauth import (
@@ -252,6 +255,51 @@ CLAUDE_OTEL_TRACE_ENV_KEYS = (
 CLAUDE_OTEL_TRACE_PATHS = tuple(("env", key) for key in CLAUDE_OTEL_TRACE_ENV_KEYS) + (
     ("otelHeadersHelper",),
 )
+
+
+def _is_ug_otel_headers_helper(value: object) -> bool:
+    return isinstance(value, str) and re.search(r"\botel-headers\s+--host\b", value) is not None
+
+
+def _is_ug_otel_traces_endpoint(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    parsed = urlparse(value)
+    return (
+        parsed.scheme in ("http", "https")
+        and bool(parsed.netloc)
+        and parsed.path.rstrip("/") == "/ai-gateway/otel/v1/traces"
+    )
+
+
+def _settings_path_value(settings: dict, path: Sequence[str]) -> object:
+    node: object = settings
+    for key in path:
+        if not isinstance(node, dict) or key not in node:
+            return None
+        node = node[key]
+    return node
+
+
+def _presumed_ug_trace_leaves(settings: dict, workspace: str) -> list:
+    """Trace leaves in ``settings`` that only ug writes, for a manifest that never recorded them."""
+    env = settings.get("env")
+    env = env if isinstance(env, dict) else {}
+    leaves: list = []
+    has_ug_helper = _is_ug_otel_headers_helper(settings.get("otelHeadersHelper"))
+    endpoint = env.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+    # Only presume OTEL env keys belong to ug when paired with ug's own helper and gateway URL,
+    # so an admin's own Databricks traces URL + custom helper survives an older manifest.
+    if has_ug_helper and _is_ug_otel_traces_endpoint(endpoint):
+        leaves.append([["env", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"], endpoint])
+        leaves.extend(
+            [["env", key], value]
+            for key, value in _otel_trace_env(workspace).items()
+            if key != "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" and env.get(key) == value
+        )
+    if has_ug_helper:
+        leaves.append([["otelHeadersHelper"], settings["otelHeadersHelper"]])
+    return leaves
 
 
 def _otel_trace_env(workspace: str) -> dict[str, str]:
@@ -1966,14 +2014,18 @@ def write_tool_config(
         for key in CLAUDE_MANAGED_PICKER_KEYS
         if [key] in previous_keys and key not in overlay and (provider or parent_schema)
     ]
+    # ug owns the OTLP trace keys (and drops an admin's OTEL passthrough) only while it writes
+    # them, matching the conditionally-reserved `tracing` entries in ownership/claude.toml.
+    otel_reserved_paths = (
+        [list(path) for path in CLAUDE_OTEL_TRACE_PATHS] if should_write_tracing_settings else []
+    )
     managed_file_keys = list(managed_keys)
     for path in (
         [[key] for key in stale_picker_keys]
         + [["env", key] for key in CLAUDE_MANAGED_MODEL_ENV_KEYS]
         + [["env", key] for key in CLAUDE_CONDITIONAL_ENV_KEYS]
         + [["env", key] for key in CLAUDE_REMOVED_ENV_KEYS]
-        + [["env", key] for key in CLAUDE_OTEL_TRACE_ENV_KEYS]
-        + [["otelHeadersHelper"]]
+        + otel_reserved_paths
         + [["hooks", event] for event in ("PreToolUse", "SessionStart", "SubagentStart")]
     ):
         if path not in managed_file_keys:
@@ -1993,12 +2045,12 @@ def write_tool_config(
         )
         # Copy the overlay per file so merging into one base cannot affect the other.
         overlay_for_merge = copy.deepcopy(overlay)
-        should_preserve_managed_tracing = (
+        # With tracing off ug writes no trace settings and withdraws its own leftovers below,
+        # so its token-injecting helper can never stay paired with someone else's collector.
+        managed_tracing_off = (
             managed_settings_snapshots is not None and not should_write_tracing_settings
         )
-        # UG only owns managed-file telemetry while a workspace config actively enables it.
-        # Otherwise omit these paths from the overlay so the live managed values pass through.
-        if should_preserve_managed_tracing:
+        if managed_tracing_off:
             prune_key_paths(overlay_for_merge, [list(path) for path in CLAUDE_OTEL_TRACE_PATHS])
         if managed_settings_snapshots is not None:
             # The managed file outranks every launch scope, so a deny there could never be lifted
@@ -2100,6 +2152,12 @@ def write_tool_config(
                 merged_env.pop(key, None)
         if managed_settings_snapshots is None and not should_write_tracing_settings:
             prune_key_paths(merged, [list(path) for path in CLAUDE_OTEL_TRACE_PATHS])
+        elif managed_tracing_off:
+            # Withdraw only the trace values ug itself wrote; an author's own values pass through.
+            written = managed_settings_snapshots.ug_tracing
+            if written is None:
+                written = _presumed_ug_trace_leaves(merged, state["workspace"])
+            merged = withdraw_ug_written_paths(merged, managed_settings_snapshots, written)
         if not any(key in overlay_for_merge for key in CLAUDE_MANAGED_PICKER_KEYS):
             if managed_settings_snapshots is None:
                 for key in CLAUDE_MANAGED_PICKER_KEYS:
@@ -2222,6 +2280,7 @@ def write_tool_config(
             *(["WebSearch"] if withdraws_web_search else []),
         ],
         passthrough_leaves=passthrough.record(),
+        tracing_paths=otel_reserved_paths,
         auto_picker=not (provider or parent_schema or relayed)
         and auto_configuration_enabled(managed_manifest),
         # Managed smart routing whose configure-time environment resolves to the
@@ -2744,6 +2803,7 @@ def _reconcile_managed_settings(
     passthrough_leaves: list | None = None,
     auto_picker: bool = False,
     managed_auto_catalog: bool = False,
+    tracing_paths: Sequence[list[str]] = (),
 ) -> None:
     """Reconcile Claude Code's OS-managed settings so a bare ``claude`` uses the gateway.
 
@@ -2902,6 +2962,14 @@ def _reconcile_managed_settings(
         return
     mark_managed_file_verified(state, "claude", path)
     record_ug_picker("claude", {key: desired_settings[key] for key in picker_keys})
+    record_ug_tracing(
+        "claude",
+        [
+            [path, value]
+            for path in tracing_paths
+            if (value := _settings_path_value(desired_settings, path)) is not None
+        ],
+    )
     record_settings_passthrough("claude", passthrough_leaves or [])
 
 

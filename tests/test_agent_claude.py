@@ -2218,9 +2218,11 @@ class TestWriteToolConfigManagedSettings:
         self, tmp_path, monkeypatch, capsys
     ):
         self._sudo_counting_env(tmp_path, monkeypatch)
+        # otelHeadersHelper is reserved only while tracing writes it, so keep tracing on.
         state = {
             "workspace": WS,
             "codex_models": [],
+            "claude_otel_tracing": True,
             claude.SETTINGS_PASSTHROUGH_STATE_KEY: {
                 "apiKeyHelper": "echo x",
                 "allowManagedHooksOnly": True,
@@ -2263,6 +2265,212 @@ class TestWriteToolConfigManagedSettings:
         assert (
             managed_files.managed_file_snapshots("claude", json.loads).settings_passthrough is None
         )
+
+    def test_settings_passthrough_delivers_and_withdraws_otel_when_tracing_disabled(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        managed_path.write_text(json.dumps({"cleanupPeriodDays": 30}), encoding="utf-8")
+        admin_env = {key: f"admin-{key}" for key in claude.CLAUDE_OTEL_TRACE_ENV_KEYS}
+        state = {
+            "workspace": WS,
+            "codex_models": [],
+            claude.SETTINGS_PASSTHROUGH_STATE_KEY: {
+                "env": admin_env,
+                "otelHeadersHelper": "admin-otel-helper",
+                "cleanupPeriodDays": 7,
+            },
+        }
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+        written = json.loads(managed_path.read_text())
+        assert {key: written["env"][key] for key in admin_env} == admin_env
+        assert written["otelHeadersHelper"] == "admin-otel-helper"
+
+        state.pop(claude.SETTINGS_PASSTHROUGH_STATE_KEY)
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        managed = json.loads(managed_path.read_text())
+        assert "otelHeadersHelper" not in managed
+        assert not any(key in managed["env"] for key in claude.CLAUDE_OTEL_TRACE_ENV_KEYS)
+        assert managed["cleanupPeriodDays"] == 30
+
+    def test_tracing_turned_on_withdraws_delivered_otel_passthrough(self, tmp_path, monkeypatch):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        state = {
+            "workspace": WS,
+            "codex_models": [],
+            claude.SETTINGS_PASSTHROUGH_STATE_KEY: {
+                "env": {"OTEL_TRACES_EXPORTER": "admin-exporter"},
+                "otelHeadersHelper": "admin-otel-helper",
+            },
+        }
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+        written = json.loads(managed_path.read_text())
+        assert written["env"]["OTEL_TRACES_EXPORTER"] == "admin-exporter"
+
+        # Tracing turns on: the delivered keys are reserved, withdrawn, and replaced by ug's.
+        state["claude_otel_tracing"] = True
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert written["env"]["OTEL_TRACES_EXPORTER"] == "otlp"
+        assert written["env"]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == (
+            f"{WS}/ai-gateway/otel/v1/traces"
+        )
+        assert "otel-headers" in written["otelHeadersHelper"]
+
+    def test_tracing_turned_off_with_partial_otel_passthrough_drops_ug_helper(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        state = {"workspace": WS, "codex_models": [], "claude_otel_tracing": True}
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+        assert "otel-headers" in json.loads(managed_path.read_text())["otelHeadersHelper"]
+
+        # Admin sets its endpoint plus an exporter key matching ug's own value ("otlp"):
+        # ug's leftover helper and other trace keys must drop while both admin keys survive.
+        state.pop("claude_otel_tracing")
+        state[claude.SETTINGS_PASSTHROUGH_STATE_KEY] = {
+            "env": {
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://admin.example/traces",
+                "OTEL_TRACES_EXPORTER": "otlp",
+            }
+        }
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert (
+            written["env"]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == "https://admin.example/traces"
+        )
+        assert written["env"]["OTEL_TRACES_EXPORTER"] == "otlp"
+        assert "otelHeadersHelper" not in written
+        assert not any(
+            key in written["env"]
+            for key in claude.CLAUDE_OTEL_TRACE_ENV_KEYS
+            if key not in ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_TRACES_EXPORTER")
+        )
+
+    def test_tracing_turned_off_with_full_otel_passthrough_replaces_ug_values(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        state = {"workspace": WS, "codex_models": [], "claude_otel_tracing": True}
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        state.pop("claude_otel_tracing")
+        admin = {
+            "env": {key: f"admin-{key}" for key in claude.CLAUDE_OTEL_TRACE_ENV_KEYS},
+            "otelHeadersHelper": "admin-otel-helper",
+        }
+        state[claude.SETTINGS_PASSTHROUGH_STATE_KEY] = admin
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert {key: written["env"][key] for key in admin["env"]} == admin["env"]
+        assert written["otelHeadersHelper"] == "admin-otel-helper"
+
+    def test_tracing_turned_off_restores_it_telemetry_ug_overwrote(self, tmp_path, monkeypatch):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        it = {
+            "env": {"OTEL_TRACES_EXPORTER": "it-exporter", "CLAUDE_CODE_ENABLE_TELEMETRY": "1"},
+            "otelHeadersHelper": "it-otel-helper",
+        }
+        managed_path.write_text(json.dumps(it), encoding="utf-8")
+        state = {"workspace": WS, "codex_models": [], "claude_otel_tracing": True}
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+        assert "otel-headers" in json.loads(managed_path.read_text())["otelHeadersHelper"]
+
+        # Tracing off withdraws ug's values three-way, restoring the IT telemetry it
+        # displaced rather than deleting it.
+        state.pop("claude_otel_tracing")
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert written["env"]["OTEL_TRACES_EXPORTER"] == "it-exporter"
+        assert written["env"]["CLAUDE_CODE_ENABLE_TELEMETRY"] == "1"
+        assert written["otelHeadersHelper"] == "it-otel-helper"
+
+    def test_tracing_off_repeated_runs_keep_it_otel_added_after_ug_write(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        state = {"workspace": WS, "codex_models": []}
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        # IT adds its own telemetry after ug's first write; ug never wrote these values.
+        written = json.loads(managed_path.read_text())
+        written.setdefault("env", {})["OTEL_TRACES_EXPORTER"] = "it-exporter"
+        written["otelHeadersHelper"] = "it-otel-helper"
+        managed_path.write_text(json.dumps(written), encoding="utf-8")
+
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert written["env"]["OTEL_TRACES_EXPORTER"] == "it-exporter"
+        assert written["otelHeadersHelper"] == "it-otel-helper"
+
+    def test_tracing_off_keeps_it_edit_of_ug_trace_value(self, tmp_path, monkeypatch):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        state = {"workspace": WS, "codex_models": [], "claude_otel_tracing": True}
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        written["env"]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = "https://it.example/traces"
+        managed_path.write_text(json.dumps(written), encoding="utf-8")
+
+        state.pop("claude_otel_tracing")
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert written["env"]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == "https://it.example/traces"
+        assert "otelHeadersHelper" not in written
+        assert "OTEL_TRACES_EXPORTER" not in written["env"]
+
+    def test_tracing_off_without_trace_record_drops_ug_helper_and_other_ws_endpoint(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        # Seed a file as if an older ug (without ug_tracing in its manifest) wrote another workspace's trace settings.
+        other_ws = "https://other.cloud.databricks.com"
+        managed_path.write_text(
+            json.dumps(
+                {
+                    "env": claude._otel_trace_env(other_ws),
+                    "otelHeadersHelper": f"ug otel-headers --host {other_ws}",
+                }
+            ),
+            encoding="utf-8",
+        )
+        # No passthrough and no ug_tracing record: both the helper and other-workspace endpoint drop.
+        state = {"workspace": WS, "codex_models": []}
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert "otelHeadersHelper" not in written
+        assert not any(key in written["env"] for key in claude.CLAUDE_OTEL_TRACE_ENV_KEYS)
+
+    def test_tracing_off_without_trace_record_keeps_admin_databricks_otel_env(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        admin_env = {
+            "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+            "OTEL_TRACES_EXPORTER": "otlp",
+            "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/protobuf",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://admin-ws.cloud.databricks.com/ai-gateway/otel/v1/traces",
+        }
+        managed_path.write_text(
+            json.dumps({"env": admin_env, "otelHeadersHelper": "admin-otel-helper"}),
+            encoding="utf-8",
+        )
+        state = {"workspace": WS, "codex_models": []}
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert {key: written["env"][key] for key in admin_env} == admin_env
+        assert written["otelHeadersHelper"] == "admin-otel-helper"
 
     def test_settings_passthrough_mcp_allowlist_admits_ug_servers(self, tmp_path, monkeypatch):
         managed_path, sudo_writes = self._sudo_counting_env(tmp_path, monkeypatch)

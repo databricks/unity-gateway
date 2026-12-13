@@ -734,6 +734,8 @@ class ManagedFileSnapshots:
     ug_picker: dict | None = None
     # ``[path, value]`` leaves ug last delivered here from the admin's agent_native_settings.
     settings_passthrough: list | None = None
+    # ``[path, value]`` trace leaves ug last wrote here; None when never recorded (older manifest).
+    ug_tracing: list | None = None
 
 
 def managed_file_snapshots(tool: str, parser: ManagedParser) -> ManagedFileSnapshots:
@@ -761,11 +763,13 @@ def managed_file_snapshots(tool: str, parser: ManagedParser) -> ManagedFileSnaps
             return ManagedFileSnapshots(None, None)
         ug_picker = entry.get("ug_picker")
         passthrough = entry.get("settings_passthrough")
+        ug_tracing = entry.get("ug_tracing")
         return ManagedFileSnapshots(
             _parse(_snapshot_text(entry, "backup_file")),
             _parse(_snapshot_text(entry, "last_applied_file")),
             ug_picker if isinstance(ug_picker, dict) else None,
             passthrough if isinstance(passthrough, list) else None,
+            ug_tracing if isinstance(ug_tracing, list) else None,
         )
     except RuntimeError:
         return ManagedFileSnapshots(None, None)
@@ -789,6 +793,24 @@ def record_ug_picker(tool: str, picker: dict) -> None:
         entry["ug_picker"] = picker
     else:
         entry.pop("ug_picker", None)
+    _write_manifest(manifest)
+
+
+def record_ug_tracing(tool: str, leaves: list) -> None:
+    """Record the ``[path, value]`` trace leaves ug just wrote to ``tool``'s managed file.
+
+    Unlike the picker record, an empty list is kept: it tells a later run that ug wrote no trace
+    values, as opposed to an older manifest that never recorded them."""
+    if is_dry_run():
+        return
+    try:
+        manifest = _load_manifest()
+    except RuntimeError:
+        return
+    entry = _manifest_files(manifest).get(tool)
+    if not isinstance(entry, dict) or entry.get("ug_tracing") == leaves:
+        return
+    entry["ug_tracing"] = leaves
     _write_manifest(manifest)
 
 
@@ -1605,6 +1627,25 @@ def _three_way_revert(current: dict, original: dict, last: dict, paths: list) ->
         else:
             _delete_path_value(reverted, path)
     return reverted
+
+
+def withdraw_ug_written_paths(doc: dict, snapshots: ManagedFileSnapshots, written: list) -> dict:
+    """Withdraw the ``[path, value]`` leaves in ``written`` that ``doc`` still holds unchanged,
+    restoring the pre-ug baseline value; edited or foreign values pass through untouched."""
+    withdrawn = deepcopy(doc)
+    original = snapshots.original_before_ug or {}
+    for leaf in written:
+        if not isinstance(leaf, list) or len(leaf) != 2:
+            continue
+        path = _owned_path(leaf[0])
+        if path is None or _path_value(withdrawn, path) != leaf[1]:
+            continue
+        original_value = _path_value(original, path)
+        if original_value is _MISSING:
+            _delete_path_value(withdrawn, path)
+        else:
+            _set_path_value(withdrawn, path, original_value)
+    return withdrawn
 
 
 @dataclass
