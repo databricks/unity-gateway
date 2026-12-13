@@ -855,8 +855,10 @@ def test_prompt_route_bounds_the_router_call_for_both_agents(monkeypatch, agent)
     _prompt_routing_on(monkeypatch)
     monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
     # Scaled-down budgets keep the test fast; without the cap the router would be
-    # handed the whole ~2 s the token path left of the deadline.
-    monkeypatch.setattr(prompt_route_module, "PROMPT_HOOK_TIMEOUT_S", 4.0)
+    # handed the whole remaining deadline. The deadline is anchored on the module's
+    # process-start stand-in, so the test moves that anchor to now.
+    monkeypatch.setattr(prompt_route_module, "PROMPT_HOOK_TIMEOUT_S", 10.0)
+    monkeypatch.setattr(prompt_route_module, "_STARTED_AT", time.monotonic())
     monkeypatch.setattr(prompt_route_module, "ROUTE_SELECTION_TIMEOUT_S", 0.5)
     handed: list[float] = []
 
@@ -936,9 +938,13 @@ def test_down_router_fails_open_through_the_module_hook(monkeypatch, agent, caps
         "argv",
         ["orchestrator", "--agent", agent, "--host", "https://routing-test", "--model", "m"],
     )
-    # A broken hook must never block the agent: the down router emits no output at all.
+    # A broken route still answers the turn: main emits the native instruction,
+    # never silence.
     orchestrator.main()
-    assert capsys.readouterr().out == ""
+    emitted = json.loads(capsys.readouterr().out)
+    assert (
+        orchestrator.NATIVE_TURN_INSTRUCTION in emitted["hookSpecificOutput"]["additionalContext"]
+    )
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
@@ -971,8 +977,11 @@ def test_raising_router_leaves_a_clean_turn(monkeypatch, agent):
     }
     for kind in ("delegated", "pick", "task"):
         orchestrator._session_file(payload, kind).write_text("stale")
-    with pytest.raises(OSError):
-        orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    # A broken route still answers the turn with the native instruction, never
+    # silence: the turn's state is already reset, so the root must be told to work
+    # directly instead of getting neither an instruction nor the standing context.
+    assert orchestrator.NATIVE_TURN_INSTRUCTION in output["hookSpecificOutput"]["additionalContext"]
     for kind in ("delegated", "pick", "task"):
         assert not orchestrator._session_file(payload, kind).exists()
 
@@ -1016,3 +1025,37 @@ def test_claim_write_failure_fails_closed(monkeypatch, tmp_path):
     # context answers the prompt and no duplicate hook can each pay a router call.
     assert output is not None
     assert not orchestrator._session_file(payload, "pick").exists()
+
+
+def test_hung_refresh_finishes_inside_the_registered_timeout(monkeypatch):
+    """A refresh that ignores termination still dies inside the registered timeout.
+
+    The routing budget is measured from process start (the module's import stands in
+    for it) with the kill grace reserved inside it, so even a child that ignores
+    SIGTERM cannot push the hook past its own registration.
+    """
+    from ucode.smart_routing import prompt_route
+
+    monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+    monkeypatch.delenv("OAUTH_TOKEN", raising=False)
+    monkeypatch.setattr(prompt_route, "load_full_state", lambda: {"workspaces": {}})
+    monkeypatch.setattr(prompt_route, "TOKEN_REFRESH_SUBPROCESS_S", 0.0)
+    monkeypatch.setattr(prompt_route, "PROMPT_HOOK_TIMEOUT_S", 12.0)
+    monkeypatch.setattr(prompt_route, "_STARTED_AT", time.monotonic())
+    monkeypatch.setattr(
+        prompt_route,
+        "_refresh_token_child_argv",
+        lambda _host, _profile, force_refresh: [
+            sys.executable,
+            "-c",
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
+        ],
+    )
+    start = time.monotonic()
+    token = prompt_route._router_hook_token(
+        "https://w", None, False, prompt_route._routing_deadline()
+    )
+    elapsed = time.monotonic() - start
+    assert token is None
+    # The terminate-wait and kill-wait ran inside the registered budget, not past it.
+    assert elapsed < prompt_route.PROMPT_HOOK_TIMEOUT_S

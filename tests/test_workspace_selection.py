@@ -321,30 +321,29 @@ class TestHelperArgv:
         assert argv[argv.index("--profile") + 1] == "pro"
         assert "--force-refresh" in argv
 
+    def test_refresh_token_child_pins_the_launch_workspace(self, monkeypatch, capsys):
+        """The refresh child re-activates the launch's workspace before refreshing."""
+        from ucode.smart_routing import prompt_route
 
-def test_refresh_token_child_pins_the_launch_workspace(monkeypatch, capsys):
-    """The refresh child re-activates the launch's workspace before refreshing."""
-    from ucode.smart_routing import prompt_route
+        def refresh(_state, _workspace, **_kwargs):
+            # The selection must already be active when the refresh starts.
+            assert workspace_mod.workspace_headers(SHARED) == SELECTOR
+            return "minted"
 
-    def refresh(_state, _workspace, **_kwargs):
-        # The selection must already be active when the refresh starts.
-        assert workspace_mod.workspace_headers(SHARED) == SELECTOR
-        return "minted"
-
-    monkeypatch.setattr(prompt_route.custom_oauth, "launch_token", refresh)
-    monkeypatch.setattr(prompt_route, "load_full_state", lambda: {"workspaces": {}})
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["prompt_route", "--refresh-token", "--host", SHARED, "--workspace-id", WSID],
-    )
-    try:
-        prompt_route.main()
-        assert json.loads(capsys.readouterr().out) == {"token": "minted"}
-    finally:
-        # pin() is process-global; restore the selection for the rest of the worker.
-        workspace_mod._pinned = False
-        workspace_mod.activate(None, None)
+        monkeypatch.setattr(prompt_route.custom_oauth, "launch_token", refresh)
+        monkeypatch.setattr(prompt_route, "load_full_state", lambda: {"workspaces": {}})
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["prompt_route", "--refresh-token", "--host", SHARED, "--workspace-id", WSID],
+        )
+        try:
+            prompt_route.main()
+            assert json.loads(capsys.readouterr().out) == {"token": "minted"}
+        finally:
+            # pin() is process-global; restore the selection for the rest of the worker.
+            workspace_mod._pinned = False
+            workspace_mod.activate(None, None)
 
     def test_codex_first_prompt_route_command(self, selected, tmp_path, monkeypatch):
         routing_file = tmp_path / "routing.json"

@@ -278,6 +278,7 @@ def serve_first_prompt_socket(
     def serve() -> None:
         attempted = False
         claimed = False
+        released = False
         held_prompt: str | None = None
         server = None
         bound = False
@@ -367,15 +368,18 @@ def serve_first_prompt_socket(
                         elif (
                             is_route
                             and claimed
+                            and not released
                             and not is_command
                             and isinstance(prompt, str)
                             and prompt.strip()
                         ):
                             # Replayed prompt was submitted; UserPromptSubmit hook fires again.
                             # The hold records the prompt it consumed instead of clearing
-                            # the record: the module hook runs for this event in parallel
-                            # and must still defer that one prompt whichever order its
-                            # read lands in, while every later prompt routes normally.
+                            # the record, once: the module hook runs for this event in
+                            # parallel and must still defer that one prompt whichever
+                            # order its read lands in, while no later prompt rewrites
+                            # the marker the module hook's read releases.
+                            released = True
                             submitted = prompt
                             try:
                                 _publish_hold_record(

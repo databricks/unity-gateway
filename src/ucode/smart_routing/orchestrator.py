@@ -2397,7 +2397,13 @@ def hook_output(payload: object, *, agent: str, launch: dict | None = None) -> d
                     _remove_state_file(marker)
         return None
     if event == "UserPromptSubmit":
-        routed = routed_prompt_output(payload, agent=agent, launch=launch)
+        try:
+            routed = routed_prompt_output(payload, agent=agent, launch=launch)
+        except Exception as error:  # noqa: BLE001 - a broken route must still answer the turn
+            # The turn's previous state is already reset, so the root gets the native
+            # instruction instead of neither an instruction nor the standing context.
+            _log_state_failure("prompt route", error)
+            routed = _native_turn_output()
         if routed is not None:
             # The routed turn instruction replaces the standing context for this event:
             # it carries the turn's workflow (compact on Claude) and supersedes the

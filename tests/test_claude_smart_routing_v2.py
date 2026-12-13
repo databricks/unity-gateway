@@ -1058,6 +1058,18 @@ class TestFirstPromptHook:
             )
             assert routed == ["fix the tests"]
             assert hold_calls == ["fix the parser"]
+            # A later turn that repeats the held text routes normally too: the
+            # consumed marker is one shot, released by the replay's read, and the
+            # hold never rewrites it for a later prompt.
+            repeated = {**payload, "turn_id": "turn3", "prompt": "fix the parser"}
+            assert claude_pty.request_first_prompt_route(socket_path, repeated) == {
+                "action": "allow"
+            }
+            orchestrator.hook_output(
+                repeated, agent="claude", launch={"host": "https://w", "models": ["x"]}
+            )
+            assert routed == ["fix the tests", "fix the parser"]
+            assert hold_calls == ["fix the parser"]
         finally:
             stop.set()
             server.join(5)

@@ -44,6 +44,22 @@ PROMPT_HOOK_TIMEOUT_S = 35.0
 ROUTE_SELECTION_TIMEOUT_S = 20.0
 # The grace a killed refresh child gets between terminate and kill.
 REFRESH_KILL_GRACE_S = 2.0
+# The hook process is registered with PROMPT_HOOK_TIMEOUT_S from its launch; this
+# module imports early in that process, so its import time stands in for process
+# start. The emission margin keeps the output inside the registration, and the kill
+# reserve leaves room to terminate an abandoned refresh after the routing deadline,
+# so the whole route — startup, token, router call, kill — stays strictly under the
+# registered timeout instead of just the post-import remainder.
+_STARTED_AT = time.monotonic()
+EMISSION_MARGIN_S = 2.0
+KILL_RESERVE_S = 2 * REFRESH_KILL_GRACE_S + 1.0
+
+
+def _routing_deadline() -> float:
+    """The absolute deadline for every routing step, measured from process start."""
+    return _STARTED_AT + PROMPT_HOOK_TIMEOUT_S - EMISSION_MARGIN_S - KILL_RESERVE_S
+
+
 # A new session gives the refresh child its own process group, so the whole
 # group — the child plus any `databricks auth` process it started — can be killed
 # at the deadline instead of outliving the hook. POSIX only; elsewhere the child
@@ -188,7 +204,7 @@ def prompt_route_decision(payload, agent, host, profile, use_pat, models, provid
     ``ROUTE_SELECTION_TIMEOUT_S`` on either agent.
     """
     prompt = payload.get("prompt")
-    deadline = time.monotonic() + PROMPT_HOOK_TIMEOUT_S - 2.0
+    deadline = _routing_deadline()
     token = _router_hook_token(host, profile, use_pat, deadline) if host else None
     if not (host and token and isinstance(prompt, str) and prompt.strip()):
         return None

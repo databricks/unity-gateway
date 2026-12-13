@@ -71,14 +71,25 @@ def held_prompt_digest(prompt: str) -> str:
 
 # The hold's record once its held prompt has been submitted: the consumed digest. The
 # module hook runs for the replay event in parallel with the hold's own release, so
-# ownership must not depend on which read lands first: a consumed record still owns
-# exactly the prompt it names, and every later prompt routes normally.
+# ownership must not depend on which read lands first. The marker is one shot: the
+# first read it defers also releases it, so a later turn that repeats the held text
+# routes normally instead of deferring forever.
 HOLD_CONSUMED_PREFIX = "consumed:"
 
 
 def consumed_hold_record(prompt: str) -> str:
     """The hold's record once its held prompt has been submitted: the consumed digest."""
     return f"{HOLD_CONSUMED_PREFIX}{held_prompt_digest(prompt)}"
+
+
+def _release_consumed_record(path: Path) -> None:
+    """Release the consumed marker so no later turn reads it as owning its prompt."""
+    from contextlib import suppress
+
+    from ucode.smart_routing.orchestrator import _write_private_text
+
+    with suppress(OSError):
+        _write_private_text(held_prompt_record(path), "")
 
 
 def first_prompt_hold_owns(prompt: object) -> bool:
@@ -113,7 +124,7 @@ def first_prompt_hold_owns(prompt: object) -> bool:
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
             probe.setblocking(False)
-            return probe.connect_ex(str(path)) in (
+            owned = probe.connect_ex(str(path)) in (
                 0,
                 errno.EAGAIN,
                 errno.EWOULDBLOCK,
@@ -121,6 +132,11 @@ def first_prompt_hold_owns(prompt: object) -> bool:
             )
     except OSError:
         return False
+    if owned and consumed == digest:
+        # One shot: the replay's read defers and releases the marker, so a later turn
+        # that repeats the held text routes normally.
+        _release_consumed_record(path)
+    return owned
 
 
 def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
