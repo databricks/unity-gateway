@@ -1055,7 +1055,15 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                 ):
                     try:
                         backend_sampler = tasks.StartupBackendSampler(
-                            app.pid, str(Path.home()), mcp_state["warmBackends"]
+                            app.pid,
+                            str(Path.home()),
+                            mcp_state["warmBackends"],
+                            references=tasks.profile_environment_candidates(
+                                Path.home() / DESKTOP_PROFILE,
+                                tasks.FIXTURE["mcpServer"],
+                                os.environ,
+                            ),
+                            warmup_cwd=tasks.diagnostic_current_cwd(),
                         )
                     except RuntimeError:
                         mcp_state["earlyBackendReuse"] = {"status": "unavailable"}

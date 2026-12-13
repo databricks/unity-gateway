@@ -530,6 +530,11 @@ sys.stdin.readline()
         desktop.pid,
         str(tmp_path),
         {"fullEnvironment": warm_observation},
+        references={
+            "fullEnvironment": {**environment, "DATABRICKS_BEARER": "other-component-bearer"},
+            "defaultEnvironment": dict(environment),
+        },
+        warmup_cwd=os.getcwd(),
         timeout=15,
         interval=0.1,
     )
@@ -542,6 +547,24 @@ sys.stdin.readline()
         early = sampler.snapshot()
         assert early["status"] == "matched"
         assert early["desktopPid"] == desktop.pid
+        diagnostic = early["identityDiagnostics"]
+        assert diagnostic["status"] == "available"
+        assert diagnostic["externalBearerCommand"] is False
+        assert diagnostic["cwdMatchesWarmup"] is True
+        assert diagnostic["processStartEnvironment"]["fullEnvironment"] == {
+            "differentKeys": ["DATABRICKS_BEARER"],
+            "otherDifferenceCount": 0,
+            "externalBearerCommand": False,
+            "cwdInIdentity": diagnostic["cwdInIdentity"],
+        }
+        assert diagnostic["processStartEnvironment"]["defaultEnvironment"] == {
+            "differentKeys": [],
+            "otherDifferenceCount": 0,
+            "externalBearerCommand": False,
+            "cwdInIdentity": diagnostic["cwdInIdentity"],
+        }
+        assert "component-bearer" not in json.dumps(early)
+        assert os.getcwd() not in json.dumps(early)
         assert discarded.snapshot() == discarded_result
         desktop.stdin.write("close\n")
         desktop.stdin.flush()

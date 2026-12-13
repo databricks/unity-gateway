@@ -13,12 +13,9 @@ from pathlib import Path
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
-DEFAULT_KEYS = (
-    ("APPDATA", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH", "PROCESSOR_ARCHITECTURE")
-    + ("SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "USERNAME", "USERPROFILE", "PROGRAMFILES")
-    if os.name == "nt"
-    else ("HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER")
-)
+DEFAULT_KEYS = runpy.run_path(str(Path(__file__).parent / "mcp-identity-diagnostics.py"))[
+    "DEFAULT_KEYS"
+]
 INITIALIZE = {
     "jsonrpc": "2.0",
     "id": 1,

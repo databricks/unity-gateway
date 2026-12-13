@@ -4,6 +4,7 @@ import itertools
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import threading
@@ -15,9 +16,10 @@ from ucode.os_compatibility import subprocess_cross_os as process
 MAX_PROCESSES = 256
 MAX_ENDPOINTS = 256
 REMOTE_LOOPBACK = re.compile(r"->(?:127\.0\.0\.1|\[::1\]):(\d+)(?:\s|$)")
+identity = runpy.run_path(str(Path(__file__).parent / "mcp-identity-diagnostics.py"))
 
 
-def connected_backends(root_pid, home):
+def connected_backends(root_pid, home, *, include_clients=False):
     lsof = shutil.which("lsof")
     ps = shutil.which("ps")
     if os.name != "posix" or not lsof or not ps or not home or type(root_pid) is not int:
@@ -59,11 +61,14 @@ def connected_backends(root_pid, home):
         )
         if result.returncode not in (0, 1):
             return {"status": "unavailable", "backends": []}
-        ports = {
-            int(match.group(1))
-            for line in result.stdout.splitlines()
-            if line.startswith("n") and (match := REMOTE_LOOPBACK.search(line))
-        }
+        clients_by_port = {}
+        current_pid = None
+        for line in result.stdout.splitlines():
+            if line.startswith("p") and line[1:].isdecimal():
+                current_pid = int(line[1:])
+            elif line.startswith("n") and (match := REMOTE_LOOPBACK.search(line)):
+                clients_by_port.setdefault(int(match.group(1)), set()).add(current_pid)
+        ports = set(clients_by_port)
         root = Path(home) / ".ucode/mcp-proxy"
         endpoints = list(itertools.islice(root.glob("*/endpoint.json"), MAX_ENDPOINTS + 1))
         if len(endpoints) > MAX_ENDPOINTS:
@@ -80,7 +85,14 @@ def connected_backends(root_pid, home):
             pid, port = metadata.get("pid"), metadata.get("port")
             if type(pid) is int and pid > 1 and type(port) is int and port in ports:
                 backends.append({"pid": pid, "port": port})
-        return {"status": "observed", "backends": sorted(backends, key=lambda x: x["pid"])}
+        observation = {"status": "observed", "backends": sorted(backends, key=lambda x: x["pid"])}
+        if include_clients:
+            observation["clients"] = [
+                {"pid": pid, "backend": backend}
+                for backend in backends
+                for pid in sorted(p for p in clients_by_port[backend["port"]] if p is not None)
+            ]
+        return observation
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         if type(exc).__name__ == "ProbeStopped":
             raise
@@ -118,7 +130,9 @@ def compare_backends(warmups, desktop):
 
 
 class StartupBackendSampler:
-    def __init__(self, root_pid, home, warmups, *, timeout=60, interval=1):
+    def __init__(
+        self, root_pid, home, warmups, *, references=None, warmup_cwd=None, timeout=60, interval=1
+    ):
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._samples = 0
@@ -126,13 +140,45 @@ class StartupBackendSampler:
 
         def sample():
             started = time.monotonic()
+            diagnostics = None
+            diagnostic_attempts = 0
             while not self._stop.is_set() and time.monotonic() - started < timeout:
                 observation = {}
                 try:
-                    observation = connected_backends(root_pid, home)
+                    observation = connected_backends(
+                        root_pid, home, include_clients=references is not None
+                    )
                     result = compare_backends(warmups, observation)
                 except Exception:
                     result = {"status": "unavailable"}
+                if references is not None and diagnostics is None and observation.get("clients"):
+                    try:
+                        diagnostic_attempts += 1
+                        client = observation["clients"][0]
+                        actual = identity["process_environment"](client["pid"])
+                        if actual is not None:
+                            diagnostics = {
+                                "status": "available",
+                                "clientPid": client["pid"],
+                                "backend": client["backend"],
+                                "elapsedSeconds": round(time.monotonic() - started, 3),
+                                "externalBearerCommand": identity["external_bearer_command"](
+                                    actual
+                                ),
+                                "cwdInIdentity": identity["cwd_in_identity"](actual),
+                                "cwdMatchesWarmup": identity["cwd_matches"](
+                                    client["pid"], warmup_cwd
+                                )
+                                if warmup_cwd is not None
+                                else None,
+                                "processStartEnvironment": identity["compare_start_environments"](
+                                    actual, references
+                                ),
+                            }
+                        elif diagnostic_attempts >= 3:
+                            diagnostics = {"status": "unavailable", "reason": "process_inspection"}
+                    except Exception:
+                        diagnostics = {"status": "unavailable", "reason": "process_inspection"}
                 with self._lock:
                     if self._stop.is_set():
                         return
@@ -147,6 +193,15 @@ class StartupBackendSampler:
                             "desktopPid": root_pid,
                             "samples": self._samples,
                             "elapsedSeconds": round(time.monotonic() - started, 3),
+                            "identityDiagnostics": diagnostics
+                            or {
+                                "status": "unavailable",
+                                "reason": "process_inspection"
+                                if diagnostic_attempts
+                                else "client_not_observed"
+                                if references is not None
+                                else "reference_unavailable",
+                            },
                         }
                     else:
                         self._result["samples"] = self._samples

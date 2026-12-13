@@ -3,6 +3,7 @@ import logging
 import os
 import runpy
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -18,6 +19,7 @@ capture_connector_trace = diagnostics["capture_connector_trace"]
 READINESS = DIAGNOSTICS.parents[1] / "connector-readiness.py"
 warm_shared_backend = runpy.run_path(str(READINESS))["warm_shared_backend"]
 checker = runpy.run_path(str(READINESS.parent / "mcp-connect-check.py"))
+identity = runpy.run_path(str(READINESS.parent / "mcp-identity-diagnostics.py"))
 
 
 def test_connector_failure_artifact_keeps_correlated_metadata_without_payloads(tmp_path):
@@ -173,6 +175,61 @@ def test_connector_timeout_is_a_distinct_runtime_error(tmp_path):
     log.write_text("")
     with pytest.raises(readiness["ConnectorTimeout"], match="web_search connector did not connect"):
         readiness["wait_for_connector"](log, 0, "", time.monotonic() - 1)
+
+
+def test_identity_diagnostics_compare_keys_without_values_or_hashes():
+    raw = (
+        struct.pack("=i", 2)
+        + b"/tmp/python\0\0python\0script.py\0"
+        + b"PATH=/desktop path\0DATABRICKS_BEARER=desktop-secret\0XDG_CUSTOM=private\0"
+    )
+    actual = identity["_darwin_environment"](raw)
+    baseline = {"PATH": "/warm path", "DATABRICKS_BEARER": "warm-secret"}
+    result = identity["compare_start_environments"](actual, {"fullEnvironment": baseline})
+    assert result == {
+        "fullEnvironment": {
+            "differentKeys": ["DATABRICKS_BEARER", "PATH"],
+            "otherDifferenceCount": 1,
+            "externalBearerCommand": False,
+            "cwdInIdentity": False,
+        }
+    }
+    serialized = json.dumps(result)
+    assert all(value not in serialized for value in ("desktop-secret", "warm-secret", "private"))
+    actual = {"DATABRICKS_BEARER_COMMAND": "secret-command", "PRIVATE_NAME": "secret-value"}
+    result = identity["compare_start_environments"](actual, {"fullEnvironment": {}})
+    assert result["fullEnvironment"] == {
+        "differentKeys": ["DATABRICKS_BEARER_COMMAND"],
+        "otherDifferenceCount": 1,
+        "externalBearerCommand": False,
+        "cwdInIdentity": True,
+    }
+    assert all(
+        value not in json.dumps(result)
+        for value in ("secret-command", "secret-value", "PRIVATE_NAME")
+    )
+    with pytest.raises(ValueError):
+        identity["_darwin_environment"](struct.pack("=i", 2) + b"/tmp/python\0\0one\0")
+    assert identity["external_bearer_command"]({"DATABRICKS_BEARER_COMMAND": "  "}) is False
+    assert identity["cwd_in_identity"]({"PATH": "/bin", "DATABRICKS_BEARER_COMMAND": "  "})
+    assert identity["cwd_in_identity"]({"PATH": "/bin", "DATABRICKS_BEARER_COMMAND": "cmd"})
+    assert identity["cwd_in_identity"]({"PATH": "relative"})
+    assert not identity["cwd_in_identity"]({"PATH": "/bin"})
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process cwd inspection requires POSIX")
+def test_identity_diagnostics_compares_process_cwd_without_recording_paths(tmp_path):
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+    )
+    try:
+        assert identity["cwd_matches"](child.pid, str(tmp_path)) is True
+        assert identity["cwd_matches"](child.pid, os.getcwd()) is False
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
 
 
 @pytest.mark.parametrize(
