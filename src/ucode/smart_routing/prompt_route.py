@@ -21,7 +21,7 @@ import signal
 import subprocess
 import sys
 import time
-from contextlib import suppress
+from contextlib import redirect_stdout, suppress
 
 from ucode import custom_oauth, tls
 from ucode.constants import AGENT_CLAUDE
@@ -29,6 +29,7 @@ from ucode.databricks import ensure_pat_bearer
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import load_full_state
 from ucode.workspace import pin, workspace_id_args
+from ucode.workspace_key import workspace_key
 
 # The `databricks auth token` subprocess a refresh starts with, its own timeout
 # bounding that first wait; the refresh's later steps (the `auth login --help` probe,
@@ -265,9 +266,19 @@ def main() -> None:
         # Re-activate the launch's workspace before any state load can move the
         # selection, the same way the parent hook pins itself.
         pin(args.host, args.workspace_id)
-    state = {**load_full_state().get("workspaces", {}).get(args.host, {}), "profile": args.profile}
+    # The state key carries the workspace id on a multi-workspace host, so the
+    # refresh finds the launch's own custom-OAuth client there.
+    state = {
+        **load_full_state()
+        .get("workspaces", {})
+        .get(workspace_key(args.host, args.workspace_id), {}),
+        "profile": args.profile,
+    }
     try:
-        token = custom_oauth.launch_token(state, args.host, force_refresh=args.force_refresh)
+        # The login path may talk; its stdout would break the parent's single JSON
+        # line, so it goes to stderr — which the parent drops entirely.
+        with redirect_stdout(sys.stderr):
+            token = custom_oauth.launch_token(state, args.host, force_refresh=args.force_refresh)
     except RuntimeError:
         token = None
     print(json.dumps({"token": token}))

@@ -355,6 +355,39 @@ class TestHelperArgv:
         assert argv[argv.index("--profile") + 1] == "pro"
         assert "--force-refresh" in argv
 
+    def test_refresh_token_child_reads_the_selected_workspace_state(self, monkeypatch, capsys):
+        """The refresh child finds the launch's workspace state on a multi-workspace host."""
+        from ucode.smart_routing import prompt_route
+        from ucode.workspace_key import workspace_key
+
+        seen: dict = {}
+
+        def refresh(state, _workspace, **_kwargs):
+            seen.update(state)
+            return "minted"
+
+        monkeypatch.setattr(prompt_route.custom_oauth, "launch_token", refresh)
+        monkeypatch.setattr(
+            prompt_route,
+            "load_full_state",
+            lambda: {
+                "workspaces": {
+                    workspace_key(SHARED, WSID): {
+                        "custom_oauth": {"client_id": "the-launch-client"}
+                    },
+                }
+            },
+        )
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["prompt_route", "--refresh-token", "--host", SHARED, "--workspace-id", WSID],
+        )
+        prompt_route.main()
+        assert json.loads(capsys.readouterr().out) == {"token": "minted"}
+        # The keyed entry — not some other workspace's or the host default — minted it.
+        assert seen["custom_oauth"]["client_id"] == "the-launch-client"
+
     def test_refresh_token_child_pins_the_launch_workspace(self, monkeypatch, capsys):
         """The refresh child re-activates the launch's workspace before refreshing."""
         from ucode.smart_routing import prompt_route

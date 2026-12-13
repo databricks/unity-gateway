@@ -1261,7 +1261,7 @@ def _prompt_route_claimed(payload: dict) -> bool:
     return claim is not None and claim.is_file()
 
 
-def prompt_route_claim(payload: dict, *, agent: str) -> bool:
+def prompt_route_claim(payload: dict) -> bool:
     """Claim this prompt event's routing call; False when a duplicate hook already made it.
 
     Duplicate hook registrations fire for the same prompt event, so the claim is keyed on the
@@ -1636,7 +1636,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
         # orchestrator hook supplies the standing context instead.
         return None
     try:
-        if not prompt_route_claim(payload, agent=agent):
+        if not prompt_route_claim(payload):
             # A duplicate hook for a prompt that is already being routed.
             return None
         # Reset the last turn's publication before any step that can fail: the checks

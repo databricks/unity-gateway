@@ -1152,7 +1152,7 @@ def test_raising_route_step_still_clears_the_last_turn(monkeypatch):
         codex_routing, "request_routing_decision", lambda *_a, **_k: pytest.fail("routed")
     )
 
-    def broken_claim(payload, *, agent):
+    def broken_claim(payload):
         raise OSError("claim write failed")
 
     monkeypatch.setattr(orchestrator, "prompt_route_claim", broken_claim)
@@ -1170,3 +1170,44 @@ def test_raising_route_step_still_clears_the_last_turn(monkeypatch):
     assert orchestrator.NATIVE_TURN_INSTRUCTION in output["hookSpecificOutput"]["additionalContext"]
     for kind in ("delegated", "pick"):
         assert not orchestrator._session_file(payload, kind).exists()
+
+
+def test_refresh_child_keeps_stdout_to_the_json_line(monkeypatch, capsys):
+    """Login-path chatter goes to stderr, so the parent's stdout stays one JSON line."""
+    from ucode.smart_routing import prompt_route
+
+    def chatty_refresh(_state, _workspace, **_kwargs):
+        print("re-authenticating: follow the browser flow")
+        print("second banner line")
+        return "minted"
+
+    monkeypatch.setattr(prompt_route.custom_oauth, "launch_token", chatty_refresh)
+    monkeypatch.setattr(prompt_route, "load_full_state", lambda: {"workspaces": {}})
+    monkeypatch.setattr(sys, "argv", ["prompt_route", "--refresh-token", "--host", "https://w"])
+    prompt_route.main()
+    captured = capsys.readouterr()
+    assert captured.out == '{"token": "minted"}\n'
+    assert "re-authenticating" in captured.err
+
+
+def test_parent_parses_the_token_despite_child_stderr_noise(monkeypatch):
+    """A refresh child that chatters on stderr still hands its token through."""
+    from ucode.smart_routing import prompt_route
+
+    monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+    monkeypatch.delenv("OAUTH_TOKEN", raising=False)
+    monkeypatch.setattr(prompt_route, "load_full_state", lambda: {"workspaces": {}})
+    monkeypatch.setattr(prompt_route, "TOKEN_REFRESH_SUBPROCESS_S", 0.0)
+    monkeypatch.setattr(
+        prompt_route,
+        "_refresh_token_child_argv",
+        lambda _host, _profile, force_refresh: [
+            sys.executable,
+            "-c",
+            "import json, sys; print('login chatter', file=sys.stderr); "
+            "print(json.dumps({'token': 'minted'}))",
+        ],
+    )
+    assert (
+        prompt_route._router_hook_token("https://w", None, False, time.monotonic() + 20) == "minted"
+    )
