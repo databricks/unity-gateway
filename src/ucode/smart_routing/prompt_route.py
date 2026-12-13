@@ -28,6 +28,7 @@ from ucode.constants import AGENT_CLAUDE
 from ucode.databricks import ensure_pat_bearer
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import load_full_state
+from ucode.workspace import pin, workspace_id_args
 
 # The `databricks auth token` subprocess a refresh starts with, its own timeout
 # bounding that first wait; the refresh's later steps (the `auth login --help` probe,
@@ -77,6 +78,9 @@ def _refresh_token_child_argv(host: str, profile: str | None, *, force_refresh: 
         "--refresh-token",
         "--host",
         host,
+        # The parent hook is pinned to the launch's workspace; this child is a fresh
+        # process, so it carries the same selector args and re-pins itself below.
+        *workspace_id_args(host),
     ]
     if profile:
         argv += ["--profile", profile]
@@ -233,11 +237,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--refresh-token", action="store_true")
     parser.add_argument("--host", required=True)
+    parser.add_argument("--workspace-id")
     parser.add_argument("--profile")
     parser.add_argument("--force-refresh", action="store_true")
     args = parser.parse_args()
     if not args.refresh_token:
         return
+    if args.workspace_id:
+        # Re-activate the launch's workspace before any state load can move the
+        # selection, the same way the parent hook pins itself.
+        pin(args.host, args.workspace_id)
     state = {**load_full_state().get("workspaces", {}).get(args.host, {}), "profile": args.profile}
     try:
         token = custom_oauth.launch_token(state, args.host, force_refresh=args.force_refresh)

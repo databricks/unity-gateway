@@ -939,3 +939,80 @@ def test_down_router_fails_open_through_the_module_hook(monkeypatch, agent, caps
     # A broken hook must never block the agent: the down router emits no output at all.
     orchestrator.main()
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_raising_router_leaves_a_clean_turn(monkeypatch, agent):
+    """A router that raises after the claim leaves no stale publication behind.
+
+    The claim is already written when the router call fails, so the turn's reset
+    must have happened before the call: a stale pick or delegated marker from the
+    previous turn must never pin this turn's spawns.
+    """
+    from ucode.smart_routing import codex_routing, v2
+    from ucode.smart_routing import prompt_route as prompt_route_module
+
+    _prompt_routing_on(monkeypatch)
+    _priced_root(monkeypatch, agent)
+    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+
+    def down_router(*_args, **_kwargs):
+        raise OSError("routes:select unreachable")
+
+    if agent == AGENT_CLAUDE:
+        monkeypatch.setattr(v2, "request_claude_routing_decision", down_router)
+    else:
+        monkeypatch.setattr(codex_routing, "request_routing_decision", down_router)
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn1",
+        "prompt": "fix the parser",
+    }
+    for kind in ("delegated", "pick", "task"):
+        orchestrator._session_file(payload, kind).write_text("stale")
+    with pytest.raises(OSError):
+        orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    for kind in ("delegated", "pick", "task"):
+        assert not orchestrator._session_file(payload, kind).exists()
+
+
+def test_claim_write_failure_fails_closed(monkeypatch, tmp_path):
+    """A prompt whose claim cannot be written never reaches the router."""
+    from ucode.smart_routing import codex_routing, v2
+    from ucode.smart_routing import prompt_route as prompt_route_module
+
+    _prompt_routing_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(
+        v2, "request_claude_routing_decision", lambda *_a, **_k: pytest.fail("routed")
+    )
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: pytest.fail("routed")
+    )
+    real_session_file = orchestrator._session_file
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory")
+
+    def unwritable_claim(payload, kind):
+        path = real_session_file(payload, kind)
+        if path is not None and kind.startswith("prompt-routed-"):
+            # A claim path whose parent is a file: the open fails with OSError.
+            return blocker / path.name
+        return path
+
+    monkeypatch.setattr(orchestrator, "_session_file", unwritable_claim)
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn1",
+        "prompt": "fix the parser",
+    }
+    output = orchestrator.hook_output(
+        payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+    )
+    # The claim could not be written, so the event fails closed: the standing
+    # context answers the prompt and no duplicate hook can each pay a router call.
+    assert output is not None
+    assert not orchestrator._session_file(payload, "pick").exists()

@@ -61,12 +61,24 @@ def sync_first_prompt_hook(doc: dict, executable: str) -> None:
 
 
 def held_prompt_record(socket_path: Path) -> Path:
-    """The hold's record of the prompt it blocked, empty once its replay is submitted."""
+    """The hold's record of the prompt it blocked, consumed once its replay is submitted."""
     return socket_path.with_name(socket_path.name + ".held")
 
 
 def held_prompt_digest(prompt: str) -> str:
     return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+
+
+# The hold's record once its held prompt has been submitted: the consumed digest. The
+# module hook runs for the replay event in parallel with the hold's own release, so
+# ownership must not depend on which read lands first: a consumed record still owns
+# exactly the prompt it names, and every later prompt routes normally.
+HOLD_CONSUMED_PREFIX = "consumed:"
+
+
+def consumed_hold_record(prompt: str) -> str:
+    """The hold's record once its held prompt has been submitted: the consumed digest."""
+    return f"{HOLD_CONSUMED_PREFIX}{held_prompt_digest(prompt)}"
 
 
 def first_prompt_hold_owns(prompt: object) -> bool:
@@ -92,7 +104,8 @@ def first_prompt_hold_owns(prompt: object) -> bool:
         record = HOLD_PENDING
     except (OSError, UnicodeError):
         return False
-    if record != HOLD_PENDING and record != digest:
+    consumed = record.startswith(HOLD_CONSUMED_PREFIX) and record[len(HOLD_CONSUMED_PREFIX) :]
+    if record != HOLD_PENDING and record != digest and consumed != digest:
         return False
     # A stale socket and digest can survive failed cleanup; only a live hold owns a prompt.
     if not hasattr(socket, "AF_UNIX"):

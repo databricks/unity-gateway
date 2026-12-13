@@ -975,6 +975,94 @@ class TestFirstPromptHook:
             server.join(5)
 
     @requires_pty
+    def test_replay_after_the_hold_released_still_defers(self, tmp_path, monkeypatch):
+        """The module hook defers the replay even when it reads after the release.
+
+        Claude runs the first-prompt hook and the module hook for the replay event in
+        parallel: the hold records the prompt it consumed, so whichever order the
+        module hook's read lands in, that one prompt never pays a second router call.
+        """
+        from ucode.smart_routing import claude_pty
+
+        controls: dict[str, str] = {}
+        session_env.start_session(controls)
+        for key, value in controls.items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.setenv(
+            v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+            config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0,
+        )
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+        from ucode.smart_routing import prompt_route as prompt_route_module
+
+        monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *a, **_k: "token")
+        hold_calls: list[str] = []
+        socket_path = tmp_path / "first.sock"
+        stop, ready = threading.Event(), threading.Event()
+
+        def route_once(prompt: str):
+            hold_calls.append(prompt)
+            return claude_pty.FirstPromptRoute(
+                model="sonnet", display_model="sonnet", rationale="Narrow task"
+            )
+
+        server = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            route_once,
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        payload = {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "s1",
+            "turn_id": "turn1",
+            "prompt": "fix the parser",
+        }
+        try:
+            assert ready.wait(5)
+            monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+            assert claude_pty.request_first_prompt_route(socket_path, payload)["action"] == (
+                "block"
+            )
+            # The replay is submitted: the hold releases its prompt and answers allow.
+            assert claude_pty.request_first_prompt_route(socket_path, payload) == {
+                "action": "allow"
+            }
+            # The module hook reads the record only now, after the release: the
+            # consumed marker still owns exactly this prompt.
+            monkeypatch.setattr(
+                v2,
+                "request_claude_routing_decision",
+                lambda *_args, **_kwargs: pytest.fail("second router call"),
+            )
+            output = orchestrator.hook_output(
+                payload,
+                agent="claude",
+                launch={"host": "https://w", "models": ["databricks-claude-haiku-5-5"]},
+            )
+            assert hold_calls == ["fix the parser"]
+            assert output is not None
+            # A later, different prompt routes normally: the marker owns only the
+            # prompt it names.
+            routed: list[str] = []
+
+            def route_next(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
+                routed.append(prompt)
+                return routing.RoutingDecision(model="databricks-claude-haiku-5-5"), None
+
+            monkeypatch.setattr(v2, "request_claude_routing_decision", route_next)
+            later = {**payload, "turn_id": "turn2", "prompt": "fix the tests"}
+            orchestrator.hook_output(
+                later, agent="claude", launch={"host": "https://w", "models": ["x"]}
+            )
+            assert routed == ["fix the tests"]
+            assert hold_calls == ["fix the parser"]
+        finally:
+            stop.set()
+            server.join(5)
+
+    @requires_pty
     def test_renders_boxed_router_notice(self):
         model = "system.ai.claude-sonnet-4-6[1m]"
         reason = "Routed to Sonnet because the task is narrowly scoped."

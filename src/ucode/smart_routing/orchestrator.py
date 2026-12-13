@@ -1283,8 +1283,13 @@ def prompt_route_claim(payload: dict, *, agent: str) -> bool:
         except FileExistsError:
             # A duplicate hook for this event already made the call.
             return False
-        except OSError:
-            pass
+        except OSError as error:
+            # A claim that cannot be written cannot dedupe this event: fail closed,
+            # so duplicate hooks never each pay their own router call.
+            logging.getLogger(__name__).debug(
+                "Smart Router prompt-route claim write failed (%s)", type(error).__name__
+            )
+            return False
     return True
 
 
@@ -1518,11 +1523,11 @@ def prompt_route_output(
 
     The caller guarantees the payload is the user's own prompt event: a child's brief
     or a completion notice never reaches here, so its turn state is kept untouched.
+    The caller has also already reset the previous turn's state, so a router that
+    fails leaves a clean turn behind.
     """
     if not feature_enabled(agent=agent):
         return None
-    # Every prompt starts a clean turn, so stale delegate state never outlives a disable.
-    reset_turn(payload)
     if not _orchestrating(agent):
         return None
     task_recorded = _remember_user_task(payload, agent=agent) if agent == AGENT_CLAUDE else True
@@ -1652,6 +1657,10 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     if not prompt_route_claim(payload, agent=agent):
         # A duplicate hook for a prompt that is already being routed.
         return None
+    # Reset the last turn's publication before any router call: a router that raises
+    # or picks nothing leaves this turn native, and a stale pick or delegated marker
+    # must never pin this turn's spawns.
+    reset_turn(payload)
     if agent == AGENT_CODEX:
         handoff = take_codex_first_prompt_decision(payload)
         if handoff is not None:

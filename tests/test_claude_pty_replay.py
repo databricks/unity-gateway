@@ -884,7 +884,15 @@ class TestOnSubmittedPromptCallback:
             replay = claude_pty.request_first_prompt_route(socket_path, {"prompt": "private task"})
             assert replay["action"] == "allow"
             assert submitted.wait(5)
-            assert not claude_hooks.first_prompt_hold_owns("private task")
+            # The hold records the prompt it consumed instead of clearing the record:
+            # the parallel module hook still defers exactly that prompt, while a
+            # later, different prompt routes normally. When no record write ever
+            # succeeds the hold retires instead, and nothing is owned.
+            if failure == "all":
+                assert not claude_hooks.first_prompt_hold_owns("private task")
+            else:
+                assert claude_hooks.first_prompt_hold_owns("private task")
+            assert not claude_hooks.first_prompt_hold_owns("a different task")
         finally:
             stop.set()
             server.join(5)
@@ -1059,7 +1067,9 @@ class TestOnSubmittedPromptCallback:
             assert claude_hooks.first_prompt_hold_owns("first")
             second = claude_pty.request_first_prompt_route(socket_path, {"prompt": "first"})
             assert second["action"] == "allow"
-            assert not claude_hooks.first_prompt_hold_owns("first")
+            # The consumed record still owns only the prompt it names.
+            assert claude_hooks.first_prompt_hold_owns("first")
+            assert not claude_hooks.first_prompt_hold_owns("a different task")
         finally:
             stop.set()
             thread.join()
@@ -1164,7 +1174,8 @@ class TestOnSubmittedPromptCallback:
             submitted_event.set()
 
         def fail_release(src, dst):
-            if Path(dst) == held and Path(src).read_text(encoding="utf-8") == "":
+            record = Path(src).read_text(encoding="utf-8")
+            if Path(dst) == held and record.startswith(claude_hooks.HOLD_CONSUMED_PREFIX):
                 raise PermissionError("read-only hold record")
             return replace(src, dst)
 
