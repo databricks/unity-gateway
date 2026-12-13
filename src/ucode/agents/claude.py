@@ -109,6 +109,7 @@ from ucode.managed_files import (
     warn_managed_write_skipped,
     warn_skipped_settings_passthrough,
     windows_claude_managed_settings_path,
+    withdraw_ug_written_paths,
     withdrawn_list_items,
 )
 from ucode.mcp_oauth import (
@@ -1949,14 +1950,20 @@ def write_tool_config(
         for key in CLAUDE_MANAGED_PICKER_KEYS
         if [key] in previous_keys and key not in overlay and (provider or parent_schema)
     ]
+    # ug owns the OTLP trace keys (and drops an admin's OTEL passthrough) only while it writes
+    # them, matching the conditionally-reserved `tracing` entries in ownership/claude.toml.
+    otel_reserved_paths = (
+        [["env", key] for key in CLAUDE_OTEL_TRACE_ENV_KEYS] + [["otelHeadersHelper"]]
+        if should_write_tracing_settings
+        else []
+    )
     managed_file_keys = list(managed_keys)
     for path in (
         [[key] for key in stale_picker_keys]
         + [["env", key] for key in CLAUDE_MANAGED_MODEL_ENV_KEYS]
         + [["env", key] for key in CLAUDE_CONDITIONAL_ENV_KEYS]
         + [["env", key] for key in CLAUDE_REMOVED_ENV_KEYS]
-        + [["env", key] for key in CLAUDE_OTEL_TRACE_ENV_KEYS]
-        + [["otelHeadersHelper"]]
+        + otel_reserved_paths
         + [["hooks", event] for event in ("PreToolUse", "SessionStart", "SubagentStart")]
     ):
         if path not in managed_file_keys:
@@ -1976,12 +1983,12 @@ def write_tool_config(
         )
         # Copy the overlay per file so merging into one base cannot affect the other.
         overlay_for_merge = copy.deepcopy(overlay)
-        should_preserve_managed_tracing = (
+        # With tracing off ug writes no trace settings and withdraws its own leftovers below,
+        # so its token-injecting helper can never stay paired with someone else's collector.
+        managed_tracing_off = (
             managed_settings_snapshots is not None and not should_write_tracing_settings
         )
-        # UG only owns managed-file telemetry while a workspace config actively enables it.
-        # Otherwise omit these paths from the overlay so the live managed values pass through.
-        if should_preserve_managed_tracing:
+        if managed_tracing_off:
             prune_key_paths(overlay_for_merge, [list(path) for path in CLAUDE_OTEL_TRACE_PATHS])
         if managed_settings_snapshots is not None:
             # The managed file outranks every launch scope, so a deny there could never be lifted
@@ -2083,6 +2090,13 @@ def write_tool_config(
                 merged_env.pop(key, None)
         if managed_settings_snapshots is None and not should_write_tracing_settings:
             prune_key_paths(merged, [list(path) for path in CLAUDE_OTEL_TRACE_PATHS])
+        elif managed_tracing_off:
+            # Withdraw only the trace values ug itself wrote; an author's own pass through.
+            merged = withdraw_ug_written_paths(
+                merged,
+                managed_settings_snapshots,
+                [list(path) for path in CLAUDE_OTEL_TRACE_PATHS],
+            )
         if not any(key in overlay_for_merge for key in CLAUDE_MANAGED_PICKER_KEYS):
             if managed_settings_snapshots is None:
                 for key in CLAUDE_MANAGED_PICKER_KEYS:

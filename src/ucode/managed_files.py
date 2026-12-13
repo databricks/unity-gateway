@@ -1607,6 +1607,18 @@ def _three_way_revert(current: dict, original: dict, last: dict, paths: list) ->
     return reverted
 
 
+def withdraw_ug_written_paths(
+    doc: dict, snapshots: ManagedFileSnapshots, paths: list[list[str]]
+) -> dict:
+    """Withdraw ``paths`` ug itself last wrote; values it never wrote (an author's own, or
+    ones edited since) pass through untouched."""
+    if snapshots.last_applied_by_ug is None:
+        return doc
+    return _three_way_revert(
+        doc, snapshots.original_before_ug or {}, snapshots.last_applied_by_ug, paths
+    )
+
+
 @dataclass
 class SettingsPassthrough:
     """An admin's harness-native settings, split into the leaves to deliver and those skipped."""
