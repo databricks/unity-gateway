@@ -71,6 +71,7 @@ function New-CoworkTask {
             Set-Content -LiteralPath (Join-Path $folder 'input.txt') -Value $task.expected -NoNewline
             $task.folder = $folder
             $task.expectedFile = Join-Path $folder 'input.txt'
+            $task.prompt = $task.prompt.Replace('{file}', $task.expectedFile)
         }
         'skill' {
             $marketplace = Join-Path $env:RUNNER_TEMP $fixture.marketplace.name
