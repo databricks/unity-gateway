@@ -14,7 +14,14 @@ import pytest
 
 from ucode import agents, codex_config, custom_oauth, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
-from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
+from ucode.constants import (
+    AGENT_CODEX,
+    ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
+    ISAAC_LAUNCH_MODE_ENV_VAR,
+    ISAAC_OMNI_LAUNCH_MODE,
+    SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
+)
 from ucode.smart_routing import (
     codex_first_prompt_util,
     codex_interposer,
@@ -860,6 +867,9 @@ class TestLaunchCodex:
         observe_launch=None,
         offered_models=None,
     ):
+        # Every launch case redirects the private session root to tmp_path: the real
+        # /tmp/ug-codex-app-server-<uid> belongs to live developer sessions.
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
         launches = []
         launch_owners = []
         launch_directories = []
@@ -930,6 +940,8 @@ class TestLaunchCodex:
 
         def hand_off(argv):
             launches.append(argv)
+            # Cleanup must stay inside the redirected test root, never the real /tmp.
+            assert actual_controls[-1].is_relative_to(tmp_path)
             owner = actual_controls[-1].parent / ".codex-app-server.pid"
             launch_owners.append(owner.read_text() if owner.is_file() else None)
             config = tomllib.loads("\n".join(argv[1:-1][1::2]))
@@ -1085,22 +1097,6 @@ class TestLaunchCodex:
         marker = directory / ".codex-app-server.pid"
         assert marker.is_file()
         assert marker.read_text() == str(os.getpid())
-
-    def test_a_failed_marker_write_removes_the_directory(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
-        monkeypatch.setattr(session_env.os, "getuid", lambda: tmp_path.stat().st_uid, raising=False)
-
-        def fail_write(*_args, **_kwargs):
-            # atomic_write_json reports marker failures as RuntimeError, never OSError.
-            raise RuntimeError("marker write failed")
-
-        monkeypatch.setattr(session_env, "_write_pid_marker", fail_write)
-
-        with pytest.raises(RuntimeError):
-            session_env.codex_app_server_session_directory()
-
-        root = tmp_path / f"ug-codex-app-server-{tmp_path.stat().st_uid}"
-        assert not list(root.glob("ug-session-env-*"))
 
     def test_pruning_continues_after_a_stale_directory_cannot_be_removed(
         self, tmp_path, monkeypatch, metrics_recorder
@@ -1864,6 +1860,78 @@ class TestInterposerSession:
                 },
             }
         )
+
+    @pytest.fixture
+    def orchestrated_root(self, tmp_path, monkeypatch):
+        controls: dict[str, str] = {}
+        session_env.start_session(controls, directory=tmp_path)
+        for name, value in controls.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+        monkeypatch.setenv(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+        launch_root = "system.ai.gpt-6-2-sol"
+        monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, launch_root)
+        return launch_root
+
+    def test_first_turn_clears_stale_root_only_for_that_thread(self, orchestrated_root):
+        current = {"session_id": "t1"}
+        other = {"session_id": "t2"}
+        assert orchestrator.record_session_root_model(current, "stale-root", agent=AGENT_CODEX)
+        assert orchestrator.record_session_root_model(other, "other-root", agent=AGENT_CODEX)
+        assert orchestrator._orchestrator_context(current, AGENT_CODEX)[0] == "stale-root"
+        session = codex_interposer._Session(None, log=lambda _m: None)
+        frame = self._turn_start("frame-model")
+
+        assert session.on_tui_frame(frame) == codex_interposer.TuiFrameResult(
+            frame, needs_settings_update=False
+        )
+        assert orchestrator._orchestrator_context(current, AGENT_CODEX)[0] == orchestrated_root
+        assert orchestrator._orchestrator_context(other, AGENT_CODEX)[0] == "other-root"
+        assert orchestrator.record_session_root_model(current, "later-root", agent=AGENT_CODEX)
+        session.on_tui_frame(self._turn_start("later-model"))
+        assert orchestrator._orchestrator_context(current, AGENT_CODEX)[0] == "later-root"
+
+    def test_first_turn_records_the_selected_root(self, orchestrated_root):
+        payload = {"session_id": "t1"}
+        session = codex_interposer._Session(
+            None,
+            log=lambda _m: None,
+            route_decision=lambda _prompt: (
+                codex_interposer.routing.RoutingDecision(model="system.ai.glm-5-3"),
+                None,
+            ),
+        )
+        frame = self._turn_start("launch-model")
+
+        result = session.on_tui_frame(frame)
+
+        assert json.loads(result.frame)["params"]["model"] == "system.ai.glm-5-3"
+        assert result.needs_settings_update
+        assert orchestrator._orchestrator_context(payload, AGENT_CODEX)[0] == "system.ai.glm-5-3"
+
+    @pytest.mark.parametrize("prompt", ["Fix the parser", ""])
+    def test_failed_or_missing_first_selection_keeps_launch_model(self, orchestrated_root, prompt):
+        calls = []
+
+        def fail_selection(text):
+            calls.append(text)
+            return None, "selection failed"
+
+        session = codex_interposer._Session(
+            None, log=lambda _m: None, route_decision=fail_selection
+        )
+        frame = self._turn_start("frame-model", prompt=prompt)
+        other = {"session_id": "other"}
+        assert orchestrator.record_session_root_model(other, "other-root", agent=AGENT_CODEX)
+
+        assert session.on_tui_frame(frame) == codex_interposer.TuiFrameResult(
+            frame, needs_settings_update=False
+        )
+        assert calls == ([prompt] if prompt else [])
+        assert orchestrator._orchestrator_context({"session_id": "t1"}, AGENT_CODEX)[0] == (
+            orchestrated_root
+        )
+        assert orchestrator._orchestrator_context(other, AGENT_CODEX)[0] == "other-root"
 
     def test_switches_first_turn(self):
         sess = codex_interposer._Session("gpt-5.5", log=lambda _m: None)

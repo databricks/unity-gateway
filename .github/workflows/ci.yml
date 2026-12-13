@@ -5,6 +5,8 @@ on:
   schedule:
     - cron: '5 * * * *'
   workflow_dispatch:
+  # Callable so a release runs this exact gate before building (release.yml).
+  workflow_call:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   merge_group:
@@ -16,7 +18,9 @@ env:
   PYTHONUTF8: 1
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  # github.workflow is the caller's name when called, so release runs don't cancel
+  # or get cancelled by direct dispatch runs.
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.workflow }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:

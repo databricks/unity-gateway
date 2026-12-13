@@ -768,9 +768,9 @@ def test_cowork_script_any_of_flag_is_true_when_any_listed_id_is_quarantined(mon
         "+cowork::macos::databricks::routing-off"
     )
     _, outputs = _cowork_output(monkeypatch, tmp_path, listing, pairs=(pair,))
-    assert outputs == "routing-bootstrap=true\n"
+    assert outputs == "list-status=loaded\nrouting-bootstrap=true\n"
     _, outputs = _cowork_output(monkeypatch, tmp_path, json.dumps({"tests": []}), pairs=(pair,))
-    assert outputs == "routing-bootstrap=false\n"
+    assert outputs == "list-status=loaded_empty\nrouting-bootstrap=false\n"
 
 
 @pytest.mark.parametrize("pair", ["a=+b", "a=b+", "a=b++c", "a=", "=b", "a"])
@@ -798,14 +798,15 @@ def test_cowork_script_flags_only_quarantined_checks(monkeypatch, tmp_path):
         "::warning::Cowork check quarantined: cowork::windows::databricks::file "
         "(no reason recorded)\n"
     )
-    assert outputs == "inference=true\nfile=true\n"
+    assert outputs == "list-status=loaded\ninference=true\nfile=true\n"
 
 
 def test_cowork_script_fails_open_without_the_quarantined_ids(monkeypatch, tmp_path):
     listing = json.dumps({"tests": [{"test_id": "cowork::macos::databricks::skill"}]})
-    for source in (listing, "{not json", None):
-        _, outputs = _cowork_output(monkeypatch, tmp_path, source)
-        assert outputs == "inference=false\nfile=false\n"
+    for source, status in ((listing, "loaded"), ("{not json", "invalid"), (None, "unavailable")):
+        stdout, outputs = _cowork_output(monkeypatch, tmp_path, source)
+        assert outputs == f"list-status={status}\ninference=false\nfile=false\n"
+        assert ("without quarantine softening" in stdout) is (status != "loaded")
 
 
 def test_cowork_script_treats_scheduled_runs_like_any_other(monkeypatch, tmp_path):
@@ -815,4 +816,23 @@ def test_cowork_script_treats_scheduled_runs_like_any_other(monkeypatch, tmp_pat
         {"tests": [{"test_id": "cowork::windows::databricks::inference", "reason": "2/10 failed"}]}
     )
     _, outputs = _cowork_output(monkeypatch, tmp_path, listing, event="schedule")
-    assert outputs == "inference=true\nfile=false\n"
+    assert outputs == "list-status=loaded\ninference=true\nfile=false\n"
+
+
+@pytest.mark.parametrize(
+    ("listing", "status"),
+    [
+        ('{"tests": []}', "loaded_empty"),
+        ('{"tests": {}}', "invalid"),
+        ('{"tests": [null]}', "invalid"),
+        ('{"tests": [{"test_id": 1}]}', "invalid"),
+        (None, "unavailable"),
+    ],
+)
+def test_cowork_quarantine_status_distinguishes_empty_from_unavailable(
+    monkeypatch, tmp_path, listing, status
+):
+    stdout, outputs = _cowork_output(monkeypatch, tmp_path, listing)
+    assert f"list-status={status}\n" in outputs
+    assert "inference=false\nfile=false\n" in outputs
+    assert ("::warning::" in stdout) is (status != "loaded_empty")

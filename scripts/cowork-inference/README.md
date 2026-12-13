@@ -156,7 +156,12 @@ After inference, three fresh Cowork tasks run through the same native UI:
    is kept outside the profile, the job masks it in logs, and evidence redaction covers its value
    and any `dapi…` token. PAT creation permits three DNS-resolution attempts with short
    backoff; HTTP failures, response loss, timeouts and TLS failures are not retried because
-   creation may already have succeeded. Persistent DNS failures still fail setup.
+   creation may already have succeeded. Persistent DNS failures still fail setup. macOS allows
+   120 seconds for the helper, covering three 30-second socket timeouts and 2/4-second DNS
+   backoff; DNS and response-body reads can still hit that outer limit. Allowlisted
+   phase/attempt/elapsed diagnostics go to `desktop-pat-create.json`, including parent timeouts;
+   token stdout, headers and arbitrary stderr are excluded. A timeout leaves creation outcome
+   unknown; this does not add retries or reconciliation for potentially minted tokens.
 
 `session-evidence.py` reads the native Desktop transcript belonging to the submitted
 prompt and requires an assistant `end_turn`. Every prepared macOS and Windows file, skill,
@@ -204,22 +209,51 @@ first test task, and its reply does not satisfy any functional assertion.
 MCP checks wait for a new `web_search` connection from the current Desktop launch and
 recheck VM health after connector readiness, before preparing or opening the functional MCP
 task. Every launch, including one started by another check, saves its connector log checkpoint
-before Desktop starts. Warm-up work may repeat, but the functional task is never replayed.
+before Desktop starts. After VM readiness, warm-up completion gets its separate 240-second
+allowance, capped at startup's absolute deadline plus 240 seconds. A warm-up retry still needs
+remaining startup time; functional work starts only after warm-up completes and is never
+replayed. The probe-wide alarm continues to bound the full journey.
 A native guest connection timeout or startup failure permits up to five total launch attempts
 within a 1,500-second startup budget. Each retry waits for automatic recovery to
 exit (up to 30 seconds), stops remaining Desktop processes, and takes a fresh log checkpoint.
-Unrelated UI errors, missing/rotated evidence, exhausted startup budgets and functional
-assertion failures are not retried. Attempt timelines and redacted native logs are retained.
+Pre-functional navigation readiness timeouts can also restart Desktop, at most twice inside
+those same launch/startup caps, after confirmed shutdown. Sidebar expansion is pressed once;
+its transition has a separate bounded wait clipped to the startup deadline. Snapshot subprocess
+timeouts keep polling within that wait's remaining time; only exhausted readiness waits or
+timed-out setup actions request a relaunch. Authentication,
+configuration, unknown UI errors, missing/rotated evidence, exhausted startup budgets and
+functional assertion failures are not retried. Both UI and VM retries require an `available`
+or `missing` current-launch evidence summary first. Rotated, unreadable, oversized or invalid
+checkpoint evidence fails without relaunch, after full process cleanup; a genuinely absent
+log or a readable log with no new markers still permits bounded setup recovery.
+Attempt timelines, failed UI snapshots and
+redacted native logs are retained.
 
 All checks share the successful launch checkpoint and recheck VM health before tasks
 and process handoff. Routing checks also recheck startup health before session toggles.
 Final job cleanup verifies readiness before intentional shutdown and ordered startup/shutdown
 evidence. Each check retains its own result and redacted log slice. A completed task that fails
 its assertions can keep a healthy Desktop session for later independent checks; that original
-failure remains recorded. Interrupted, unfinished, unknown or unhealthy work clears the handoff
+failure remains recorded. Saved handoffs correlate the owning check, outcome and idle proof
+with that result. A later terminal Desktop death/health failure preserves quarantine only
+when the workflow confirms that exact check already failed in non-strict quarantine mode,
+the correlated result still proves idle work, current-launch VM evidence is available and
+contains startup completion, and shutdown/state clearing both succeed. The saved checkpoint
+survives a dead-process load error; missing, rotated, unreadable or incomplete VM evidence
+never qualifies for quarantine softening. A healthy stop still requires an ordered shutdown
+marker; missing that marker alone is an evidence failure, not a terminal VM-health failure.
+Known pre-stop Desktop death or explicit guest-vsock/startup/reinstall failure remains eligible
+only under the failed-check and trustworthy-evidence conditions above.
+A late crash after a passed check remains a failure, including a check on the quarantine list.
+Unknown provenance and diagnostic/stop/clear/restore failures remain fatal.
+Interrupted, unfinished, unknown or unhealthy work clears the handoff
 and stops Desktop, so the current independent check launches a replacement without replaying an
 already-started task. Follow-up commands must also finish before a task counts as idle. The shared
-MCP policy and original backup remain in place across recoveries. The workflow always stops
+MCP policy and original backup remain in place across recoveries. Cleanup steps have individual
+ceilings totaling 12 minutes, added to the model-source job ceilings to preserve their prior
+setup/work allowance; this is not a guaranteed reserve against setup overruns or runner loss.
+Quarantine-list loading reports `loaded`, `loaded_empty`, `unavailable` or `invalid`. Missing or
+invalid lists warn and retain the non-strict all-false fallback; strict fetch failures still fail. The workflow always stops
 remaining processes, restores the MCP policy only after shutdown is confirmed, and removes private
 process state/logs after successful cleanup. Each phase reserves
 1,500 seconds for startup, 240 for warm-up completion, and the existing 900-second allowance

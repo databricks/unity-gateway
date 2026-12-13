@@ -53,6 +53,7 @@ function captureSwitchHandlers(options: Record<string, unknown>): any[] {
 // The recorder's position among the command-door handlers, found by what it does.
 async function recorderIndexFor(hooks: any[], model: string): Promise<number> {
   const next = async () => ({ value: undefined });
+  let failure: unknown;
   for (let index = 0; index < hooks.length; index += 1) {
     const probe = switchEngine([], { model });
     try {
@@ -61,16 +62,18 @@ async function recorderIndexFor(hooks: any[], model: string): Promise<number> {
       await new Promise(resolve => setTimeout(resolve, 0));
     } catch (error) {
       if (probe.runs.length > 0) throw error;
+      failure ??= error;
       continue;
     }
-    if (probe.runs.length > 0) return index;
+    if (probe.runs.some(run => run.argv.includes('--record-root-model'))) return index;
   }
+  if (failure) throw failure;
   throw new Error('no command-append handler starts a record run');
 }
 
 async function recorderHandlerFor(options: Record<string, unknown>, model: string): Promise<any> {
-  const hooks = captureSwitchHandlers(options);
-  return hooks[await recorderIndexFor(hooks, model)];
+  const index = await recorderIndexFor(captureSwitchHandlers(options), model);
+  return captureSwitchHandlers(options)[index];
 }
 
 async function recordOnModelConfirm(
@@ -129,6 +132,7 @@ test('an ineligible launch never records even with the session flag on', async (
   try { await recorderIndexFor(ineligible, 'switched-model'); } catch (error) { missing = String(error); }
   expect(missing).toContain('no command-append handler starts a record run');
   for (const handler of ineligible) await handler(engine, modelSetEvent('switched-model'), next);
+  await new Promise(resolve => setTimeout(resolve, 0));
   expect(runs).toEqual([]);
 });
 
@@ -171,4 +175,12 @@ test('a static Auto variant records the variant\'s fresh main model', async () =
     'ug-auto-alias',
   );
   expect(runs.map(run => run.argv[run.argv.length - 1])).toEqual(['fresh-main']);
+});
+
+test('a failing recorder probe surfaces its underlying error', async () => {
+  const failure = new Error('recorder probe failed');
+  let caught: unknown;
+  try { await recorderIndexFor([async () => { throw failure; }], 'model'); }
+  catch (error) { caught = error; }
+  expect(caught).toBe(failure);
 });

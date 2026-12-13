@@ -39,6 +39,7 @@ _HOSTED_MODALITIES = {
     "glm-5-3": ["text"],
     "glm-5-3-flash": ["text", "image"],
     "kimi-k3": ["text", "image"],
+    "kimi-k3-1-pro": ["text", "image"],
     "deepseek-v4-1-flash": ["text", "image"],
     "deepseek-v4-1-flash-1017": ["text", "image"],
 }
