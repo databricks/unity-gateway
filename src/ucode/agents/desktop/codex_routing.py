@@ -164,6 +164,34 @@ def _catalog_native_models(catalog: dict) -> list[str]:
     )
 
 
+def _catalog_matches_candidates(catalog: dict, names: list[str]) -> bool:
+    rows = catalog.get("models")
+    if not isinstance(rows, list):
+        return False
+    requested = list(dict.fromkeys(names))
+    requested_set = set(requested)
+    aliases = list(
+        dict.fromkeys(
+            canonical
+            for name in requested
+            if (canonical := codex_model_id(name)) != name and canonical not in requested_set
+        )
+    )
+    expected = [
+        *((name, ModelVisibility.LIST) for name in requested),
+        *((alias, ModelVisibility.HIDE) for alias in aliases),
+    ]
+    actual = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("slug"), str):
+            return False
+        visibility = row.get("visibility")
+        if visibility not in {ModelVisibility.LIST, ModelVisibility.HIDE}:
+            return False
+        actual.append((row["slug"], visibility))
+    return actual == expected
+
+
 class CatalogPolicyError(RuntimeError):
     pass
 
@@ -207,14 +235,28 @@ def _catalog_candidates(state: dict) -> tuple[list[str], bool]:
 
 
 def _prepare_native_catalog(
-    state: dict, home: Path, names: list[str], *, restricted: bool
-) -> tuple[list[str], list[tuple[Path, bytes | None, bytes | None]]]:
+    state: dict, home: Path, names: list[str]
+) -> tuple[
+    list[str],
+    list[tuple[Path, bytes | None, bytes | None]],
+    list[tuple[Path, bytes | None]],
+]:
     from ucode.agents import codex
     from ucode.agents.codex_catalog import prepare_codex_catalog
 
     settings = _native_config(home)
-    if settings.get("model_catalog_json") is not None:
-        return configured_native_models(home), []
+    reference = settings.get("model_catalog_json")
+    if reference is not None and not codex._is_ucode_catalog_reference(reference):
+        return configured_native_models(home), [], []
+    if reference is not None:
+        catalog_before = _read_bytes(codex.CODEX_MODEL_CATALOG_PATH)
+        existing_catalog = (
+            _document(catalog_before, codex.CODEX_MODEL_CATALOG_PATH)
+            if catalog_before is not None
+            else {}
+        )
+        if _catalog_matches_candidates(existing_catalog, names):
+            return _catalog_native_models(existing_catalog), [], []
     if not names:
         raise RuntimeError("No configured routing models are available; configure Codex first.")
     binary = shutil.which(codex.SPEC["binary"])
@@ -222,7 +264,9 @@ def _prepare_native_catalog(
         raise RuntimeError("Codex is not installed; run ug configure --agents codex first.")
     path = home / "config.toml"
     before = _read_bytes(path)
-    catalog_before = _read_bytes(codex.CODEX_MODEL_CATALOG_PATH)
+    fences = [(path, before)] if reference is not None else []
+    if reference is None:
+        catalog_before = _read_bytes(codex.CODEX_MODEL_CATALOG_PATH)
     host = state["workspace"]
     if state.get("workspace_id"):
         workspace.pin(host, state["workspace_id"])
@@ -231,21 +275,22 @@ def _prepare_native_catalog(
         names,
         workspace=workspace.state_workspace_key(state),
         get_token=lambda: launch_token(state, host),
-        include_bundled=not restricted,
+        include_bundled=False,
     )
     if _native_config(home) != settings:
         raise RuntimeError("Codex configuration changed while preparing the catalog; retry.")
-    document = tomlkit.parse(before.decode("utf-8-sig")) if before else tomlkit.document()
-    document["model_catalog_json"] = str(codex.CODEX_MODEL_CATALOG_PATH)
     changes = [
         (
             codex.CODEX_MODEL_CATALOG_PATH,
             catalog_before,
             _encode(catalog),
-        ),
-        (path, before, tomlkit.dumps(document).encode("utf-8")),
+        )
     ]
-    return _catalog_native_models(catalog), changes
+    if reference is None:
+        document = tomlkit.parse(before.decode("utf-8-sig")) if before else tomlkit.document()
+        document["model_catalog_json"] = str(codex.CODEX_MODEL_CATALOG_PATH)
+        changes.append((path, before, tomlkit.dumps(document).encode("utf-8")))
+    return _catalog_native_models(catalog), changes, fences
 
 
 def native_compatible_models(configured: list[str], native: list[str]) -> list[str]:
@@ -375,7 +420,11 @@ def _locked():
             release_file_lock(handle)
 
 
-def _commit(changes: Sequence[tuple[Path, bytes | None, bytes | None]]) -> None:
+def _commit(
+    changes: Sequence[tuple[Path, bytes | None, bytes | None]],
+    *,
+    fences: Sequence[tuple[Path, bytes | None]] = (),
+) -> None:
     applied: list[tuple[Path, bytes | None, bytes | None, int]] = []
     try:
         for path, before, after in changes:
@@ -384,6 +433,9 @@ def _commit(changes: Sequence[tuple[Path, bytes | None, bytes | None]]) -> None:
             mode = stat.S_IMODE(path.stat().st_mode) if before is not None else 0o600
             _atomic_bytes(path, after, mode)
             applied.append((path, before, after, mode))
+        for path, expected in fences:
+            if _read_bytes(path) != expected:
+                raise RuntimeError(f"{path} changed during Desktop routing setup; retry.")
     except (OSError, RuntimeError):
         for path, before, after, mode in reversed(applied):
             # Another writer's change must survive even if our transaction failed.
@@ -403,12 +455,12 @@ def _configure_locked(state: dict) -> None:
     if not state.get("workspace") or not state_cli_profile(state):
         raise RuntimeError("Run ug configure --agents codex with an explicit profile first.")
     home = hooks_path().parent
-    names, restricted = _catalog_candidates(state)
+    names, _ = _catalog_candidates(state)
     if not _provider_matches(home, state):
         raise RuntimeError(
             "Desktop must use the configured Databricks gateway provider before enabling routing."
         )
-    native_models, changes = _prepare_native_catalog(state, home, names, restricted=restricted)
+    native_models, changes, fences = _prepare_native_catalog(state, home, names)
     models = native_compatible_models(names, native_models)
     if not models:
         raise RuntimeError(
@@ -449,7 +501,7 @@ def _configure_locked(state: dict) -> None:
         previous.get("enabled_since", time.time()) if unchanged else time.time()
     )
     changes.append((RECORD_PATH, record_bytes, _encode(record)))
-    _commit(changes)
+    _commit(changes, fences=fences)
 
 
 def remove(*, forget: bool = False) -> bool:

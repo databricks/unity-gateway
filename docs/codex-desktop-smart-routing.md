@@ -22,13 +22,20 @@ reports that routing is unchanged. Pass dry-run as a root option:
 The command writes a UG-owned handler in `~/.codex/hooks.json` (or the active
 `CODEX_HOME/hooks.json`) and an ownership record in `~/.ucode/codex-desktop-routing.json`.
 The record contains no credentials and tracks one configured home/workspace per user.
-When no native catalog is configured, `on` builds the normal UG catalog, validates it with the
-installed Codex executable, and adds its `model_catalog_json` reference to the user's native
-config. This preserves the selected parent model, provider, and unrelated settings. Catalog,
-config, hook, and ownership changes roll back together on failure. Existing catalog references
-remain unchanged. The installed workspace policy controls the candidate list; managed static
-lists do not gain extra bundled models. Unsupported managed sources or a different managed
+When no native catalog is configured, `on` creates a UG-owned catalog from configured workspace
+candidates, validates it with the installed Codex executable, and adds its `model_catalog_json`
+reference to the user's native config. Bundled Codex entries supply metadata for matching models;
+unconfigured bundled models are not added to the picker. Re-running `on` repairs an existing
+UG-owned standard catalog if it contains models outside the current candidate list and required
+canonical aliases. Foreign catalog references and their contents remain unchanged. Catalog,
+config, hook, and ownership changes roll back together on failure. The workspace policy controls
+the candidate list; managed static lists do not gain extra models. The selected parent model,
+provider, and unrelated settings are preserved. Unsupported managed sources or a different managed
 workspace require correcting configuration before enabling routing.
+
+If an older catalog left Desktop on a bundled-only model, select a model available in the
+configured workspace before starting a fresh conversation. Catalog repair preserves the saved
+parent selection; a missing parent model can fail before any subagent hook runs.
 
 Candidates must match exact IDs in the native catalog, including hidden canonical GPT aliases;
 an inventory entry alone is insufficient. After setup, missing catalogs, unsupported models,

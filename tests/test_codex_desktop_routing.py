@@ -107,7 +107,15 @@ def missing_catalog(device, monkeypatch):
                 "tool_mode": None,
                 "priority": 0,
                 "visibility": "list",
-            }
+                "base_instructions": "native 6.1 metadata",
+            },
+            {
+                "slug": "gpt-6.3-astra",
+                "display_name": "GPT 6.3 Astra",
+                "tool_mode": None,
+                "priority": 1,
+                "visibility": "list",
+            },
         ]
     }
 
@@ -124,7 +132,30 @@ def missing_catalog(device, monkeypatch):
     monkeypatch.setattr(
         desktop, "launch_token", lambda *a, **k: pytest.fail("hosted catalog fetched a token")
     )
-    return SimpleNamespace(target=target, calls=calls)
+    return SimpleNamespace(target=target, calls=calls, bundled=bundled)
+
+
+@pytest.fixture
+def leaked_standard_catalog(device, missing_catalog):
+    path = device.home / "config.toml"
+    document = tomlkit.parse(path.read_text())
+    document["model_catalog_json"] = str(missing_catalog.target)
+    path.write_text(tomlkit.dumps(document))
+    names = [PARENT, CHILD, "system.ai.gpt-6-1-sol"]
+    catalog = {
+        "models": [
+            *copy.deepcopy(missing_catalog.bundled["models"]),
+            *[{"slug": name, "visibility": "list"} for name in names],
+            {"slug": "gpt-6.1-sol", "visibility": "hide"},
+        ]
+    }
+    missing_catalog.target.parent.mkdir(parents=True, exist_ok=True)
+    missing_catalog.target.write_text(json.dumps(catalog))
+    return SimpleNamespace(
+        config_path=path,
+        config_before=path.read_bytes(),
+        catalog_before=missing_catalog.target.read_bytes(),
+    )
 
 
 def write_policy(state, model_config=None, *, enabled=True):
@@ -156,6 +187,7 @@ def test_on_prepares_and_validates_missing_catalog_without_changing_parent(devic
     assert any(args[0] == "-c" for _, args in missing_catalog.calls)
     assert desktop.status() == (True, True)
     assert "gpt-6.1-sol" in desktop.configured_native_models()
+    assert "gpt-6.3-astra" not in desktop.configured_native_models()
     before = missing_catalog.target.read_bytes()
     missing_catalog.calls.clear()
     assert command("on").exit_code == 0
@@ -260,6 +292,85 @@ def test_on_uses_policy_allowlist_instead_of_cached_inventory(
     assert result.exit_code == 0, result.output
     assert desktop.configured_native_models() == [CHILD]
     assert desktop._record()["models"] == [CHILD]
+
+
+def test_on_repairs_ug_catalog_to_candidates_and_aliases(
+    device, missing_catalog, leaked_standard_catalog
+):
+    before_settings = tomlkit.parse(leaked_standard_catalog.config_before.decode()).unwrap()
+    result = command("on")
+    assert result.exit_code == 0, result.output
+
+    rows = json.loads(missing_catalog.target.read_text())["models"]
+    visible = [row["slug"] for row in rows if row.get("visibility") == "list"]
+    hidden = [row["slug"] for row in rows if row.get("visibility") == "hide"]
+    assert visible == [PARENT, CHILD, "system.ai.gpt-6-1-sol"]
+    assert hidden == ["gpt-6.1-sol"]
+    assert "gpt-6.3-astra" not in {row["slug"] for row in rows}
+    gpt = next(row for row in rows if row["slug"] == "system.ai.gpt-6-1-sol")
+    assert gpt["base_instructions"] == "native 6.1 metadata"
+    assert desktop.configured_native_models() == [*visible, *hidden]
+    assert desktop._record()["models"] == [PARENT, CHILD, "system.ai.gpt-6-1-sol"]
+    assert (
+        tomlkit.parse(leaked_standard_catalog.config_path.read_text()).unwrap() == before_settings
+    )
+
+    repaired = missing_catalog.target.read_bytes()
+    missing_catalog.calls.clear()
+    assert command("on").exit_code == 0
+    assert not missing_catalog.calls
+    assert missing_catalog.target.read_bytes() == repaired
+
+
+def test_repairing_ug_catalog_rolls_back_on_record_failure(
+    device, missing_catalog, leaked_standard_catalog, monkeypatch
+):
+    write = desktop._atomic_bytes
+
+    def reject_record(path, *args):
+        if path == desktop.RECORD_PATH:
+            raise OSError("record write failed")
+        write(path, *args)
+
+    monkeypatch.setattr(desktop, "_atomic_bytes", reject_record)
+    result = command("on")
+    assert result.exit_code == 1, result.output
+    assert missing_catalog.target.read_bytes() == leaked_standard_catalog.catalog_before
+    assert leaked_standard_catalog.config_path.read_bytes() == leaked_standard_catalog.config_before
+    assert not desktop.hooks_path().exists()
+    assert not desktop.RECORD_PATH.exists()
+
+
+def test_repairing_ug_catalog_rolls_back_on_concurrent_config_edit(
+    device, missing_catalog, leaked_standard_catalog, monkeypatch
+):
+    write = desktop._atomic_bytes
+    edited_config = leaked_standard_catalog.config_before + b"\n# concurrent edit\n"
+
+    def edit_config_before_catalog_write(path, data, *args):
+        if path == missing_catalog.target:
+            leaked_standard_catalog.config_path.write_bytes(edited_config)
+        write(path, data, *args)
+
+    monkeypatch.setattr(desktop, "_atomic_bytes", edit_config_before_catalog_write)
+    result = command("on")
+
+    assert result.exit_code == 1, result.output
+    assert missing_catalog.target.read_bytes() == leaked_standard_catalog.catalog_before
+    assert leaked_standard_catalog.config_path.read_bytes() == edited_config
+    assert not desktop.hooks_path().exists()
+    assert not desktop.RECORD_PATH.exists()
+
+
+@pytest.mark.parametrize("scope", ["dry-run", "global"])
+def test_nonwriting_scope_leaves_leaked_ug_catalog_untouched(
+    device, missing_catalog, leaked_standard_catalog, scope
+):
+    result = root_dry_run_command("on") if scope == "dry-run" else command("on", "--global")
+    assert result.exit_code == (0 if scope == "dry-run" else 2), result.output
+    assert leaked_standard_catalog.config_path.read_bytes() == leaked_standard_catalog.config_before
+    assert missing_catalog.target.read_bytes() == leaked_standard_catalog.catalog_before
+    assert not missing_catalog.calls
 
 
 @pytest.mark.parametrize(

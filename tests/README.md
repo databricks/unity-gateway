@@ -2780,8 +2780,11 @@ not launch Desktop or approve native hooks. Control commands also preserve both 
 preference files, reporting unchanged state when dry-run or machine-wide scope suppresses writes.
 Missing-catalog cases run the real catalog builder with an isolated native-command seam, covering
 validation, hidden canonical aliases, existing catalog preservation, managed current/legacy model
-lists, workspace/source restrictions, concurrent edits, and transactional rollback. Configure
-refresh rebuilds a missing reference only for an existing opt-in. No live Mac validation is claimed.
+lists, workspace/source restrictions, concurrent edits, and transactional rollback. Bundled-only
+models are excluded from the picker, and explicit on repairs an expanded standard UG catalog while
+preserving candidate metadata, parent settings, and canonical aliases; foreign catalogs remain
+untouched. Dry-run and global refusal leave an expanded catalog unchanged. Configure refresh repairs
+an existing opt-in's standard catalog. No live Mac validation is claimed.
 
 Smart-routing scenarios use checked-in model menus assigned to the explicit CI
 workspace. Codex uses one fixture (GPT-6 Sol / Luna) in both CI workspaces. Claude uses DeepSeek V4.1 Flash / Sonnet 5.5 / GLM 5.3 Flash / Sonnet 4.6.
