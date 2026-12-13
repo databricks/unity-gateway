@@ -288,7 +288,13 @@ jobs:
         if: ${{ matrix.group == 'gemini' }}
         run: |
           ceiling="$(uv run --no-sync python -c 'from ucode.agents.gemini import MAX_GEMINI_VERSION_TEXT; print(MAX_GEMINI_VERSION_TEXT)' | tr -d '\r')"
-          target="$(uv run --no-sync python -c 'from ucode.agents.gemini import latest_working_version; print(latest_working_version() or "")' | tr -d '\r')"
+          # One `npm view` can exceed its 15s budget on a cold runner; the read is idempotent.
+          for delay in 0 10 30; do
+            sleep "$delay"
+            target="$(uv run --no-sync python -c 'from ucode.agents.gemini import latest_working_version; print(latest_working_version() or "")' | tr -d '\r')"
+            [ -n "$target" ] && break
+            echo "::warning::npm listed no @google/gemini-cli release below the ceiling (<$ceiling)."
+          done
           if [ -z "$target" ]; then
             echo "::error::Could not resolve a @google/gemini-cli release below the supported ceiling (<$ceiling). Refusing to run a lane that would skip every launch."
             exit 1

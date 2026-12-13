@@ -831,6 +831,48 @@ CLAUDE_TOGGLE_TESTS = (
 )
 
 
+@pytest.mark.parametrize("workflow", ["ci.yml", "scheduled-flaky-tests.yml"])
+@pytest.mark.parametrize(("empty_listings", "succeeds"), [(0, True), (2, True), (3, False)])
+def test_gemini_pin_retries_an_empty_npm_listing(tmp_path, workflow, empty_listings, succeeds):
+    """A transient `npm view` failure resolves no target; the pin retries that read but still
+    fails closed when the registry never answers, since the lane would otherwise skip launches."""
+    step = _workflow(workflow).split(
+        "      - name: Pin the Gemini CLI to the newest supported release\n", 1
+    )[1]
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+    calls = tmp_path / "listings"
+    stubs = textwrap.dedent(
+        f"""
+        sleep() {{ :; }}
+        npm() {{ echo "npm $*" >> {tmp_path}/npm; }}
+        gemini() {{ echo 0.44.1; }}
+        uv() {{
+          case "$*" in
+            *MAX_GEMINI_VERSION_TEXT*) echo 0.45.0 ;;
+            *latest_working_version*)
+              echo x >> {calls}
+              [ "$(wc -l < {calls})" -gt {empty_listings} ] && echo 0.44.1 || echo ;;
+          esac
+        }}
+        """
+    )
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, "-e", "-o", "pipefail", "-c", stubs + script],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert (result.returncode == 0) == succeeds, result.stdout + result.stderr
+    assert len(calls.read_text().splitlines()) == min(empty_listings + 1, 3)
+    if succeeds:
+        assert (tmp_path / "npm").read_text() == "npm install -g @google/gemini-cli@0.44.1\n"
+    else:
+        assert "::error::Could not resolve a @google/gemini-cli release" in result.stdout
+        assert not (tmp_path / "npm").exists()
+
+
 def _jobs(path):
     """Every job id and body of one workflow file."""
     source = (Path(__file__).parent.parent / ".github/workflows" / path).read_text()
