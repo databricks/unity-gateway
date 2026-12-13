@@ -224,6 +224,93 @@ def _reset_selected_workspace(monkeypatch):
     monkeypatch.setattr(workspace_mod, "_host_types", {})
 
 
+_MEASURED_PRICES = {
+    "claude-haiku-5-5": {
+        "cache_read": "0.01",
+        "cache_write_5m": "0.125",
+        "input": "0.1",
+        "output": "0.5",
+    },
+    "claude-opus-5-5": {
+        "cache_read": "0.2",
+        "cache_write_5m": "5.0",
+        "input": "4.0",
+        "output": "20.0",
+    },
+    "claude-sonnet-5-5": {
+        "cache_read": "0.1",
+        "cache_write_5m": "2.5",
+        "input": "2.0",
+        "output": "10.0",
+    },
+    "glm-5-3": {"cache_read": "0.26", "cache_write_5m": "1.4", "input": "1.4", "output": "4.4"},
+    "glm-5-3-flash": {
+        "cache_read": "0.03",
+        "cache_write_5m": "0.15",
+        "input": "0.15",
+        "output": "0.5",
+    },
+    "gpt-6-1-sol": {
+        "cache_read": "0.1",
+        "cache_write_5m": "2.5",
+        "input": "2.0",
+        "output": "10.0",
+    },
+    "gpt-6-1-terra": {
+        "cache_read": "0.05",
+        "cache_write_5m": "1.25",
+        "input": "1.0",
+        "output": "5.0",
+    },
+    "gpt-6-2-astra": {
+        "cache_read": "0.4",
+        "cache_write_5m": "10.0",
+        "input": "8.0",
+        "output": "40.0",
+    },
+    "gpt-6-2-sol": {
+        "cache_read": "0.1",
+        "cache_write_5m": "2.5",
+        "input": "2.0",
+        "output": "10.0",
+    },
+    "gpt-6-astra": {
+        "cache_read": "1.0",
+        "cache_write_5m": "12.5",
+        "input": "10.0",
+        "output": "50.0",
+    },
+    "gpt-6-luna": {
+        "cache_read": "0.01",
+        "cache_write_5m": "0.125",
+        "input": "0.1",
+        "output": "0.5",
+    },
+    "kimi-k3-1-pro": {
+        "cache_read": "0.05",
+        "cache_write_5m": "1.25",
+        "input": "1.0",
+        "output": "5.0",
+    },
+}
+
+
+def _write_launch_price_cache(monkeypatch) -> Path:
+    """Write the measured rates as a live price cache and point the launch env at it."""
+    from ucode.constants import SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR
+    from ucode.smart_routing import pricing, session_env
+
+    prices = {
+        key: price
+        for key, raw in _MEASURED_PRICES.items()
+        if (price := pricing.load_price(raw)) is not None
+    }
+    cache = session_env.session_env_path().parent / "model-prices-launch-test.json"
+    pricing.write_price_cache(cache, prices)
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, str(cache))
+    return cache
+
+
 def _clear_proxy_env(monkeypatch):
     for name in (
         "HTTP_PROXY",

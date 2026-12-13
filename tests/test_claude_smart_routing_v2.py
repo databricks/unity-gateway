@@ -935,7 +935,7 @@ class TestFirstPromptHook:
         monkeypatch.setenv(
             SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "databricks-claude-opus-5-5"
         )
-        from tests.test_codex_owner_contract import _write_launch_price_cache
+        from tests.conftest import _write_launch_price_cache
 
         _write_launch_price_cache(monkeypatch)
 

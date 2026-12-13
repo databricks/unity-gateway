@@ -1504,6 +1504,8 @@ def prompt_route_output(
     rationale: str,
     *,
     agent: str,
+    root: str,
+    prices: dict,
     route_options=(),
     reasoning_effort: str | None = None,
 ):
@@ -1520,15 +1522,15 @@ def prompt_route_output(
 
     The caller guarantees the payload is the user's own prompt event — a child's
     brief, a completion notice, and a turn the user's installed skill or the caller's
-    own agents direct never reach here — and has already reset the previous turn's
-    state, so a router that fails leaves a clean turn behind.
+    own agents direct never reach here — has already reset the previous turn's state,
+    and supplies the pricing context it gated on.
     """
     if not feature_enabled(agent=agent):
         return None
     if not _orchestrating(agent):
         return None
     task_recorded = _remember_user_task(payload, agent=agent) if agent == AGENT_CLAUDE else True
-    root, prices = _orchestrator_context(payload, agent)
+    # The caller gated on this exact context; re-reading it could disagree.
     root_cost = _blended(prices, root) if root else None
     child = _blended(prices, model) if root_cost is not None and model else None
     if model is None or root_cost is None:
@@ -1656,29 +1658,25 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             # The user's installed skill or the caller's own agents direct this turn:
             # no router call at all, and the standing hook delivers their context.
             return None
-        # The prompt's own model becomes the session's root record before the
-        # pricing context is read: a launch without an explicit root still learns it
-        # from the first prompt that carries one, and the record survives a turn this
-        # gate leaves to the standing context.
+        # A launch without an explicit root learns it from the prompt's own model.
         _record_codex_prompt_root(payload, agent)
-        # The interposer's handoff is consumed first — it belongs to this prompt, so
-        # a turn the gate leaves to the standing context must not leak it to a later
-        # one — and it needs no router call of its own.
+        # The handoff belongs to this prompt: consume it now, so a gate-standing turn
+        # cannot leak it to a later one.
         handoff = take_codex_first_prompt_decision(payload) if agent == AGENT_CODEX else None
-        # The pricing context gates every route, the handoff included: without the
-        # root's identity or its rates the price gate cannot run at all, so no router
-        # call is made and the standing context answers the turn.
+        # Without the root's identity or its rates no route runs at all — the standing
+        # context answers the turn.
         root, prices = _orchestrator_context(payload, agent)
         if not root or not prices:
             return None
         if handoff is not None:
-            # The interposer already routed this first prompt between the TUI and the
-            # app-server; its selection is the turn's decision, so no second call.
+            # The interposer's selection is the turn's decision, so no second call.
             return prompt_route_output(
                 payload,
                 handoff["model"],
                 handoff["rationale"],
                 agent=agent,
+                root=root,
+                prices=prices,
                 route_options=handoff["route_options"],
                 reasoning_effort=handoff.get("reasoning_effort"),
             )
@@ -1699,6 +1697,8 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             decision.model if decision else None,
             decision.rationale if decision else "",
             agent=agent,
+            root=root,
+            prices=prices,
             route_options=decision.route_options if decision else (),
             reasoning_effort=decision.reasoning_effort if decision else None,
         )

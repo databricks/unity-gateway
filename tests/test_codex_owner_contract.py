@@ -18,7 +18,6 @@ from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
-    SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
 )
 from ucode.smart_routing import config, orchestrator, session_env
@@ -263,90 +262,7 @@ def _tool(name: str, **extra) -> dict:
 
 # The measured per-token rates the price rules were tuned on, written to a launch-shaped
 # cache file so the orchestrator reads them the way it reads UG's live rate cache.
-_MEASURED_PRICES = {
-    "claude-haiku-5-5": {
-        "cache_read": "0.01",
-        "cache_write_5m": "0.125",
-        "input": "0.1",
-        "output": "0.5",
-    },
-    "claude-opus-5-5": {
-        "cache_read": "0.2",
-        "cache_write_5m": "5.0",
-        "input": "4.0",
-        "output": "20.0",
-    },
-    "claude-sonnet-5-5": {
-        "cache_read": "0.1",
-        "cache_write_5m": "2.5",
-        "input": "2.0",
-        "output": "10.0",
-    },
-    "glm-5-3": {"cache_read": "0.26", "cache_write_5m": "1.4", "input": "1.4", "output": "4.4"},
-    "glm-5-3-flash": {
-        "cache_read": "0.03",
-        "cache_write_5m": "0.15",
-        "input": "0.15",
-        "output": "0.5",
-    },
-    "gpt-6-1-sol": {
-        "cache_read": "0.1",
-        "cache_write_5m": "2.5",
-        "input": "2.0",
-        "output": "10.0",
-    },
-    "gpt-6-1-terra": {
-        "cache_read": "0.05",
-        "cache_write_5m": "1.25",
-        "input": "1.0",
-        "output": "5.0",
-    },
-    "gpt-6-2-astra": {
-        "cache_read": "0.4",
-        "cache_write_5m": "10.0",
-        "input": "8.0",
-        "output": "40.0",
-    },
-    "gpt-6-2-sol": {
-        "cache_read": "0.1",
-        "cache_write_5m": "2.5",
-        "input": "2.0",
-        "output": "10.0",
-    },
-    "gpt-6-astra": {
-        "cache_read": "1.0",
-        "cache_write_5m": "12.5",
-        "input": "10.0",
-        "output": "50.0",
-    },
-    "gpt-6-luna": {
-        "cache_read": "0.01",
-        "cache_write_5m": "0.125",
-        "input": "0.1",
-        "output": "0.5",
-    },
-    "kimi-k3-1-pro": {
-        "cache_read": "0.05",
-        "cache_write_5m": "1.25",
-        "input": "1.0",
-        "output": "5.0",
-    },
-}
-
-
-def _write_launch_price_cache(monkeypatch) -> Path:
-    """Write the measured rates as a live price cache and point the launch env at it."""
-    from ucode.smart_routing import pricing
-
-    prices = {
-        key: price
-        for key, raw in _MEASURED_PRICES.items()
-        if (price := pricing.load_price(raw)) is not None
-    }
-    cache = session_env.session_env_path().parent / "model-prices-launch-test.json"
-    pricing.write_price_cache(cache, prices)
-    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, str(cache))
-    return cache
+from tests.conftest import _write_launch_price_cache  # noqa: E402
 
 
 def test_hook_main_fails_open_on_a_malformed_payload(monkeypatch, capsys):
@@ -458,7 +374,11 @@ def _assert_standing(output, payload, *, agent):
     additional = output["hookSpecificOutput"]["additionalContext"]
     assert orchestrator.NATIVE_TURN_INSTRUCTION not in additional
     # The standing marker: Claude's delivery id, Codex's condensed root guidance.
-    marker = orchestrator.CONTEXT_ID_PREFIX if agent == AGENT_CLAUDE else "Thin root:"
+    marker = (
+        orchestrator.CONTEXT_ID_PREFIX
+        if agent == AGENT_CLAUDE
+        else orchestrator.THIN_ROOT_GUIDANCE.split(":")[0]
+    )
     assert marker in additional
 
 
@@ -949,7 +869,7 @@ def test_claim_write_failure_fails_closed(monkeypatch, tmp_path):
     )
     # The claim could not be written, so the event fails closed: the standing
     # context answers the prompt and no duplicate hook can each pay a router call.
-    assert output is not None
+    _assert_standing(output, payload, agent=AGENT_CLAUDE)
     assert not orchestrator._session_file(payload, "pick").exists()
 
 
@@ -991,6 +911,10 @@ def test_raising_router_leaves_a_clean_turn(monkeypatch, agent, capsys):
     _assert_standing(output, payload, agent=agent)
     for kind in ("delegated", "pick"):
         assert not orchestrator._session_file(payload, kind).exists()
+    # The seeded task never carries over either: Claude's standing flow rewrites it,
+    # Codex's clears it, and neither leaves the stale text behind.
+    task = orchestrator._session_file(payload, "task")
+    assert (task.read_text("utf-8") if task.exists() else "") != "stale"
     # The same failure through main(): the standing context is emitted, never silence.
     later = {**payload, "turn_id": "turn2", "prompt": "fix the parser again"}
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(later)))
@@ -1209,13 +1133,11 @@ def test_missing_pricing_context_makes_no_router_call(monkeypatch, agent, missin
     from ucode.smart_routing import prompt_route as prompt_route_module
 
     _prompt_routing_on(monkeypatch)
+    root = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
     if missing == "root":
         _write_launch_price_cache(monkeypatch)
     else:
-        monkeypatch.setenv(
-            SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
-            "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol",
-        )
+        monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, root)
     monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
     calls: list[str] = []
 
@@ -1233,12 +1155,16 @@ def test_missing_pricing_context_makes_no_router_call(monkeypatch, agent, missin
         "turn_id": "turn1",
         "prompt": "fix the parser",
     }
+    root = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
     output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
     # The pricing context is a precondition of the route, not an afterthought:
     # no context, no router call, and the standing context answers the turn.
     assert calls == []
     _assert_standing(output, payload, agent=agent)
     assert not orchestrator._session_file(payload, "pick").exists()
+    if missing == "prices":
+        # The root record survives a turn the gate leaves to the standing context.
+        assert orchestrator._session_root_model(payload, agent) == root
 
 
 def test_codex_prompt_model_records_the_root_before_the_gate(monkeypatch):
@@ -1312,3 +1238,34 @@ def test_handoff_without_pricing_context_answers_standing(monkeypatch):
     # answers, never the native override — and the handoff is consumed either way.
     _assert_standing(output, payload, agent=AGENT_CODEX)
     assert not orchestrator._session_file(payload, "first-prompt-decision").exists()
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_expensive_pick_runs_the_turn_native(monkeypatch, agent):
+    """A pick at or above half the root's rate still gets the native instruction."""
+    from ucode.smart_routing import codex_routing, routing, v2
+    from ucode.smart_routing import prompt_route as prompt_route_module
+
+    _prompt_routing_on(monkeypatch)
+    _priced_root(monkeypatch, agent)
+    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    # A pick priced at the root's own rate: never cheaper than half of it.
+    pick = "databricks-claude-sonnet-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
+
+    def route(_workspace, _token, _prompt, _models, _provider=None, **_kwargs):
+        return routing.RoutingDecision(model=pick), None
+
+    if agent == AGENT_CLAUDE:
+        monkeypatch.setattr(v2, "request_claude_routing_decision", route)
+    else:
+        monkeypatch.setattr(codex_routing, "request_routing_decision", route)
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn1",
+        "prompt": "fix the parser",
+    }
+    output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    assert orchestrator.NATIVE_TURN_INSTRUCTION in output["hookSpecificOutput"]["additionalContext"]
+    assert not orchestrator._session_file(payload, "pick").exists()
+    assert not orchestrator._delegation_marker(payload).exists()
