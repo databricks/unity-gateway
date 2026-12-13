@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 from ucode.os_compatibility import subprocess_cross_os as process
@@ -103,11 +105,65 @@ def compare_backends(warmups, desktop):
     }
     if not warmed:
         return {"status": "unavailable"}
+    observed = []
     for backend in desktop.get("backends", []):
         if not isinstance(backend, dict):
             continue
         if type(backend.get("pid")) is not int or type(backend.get("port")) is not int:
             continue
+        observed.append({"pid": backend["pid"], "port": backend["port"]})
         if environment := warmed.get((backend["pid"], backend["port"])):
             return {"status": "matched", "warmEnvironment": environment, "backend": backend}
-    return {"status": "not_observed"}
+    return {"status": "not_observed", "desktopBackends": observed}
+
+
+class StartupBackendSampler:
+    def __init__(self, root_pid, home, warmups, *, timeout=60, interval=1):
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._samples = 0
+        self._result = {"status": "unavailable", "desktopPid": root_pid, "samples": 0}
+
+        def sample():
+            started = time.monotonic()
+            while not self._stop.is_set() and time.monotonic() - started < timeout:
+                observation = {}
+                try:
+                    observation = connected_backends(root_pid, home)
+                    result = compare_backends(warmups, observation)
+                except Exception:
+                    result = {"status": "unavailable"}
+                with self._lock:
+                    if self._stop.is_set():
+                        return
+                    self._samples += 1
+                    if (
+                        result.get("status") == "matched"
+                        or result.get("desktopBackends")
+                        or not self._result.get("desktopBackends")
+                    ):
+                        self._result = {
+                            **result,
+                            "desktopPid": root_pid,
+                            "samples": self._samples,
+                            "elapsedSeconds": round(time.monotonic() - started, 3),
+                        }
+                    else:
+                        self._result["samples"] = self._samples
+                    if (
+                        result.get("status") in {"matched", "unavailable"}
+                        or observation.get("status") == "incomplete"
+                    ):
+                        return
+                self._stop.wait(interval)
+
+        threading.Thread(target=sample, daemon=True).start()
+
+    def snapshot(self):
+        with self._lock:
+            return dict(self._result)
+
+    def stop(self):
+        with self._lock:
+            self._stop.set()
+            return dict(self._result)

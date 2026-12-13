@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import runpy
+import signal
 import subprocess
 import sys
 import time
@@ -175,21 +176,21 @@ def test_connector_timeout_is_a_distinct_runtime_error(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("reply", "expected", "returncode"),
+    ("reply", "expected"),
     [
-        ('{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"secret"}}', "rpc_error", 0),
-        ('{"jsonrpc":"2.0","id":2,"result":{}}', "eof", 0),
-        ("not json", "invalid_response", 0),
-        ('{"jsonrpc":"2.0","id":1,"result":{}}', "invalid_response", 0),
+        ('{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"secret"}}', "rpc_error"),
+        ('{"jsonrpc":"2.0","id":2,"result":{}}', "eof"),
+        ("not json", "invalid_response"),
+        ('{"jsonrpc":"2.0","id":1,"result":{}}', "invalid_response"),
     ],
 )
-def test_connector_checker_rejects_invalid_responses(reply, expected, returncode):
+def test_connector_checker_rejects_invalid_responses(reply, expected):
     source = "import sys; sys.stdin.readline(); " + f"print({reply!r}, flush=True)"
     if expected != "eof":
         source += "; sys.stdin.read()"
     result = checker["check"]({"command": sys.executable, "args": ["-c", source]}, dict(os.environ))
     assert result["status"] == expected
-    assert result["returncode"] == returncode
+    assert result["returncode"] == 0
     assert result["initialized"] is False
     assert "secret" not in json.dumps(result)
 
@@ -221,6 +222,59 @@ def test_connector_checker_rejects_unbounded_response():
     )
     assert result["status"] == "response_too_large"
     assert result["initialized"] is False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="macOS probe uses POSIX signals")
+@pytest.mark.parametrize("stop_signal", [signal.SIGTERM, signal.SIGINT])
+def test_connector_checker_reaps_child_if_stopped_during_cleanup(tmp_path, stop_signal):
+    ready = tmp_path / "cleanup-ready"
+    leaked = tmp_path / "leaked"
+    source = (
+        "import sys,time; from pathlib import Path; "
+        "sys.stdin.readline(); print('bad', flush=True); sys.stdin.read(); "
+        "Path(sys.argv[1]).write_text('1'); "
+        "time.sleep(3); Path(sys.argv[2]).write_text('leaked')"
+    )
+    profile = tmp_path / "profile.json"
+    profile.write_text(
+        json.dumps(
+            {
+                "managedMcpServers": [
+                    {
+                        "name": "web_search",
+                        "command": sys.executable,
+                        "args": ["-c", source, str(ready), str(leaked)],
+                    }
+                ]
+            }
+        )
+    )
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            str(READINESS.parent / "mcp-connect-check.py"),
+            "--profile",
+            str(profile),
+            "--server",
+            "web_search",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists(), "connector did not enter cleanup"
+        child.send_signal(stop_signal)
+        child.communicate(timeout=10)
+        assert child.returncode == (143 if stop_signal == signal.SIGTERM else -signal.SIGINT)
+        time.sleep(3.2)
+        assert not leaked.exists(), "connector outlived cancelled checker"
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
 
 
 def test_warm_shared_backend_answers_initialize_through_the_profile_connector(tmp_path):
@@ -350,6 +404,78 @@ else:
     assert not (evidence / "mcp-warmup.json").exists()
     time.sleep(1.2)
     assert not (tmp_path / "leaked").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="macOS probe uses POSIX signals")
+@pytest.mark.parametrize(
+    "repeat_signal", [signal.SIGTERM, getattr(signal, "SIGALRM", signal.SIGTERM), signal.SIGINT]
+)
+def test_warm_shared_backend_waits_for_cleanup_after_repeated_stop(tmp_path, repeat_signal):
+    connector = tmp_path / "connector.py"
+    connector.write_text("""
+import signal, sys, time
+from pathlib import Path
+root = Path(sys.argv[1])
+def stop(*_args):
+    (root / 'stopping').write_text('1')
+    time.sleep(1)
+    (root / 'stopped').write_text('1')
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+(root / 'started').write_text('1')
+time.sleep(30)
+""")
+    profile = tmp_path / "profile.json"
+    profile.write_text(
+        json.dumps(
+            {
+                "managedMcpServers": [
+                    {
+                        "name": "web_search",
+                        "command": sys.executable,
+                        "args": [str(connector), str(tmp_path)],
+                    }
+                ]
+            }
+        )
+    )
+    parent_script = """
+import runpy, signal, sys
+from pathlib import Path
+readiness = runpy.run_path(sys.argv[1])
+diagnostics = runpy.run_path(Path(sys.argv[1]).parent / 'macos/diagnostics.py')
+def stop(*_args):
+    raise diagnostics['ProbeStopped']('stopped')
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGALRM, stop)
+try:
+    readiness['warm_shared_backend'](Path(sys.argv[2]), Path(sys.argv[3]), 'web_search')
+except (diagnostics['ProbeStopped'], KeyboardInterrupt):
+    print('stop propagated')
+"""
+    parent = subprocess.Popen(
+        [sys.executable, "-c", parent_script, str(READINESS), str(tmp_path), str(profile)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        for marker in ("started", "stopping"):
+            if marker == "stopping":
+                parent.send_signal(signal.SIGTERM)
+            deadline = time.monotonic() + 10
+            while not (tmp_path / marker).exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert (tmp_path / marker).exists(), f"missing {marker} marker"
+        parent.send_signal(repeat_signal)
+        stdout, stderr = parent.communicate(timeout=15)
+        assert parent.returncode == 0, stderr
+        assert stdout.strip() == "stop propagated"
+        assert (tmp_path / "stopped").exists(), "parent returned before child cleanup"
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            parent.wait()
 
 
 def test_capture_failure_is_reported_without_raising(tmp_path):

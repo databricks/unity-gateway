@@ -13,6 +13,7 @@ import json
 import os
 import queue
 import runpy
+import select
 import shlex
 import shutil
 import signal
@@ -457,9 +458,118 @@ def test_connector_checker_initializes_real_proxy_and_reuses_backend(clients, pe
         other_observation = observer["connected_backends"](other.process.pid, str(tmp_path))
         assert observer["compare_backends"](
             {"fullEnvironment": result["backend"]}, other_observation
-        ) == {"status": "not_observed"}
+        ) == {
+            "status": "not_observed",
+            "desktopBackends": other_observation["backends"],
+        }
         assert observer["compare_backends"]({}, other_observation) == {"status": "unavailable"}
+        assert observer["compare_backends"](
+            {"fullEnvironment": result["backend"]}, {"status": "observed", "backends": []}
+        ) == {"status": "not_observed", "desktopBackends": []}
         assert "component-bearer" not in json.dumps(other_observation)
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not shutil.which("lsof") or not shutil.which("ps"),
+    reason="process/socket observation requires ps and lsof",
+)
+def test_startup_sampler_retains_transient_descendant_connection(
+    clients, peer, tmp_path, monkeypatch
+):
+    observer = runpy.run_path(
+        str(Path(__file__).parents[1] / "scripts/cowork-inference/mcp-backend-observer.py")
+    )
+    url, _ = peer
+    warm = clients(url + "/mcp")
+    warm.initialize()
+    warm_observation = observer["connected_backends"](warm.process.pid, str(tmp_path))
+    assert len(warm_observation["backends"]) == 1
+    warm.close()
+    environment = {
+        **clients.environment,
+        "UCODE_RELAYED_PROXY_DIAGNOSTICS": "1",
+        "UG_HEADERS": "",
+        "DATABRICKS_BEARER": "component-bearer",
+        "DATABRICKS_BEARER_COMMAND": "",
+    }
+    source = """
+import json, subprocess, sys, time
+time.sleep(0.5)
+relay = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, text=True)
+request = {'jsonrpc':'2.0','id':1,'method':'initialize','params':{
+    'protocolVersion':'2025-11-25','capabilities':{},
+    'clientInfo':{'name':'desktop-test','version':'1'}}}
+relay.stdin.write(json.dumps(request) + '\\n')
+relay.stdin.flush()
+assert json.loads(relay.stdout.readline())['result']['serverInfo']['name'] == 'component-peer'
+print('connected', flush=True)
+sys.stdin.readline()
+relay.stdin.close()
+relay.wait(timeout=8)
+print('closed', flush=True)
+sys.stdin.readline()
+"""
+    desktop = subprocess.Popen(
+        [sys.executable, "-c", source, *warm.process.args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=environment,
+    )
+    discarded = observer["StartupBackendSampler"](
+        desktop.pid,
+        str(tmp_path),
+        {"fullEnvironment": warm_observation},
+        timeout=15,
+        interval=0.1,
+    )
+    discarded_result = discarded.stop()
+    sampler = observer["StartupBackendSampler"](
+        desktop.pid,
+        str(tmp_path),
+        {"fullEnvironment": warm_observation},
+        timeout=15,
+        interval=0.1,
+    )
+    try:
+        assert select.select([desktop.stdout], [], [], 10)[0]
+        assert desktop.stdout.readline().strip() == "connected"
+        deadline = time.monotonic() + 10
+        while sampler.snapshot()["status"] != "matched" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        early = sampler.snapshot()
+        assert early["status"] == "matched"
+        assert early["desktopPid"] == desktop.pid
+        assert discarded.snapshot() == discarded_result
+        desktop.stdin.write("close\n")
+        desktop.stdin.flush()
+        assert select.select([desktop.stdout], [], [], 10)[0]
+        assert desktop.stdout.readline().strip() == "closed"
+        late = observer["connected_backends"](desktop.pid, str(tmp_path))
+        assert (
+            observer["compare_backends"]({"fullEnvironment": warm_observation}, late)["status"]
+            == "not_observed"
+        )
+        assert sampler.stop() == early
+        session = runpy.run_path(
+            str(Path(__file__).parents[1] / "scripts/cowork-inference/macos/desktop_session.py")
+        )
+        monkeypatch.setattr(session["RunningDesktop"], "poll", lambda self: None)
+        runtime = session["DesktopSession"](tmp_path)
+        runtime.save(
+            desktop,
+            {"status": "missing_at_checkpoint", "offset": 0, "prefixHash": ""},
+            {"earlyBackendReuse": early},
+        )
+        restored, _, state = runtime.load()
+        assert restored.pid == desktop.pid
+        assert state["earlyBackendReuse"] == early
+    finally:
+        sampler.stop()
+        desktop.kill()
+        desktop.communicate(timeout=10)
 
 
 def _wait_for_diagnostic_events(path, ready, deadline):

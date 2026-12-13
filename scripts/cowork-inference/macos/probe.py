@@ -854,6 +854,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
     vm_checkpoint = vm_state.get("checkpoint") if vm_state is not None else None
     if MCP_SERVICE and mcp_state is None:
         mcp_state = {}
+    backend_sampler = None
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
     signal.alarm(PROBE_TIMEOUT_SECONDS)
     try:
@@ -1004,6 +1005,11 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
             if owns_launch and time.monotonic() >= startup_deadline:
                 raise RuntimeError("Cowork VM startup budget expired before launch")
             if owns_launch:
+                if backend_sampler is not None:
+                    backend_sampler.stop()
+                    backend_sampler = None
+                if isinstance(mcp_state, dict):
+                    mcp_state.pop("earlyBackendReuse", None)
                 # Warm before each launch attempt so backend startup does not race the
                 # VM boot; a cold backend is what parks Desktop's connector.
                 if MCP_SERVICE:
@@ -1042,6 +1048,17 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                         stderr=log,
                         **({"start_new_session": True} if runtime else {}),
                     )
+                if (
+                    isinstance(mcp_state, dict)
+                    and mcp_state.get("warmBackends")
+                    and type(getattr(app, "pid", None)) is int
+                ):
+                    try:
+                        backend_sampler = tasks.StartupBackendSampler(
+                            app.pid, str(Path.home()), mcp_state["warmBackends"]
+                        )
+                    except RuntimeError:
+                        mcp_state["earlyBackendReuse"] = {"status": "unavailable"}
             try:
                 snapshot = (
                     None
@@ -1136,12 +1153,30 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                     Path.home() / ".ucode/mcp-proxy", EVIDENCE, started_ms, report
                 )
                 raise
-            reuse = tasks.compare_backends(
+            if backend_sampler is not None and isinstance(mcp_state, dict):
+                mcp_state["earlyBackendReuse"] = backend_sampler.stop()
+                backend_sampler = None
+            early = (
+                mcp_state.get("earlyBackendReuse", {"status": "unavailable"})
+                if isinstance(mcp_state, dict)
+                else {"status": "unavailable"}
+            )
+            if not isinstance(early, dict):
+                early = {"status": "unavailable"}
+            late = tasks.compare_backends(
                 mcp_state.get("warmBackends", {}) if isinstance(mcp_state, dict) else {},
                 tasks.connected_backends(getattr(app, "pid", None), str(Path.home())),
             )
+            reuse = (
+                early
+                if early.get("status") == "matched"
+                and early.get("desktopPid") == getattr(app, "pid", None)
+                else late
+            )
             report["mcpBackendReuse"] = reuse
             save("mcp-backend-reuse.json", json.dumps(reuse))
+            save("mcp-backend-reuse-early.json", json.dumps(early))
+            save("mcp-backend-reuse-late.json", json.dumps(late))
             wait_for_vm_startup(
                 vm_log, vm_checkpoint, app, report, "startup-after-connector", timeout=0
             )
@@ -1198,6 +1233,10 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
         STARTUP_DEADLINE = None
         signal.alarm(0)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if backend_sampler is not None:
+            early = backend_sampler.stop()
+            if isinstance(mcp_state, dict):
+                mcp_state["earlyBackendReuse"] = early
         try:
             if app:
                 try:

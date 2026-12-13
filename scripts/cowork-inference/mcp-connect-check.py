@@ -31,6 +31,9 @@ INITIALIZE = {
 }
 MAX_RESPONSE_BYTES = 256 * 1024
 backend_observer = runpy.run_path(str(Path(__file__).parent / "mcp-backend-observer.py"))
+defer_stop_signals = runpy.run_path(str(Path(__file__).parent / "signal-cleanup.py"))[
+    "defer_stop_signals"
+]
 
 
 class CheckStopped(Exception):
@@ -121,31 +124,32 @@ def check(server, environment, *, timeout=45):
         stopping = True
         raise
     finally:
-        try:
-            child.stdin.close()
-        except OSError:
-            pass
-        if stopping:
+        with defer_stop_signals():
             try:
-                child.terminate()
-            except ProcessLookupError:
+                child.stdin.close()
+            except OSError:
                 pass
-        try:
-            child.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            shutdown = "terminated"
-            try:
-                child.terminate()
-            except ProcessLookupError:
-                pass
+            if stopping:
+                try:
+                    child.terminate()
+                except ProcessLookupError:
+                    pass
             try:
                 child.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                shutdown = "killed"
-                child.kill()
-                child.wait(timeout=2)
-        reader.join(timeout=1)
-        child.stdout.close()
+                shutdown = "terminated"
+                try:
+                    child.terminate()
+                except ProcessLookupError:
+                    pass
+                try:
+                    child.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    shutdown = "killed"
+                    child.kill()
+                    child.wait(timeout=2)
+            reader.join(timeout=1)
+            child.stdout.close()
     if status in {"initialized", "eof"} and shutdown == "graceful" and child.returncode != 0:
         status = "nonzero_exit"
     return {

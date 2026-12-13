@@ -4967,8 +4967,9 @@ def _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_w
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
 @pytest.mark.parametrize("connector_ready", [True, False])
 @pytest.mark.parametrize("vm_fails_after_connector", [True, False])
+@pytest.mark.parametrize("early_capture", ["absent", "matched", "wrong-pid"])
 def test_mcp_task_waits_for_vm_and_connector_before_preparing_or_opening_task(
-    harness, tasks, monkeypatch, connector_ready, vm_fails_after_connector
+    harness, tasks, monkeypatch, connector_ready, vm_fails_after_connector, early_capture
 ):
     private = harness.root / "private"
     private.mkdir()
@@ -5042,7 +5043,15 @@ def test_mcp_task_waits_for_vm_and_connector_before_preparing_or_opening_task(
     monkeypatch.setattr(tasks, "wait_for_connector", connector_gate)
     backend = {"pid": 23456, "port": 45678}
     observation = {"status": "observed", "backends": [backend]}
-    monkeypatch.setattr(tasks, "connected_backends", lambda pid, home: observation)
+    late = {"status": "observed", "backends": []} if early_capture == "matched" else observation
+    monkeypatch.setattr(tasks, "connected_backends", lambda pid, home: late)
+    early = {
+        "status": "matched",
+        "warmEnvironment": "fullEnvironment",
+        "backend": backend,
+        "desktopPid": app.pid if early_capture == "matched" else app.pid + 1,
+        "samples": 1,
+    }
     monkeypatch.setattr(tasks, "prepare_task", prepare_task)
     monkeypatch.setattr(tasks, "new_task", new_task)
     monkeypatch.setattr(tasks, "run_task", run_task)
@@ -5052,7 +5061,11 @@ def test_mcp_task_waits_for_vm_and_connector_before_preparing_or_opening_task(
         private,
         "mcp",
         shared_app=[app],
-        mcp_state={"checkpoint": (0, ""), "warmBackends": {"fullEnvironment": observation}},
+        mcp_state={
+            "checkpoint": (0, ""),
+            "warmBackends": {"fullEnvironment": observation},
+            **({"earlyBackendReuse": early} if early_capture != "absent" else {}),
+        },
         vm_state={"checkpoint": checkpoint},
     )
 
@@ -5062,11 +5075,12 @@ def test_mcp_task_waits_for_vm_and_connector_before_preparing_or_opening_task(
     assert result == (0 if should_submit else 1)
     assert events.index("startup-before-task-1") < events.index("connector-ready")
     if should_submit:
-        assert report["mcpBackendReuse"] == {
+        expected = {
             "status": "matched",
             "warmEnvironment": "fullEnvironment",
             "backend": backend,
         }
+        assert report["mcpBackendReuse"] == (early if early_capture == "matched" else expected)
         assert (
             json.loads((harness.probe.EVIDENCE / "mcp/mcp-backend-reuse.json").read_text())
             == report["mcpBackendReuse"]

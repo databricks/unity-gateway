@@ -13,6 +13,9 @@ from ucode.os_compatibility import subprocess_cross_os as process
 
 _diagnostics = runpy.run_path(str(Path(__file__).parent / "macos/diagnostics.py"))
 redact = _diagnostics["redact"]
+defer_stop_signals = runpy.run_path(str(Path(__file__).parent / "signal-cleanup.py"))[
+    "defer_stop_signals"
+]
 
 
 class ConnectorTimeout(RuntimeError):
@@ -48,18 +51,19 @@ def warm_shared_backend(evidence, profile_path, server_name):
         try:
             stdout, _ = child.communicate(timeout=150)
         except BaseException:
-            try:
-                child.terminate()
-            except ProcessLookupError:
-                pass
-            try:
-                child.wait(timeout=8)
-            except subprocess.TimeoutExpired:
+            with defer_stop_signals():
                 try:
-                    child.kill()
+                    child.terminate()
                 except ProcessLookupError:
                     pass
-                child.wait(timeout=3)
+                try:
+                    child.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    try:
+                        child.kill()
+                    except ProcessLookupError:
+                        pass
+                    child.wait(timeout=3)
             raise
         record = {"warmup": "returned", "returncode": child.returncode}
         try:

@@ -29,6 +29,7 @@ log_checkpoint = connector_readiness["log_checkpoint"]
 warm_shared_backend = connector_readiness["warm_shared_backend"]
 connected_backends = backend_observer["connected_backends"]
 compare_backends = backend_observer["compare_backends"]
+StartupBackendSampler = backend_observer["StartupBackendSampler"]
 FIXTURE = json.loads((Path(__file__).parents[1] / "task-fixture.json").read_text())
 PLUGIN_ID = FIXTURE["pluginId"]
 # Desktop may ask before a connector tool's first use; the prompt label is not pinned.
