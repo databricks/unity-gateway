@@ -31,8 +31,38 @@ from tests.e2e_cuj.test_cuj4_smart_routing import (
     _smart_router_band_shown,
     _smart_router_hint_shown,
 )
+from tests.e2e_cuj.test_cuj7_model_discovery import _record_custom_main_accounting
 from tests.integration.utils.evidence import FileTask, read_jsonl
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
+
+
+@pytest.mark.parametrize("body", [b"<html>Service unavailable</html>", b"upstream error: \xff"])
+def test_custom_main_accounting_preserves_non_json_errors(tmp_path, body):
+    records = {}
+    session = SimpleNamespace(home=tmp_path, record=records.__setitem__)
+    request = RecordedRequest(
+        1, "POST", "/api/ai-gateway/v2/endpoint-rates:batchGet", {}, b'{"model_services": []}'
+    )
+    recorder = SimpleNamespace(
+        requests_after=lambda _checkpoint: [request],
+        response_for=lambda _request: RecordedResponse(503, {}, body),
+    )
+    usage = tmp_path / ".ucode/codex-savings/workspace/session.json"
+    usage.parent.mkdir(parents=True)
+    usage.write_text('{"entries": []}')
+
+    _record_custom_main_accounting(session, recorder, 0, tmp_path / "launch", [])
+
+    evidence = records["custom-main-savings-accounting-before-usage.json"]
+    assert evidence["exchanges"] == [
+        {
+            "path": request.path,
+            "request": {"model_services": []},
+            "status": 503,
+            "response": body.decode("utf-8", errors="replace"),
+        }
+    ]
+    assert evidence["usage"] == {".ucode/codex-savings/workspace/session.json": {"entries": []}}
 
 
 @pytest.mark.parametrize(

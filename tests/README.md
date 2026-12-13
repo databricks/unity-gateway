@@ -3118,6 +3118,8 @@ reads, missing/expired rates, and reuse of workspace prices across app-server la
 partial cache miss. Unpriced services are cached per workspace until expiry; failed fetches are not.
 Bounded refreshes reserve time for hosted prices after slow custom-service metadata and
 share one timeout across both phases; failed lookups and rate requests remain retryable.
+CUJ accounting diagnostics retain non-JSON gateway errors alongside native usage;
+HTML and invalid UTF-8 responses have offline regression coverage.
 Early child events retain their original baseline, event time and
 controls until native parentage and the hook receipt arrive. Cases cover nested model
 mismatches, unrouted children, session isolation and permanent suppression after buffer

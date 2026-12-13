@@ -332,18 +332,22 @@ def test_custom_service_lookup_failure_preserves_verified_price_until_expiry(
     events.child_turn()
     before = events.display()["savings"]
     assert before == {"saved": True, "amount": "$9.90", "percent": "90%"}
+    services = [custom]
     if failure == "deadline":
         clock = [0.0]
+        monkeypatch.setattr(v2, "time", SimpleNamespace(monotonic=lambda: clock[0]))
 
-        def monotonic():
-            clock[0] += 11
-            return clock[0] - 11
+        def slow_lookup(_name, _workspace, _token, *, timeout):
+            clock[0] += timeout
+            return {}, None
 
-        monkeypatch.setattr(v2, "time", SimpleNamespace(monotonic=monotonic))
+        # An earlier service lookup consumes the budget before the cached service.
+        services.insert(0, "team.models.first")
+        monkeypatch.setattr(v2, "get_model_service", slow_lookup)
     else:
         monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, "HTTP 503"))
 
-    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", services, events.prices)
 
     assert events.display()["savings"] == before
     assert pricing.read_price_cache_with_expiry(events.prices)[custom] == (price, expiry)

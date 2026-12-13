@@ -3131,8 +3131,9 @@ Untimed rows cannot crowd out new responses; malformed zero-token history rows
 mark the history incomplete without changing valid session totals.
 Native component startup checks cover resolved aliases and empty initial request history;
 they do not make live model calls.
-Codex accounting, cache retry, pending session starts during overflow, and report
-validation are covered in the [detailed test index](../README.md#smart-routing-savings).
+Codex accounting, cache retry, pending session starts during overflow, report
+validation and non-JSON error diagnostics are covered in the
+[detailed test index](../README.md#smart-routing-savings).
 Component cases also cover a shared startup price-refresh timeout so slow custom
 metadata leaves time to fetch hosted rates. They make no live network requests.
 These component tests use controlled native events. CUJ7 separately requires a

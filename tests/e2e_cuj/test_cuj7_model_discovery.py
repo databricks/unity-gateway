@@ -647,12 +647,16 @@ def _record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, re
             request.path == "/api/ai-gateway/v2/endpoint-rates:batchGet"
         ):
             response = recorder.response_for(request)
+            try:
+                payload = response.payload
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                payload = response.body.decode("utf-8", errors="replace")
             exchanges.append(
                 {
                     "path": request.path,
                     "request": request.payload if request.body else None,
                     "status": response.status_code,
-                    "response": response.payload,
+                    "response": payload,
                 }
             )
     session.record(
