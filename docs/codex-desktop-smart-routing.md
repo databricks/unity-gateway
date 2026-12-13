@@ -3,7 +3,8 @@
 Codex Desktop routing is opt-in and routes only native `spawn_agent` calls. It uses the existing
 Unity Gateway router through a native `PreToolUse` hook; it does not proxy inference, change the
 parent model, configure Auto, or enable native v2 collaboration. The only supported protocol is
-v1 plaintext spawn messages.
+v1 plaintext spawn messages. Leave the child's model unspecified to let the router
+choose; an explicitly named child model keeps that native choice.
 
 Configure Codex first, then enable the user-level hook:
 

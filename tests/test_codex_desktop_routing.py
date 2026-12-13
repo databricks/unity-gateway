@@ -387,7 +387,6 @@ def test_real_native_payload_routes_using_transcript_and_preserves_input(
     monkeypatch.setenv("ROUTER_POLICIES_VERSION", "parent_policy")
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     payload = transcript(device)
-    payload["tool_input"]["model"] = PARENT
     parent = (device.home / "config.toml").read_bytes()
     result = invoke_hook(payload)
     assert result.exit_code == 0, result.output
@@ -396,6 +395,35 @@ def test_real_native_payload_routes_using_transcript_and_preserves_input(
     assert routed[0][1]["policy_version"] is None
     assert routed[0][1]["latest_user_instruction"] is None
     assert (device.home / "config.toml").read_bytes() == parent
+
+
+def test_explicit_child_model_keeps_native_choice_without_classification(device, routed):
+    payload = transcript(device)
+    payload["tool_input"]["model"] = PARENT
+    parent = (device.home / "config.toml").read_bytes()
+    result = invoke_hook(payload)
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert not routed
+    assert (device.home / "config.toml").read_bytes() == parent
+
+
+def test_desktop_routing_is_independent_of_cli_model_pins(device, routed, monkeypatch):
+    from ucode.smart_routing import orchestrator
+
+    monkeypatch.setattr(
+        orchestrator,
+        "pinned_pick",
+        lambda *a, **k: routing.RoutingDecision(
+            model=PARENT, rationale="CLI pin", raw_rationale="CLI pin"
+        ),
+    )
+    payload = transcript(device)
+    result = invoke_hook(payload)
+    assert result.exit_code == 0, result.output
+    updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+    assert updated == {**payload["tool_input"], "model": CHILD}
+    assert routed
 
 
 @pytest.mark.parametrize(

@@ -218,9 +218,13 @@ def route_pre_tool_use(
 
     def decide(task: str) -> tuple[RoutingDecision | None, str | None]:
         nonlocal decline
-        pinned = None if subagent_only else (
-            orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
-            or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
+        pinned = (
+            None
+            if subagent_only
+            else (
+                orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
+                or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
+            )
         )
         decision, reason = (
             (pinned, None)
