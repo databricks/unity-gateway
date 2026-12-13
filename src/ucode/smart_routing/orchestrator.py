@@ -51,6 +51,8 @@ if TYPE_CHECKING:
     from ucode.smart_routing.routing import RoutingDecision
 
 HOOK_MODULE = "ucode.smart_routing.orchestrator"
+# Claude's mod-visible launch marker also records this conversation's native turns.
+TURN_NATIVE_MARKER = "orchestrator-turn-native"
 CLAUDE_AGENT_DESCRIPTION = """Launch a subagent to own a complete task under the active Smart Router Orchestrator workflow.
 
 When orchestration is on, delegate substantive investigation, implementation, debugging,
@@ -1064,8 +1066,15 @@ def reset_turn(payload: dict) -> None:
 
 
 def _turn_marker(payload: dict, agent: str) -> Path | None:
-    """This conversation's native-turn marker, session-keyed like every other turn file."""
-    return _session_file(payload, "turn-native")
+    """This conversation's native-turn marker: Codex's is session-keyed like every
+    other turn file, while Claude's stays mod-visible by its fixed name beside the
+    session controls so a sessionless prompt can mark its turn too."""
+    if agent == AGENT_CODEX:
+        return _session_file(payload, "turn-native")
+    try:
+        return session_env_path().parent / TURN_NATIVE_MARKER
+    except RuntimeError:
+        return None
 
 
 def _write_turn_path(payload: dict, *, agent: str, native: bool) -> None:
@@ -1095,6 +1104,17 @@ def _prompt_event_identity(payload: dict) -> str | None:
         except OSError:
             return None
     return None
+
+
+def native_turn(payload: dict, *, agent: str) -> bool:
+    """Whether this conversation's current turn was routed to native work."""
+    marker = _turn_marker(payload, agent)
+    if marker is None:
+        return False
+    try:
+        return marker.read_text(encoding="utf-8").strip() == "1"
+    except (OSError, UnicodeError):
+        return False
 
 
 def _prompt_claim_digest(payload: dict) -> str | None:
@@ -2182,7 +2202,7 @@ def with_verbatim_brief(
         ),
         None,
     )
-    path = _session_file(payload, "task")
+    path = _codex_task_file(payload) if agent == AGENT_CODEX else _session_file(payload, "task")
     if field is None or path is None:
         return payload
     try:
@@ -2574,6 +2594,11 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
     event = payload.get("hook_event_name")
+    if agent == AGENT_CLAUDE and (
+        event == "SessionEnd" or (event == "SessionStart" and payload.get("source") != "compact")
+    ):
+        with suppress(RuntimeError):
+            _remove_state_file(session_env_path().parent / TURN_NATIVE_MARKER)
     if agent == AGENT_CODEX and event == "SessionStart" and payload.get("source") != "compact":
         task = _session_file(payload, "task")
         if task is not None:
@@ -2657,13 +2682,14 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             installed_skill_active(payload)
             or (event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload))
         )
+        caller_agents = agent == AGENT_CLAUDE and not skill and caller_agents_active(payload)
         remind = True
         yielding = skill
         if agent == AGENT_CLAUDE:
             if skill:
                 context = INSTALLED_SKILL_CONTEXT
                 remind = False
-            elif caller_agents_active(payload):
+            elif caller_agents:
                 context = CALLER_AGENTS_CONTEXT
                 remind = False
                 yielding = True
@@ -2683,6 +2709,25 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         if agent == AGENT_CLAUDE:
             # Answer delivery concerns the output surface, so it applies under a skill too.
             context = f"{_answer_delivery_context()}\n\n{context}"
+        if (
+            not skill
+            and not caller_agents
+            and event == "SessionStart"
+            and payload.get("source") == "compact"
+            and native_turn(payload, agent=agent)
+        ):
+            # A compaction inside a native turn must not re-teach delegation: the turn-scoped
+            # instruction supersedes the standing guidance again, over the compact workflow
+            # on Claude, whose standing context already fills CLAUDE_ADDITIONAL_CONTEXT_LIMIT.
+            # Caller-owned sessions keep their step-aside instead: re-delivering the
+            # native-turn instruction would re-teach delegation over the caller's protocol.
+            if agent == AGENT_CLAUDE:
+                context = (
+                    f"{_answer_delivery_context()}\n\n{NATIVE_TURN_INSTRUCTION}\n\n"
+                    f"{_compact_workflow_context()}"
+                )
+            else:
+                context = f"{context}\n\n{NATIVE_TURN_INSTRUCTION}"
     if agent == AGENT_CLAUDE:
         return claude_hook_output(payload, f"{note}{context}", remind=remind)
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}

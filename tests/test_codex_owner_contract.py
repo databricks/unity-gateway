@@ -3893,7 +3893,6 @@ def test_standing_codex_guidance_promises_the_attachment_only_on_delegated_turns
     assert orchestrator.with_verbatim_brief(spawn, agent=AGENT_CODEX) is spawn
 
 
-@pytest.mark.parametrize("event,source", [("SessionStart", "startup"), ("SessionEnd", None)])
 def test_hook_main_fails_open_on_a_malformed_payload(monkeypatch, capsys):
     _feature_on(monkeypatch)
     monkeypatch.setattr(sys, "argv", ["orchestrator", "--agent", "claude"])
@@ -3911,7 +3910,44 @@ def test_hook_main_fails_open_on_a_malformed_payload(monkeypatch, capsys):
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.parametrize("event,source", [("SessionStart", "startup"), ("SessionEnd", None)])
+def test_codex_lifecycle_removes_only_its_session_state(monkeypatch, tmp_path, event, source):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    own = {"session_id": "old", "hook_event_name": event, "source": source}
+    other = {"session_id": "other"}
+    own_task = orchestrator._session_file(own, "task-turn")
+    other_task = orchestrator._session_file(other, "task-turn")
+    own_marker = orchestrator._session_file(own, "turn-native")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    settings = {}
+    orchestrator.sync_hooks(settings, agent="codex")
+    assert "startup" in settings["hooks"]["SessionStart"][0]["matcher"].split("|")
+    for path in (own_task, other_task, own_marker):
+        path.write_text("private")
+    orchestrator.hook_output(own, agent="codex")
+    assert not own_task.exists()
+    assert not own_marker.exists()
+    assert other_task.exists()
+
+
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_model_switch_record_updates_only_its_session_root(monkeypatch, agent):
+    _feature_on(monkeypatch)
+    _priced_root(monkeypatch, agent)
+    payload = {"session_id": "switched"}
+    other = {"session_id": "other"}
+    old_root, _prices = orchestrator._orchestrator_context(other, agent)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    monkeypatch.setattr(
+        sys, "argv", ["orchestrator", "--agent", agent, "--record-root-model", "new-root"]
+    )
+
+    orchestrator.main()
+
+    assert orchestrator._orchestrator_context(payload, agent)[0] == "new-root"
+    assert orchestrator._orchestrator_context(other, agent)[0] == old_root
+
+
 def test_registers_exactly_the_shipped_roles(monkeypatch, tmp_path):
     from ucode.smart_routing import v2
 
