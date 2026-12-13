@@ -1,15 +1,11 @@
 """The prompt-time routing call the orchestrator's module hook makes.
 
-Re-homed from the CLI wiring piece (PR #2301) so the hook that
-``orchestrator.sync_hooks`` already registers can route a prompt without a
-``ucode`` CLI process: the hook runs ``python -m ucode.smart_routing.orchestrator``
-directly, and this module owns the token discipline and the router call that
-piece made. The CLI keeps its own hook-token helper for its subagent hooks;
-the two stay aligned until the CLI side retires.
-
-Run with ``--refresh-token`` this module is the hook's refresh child: it prints
-one JSON line (``{"token": ...}`` or null) and nothing else, so an abandoned
-refresh can be killed with its whole process group.
+The hook ``orchestrator.sync_hooks`` registers runs this module's parent
+(``python -m ucode.smart_routing.orchestrator``) directly, so this module owns
+its token discipline and its router call; cli.py keeps its own token helpers for
+its subagent hooks and the two must stay aligned. Run with ``--refresh-token``
+it is the hook's refresh child: it prints one JSON line (``{"token": ...}`` or
+null) and nothing else, so an abandoned refresh dies with its process group.
 """
 
 from __future__ import annotations

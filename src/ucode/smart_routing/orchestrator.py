@@ -342,22 +342,21 @@ def _prompt_route_hook(argv: list[str], launch: dict | None, *, agent: str) -> d
     lifecycle registrations keep the plain 5 s entry. The options mirror the arguments
     the CLI's own routing hooks carry (workspace, auth profile, provider, models).
     """
-    from ucode.smart_routing import codex_hooks, prompt_route
+    from ucode.smart_routing import prompt_route
+    from ucode.smart_routing.hooks import route_args
 
     route_argv = [*argv]
     source = launch or {}
     host = str(source.get("host") or "")
     if host:
-        # The CLI routing hooks' own options builder, so this argv cannot drift from
-        # the hooks it replaces: selector args, auth profile, provider, models.
-        route_argv += codex_hooks.route_args(
+        # The one shared options builder, so this argv cannot drift from the CLI
+        # hooks it replaces: selector args, auth profile, provider, models.
+        route_argv += route_args(
             {
                 "workspace": host,
                 "profile": source.get("profile"),
                 "use_pat": bool(source.get("use_pat")),
-                # The neutral launch key, so no agent's hook rides another agent's
-                # state key; route_args keeps the Codex key as its legacy spelling.
-                "_launch_provider": source.get("provider"),
+                "launch_provider": source.get("provider"),
             },
             list(source.get("models") or []),
         )
@@ -480,8 +479,7 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
     # caps hook context at CLAUDE_ADDITIONAL_CONTEXT_LIMIT and the entrypoint plus its
     # description header already fill that budget, so the standing guidance rides only
     # Codex's context; a Claude root on a delegating turn gets the same rules condensed
-    # in the routing hook's delegate instruction. That condensed text is not part of
-    # this core: the slice that wires the prompt route supplies it.
+    # in the routing hook's delegate instruction, PROMPT_DELEGATE_CONTEXT.
     if agent == AGENT_CODEX:
         for text in (THIN_ROOT_GUIDANCE, FAST_DISPATCH_GUIDANCE, REVIEW_ROLE_GUIDANCE):
             workflow = f"{workflow}\n\n{text}"
@@ -1532,6 +1530,10 @@ def prompt_route_output(
     root, prices = _orchestrator_context(payload, agent)
     root_cost = _blended(prices, root) if root else None
     child = _blended(prices, model) if root_cost is not None and model else None
+    if model is None:
+        # The router picked nothing — a failed token, a network error, an empty menu:
+        # not a verdict. The standing delegation context answers the turn.
+        return None
     if child is None or root_cost is None or child >= root_cost * PROMPT_ROUTE_MIN_SHARE:
         return _native_turn_output()
     # The turn's context carries the workflow with its bound owner contract, so
@@ -1610,13 +1612,14 @@ def prompt_route_output(
 def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> dict | None:
     """The prompt-time route's hook output for this event, or None when this prompt does not route.
 
-    The synchronous path of the CLI wiring piece: a completion notice keeps the
-    current turn, held Claude sessions (their launch routes the first prompt through
-    the PTY hold) route nothing here, sessions without V2 prompt routing never call
-    the router, the claim drops duplicate hooks for one event, the reset clears the
-    last turn's publication before any step that can fail and again when one breaks,
-    and a turn the user's installed skill or the caller's own agents direct makes no
-    router call at all.
+    A completion notice keeps the current turn, held Claude sessions route nothing
+    here (their launch's first-prompt hold owns prompt-time routing), sessions
+    without V2 prompt routing never call the router, the claim drops duplicate hooks
+    for one event, the reset clears the last turn's publication before any step that
+    can fail and again when one breaks, and a turn the user's installed skill or the
+    caller's own agents direct makes no router call at all. A route that fails —
+    token, network, a broken check, or a missing root model or price cache — emits
+    no instruction: the standing delegation context answers the turn.
     """
     if launch is None:
         return None
@@ -1624,9 +1627,8 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
         from ucode.smart_routing.claude_hooks import FIRST_PROMPT_SOCKET_ENV
 
         if os.environ.get(FIRST_PROMPT_SOCKET_ENV, "").strip():
-            # This launch routes its first prompt through the PTY hold; coordinating
-            # per-prompt routing with that hold is its own slice, so the module hook
-            # stays off held sessions entirely and the standing output stands.
+            # The launch's first-prompt hold owns prompt-time routing for this
+            # session; the module hook stays off held sessions entirely.
             return None
     if synthetic_prompt(payload):
         return None
@@ -1668,6 +1670,12 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
                 )
         from ucode.smart_routing import prompt_route
 
+        # The pricing context is read before the router call: without the root's
+        # identity or its rates the price gate cannot run at all, so the router is
+        # not called and the standing context answers the turn.
+        root, prices = _orchestrator_context(payload, agent)
+        if not root or not prices:
+            return None
         decision = prompt_route.prompt_route_decision(
             payload,
             agent,
@@ -2398,10 +2406,11 @@ def hook_output(payload: object, *, agent: str, launch: dict | None = None) -> d
         try:
             routed = routed_prompt_output(payload, agent=agent, launch=launch)
         except Exception as error:  # noqa: BLE001 - a broken route must still answer the turn
-            # The turn's previous state is already reset, so the root gets the native
-            # instruction instead of neither an instruction nor the standing context.
+            # A failed route must not tell the root to do everything itself: the
+            # standing delegation context answers the turn, exactly as if no route
+            # had run.
             _log_state_failure("prompt route", error)
-            routed = _native_turn_output()
+            routed = None
         if routed is not None:
             # The routed turn instruction replaces the standing context for this event:
             # it carries the turn's workflow (compact on Claude) and supersedes the

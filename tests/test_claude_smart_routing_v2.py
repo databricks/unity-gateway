@@ -912,6 +912,32 @@ class TestDirectModelCommand:
         assert not claude_pty.valid_model_name(name)
 
 
+_PROMPT_ROUTE_PRICES = {
+    "claude-haiku-5-5": {
+        "cache_read": "0.01",
+        "cache_write_5m": "0.125",
+        "input": "0.1",
+        "output": "0.5",
+    },
+    "claude-opus-5-5": {
+        "cache_read": "0.2",
+        "cache_write_5m": "5.0",
+        "input": "4.0",
+        "output": "20.0",
+    },
+}
+
+
+def _prompt_route_prices() -> dict:
+    from ucode.smart_routing import pricing
+
+    return {
+        key: price
+        for key, raw in _PROMPT_ROUTE_PRICES.items()
+        if (price := pricing.load_price(raw)) is not None
+    }
+
+
 class TestFirstPromptHook:
     @pytest.fixture
     def routed_claude_session(self, monkeypatch):
@@ -925,9 +951,23 @@ class TestFirstPromptHook:
             config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0,
         )
         monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+        from ucode.smart_routing import pricing as pricing_module
         from ucode.smart_routing import prompt_route as prompt_route_module
 
         monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *a, **_k: "token")
+        # A priced root, so a routed pick can win the price gate instead of the
+        # missing-price pre-check stopping the route.
+        from ucode.constants import (
+            SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
+            SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
+        )
+
+        monkeypatch.setenv(
+            SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "databricks-claude-opus-5-5"
+        )
+        cache = session_env.session_env_path().parent / "model-prices-launch-test.json"
+        pricing_module.write_price_cache(cache, _prompt_route_prices())
+        monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, str(cache))
 
     def test_held_claude_session_routes_nothing(self, tmp_path, monkeypatch, routed_claude_session):
         """A held session's module hook routes nothing and emits main's standing output.
@@ -983,10 +1023,9 @@ class TestFirstPromptHook:
             payload, agent="claude", launch={"host": "https://w", "models": ["x"]}
         )
         assert routed == ["fix the parser"]
-        # Without prices the pick is priced as native, which still proves the route:
-        # the turn got the routed instruction, not the standing output.
+        # The priced pick wins the gate: the turn got the delegate instruction.
         assert (
-            orchestrator.NATIVE_TURN_INSTRUCTION
+            orchestrator.PROMPT_DELEGATE_CONTEXT["claude"]
             in output["hookSpecificOutput"]["additionalContext"]
         )
 
