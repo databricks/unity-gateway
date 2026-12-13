@@ -1362,6 +1362,7 @@ def record_codex_first_prompt_decision(
         "model": decision.model if decision else None,
         "rationale": decision.rationale if decision else "",
         "route_options": list(decision.route_options) if decision else [],
+        "reasoning_effort": decision.reasoning_effort if decision else None,
     }
     with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
         _write_private_text(path, json.dumps(state))
@@ -1374,6 +1375,9 @@ def _first_prompt_decision_matches(state: object, prompt: str) -> bool:
         and (state.get("model") is None or isinstance(state.get("model"), str))
         and isinstance(state.get("rationale"), str)
         and isinstance(state.get("route_options"), list)
+        and (
+            state.get("reasoning_effort") is None or isinstance(state.get("reasoning_effort"), str)
+        )
     )
 
 
@@ -1663,10 +1667,11 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
                 handoff["rationale"],
                 agent=agent,
                 route_options=handoff["route_options"],
+                reasoning_effort=handoff.get("reasoning_effort"),
             )
     from ucode.smart_routing import prompt_route
 
-    decision = prompt_route._prompt_route_decision(
+    decision = prompt_route.prompt_route_decision(
         payload,
         agent,
         launch.get("host"),
@@ -2353,9 +2358,11 @@ def hook_output(payload: object, *, agent: str, launch: dict | None = None) -> d
             if marker is not None:
                 _remove_state_file(marker)
             # Codex fires no SessionEnd, so this start is the only sweeper for the
-            # previous process generation's routing claims of this session.
+            # previous process generation's routing claims of this session, and for
+            # the lock the first-prompt decision's consume leaves behind.
             for claim in task.parent.glob(f"orchestrator-prompt-routed-*-{suffix}"):
                 _remove_state_file(claim)
+            _remove_state_file(task.parent / f"orchestrator-first-prompt-decision-{suffix}.lock")
         return None
     if event == "SessionEnd":
         task = _session_file(payload, "task")

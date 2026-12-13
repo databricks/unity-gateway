@@ -27,6 +27,10 @@ from ucode.state import load_full_state
 TOKEN_REFRESH_SUBPROCESS_S = 15.0
 # The UserPromptSubmit hook's registered timeout, with the same 2 s emission margin.
 PROMPT_HOOK_TIMEOUT_S = 35.0
+# One selection cap for both agents: a prompt route never hands the router more than
+# the launch's own 20 s Claude-side selection budget, whatever the refresh left of the
+# hook's deadline — a slow routes:select blocks the turn for that long and no longer.
+ROUTE_SELECTION_TIMEOUT_S = 20.0
 
 
 def _oauth_token_is_fresh(token: str, buffer_seconds: float = 120) -> bool:
@@ -85,12 +89,13 @@ def _router_hook_token(
     return None
 
 
-def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provider):
+def prompt_route_decision(payload, agent, host, profile, use_pat, models, provider):
     """The router's pick for this prompt, or None when no pick can be made.
 
     Authentication and routing share one absolute deadline: the request gets only the
     budget the refresh left, and a deadline the refresh already exhausted emits the
-    turn's native outcome without a request at all.
+    turn's native outcome without a request at all. The request itself never outlives
+    ``ROUTE_SELECTION_TIMEOUT_S`` on either agent.
     """
     prompt = payload.get("prompt")
     deadline = time.monotonic() + PROMPT_HOOK_TIMEOUT_S - 2.0
@@ -114,7 +119,7 @@ def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provi
             provider,
             policy_version=policy_version,
             latest_user_instruction=latest_user_instruction,
-            timeout=min(v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S, remaining),
+            timeout=min(ROUTE_SELECTION_TIMEOUT_S, remaining),
         )
         return decision
     from ucode.smart_routing.codex_routing import request_routing_decision
@@ -127,6 +132,6 @@ def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provi
         **({"provider": provider} if provider else {}),
         policy_version=policy_version,
         latest_user_instruction=latest_user_instruction,
-        timeout=remaining,
+        timeout=min(ROUTE_SELECTION_TIMEOUT_S, remaining),
     )
     return decision

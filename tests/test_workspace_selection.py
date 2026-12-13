@@ -298,6 +298,20 @@ class TestHelperArgv:
         del state["_codex_launch_provider"]
         assert "--provider" not in _routing_hook_argv(state, "route-subagent")
 
+    def test_orchestrator_prompt_route_hook_preserves_selection(self, selected):
+        from shlex import split as shlex_split
+
+        from ucode.smart_routing.orchestrator import _prompt_route_hook
+
+        hook = _prompt_route_hook(
+            ["python", "-m", "ucode.smart_routing.orchestrator", "--agent", "codex"],
+            {"host": SHARED, "models": ["system.ai.glm-5-3-flash"]},
+            agent="codex",
+        )
+        argv = shlex_split(hook["command"])
+        assert argv[argv.index("--host") + 1] == SHARED
+        assert argv[argv.index("--workspace-id") + 1] == WSID
+
     def test_codex_first_prompt_route_command(self, selected, tmp_path, monkeypatch):
         routing_file = tmp_path / "routing.json"
         monkeypatch.setenv(codex_first_prompt_util.ROUTING_FILE_ENV_VAR, str(routing_file))

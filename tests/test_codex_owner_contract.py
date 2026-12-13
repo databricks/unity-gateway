@@ -531,9 +531,7 @@ def test_routing_off_makes_no_router_call(monkeypatch, agent):
     assert not orchestrator._session_file(payload, "pick").exists()
     # A prompt that never routes writes no claim, so the standing hook still clears
     # the last turn's delegate state instead of reading the claim as fresh.
-    assert not orchestrator._session_file(
-        payload, f"prompt-routed-{orchestrator._prompt_claim_digest(payload)[:16]}"
-    ).exists()
+    assert not orchestrator._prompt_route_claimed(payload)
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
@@ -589,9 +587,7 @@ def test_hold_owned_prompt_writes_no_claim_and_no_route(monkeypatch):
     }
     output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
     assert output is not None
-    assert not orchestrator._session_file(
-        payload, f"prompt-routed-{orchestrator._prompt_claim_digest(payload)[:16]}"
-    ).exists()
+    assert not orchestrator._prompt_route_claimed(payload)
     assert not orchestrator._session_file(payload, "pick").exists()
 
 
@@ -620,9 +616,7 @@ def test_inactive_routing_still_clears_the_last_turn(monkeypatch):
     for kind in ("delegated", "pick"):
         assert not orchestrator._session_file(payload, kind).exists()
     assert orchestrator._session_file(payload, "task").read_text("utf-8") == "fix the parser again"
-    assert not orchestrator._session_file(
-        payload, f"prompt-routed-{orchestrator._prompt_claim_digest(payload)[:16]}"
-    ).exists()
+    assert not orchestrator._prompt_route_claimed(payload)
 
 
 def test_router_hook_token_refresh_failure_fails_open(monkeypatch):
@@ -658,9 +652,12 @@ def test_router_hook_token_abandons_a_slow_refresh(monkeypatch):
 
     monkeypatch.setattr(prompt_route.custom_oauth, "launch_token", slow_refresh)
     deadline = time.monotonic() + 0.2
-    assert prompt_route._router_hook_token("https://w", None, False, deadline) is None
-    assert started.is_set()
-    late.set()
+    try:
+        assert prompt_route._router_hook_token("https://w", None, False, deadline) is None
+        assert started.is_set()
+    finally:
+        # Release the worker whatever the asserts decide, so it never outlives the test.
+        late.set()
 
 
 def test_codex_first_prompt_handoff_replaces_the_router_call(monkeypatch):
@@ -683,7 +680,9 @@ def test_codex_first_prompt_handoff_replaces_the_router_call(monkeypatch):
         "prompt": "fix the parser",
     }
     orchestrator.record_codex_first_prompt_decision(
-        "s1", "fix the parser", routing.RoutingDecision(model="system.ai.glm-5-3-flash")
+        "s1",
+        "fix the parser",
+        routing.RoutingDecision(model="system.ai.glm-5-3-flash", reasoning_effort="high"),
     )
     output = orchestrator.hook_output(
         payload, agent=AGENT_CODEX, launch=_routing_launch(AGENT_CODEX)
@@ -692,6 +691,7 @@ def test_codex_first_prompt_handoff_replaces_the_router_call(monkeypatch):
     assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] in additional
     pick = json.loads(orchestrator._session_file(payload, "pick").read_text("utf-8"))
     assert pick["model"] == "system.ai.glm-5-3-flash"
+    assert pick["reasoning_effort"] == "high"
     # The handoff is consumed exactly once, so a second event for the same session
     # starts from a clean slot.
     assert not orchestrator._session_file(payload, "first-prompt-decision").exists()
@@ -741,15 +741,19 @@ def test_codex_session_start_sweeps_stale_claims(monkeypatch):
     directory = session_env.session_env_path().parent
     stale_own = directory / f"orchestrator-prompt-routed-deadbeef-{own_suffix}"
     stale_other = directory / f"orchestrator-prompt-routed-feedface-{other_suffix}"
-    for path in (stale_own, stale_other):
+    stale_lock = directory / f"orchestrator-first-prompt-decision-{own_suffix}.lock"
+    for path in (stale_own, stale_other, stale_lock):
         path.write_text("private")
     orchestrator.hook_output(own, agent=AGENT_CODEX)
     assert not stale_own.exists()
+    assert not stale_lock.exists()
     assert stale_other.exists()
 
 
 def test_sync_hooks_registers_the_prompt_route_options(monkeypatch):
     """The UserPromptSubmit entry carries the launch's routing options and timeout."""
+    from ucode.smart_routing import prompt_route as prompt_route_module
+
     _enable_orchestration(monkeypatch, version=config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     settings: dict = {}
@@ -766,7 +770,7 @@ def test_sync_hooks_registers_the_prompt_route_options(monkeypatch):
     )
     entries = settings["hooks"]["UserPromptSubmit"][0]["hooks"]
     (entry,) = entries
-    assert entry["timeout"] == 35
+    assert entry["timeout"] == int(prompt_route_module.PROMPT_HOOK_TIMEOUT_S)
     command = entry["command"]
     assert "--host https://routing-test" in command
     assert "--profile pro" in command
@@ -776,3 +780,44 @@ def test_sync_hooks_registers_the_prompt_route_options(monkeypatch):
     # The lifecycle registrations keep the plain, short entry.
     assert settings["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] == 5
     assert "--host" not in settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_prompt_route_bounds_the_router_call_for_both_agents(monkeypatch, agent):
+    """Either agent's router call gets the shared selection cap, never the whole deadline.
+
+    A slow routes:select blocks the prompt hook only for the cap: the measured turn
+    time follows the cap, not the deadline budget the token path left.
+    """
+    from ucode.smart_routing import codex_routing, v2
+    from ucode.smart_routing import prompt_route as prompt_route_module
+
+    _prompt_routing_on(monkeypatch)
+    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    # Scaled-down budgets keep the test fast; without the cap the router would be
+    # handed the whole ~2 s the token path left of the deadline.
+    monkeypatch.setattr(prompt_route_module, "PROMPT_HOOK_TIMEOUT_S", 4.0)
+    monkeypatch.setattr(prompt_route_module, "ROUTE_SELECTION_TIMEOUT_S", 0.5)
+    handed: list[float] = []
+
+    def slow_router(_workspace, _token, _task, _models, _provider=None, timeout=0, **_kwargs):
+        handed.append(timeout)
+        time.sleep(timeout)
+        return None, "router timeout"
+
+    if agent == AGENT_CLAUDE:
+        monkeypatch.setattr(v2, "request_claude_routing_decision", slow_router)
+    else:
+        monkeypatch.setattr(codex_routing, "request_routing_decision", slow_router)
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn1",
+        "prompt": "fix the parser",
+    }
+    start = time.monotonic()
+    output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    elapsed = time.monotonic() - start
+    assert handed == [prompt_route_module.ROUTE_SELECTION_TIMEOUT_S]
+    assert elapsed < 2.0
+    assert orchestrator.NATIVE_TURN_INSTRUCTION in output["hookSpecificOutput"]["additionalContext"]
