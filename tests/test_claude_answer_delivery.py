@@ -207,6 +207,57 @@ def test_ordinary_final_answer_and_native_errors_are_preserved():
     assert _deliver([error]) == ([error], [], True)
 
 
+def test_unfinished_helpers_reports_children_without_a_terminal_event():
+    started = _child(background=True)[:2]  # the Agent call and task_started, no notification
+    assert output.unfinished_helpers(_transcript(started)) == ["a"]
+    assert output.unfinished_helpers(_transcript(_child())) == []
+    assert output.unfinished_helpers(_transcript(_child(background=True))) == []
+    foreground_only = [*_child(background=True)[:2], _child()[-1]]  # a tool result alone
+    assert output.unfinished_helpers(_transcript(foreground_only)) == []
+
+
+def test_unfinished_helpers_counts_only_leader_owned_direct_children():
+    def started(task_id, **fields):
+        fields.setdefault("spawn_depth", 1)
+        return _event(
+            "system",
+            subtype="task_started",
+            task_id=task_id,
+            tool_use_id=f"tool-{task_id}",
+            task_type="local_agent",
+            **fields,
+        )
+
+    events = [
+        started("grandchild", spawn_depth=2),
+        started("subagent-child", owned_by_subagent=True),
+        started("launched"),
+        _message(
+            "user",
+            [{"type": "tool_result", "tool_use_id": "tool-launched"}],
+            tool_use_result={"status": "async_launched", "agentId": "launched"},
+        ),
+    ]
+    # A deeper spawn, a subagent-owned child and a background launch marker are not
+    # terminal events; only the leader's direct helper is still running.
+    assert output.unfinished_helpers(_transcript(events)) == ["launched"]
+
+
+def test_incomplete_helpers_print_a_note_and_exit_nonzero(tmp_path, capfd):
+    source = tmp_path / "source.jsonl"
+    started = _child(background=True)[:2]
+    source.write_text(_stdout(_transcript(started, final="done waiting")), encoding="utf-8")
+    rc = output.run(
+        [sys.executable, "-c", f"import sys; sys.stdout.write(open({str(source)!r}).read())"],
+        session_path=tmp_path / "env.json",
+        stdin_prompt=None,
+    )
+    captured = capfd.readouterr()
+    assert rc == 1
+    assert captured.out.splitlines() == ["done waiting"]
+    assert "incomplete: 1 helper(s) still running: a" in captured.err
+
+
 @pytest.mark.parametrize("source", ["broken", "[]", '{"type":"assistant"}'])
 def test_rejects_invalid_transcript(source):
     with pytest.raises(ValueError):

@@ -798,6 +798,20 @@ def spawn_assignment(tool_input: dict[str, Any]) -> str | None:
     )
 
 
+def explicit_spawn_model(value: Any) -> str | None:
+    """A caller-named model on a spawn input, or None when routing should choose.
+
+    Blank values and ``inherit`` name no model (``inherit`` defers to the
+    session's model), so those spawns still route.
+    """
+    if not isinstance(value, str):
+        return None
+    model = value.strip()
+    if not model or model.lower() == "inherit":
+        return None
+    return model
+
+
 def resolve_spawn_route(
     payload: dict[str, Any],
     *,
@@ -810,6 +824,12 @@ def resolve_spawn_route(
         return None
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
+        return None
+    # A model the caller named is an explicit choice; keep it instead of routing.
+    if (named_model := explicit_spawn_model(tool_input.get("model"))) is not None:
+        logging.getLogger(__name__).debug(
+            "Smart Router skipped subagent: caller named model %r", named_model
+        )
         return None
     # Agent names and encrypted messages carry no assignment the router can judge.
     task = spawn_assignment(tool_input)

@@ -183,6 +183,11 @@ def route_pre_tool_use(
                 if logged.raw_rationale is not None
                 else None,
             )
+            # The decisions file is the pending store subagent starts reconcile
+            # against, and a declined reviewer never starts: writing its pick
+            # would leave a decision pending that a later spawn in the session
+            # gets attributed to. The declined pick and the router call it cost
+            # stay visible in the session log, marked "(declined)".
             if decline is None:
                 routing.write_decision_record(
                     DECISIONS_PATH, payload, task, audit, requested, include_task_text=False
@@ -196,6 +201,16 @@ def route_pre_tool_use(
     available_models = orchestrator.explorer_route_models(
         payload, available_models, agent=AGENT_CODEX
     )
+    if orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX) is not None:
+        # An explorer whose filtered menu came back empty keeps the session's root
+        # model; its harness-filled ``model`` field is not the caller's choice, so it
+        # must not read as a named model that skips the route.
+        tool_input = payload.get("tool_input")
+        if isinstance(tool_input, dict) and "model" in tool_input:
+            payload = {
+                **payload,
+                "tool_input": {k: v for k, v in tool_input.items() if k != "model"},
+            }
     name_suffix = " [orchestrator on]" if orchestrator.enabled(agent=AGENT_CODEX) else ""
     # The interposer records the human's latest turn beside the session controls;
     # hook subprocesses read it there. The shared state is only read when the
@@ -223,8 +238,12 @@ def route_pre_tool_use(
                 **({"provider": provider} if provider else {}),
             )
         )
-        decline = orchestrator.selective_decline(
-            payload, decision.model if decision is not None else "", agent=AGENT_CODEX
+        # An unknown price does not establish that the pick costs at least the root;
+        # a failed router call likewise leaves the original delegation unchanged.
+        decline = (
+            orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
+            if decision is not None
+            else None
         )
         return decision, reason
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -633,6 +634,55 @@ class TestLongBlockedPrompt:
 # ---------------------------------------------------------------------------
 
 
+class TestFirstPromptHoldOwnership:
+    @pytest.fixture
+    def live_hold(self, tmp_path, monkeypatch):
+        from ucode.smart_routing import claude_hooks
+
+        socket_path = tmp_path / "first.sock"
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        stop, ready = threading.Event(), threading.Event()
+        server = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            _route_sonnet,
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        try:
+            assert ready.wait(5)
+            yield socket_path
+        finally:
+            stop.set()
+            server.join(5)
+            assert not server.is_alive()
+
+    def test_enabled_hold_owns_eligible_prompt(self, live_hold):
+        from ucode.smart_routing import claude_hooks
+
+        assert claude_hooks.first_prompt_hold_owns("private task")
+
+    def test_disabled_hold_does_not_own_prompt(self, live_hold, monkeypatch):
+        from ucode.smart_routing import claude_hooks
+
+        monkeypatch.delenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV)
+        assert not claude_hooks.first_prompt_hold_owns("private task")
+
+    def test_failed_hold_record_lookup_does_not_claim_prompt(self, live_hold, monkeypatch):
+        from ucode.smart_routing import claude_hooks
+
+        record = claude_hooks.held_prompt_record(live_hold)
+        read_text = Path.read_text
+
+        def unreadable(path, *args, **kwargs):
+            if path == record:
+                raise PermissionError("hold record unavailable")
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", unreadable)
+        assert not claude_hooks.first_prompt_hold_owns("private task")
+
+
 class TestOnSubmittedPromptCallback:
     def test_hold_record_is_private_and_removed_at_shutdown(self, tmp_path):
         from ucode.smart_routing.claude_hooks import held_prompt_record
@@ -650,34 +700,349 @@ class TestOnSubmittedPromptCallback:
         )
         try:
             assert ready.wait(5)
-            assert not held.exists()
+            assert held.read_text(encoding="utf-8") == "pending"
             assert (
                 claude_pty.request_first_prompt_route(
                     socket_path, {"session_id": "s1", "prompt": "private task"}
                 )["action"]
                 == "block"
             )
-            assert held.read_text(encoding="utf-8") != "private task"
+            assert held.read_text(encoding="utf-8") == hashlib.sha256(b"private task").hexdigest()
+            assert held.stat().st_mode & 0o077 == 0
         finally:
             stop.set()
             thread.join()
         assert not held.exists()
 
-    def test_failed_hold_record_does_not_claim_the_turn(self, tmp_path, monkeypatch):
+    def test_hold_owns_first_prompt_before_request_arrives(self, tmp_path, monkeypatch):
+        from ucode.smart_routing import claude_hooks
+
+        socket_path = tmp_path / "first.sock"
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        stop, ready = threading.Event(), threading.Event()
+        decisions = []
+
+        def route(prompt):
+            decisions.append(prompt)
+            return _route_sonnet(prompt)
+
+        server = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            route,
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        try:
+            assert ready.wait(5)
+            assert claude_hooks.first_prompt_hold_owns("private task")
+            response = claude_pty.request_first_prompt_route(
+                socket_path, {"prompt": "private task"}
+            )
+            assert response["action"] == "block"
+            assert decisions == ["private task"]
+        finally:
+            stop.set()
+            server.join(5)
+            assert not server.is_alive()
+
+    @pytest.mark.parametrize("phase", ["pending", "after_request"])
+    def test_invalid_unicode_never_leaves_a_claimed_hold(self, tmp_path, monkeypatch, phase):
+        from ucode.smart_routing import claude_hooks
+
+        socket_path = tmp_path / "first.sock"
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        stop, ready = threading.Event(), threading.Event()
+        server = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            _route_sonnet,
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        try:
+            assert ready.wait(5)
+            if phase == "pending":
+                assert not claude_hooks.first_prompt_hold_owns("\ud800")
+            else:
+                response = claude_pty.request_first_prompt_route(socket_path, {"prompt": "\ud800"})
+                assert response["action"] == "allow"
+                assert not claude_hooks.first_prompt_hold_owns("later prompt")
+        finally:
+            stop.set()
+            server.join(5)
+            assert not server.is_alive()
+
+    def test_inflight_hold_owns_prompt_until_the_routing_decision(self, tmp_path, monkeypatch):
+        from ucode.smart_routing import claude_hooks
+
+        socket_path = tmp_path / "first.sock"
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        stop, ready, entered, release = (threading.Event() for _ in range(4))
+        decisions = []
+        responses = []
+
+        def route(prompt):
+            decisions.append(prompt)
+            entered.set()
+            assert release.wait(5)
+            return _route_sonnet(prompt)
+
+        server = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            route,
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        client = None
+        try:
+            assert ready.wait(5)
+            client = threading.Thread(
+                target=lambda: responses.append(
+                    claude_pty.request_first_prompt_route(socket_path, {"prompt": "private task"})
+                )
+            )
+            client.start()
+            assert entered.wait(5)
+            assert claude_hooks.first_prompt_hold_owns("private task")
+            release.set()
+            client.join(5)
+            assert not client.is_alive()
+            assert responses[0]["action"] == "block"
+            assert decisions == ["private task"]
+        finally:
+            release.set()
+            if client is not None:
+                client.join(5)
+            stop.set()
+            server.join(5)
+
+    def test_orphaned_socket_without_record_does_not_own_prompts(self, tmp_path, monkeypatch):
+        from ucode.smart_routing import claude_hooks
+
+        socket_path = tmp_path / "first.sock"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(str(socket_path))
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        assert socket_path.is_socket()
+        assert not claude_hooks.first_prompt_hold_owns("private task")
+
+    @pytest.mark.parametrize("failure", ["pending", "claim", "all"])
+    def test_record_write_failure_still_routes_and_replays(self, tmp_path, monkeypatch, failure):
+        from ucode.smart_routing import claude_hooks
+
+        socket_path = tmp_path / "first.sock"
+        held = claude_hooks.held_prompt_record(socket_path)
+        digest = claude_hooks.held_prompt_digest("private task")
+        replace = os.replace
+        attempts = []
+        lifecycle = threading.Event()
+        messages = []
+        submitted = threading.Event()
+
+        def fail_record(src, dst):
+            if Path(dst) == held:
+                text = Path(src).read_text(encoding="utf-8")
+                if (
+                    failure == "all"
+                    or (failure == "pending" and text == "pending")
+                    or (failure == "claim" and text == digest)
+                ):
+                    raise PermissionError("hold record unavailable")
+            return replace(src, dst)
+
+        def route(prompt):
+            attempts.append(prompt)
+            return _route_sonnet(prompt)
+
+        def log(message):
+            messages.append(message)
+            if message.startswith(("[READY]", "[ERR] first-prompt socket bind failed")):
+                lifecycle.set()
+
+        monkeypatch.setattr(os, "replace", fail_record)
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        stop = threading.Event()
+        server = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            route,
+            lambda *_args: None,
+            stop,
+            on_submitted_prompt=lambda _: submitted.set(),
+            log=log,
+        )
+        try:
+            assert lifecycle.wait(5)
+            assert any(message.startswith("[READY]") for message in messages)
+            assert claude_hooks.first_prompt_hold_owns("private task")
+            assert not claude_hooks.first_prompt_hold_owns("/compact")
+            first = claude_pty.request_first_prompt_route(socket_path, {"prompt": "private task"})
+            assert first["action"] == "block"
+            assert attempts == ["private task"]
+            assert claude_hooks.first_prompt_hold_owns("private task")
+            replay = claude_pty.request_first_prompt_route(socket_path, {"prompt": "private task"})
+            assert replay["action"] == "allow"
+            assert submitted.wait(5)
+            assert not claude_hooks.first_prompt_hold_owns("private task")
+        finally:
+            stop.set()
+            server.join(5)
+            assert not server.is_alive()
+
+    def test_missing_record_still_owns_prompt_while_route_is_in_flight(self, tmp_path, monkeypatch):
+        from ucode.smart_routing import claude_hooks
+
+        socket_path = tmp_path / "first.sock"
+        held = claude_hooks.held_prompt_record(socket_path)
+        replace = os.replace
+        stop, ready, entered, release = (threading.Event() for _ in range(4))
+        responses = []
+
+        def fail_record(src, dst):
+            if Path(dst) == held:
+                raise PermissionError("hold record unavailable")
+            return replace(src, dst)
+
+        def route(prompt):
+            entered.set()
+            assert release.wait(5)
+            return _route_sonnet(prompt)
+
+        monkeypatch.setattr(os, "replace", fail_record)
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        server = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            route,
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        client = None
+        try:
+            assert ready.wait(5)
+            client = threading.Thread(
+                target=lambda: responses.append(
+                    claude_pty.request_first_prompt_route(socket_path, {"prompt": "private task"})
+                )
+            )
+            client.start()
+            assert entered.wait(5)
+            assert claude_hooks.first_prompt_hold_owns("private task")
+            release.set()
+            client.join(5)
+            assert not client.is_alive()
+            assert responses[0]["action"] == "block"
+        finally:
+            release.set()
+            if client is not None:
+                client.join(5)
+            stop.set()
+            server.join(5)
+            assert not server.is_alive()
+
+    @pytest.mark.parametrize("unlink_denied", [False, True])
+    def test_failed_route_retires_hold_when_record_is_unavailable(
+        self, tmp_path, monkeypatch, unlink_denied
+    ):
+        from ucode.smart_routing import claude_hooks
+
+        socket_path = tmp_path / "first.sock"
+        held = claude_hooks.held_prompt_record(socket_path)
+        replace = os.replace
+        unlink = Path.unlink
+        ready = threading.Event()
+        stop = threading.Event()
+
+        def fail_record(src, dst):
+            if Path(dst) == held:
+                raise PermissionError("hold record unavailable")
+            return replace(src, dst)
+
+        def maybe_fail_unlink(path, *args, **kwargs):
+            if unlink_denied and path == socket_path and ready.is_set():
+                raise PermissionError("socket directory is read-only")
+            return unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "replace", fail_record)
+        monkeypatch.setattr(Path, "unlink", maybe_fail_unlink)
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        server = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            lambda _: claude_pty.FirstPromptRoute(model="", display_model="", rationale=""),
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        try:
+            assert ready.wait(5)
+            assert claude_hooks.first_prompt_hold_owns("private task")
+            response = claude_pty.request_first_prompt_route(
+                socket_path, {"prompt": "private task"}
+            )
+            assert response["action"] == "allow"
+            assert socket_path.exists() is unlink_denied
+            assert not claude_hooks.first_prompt_hold_owns("private task")
+        finally:
+            stop.set()
+            server.join(5)
+            assert not server.is_alive()
+
+    def test_valid_route_does_not_republish_its_claim(self, tmp_path, monkeypatch):
+        socket_path = tmp_path / "first.sock"
+        held = claude_pty.held_prompt_record(socket_path)
+        digest = hashlib.sha256(b"private task").hexdigest()
+        replace = os.replace
+        writes = []
+
+        def fail_repeated_digest(src, dst):
+            if Path(dst) == held and Path(src).read_text(encoding="utf-8") == digest:
+                writes.append(digest)
+                if len(writes) > 1:
+                    raise PermissionError("second claim publication failed")
+            return replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", fail_repeated_digest)
+        stop, ready = threading.Event(), threading.Event()
+        server = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            _route_sonnet,
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        try:
+            assert ready.wait(5)
+            response = claude_pty.request_first_prompt_route(
+                socket_path, {"prompt": "private task"}
+            )
+            assert response["action"] == "block"
+            assert writes == [digest]
+        finally:
+            stop.set()
+            server.join(5)
+
+    def test_failed_claim_write_keeps_the_first_prompt_route(self, tmp_path, monkeypatch):
+        from ucode.smart_routing import claude_hooks
         from ucode.smart_routing.claude_hooks import held_prompt_record
 
         socket_path = tmp_path / "first.sock"
         held = held_prompt_record(socket_path)
-        write = Path.write_text
+        replace = os.replace
         calls = []
 
-        def fail_once(self, text, *args, **kwargs):
-            if self.name.startswith(held.name) and not calls:
-                calls.append("failed")
-                raise PermissionError("read-only hold record")
-            return write(self, text, *args, **kwargs)
+        def fail_once(src, dst):
+            if Path(dst) == held and Path(src).read_text(encoding="utf-8") not in {
+                "pending",
+                "failed",
+            }:
+                calls.append(src)
+                if len(calls) == 1:
+                    raise PermissionError("read-only hold record")
+            return replace(src, dst)
 
-        monkeypatch.setattr(Path, "write_text", fail_once)
+        monkeypatch.setattr(os, "replace", fail_once)
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
         stop, ready = threading.Event(), threading.Event()
         thread = claude_pty.serve_first_prompt_socket(
             socket_path,
@@ -689,9 +1054,56 @@ class TestOnSubmittedPromptCallback:
         try:
             assert ready.wait(5)
             first = claude_pty.request_first_prompt_route(socket_path, {"prompt": "first"})
-            second = claude_pty.request_first_prompt_route(socket_path, {"prompt": "second"})
-            assert first["action"] == "allow"
-            assert second["action"] == "block"
+            assert first["action"] == "block"
+            assert calls and not Path(calls[0]).exists()
+            assert claude_hooks.first_prompt_hold_owns("first")
+            second = claude_pty.request_first_prompt_route(socket_path, {"prompt": "first"})
+            assert second["action"] == "allow"
+            assert not claude_hooks.first_prompt_hold_owns("first")
+        finally:
+            stop.set()
+            thread.join()
+
+    @pytest.mark.parametrize("raises", [False, True])
+    def test_unroutable_first_prompt_is_allowed_and_unowned(self, tmp_path, monkeypatch, raises):
+        from ucode.smart_routing import claude_hooks
+
+        attempts = []
+
+        def unroutable(prompt: str) -> claude_pty.FirstPromptRoute:
+            attempts.append(prompt)
+            if raises:
+                raise RuntimeError("router failed")
+            return claude_pty.FirstPromptRoute(model="", display_model="", rationale="")
+
+        socket_path = tmp_path / "first.sock"
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        stop, ready = threading.Event(), threading.Event()
+        thread = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            unroutable,
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        try:
+            assert ready.wait(5)
+            assert (
+                claude_pty.request_first_prompt_route(socket_path, {"prompt": "private task"})[
+                    "action"
+                ]
+                == "allow"
+            )
+            # A failed first attempt ends the hold, even for an identical later prompt.
+            assert not claude_hooks.first_prompt_hold_owns("private task")
+            assert (
+                claude_pty.request_first_prompt_route(socket_path, {"prompt": "private task"})[
+                    "action"
+                ]
+                == "allow"
+            )
+            assert not claude_hooks.first_prompt_hold_owns("private task")
+            assert attempts == ["private task"]
         finally:
             stop.set()
             thread.join()
@@ -728,34 +1140,42 @@ class TestOnSubmittedPromptCallback:
             thread.join(5)
             assert not thread.is_alive()
             assert not socket_path.exists()
-            assert not claude_hooks.first_prompt_hold_owns("later prompt")
+            assert not claude_hooks.first_prompt_hold_owns("private task")
         finally:
             stop.set()
             thread.join()
 
+    @pytest.mark.parametrize("unlink_denied", [False, True])
     def test_failed_release_retires_the_hold_so_the_replay_is_not_owned(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, unlink_denied
     ):
         from ucode.smart_routing import claude_hooks
 
         socket_path = tmp_path / "first.sock"
         held = claude_hooks.held_prompt_record(socket_path)
-        write = Path.write_text
+        replace = os.replace
+        unlink = Path.unlink
         submitted: list[str] = []
         submitted_event = threading.Event()
+        stop, ready = threading.Event(), threading.Event()
 
         def record_submitted(prompt: str) -> None:
             submitted.append(prompt)
             submitted_event.set()
 
-        def fail_release(self, text, *args, **kwargs):
-            if self.name.startswith(held.name) and text == "":
+        def fail_release(src, dst):
+            if Path(dst) == held and Path(src).read_text(encoding="utf-8") == "":
                 raise PermissionError("read-only hold record")
-            return write(self, text, *args, **kwargs)
+            return replace(src, dst)
 
-        monkeypatch.setattr(Path, "write_text", fail_release)
+        def maybe_fail_unlink(path, *args, **kwargs):
+            if unlink_denied and path == socket_path and ready.is_set():
+                raise PermissionError("socket directory is read-only")
+            return unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "replace", fail_release)
+        monkeypatch.setattr(Path, "unlink", maybe_fail_unlink)
         monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
-        stop, ready = threading.Event(), threading.Event()
         thread = claude_pty.serve_first_prompt_socket(
             socket_path,
             _route_sonnet,
@@ -814,8 +1234,11 @@ class TestOnSubmittedPromptCallback:
                 == "block"
             )
             digest = hashlib.sha256(b"private task").hexdigest()
-            assert publications == [(digest, True)]
+            # Every published value is whole; the claim is owned before replacement.
+            assert {value for value, _ in publications} == {"pending", digest}
+            assert all(owned for value, owned in publications if value == digest)
             assert held.read_text(encoding="utf-8") == digest
+            assert claude_hooks.first_prompt_hold_owns("private task")
         finally:
             stop.set()
             thread.join()

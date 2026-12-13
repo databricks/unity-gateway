@@ -4550,6 +4550,27 @@ class TestClaudeLaunch:
         assert compose.func is claude._compose_v2_settings
         assert compose.keywords == {"server_side_web_search": False}
 
+    def test_v2_launch_forwards_managed_env_model_as_orchestrator_root(self, monkeypatch, tmp_path):
+        managed_path = tmp_path / "managed-settings.json"
+        managed_path.write_text(
+            json.dumps({"env": {"ANTHROPIC_MODEL": "system.ai.claude-opus-4-8"}})
+        )
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed_path)
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+        launch_v2 = Mock()
+        monkeypatch.setattr(v2, "launch_claude", launch_v2)
+
+        claude.launch(
+            {"workspace": WS},
+            ["fix this bug"],
+            options=LaunchOptions(launch_smart_routing=True),
+        )
+
+        launch_v2.assert_called_once()
+        assert launch_v2.call_args.kwargs["orchestrator_root_model"] == (
+            "system.ai.claude-opus-4-8"
+        )
+
     def test_gateway_discovery_uses_direct_gateway(self, monkeypatch):
         calls: list[list[str]] = []
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
@@ -6530,7 +6551,7 @@ class TestAutoConfigurationCleanup:
             config.DEFAULT_ENABLED_VERSION
         )
         assert (
-            config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL
+            config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL
         )
         explicit = {"SMART_ROUTER_CONFIG_VERSION": config.SUBAGENT_ORCH_V0}
         assert config.with_default_version(explicit) == explicit

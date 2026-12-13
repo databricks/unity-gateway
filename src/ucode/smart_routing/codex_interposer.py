@@ -11,10 +11,12 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
+from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS
 from ucode.smart_routing import codex_routing, codex_savings, routing, session_env
 from ucode.smart_routing.codex_auto import CodexAutoPicker
 from ucode.smart_routing.codex_feedback import (
@@ -32,9 +34,10 @@ ITEM_COMPLETED = "item/completed"
 TURN_START = "turn/start"
 TURN_STEER = "turn/steer"
 TURN_STARTED = "turn/started"
+TURN_COMPLETED = "turn/completed"
 
 RouteDecisionFn = Callable[[str], tuple[routing.RoutingDecision | None, str | None]]
-SwitchMessageFn = Callable[[str, str], str]
+SwitchMessageFn = Callable[[str, str, str | None], str]
 TokenProvider = Callable[[], str]
 
 
@@ -60,6 +63,27 @@ def _prompt_from_turn(params: dict) -> str | None:
 class TuiFrameResult:
     frame: str
     needs_settings_update: bool
+
+
+@dataclass
+class _EffortPlan:
+    """The effort armed for one routed turn, and what to restore afterwards.
+
+    A null effort cannot clear the override, so the restore keeps a concrete
+    value: the user's, else the model's catalog default. The thread is pinned
+    because other threads' frames overwrite the session-wide settings snapshot.
+    """
+
+    routed: str
+    restore: str
+    thread_id: str | None
+    settings: dict | None
+    # The thread's effort before the route. A rejected apply leaves it in place, so
+    # the turn's mirror must carry it rather than the routed level.
+    pre_route: str | None = None
+    # A rejected apply leaves the pre-route effort in the snapshot, which must not be
+    # read as the user changing effort mid-turn.
+    rejected: bool = False
 
 
 class _Session:
@@ -88,9 +112,43 @@ class _Session:
         self.injected = False
         self.settings_update_id: str | None = None
         self.settings_update_event: asyncio.Event = asyncio.Event()
+        # on_tui_frame runs on a worker thread while on_engine_frame runs on the
+        # loop, so the effort-plan reads and writes made there hold this lock. The
+        # router's network call stays outside it.
+        self._lock = threading.Lock()
+        self.effort_plan: _EffortPlan | None = None
+        self.route_model_changed = False
+        self.upstream_requests: list[dict] = []
+        self.tui_injections: list[dict] = []
+        self.settings_update_retry: dict | None = None
+        self.retry_update_id: str | None = None
+        self.notice_args: tuple[str, str] | None = None
+        # Each thread's own effort, so a route's restore never reads another thread's.
+        self.thread_efforts: dict[str, Any] = {}
+        # Levels each model reports in model/list; an empty tuple means it takes none.
+        self.model_efforts: dict[str, tuple[str, ...]] = {}
+        # model/list responses flowing engine->TUI, indexed for the restore default.
+        self.model_default_efforts: dict[str, str] = {}
+
+    @property
+    def routed_effort(self) -> str | None:
+        """The effort armed for the routed turn, if one is."""
+        return self.effort_plan.routed if self.effort_plan is not None else None
+
+    @property
+    def effort_restore(self) -> str | None:
+        return self.effort_plan.restore if self.effort_plan is not None else None
 
     def _record_root_model(self, thread_id: str | None, model: str | None) -> None:
-        if not model or not thread_id:
+        # The Auto picker rewrites settings frames to its synthetic id for the TUI
+        # chip before the interposer sees them, so that id never displaces the
+        # recorded launch model.
+        if (
+            not model
+            or not thread_id
+            or model == session_env.AUTO_MODEL
+            or model.startswith("ug-auto-")
+        ):
             return
         from ucode.smart_routing import orchestrator
 
@@ -114,43 +172,212 @@ class _Session:
             instruction = _prompt_from_turn(params)
             if method == TURN_START or instruction is not None:
                 self.record_user_instruction(instruction)
+        # The first turn's routing call is network I/O, so it runs before the
+        # lock; on_tui_frame is the only writer of first_turn_seen and its
+        # calls are awaited one frame at a time.
+        route: tuple[routing.RoutingDecision | None, str | None] | None = None
+        no_prompt = False
+        if method == TURN_START and isinstance(params, dict) and not self.first_turn_seen:
+            from ucode.smart_routing import orchestrator
+
+            orchestrator.clear_session_root_model(
+                {"session_id": params.get("threadId")}, agent="codex"
+            )
+        if (
+            method == TURN_START
+            and isinstance(params, dict)
+            and not self.first_turn_seen
+            and self.route_decision is not None
+        ):
+            prompt = _prompt_from_turn(params)
+            if prompt is None:
+                no_prompt = True
+            else:
+                route = self.route_decision(prompt)
+                from ucode.smart_routing import orchestrator
+
+                orchestrator.record_codex_first_prompt_decision(
+                    params.get("threadId"), prompt, route[0]
+                )
+        with self._lock:
+            return self._on_tui_frame_locked(msg, params, method, route, no_prompt, raw)
+
+    def _on_tui_frame_locked(
+        self,
+        msg: dict,
+        params: Any,
+        method: Any,
+        route: tuple[routing.RoutingDecision | None, str | None] | None,
+        no_prompt: bool,
+        raw: str,
+    ) -> TuiFrameResult:
+        if method == SETTINGS_UPDATE and isinstance(params, dict):
+            self._user_takes_effort_ownership(params)
         if method == TURN_START and isinstance(params, dict):
             if isinstance(params.get("threadId"), str):
                 self.thread_id = params["threadId"]
             if self.first_turn_seen:
+                plan = self.effort_plan
+                # Only the routed thread's own next turn consumes the restore;
+                # child threads keep their frames and effort untouched.
+                if (
+                    plan is not None
+                    and isinstance(plan.thread_id, str)
+                    and params.get("threadId") == plan.thread_id
+                ):
+                    # The routed turn ended without a completion reaching this
+                    # proxy, so the next turn must not inherit its effort — not
+                    # through the re-sent settings, nor through this frame's mirror.
+                    self._queue_effort_restore(plan)
+                    collab = params.get("collaborationMode")
+                    settings = collab.get("settings") if isinstance(collab, dict) else None
+                    # Only the routed mirror is replaced; a different effort in this
+                    # turn's collaboration mode is the user's choice.
+                    if (
+                        isinstance(settings, dict)
+                        and settings.get("reasoning_effort") == plan.routed
+                    ):
+                        settings["reasoning_effort"] = plan.restore
+                        return TuiFrameResult(json.dumps(msg), needs_settings_update=False)
                 return TuiFrameResult(raw, needs_settings_update=False)
             self.first_turn_seen = True
-            if self.route_decision is not None:
-                prompt = _prompt_from_turn(params)
-                if prompt is None:
-                    self.log("[ROUTE] first turn had no plaintext prompt; keeping current model")
-                    return TuiFrameResult(raw, needs_settings_update=False)
-                decision, reason = self.route_decision(prompt)
-                from ucode.smart_routing import orchestrator
-
-                orchestrator.record_codex_first_prompt_decision(self.thread_id, prompt, decision)
+            if no_prompt:
+                self.log("[ROUTE] first turn had no plaintext prompt; keeping current model")
+                return TuiFrameResult(raw, needs_settings_update=False)
+            if route is not None:
+                decision, reason = route
                 if decision is None:
                     self.log(f"[ROUTE] selection failed; keeping current model: {reason}")
                     return TuiFrameResult(raw, needs_settings_update=False)
                 decision = replace(decision, model=codex_routing.codex_model_id(decision.model))
                 self.target = decision.model
+                self._plan_routed_effort(decision.reasoning_effort, params)
                 self._record_root_model(self.thread_id, self.target)
                 if self.switch_message_fn is not None:
-                    self.switch_message = self.switch_message_fn(decision.model, decision.rationale)
+                    # The notice names the effort only when it is actually applied.
+                    self.notice_args = (decision.model, decision.rationale)
+                    self.switch_message = self.switch_message_fn(
+                        decision.model, decision.rationale, self.routed_effort
+                    )
                 self.notice_pending = self.switch_message is not None
                 self.log(f"[ROUTE] selected {decision.model!r}; rationale={decision.rationale!r}")
             old = params.get("model")
-            if self.target is not None and old != self.target:
-                params["model"] = self.target
+            model_changed = self.target is not None and old != self.target
+            if model_changed or self.routed_effort is not None:
                 collab = params.get("collaborationMode")
-                if isinstance(collab, dict):
-                    settings = collab.get("settings")
-                    if isinstance(settings, dict) and isinstance(settings.get("model"), str):
-                        settings["model"] = self.target
+                collab_settings = collab.get("settings") if isinstance(collab, dict) else None
+                if model_changed:
+                    params["model"] = self.target
+                    if isinstance(collab_settings, dict) and isinstance(
+                        collab_settings.get("model"), str
+                    ):
+                        collab_settings["model"] = self.target
+                    self.log(f"[REWRITE] model {old!r} -> {self.target!r}")
+                mutated = model_changed
+                self.route_model_changed = model_changed
+                if self.routed_effort is not None and isinstance(collab_settings, dict):
+                    # The app-server re-derives settings from the turn's
+                    # collaboration mode, so the routed effort is mirrored there.
+                    collab_settings["reasoning_effort"] = self.routed_effort
+                    mutated = True
+                # Effort-only routes reach the app-server through the same
+                # settings update as the model switch, so they share its flag.
                 self.switch_pending = True
-                self.log(f"[REWRITE] model {old!r} -> {self.target!r}")
-                return TuiFrameResult(json.dumps(msg), needs_settings_update=True)
+                return TuiFrameResult(
+                    json.dumps(msg) if mutated else raw, needs_settings_update=True
+                )
         return TuiFrameResult(raw, needs_settings_update=False)
+
+    def _user_takes_effort_ownership(self, params: dict) -> None:
+        """An explicit user effort edit — even a repeat of the routed value — is theirs
+        from then on; the restore never runs over it."""
+        plan = self.effort_plan
+        if plan is None or params.get("effort") is None:
+            return
+        if not isinstance(plan.thread_id, str) or params.get("threadId") != plan.thread_id:
+            return
+        self.log(
+            f"[ROUTE] user set effort to {params['effort']!r} mid-session; routed effort "
+            "not restored"
+        )
+        self.effort_plan = None
+
+    def _plan_routed_effort(self, routed_effort: str | None, params: dict) -> None:
+        """Arm the effort for the routed turn, unless an explicit one is set or no
+        concrete value can be restored afterwards."""
+        collab = params.get("collaborationMode")
+        collab_settings = collab.get("settings") if isinstance(collab, dict) else None
+        routed_thread = params.get("threadId") or self.thread_id
+        # The TUI mirrors the thread's current effort into collaboration mode, so only a
+        # value that differs from it is the user's explicit choice.
+        known = self.thread_efforts.get(routed_thread) if isinstance(routed_thread, str) else None
+        mirrored = (
+            collab_settings.get("reasoning_effort") if isinstance(collab_settings, dict) else None
+        )
+        explicit = params.get("effort") is not None or (mirrored is not None and mirrored != known)
+        if not routed_effort or explicit:
+            return
+        supported = self._supported_efforts(self.target) or ()
+        routed_effort = _nearest_effort(routed_effort, supported)
+        if routed_effort is None:
+            self.log(f"[ROUTE] routed effort not applied: {self.target!r} reports no level")
+            return
+        if isinstance(routed_thread, str) and routed_thread in self.thread_efforts:
+            pre_route = self.thread_efforts[routed_thread]
+        else:
+            pre_route = self.settings.get("effort") if isinstance(self.settings, dict) else None
+        restore = pre_route if isinstance(pre_route, str) and pre_route else None
+        # The restore lands on the routed model, so a pre-route value it rejects
+        # falls back to that model's own default.
+        if restore is not None and restore not in supported:
+            self.log(f"[ROUTE] pre-route effort {restore!r} not taken by {self.target!r}")
+            restore = None
+        if restore is None:
+            restore = self.model_default_efforts.get(self.target or "")
+        if restore is None:
+            self.log(
+                f"[ROUTE] routed effort {routed_effort!r} not applied: no restorable "
+                "pre-route effort or model default known"
+            )
+            return
+        if restore == routed_effort:
+            return
+        thread_id = params.get("threadId")
+        self.effort_plan = _EffortPlan(
+            routed=routed_effort,
+            restore=restore,
+            thread_id=thread_id if isinstance(thread_id, str) else self.thread_id,
+            settings=dict(self.settings) if isinstance(self.settings, dict) else {},
+            # Only a pre-route value the routed model takes can be mirrored back on a rejected apply.
+            pre_route=pre_route if isinstance(pre_route, str) and pre_route in supported else None,
+        )
+
+    def take_upstream_requests(self) -> list[dict]:
+        """Return and clear requests queued for the app-server by engine frames."""
+        with self._lock:
+            requests = self.upstream_requests
+            self.upstream_requests = []
+            return requests
+
+    def take_tui_injections(self) -> list[dict]:
+        """Return and clear notifications queued for the TUI by TUI-side frames."""
+        with self._lock:
+            injections = self.tui_injections
+            self.tui_injections = []
+            return injections
+
+    def note_effort_applied(self) -> None:
+        """Record the applied effort in the pinned snapshot so the restore is not
+        read as a mid-turn change when no engine echo arrives."""
+        plan = self.effort_plan
+        if plan is None:
+            return
+        settings = dict(plan.settings) if isinstance(plan.settings, dict) else {}
+        if self.target is not None:
+            # The app-server keeps the routed model; a restore must not republish
+            # the pre-route one from a stale snapshot.
+            settings["model"] = self.target
+        plan.settings = _with_effort_setting(settings, plan.routed)
 
     def on_engine_frame(self, raw: str) -> list[dict]:
         try:
@@ -159,20 +386,44 @@ class _Session:
             return []
         if not isinstance(msg, dict):
             return []
-        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-        result = msg.get("result") if isinstance(msg.get("result"), dict) else {}
+        with self._lock:
+            return self._on_engine_frame_locked(msg)
+
+    def _on_engine_frame_locked(self, msg: dict) -> list[dict]:
+        params = msg.get("params")
+        if not isinstance(params, dict):
+            params = {}
+        result = msg.get("result")
+        if not isinstance(result, dict):
+            result = {}
         for src in (params, result):
             thread = src.get("thread")
             tid = src.get("threadId") or (thread.get("id") if isinstance(thread, dict) else None)
             if isinstance(tid, str):
                 self.thread_id = tid
+                # thread/start and thread/resume report the thread's effort before any
+                # settings frame, so a mirrored effort is judged against it from the start.
+                started = src.get("reasoningEffort")
+                if isinstance(started, str) and started:
+                    self.thread_efforts.setdefault(tid, started)
             ts = src.get("threadSettings")
             if isinstance(ts, dict):
                 self.settings = ts
+                if isinstance(tid, str):
+                    self.thread_efforts[tid] = ts.get("effort")
+                plan = self.effort_plan
+                if plan is not None and tid == plan.thread_id:
+                    # Track the routed thread's settings apart from the session-wide
+                    # snapshot, which any thread's frame can overwrite.
+                    plan.settings = ts
                 if msg.get("method") == SETTINGS_UPDATED and isinstance(tid, str):
                     model = ts.get("model")
                     if isinstance(model, str):
                         self._record_root_model(tid, model)
+        self._capture_model_default_efforts(result)
+        if self.retry_update_id is not None and msg.get("id") == self.retry_update_id:
+            self.retry_update_id = None
+            self.settings_update_event.set()
         if (
             self.settings_update_id is not None
             and isinstance(msg.get("id"), str)
@@ -180,6 +431,28 @@ class _Session:
         ):
             self.settings_update_id = None
             self.settings_update_event.set()
+            retry, self.settings_update_retry = self.settings_update_retry, None
+            if isinstance(msg.get("error"), dict) and retry is not None:
+                retry_id = f"ucode-route-{uuid.uuid4().hex}"
+                self.upstream_requests.append(
+                    {"id": retry_id, "method": SETTINGS_UPDATE, "params": retry}
+                )
+                # The turn waits for this retry too, so it cannot start on the rejected state.
+                self.retry_update_id = retry_id
+                self.settings_update_event.clear()
+                self.log("[ROUTE] settings/update rejected; retrying the model switch alone")
+            if isinstance(msg.get("error"), dict) and self.effort_plan is not None:
+                # The routed frame's mirror still applies the effort, so an
+                # immediate restore could race the turn/start this waiter is
+                # about to forward; the turn's own completion restores it.
+                self.effort_plan.rejected = True
+                self.log("[ROUTE] settings/update rejected; effort restores with the turn")
+                if self.switch_message_fn is not None and self.notice_args is not None:
+                    # The notice was built before the apply settled; the thread never took the effort.
+                    self.switch_message = self.switch_message_fn(*self.notice_args, None)
+        plan = self.effort_plan
+        if msg.get("method") == TURN_COMPLETED and plan is not None:
+            return self._routed_effort_restore_injections(plan, params)
         if (
             msg.get("method") == TURN_STARTED
             and not self.injected
@@ -194,7 +467,23 @@ class _Session:
             if switch_pending:
                 settings = dict(self.settings) if isinstance(self.settings, dict) else {}
                 settings["model"] = self.target
-                self.log(f"[INJECT] {SETTINGS_UPDATED}: model -> {self.target!r} (flip TUI chip)")
+                if self.effort_plan is not None:
+                    # After a rejected apply the thread still holds its pre-route effort.
+                    shown = (
+                        self.effort_plan.pre_route
+                        if self.effort_plan.rejected
+                        else self.effort_plan.routed
+                    )
+                    if shown is not None:
+                        settings = _with_effort_setting(settings, shown)
+                    self.log(
+                        f"[INJECT] {SETTINGS_UPDATED}: model -> {self.target!r}, "
+                        f"effort -> {shown!r} (flip TUI chip)"
+                    )
+                else:
+                    self.log(
+                        f"[INJECT] {SETTINGS_UPDATED}: model -> {self.target!r} (flip TUI chip)"
+                    )
                 injected.append(
                     {
                         "method": SETTINGS_UPDATED,
@@ -237,6 +526,174 @@ class _Session:
                 )
             return injected
         return []
+
+    def _capture_model_default_efforts(self, result: dict) -> None:
+        """Index each model's reported efforts and default from model/list responses."""
+        data = result.get("data")
+        if not isinstance(data, list):
+            return
+        for entry in data:
+            if not isinstance(entry, dict):
+                continue
+            levels = _reported_efforts(entry)
+            default = entry.get("defaultReasoningEffort")
+            for key in ("id", "model", "slug"):
+                model = entry.get(key)
+                if not isinstance(model, str) or not model:
+                    continue
+                if levels is not None:
+                    self.model_efforts[model] = levels
+                if isinstance(default, str) and default:
+                    self.model_default_efforts[model] = default
+
+    def _supported_efforts(self, model: str | None) -> tuple[str, ...] | None:
+        """Efforts the model reports in model/list, else the catalog's hosted levels."""
+        if model is None:
+            return None
+        listed = self.model_efforts.get(model)
+        if listed is not None:
+            return listed
+        return CODEX_HOSTED_MODEL_EFFORTS.get(routing.codex_model_key(model))
+
+    def turn_frame_after_apply(self, frame: str) -> str:
+        """The turn frame to forward once its apply has settled. A rejected apply left
+        the thread on its pre-route effort, so the mirror must carry that instead."""
+        with self._lock:
+            plan = self.effort_plan
+            if plan is None or not plan.rejected:
+                return frame
+            msg = json.loads(frame)
+            params = msg.get("params")
+            if not isinstance(params, dict) or params.get("threadId") != plan.thread_id:
+                return frame
+            collab = params.get("collaborationMode")
+            settings = collab.get("settings") if isinstance(collab, dict) else None
+            if not isinstance(settings, dict) or settings.get("reasoning_effort") != plan.routed:
+                return frame
+            if plan.pre_route is None:
+                settings.pop("reasoning_effort")
+            else:
+                settings["reasoning_effort"] = plan.pre_route
+            return json.dumps(msg)
+
+    def abandon_settings_update(self) -> None:
+        """Forget an update that got no answer in time, so a late error cannot reject the plan."""
+        self.settings_update_id = None
+        self.settings_update_retry = None
+
+    def expect_settings_update(self, update_id: str, params: dict) -> None:
+        """Track an in-flight settings update. A rejected update that carried an
+        effort is retried for the model alone, so a bad effort cannot drop the switch."""
+        self.settings_update_id = update_id
+        has_effort = "effort" in params
+        self.settings_update_retry = (
+            {"threadId": params["threadId"], "model": params["model"]} if has_effort else None
+        )
+
+    def _queue_effort_restore(self, plan: _EffortPlan) -> None:
+        """Queue the upstream restore and its TUI notice; the routed turn never ran.
+
+        The restore is unconditional: the routed frame already went out with the
+        effort mirrored, whether or not the update landed.
+        """
+        self.effort_plan = None
+        if isinstance(plan.thread_id, str):
+            self.upstream_requests.append(
+                {
+                    "id": f"ucode-route-effort-{uuid.uuid4().hex}",
+                    "method": SETTINGS_UPDATE,
+                    "params": {"threadId": plan.thread_id, "effort": plan.restore},
+                }
+            )
+            # The TUI chip would otherwise keep showing the routed effort.
+            settings = dict(plan.settings) if isinstance(plan.settings, dict) else {}
+            self.tui_injections.append(
+                {
+                    "method": SETTINGS_UPDATED,
+                    "params": {
+                        "threadId": plan.thread_id,
+                        "threadSettings": _with_effort_setting(settings, plan.restore),
+                    },
+                }
+            )
+            self.log(f"[ROUTE] restoring thread effort to {plan.restore!r} before the next turn")
+
+    def _routed_effort_restore_injections(self, plan: _EffortPlan, params: dict) -> list[dict]:
+        """Restore the routed thread's effort on its own turn/completed, unless the
+        user changed it; the request goes to the app-server, the injection to the TUI."""
+        if not isinstance(plan.thread_id, str) or params.get("threadId") != plan.thread_id:
+            return []
+        self.effort_plan = None
+        settings = dict(plan.settings) if isinstance(plan.settings, dict) else {}
+        current = settings.get("effort")
+        if not plan.rejected and current != plan.routed:
+            self.log(
+                f"[ROUTE] routed effort {plan.routed!r} left at {current!r}; not restored "
+                "over a mid-turn change"
+            )
+            return []
+        self.upstream_requests.append(
+            {
+                "id": f"ucode-route-effort-{uuid.uuid4().hex}",
+                "method": SETTINGS_UPDATE,
+                "params": {"threadId": plan.thread_id, "effort": plan.restore},
+            }
+        )
+        self.log(f"[ROUTE] restoring thread effort to {plan.restore!r} after the routed turn")
+        settings = _with_effort_setting(settings, plan.restore)
+        return [
+            {
+                "method": SETTINGS_UPDATED,
+                "params": {"threadId": plan.thread_id, "threadSettings": settings},
+            }
+        ]
+
+
+_EFFORT_RANK = {"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4}
+
+
+def _nearest_effort(effort: str, supported: tuple[str, ...]) -> str | None:
+    """The reported level closest to the router's: the highest at or below it, else
+    the lowest above it. None when the model reports no level this mapping knows."""
+    if effort in supported:
+        return effort
+    rank = _EFFORT_RANK.get(effort)
+    ranked = sorted((_EFFORT_RANK[level], level) for level in supported if level in _EFFORT_RANK)
+    if rank is None or not ranked:
+        return None
+    at_or_below = [level for level_rank, level in ranked if level_rank <= rank]
+    return at_or_below[-1] if at_or_below else ranked[0][1]
+
+
+def _reported_efforts(entry: dict) -> tuple[str, ...] | None:
+    """Reasoning levels from one model/list entry, or None when it reports none at all."""
+    listed = entry.get("supportedReasoningEfforts")
+    if not isinstance(listed, list):
+        return None
+    return tuple(
+        option["reasoningEffort"]
+        for option in listed
+        if isinstance(option, dict)
+        and isinstance(option.get("reasoningEffort"), str)
+        and option["reasoningEffort"]
+    )
+
+
+def _with_effort_setting(settings: dict, effort: str) -> dict:
+    """Return settings with the effort set, mirroring it into collaboration mode.
+
+    Copies the nested collaboration dicts so the caller's snapshot is never mutated.
+    """
+    updated = dict(settings)
+    updated["effort"] = effort
+    collab = updated.get("collaborationMode")
+    if isinstance(collab, dict):
+        collab = dict(collab)
+        inner = collab.get("settings")
+        if isinstance(inner, dict):
+            collab["settings"] = {**inner, "reasoning_effort": effort}
+        updated["collaborationMode"] = collab
+    return updated
 
 
 def _first_turn_route_decision(
@@ -399,33 +856,66 @@ async def _handle_tui(
                                 params["experimentalRawEvents"] = True
                         frame = json.dumps(message)
                     result = await asyncio.to_thread(sess.on_tui_frame, frame)
+                    for request in sess.take_upstream_requests():
+                        # A restore queued for the next turn must land before it starts.
+                        await upstream.send(json.dumps(request))
+                    for injection in sess.take_tui_injections():
+                        await tui.send(json.dumps(injection))
                     if result.needs_settings_update and sess.thread_id:
-                        if savings is not None:
+                        # Only a model switch counts as a routed turn for savings;
+                        # an effort-only route never changed the model.
+                        if savings is not None and sess.route_model_changed:
                             savings.submit(
                                 "route", {"thread": sess.thread_id, "model": sess.target}
                             )
                         update_id = f"ucode-route-{uuid.uuid4().hex}"
+                        update_params = {"threadId": sess.thread_id, "model": sess.target}
+                        if sess.routed_effort is not None:
+                            update_params["effort"] = sess.routed_effort
                         update_req = json.dumps(
                             {
                                 "id": update_id,
                                 "method": SETTINGS_UPDATE,
-                                "params": {
-                                    "threadId": sess.thread_id,
-                                    "model": sess.target,
-                                },
+                                "params": update_params,
                             }
                         )
-                        sess.settings_update_id = update_id
+                        sess.expect_settings_update(update_id, update_params)
                         log(
-                            f"[ROUTE] sending {SETTINGS_UPDATE} model={sess.target!r} to app-server"
+                            f"[ROUTE] sending {SETTINGS_UPDATE} model={sess.target!r}"
+                            + (
+                                f" effort={sess.routed_effort!r}"
+                                if sess.routed_effort is not None
+                                else ""
+                            )
+                            + " to app-server"
                         )
                         await upstream.send(update_req)
+                        # The model-only retry shares the first wait's budget, so a rejected
+                        # apply holds the turn for at most the one timeout.
+                        budget_ends = time.monotonic() + 10
                         try:
                             await asyncio.wait_for(sess.settings_update_event.wait(), timeout=10)
                             log("[ROUTE] settings/update confirmed by app-server")
                         except TimeoutError:
+                            sess.abandon_settings_update()
                             log("[ROUTE] settings/update timed out; forwarding turn/start anyway")
-                    await upstream.send(result.frame)
+                        while sess.retry_update_id is not None:
+                            for request in sess.take_upstream_requests():
+                                await upstream.send(json.dumps(request))
+                            try:
+                                await asyncio.wait_for(
+                                    sess.settings_update_event.wait(),
+                                    timeout=max(0.0, budget_ends - time.monotonic()),
+                                )
+                            except TimeoutError:
+                                sess.retry_update_id = None
+                                log(
+                                    "[ROUTE] model-only retry timed out; forwarding turn/start anyway"
+                                )
+                        for request in sess.take_upstream_requests():
+                            await upstream.send(json.dumps(request))
+                        sess.note_effort_applied()
+                    await upstream.send(sess.turn_frame_after_apply(result.frame))
                 else:
                     await upstream.send(frame)
 
@@ -535,6 +1025,17 @@ async def _handle_tui(
                     if consumed:
                         continue
                     frame = json.dumps(message)
+                engine_injections = sess.on_engine_frame(frame) if isinstance(frame, str) else []
+                for request in sess.take_upstream_requests():
+                    # The restore must land before the TUI learns the turn finished,
+                    # or a queued follow-up could start on the routed effort.
+                    await upstream.send(json.dumps(request))
+                if message is not None and message.get("method") == TURN_COMPLETED:
+                    # The TUI composes a follow-up from its own settings, so the
+                    # restored settings must reach it before the completion does.
+                    for injection in engine_injections:
+                        await tui.send(json.dumps(injection))
+                    engine_injections = []
                 await tui.send(frame)
                 if selection is not None and picker is not None:
                     task = asyncio.create_task(picker.choose(selection))
@@ -555,9 +1056,8 @@ async def _handle_tui(
                             feedback_input.cancel(*key)
                             turn_done.set()
                         feedback_input.canceled_turns.discard(key)
-                if isinstance(frame, str):
-                    for inj in sess.on_engine_frame(frame):
-                        await tui.send(json.dumps(inj))
+                for inj in engine_injections:
+                    await tui.send(json.dumps(inj))
 
         if picker is not None and picker.checking:
             watch = asyncio.create_task(picker.watch_startup())

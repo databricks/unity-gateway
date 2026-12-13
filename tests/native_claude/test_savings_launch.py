@@ -52,13 +52,10 @@ class SavingsRatesEndpoint(EndpointRatesTransport):
         handler.do_POST = do_post
 
 
-@pytest.mark.parametrize("inherited_bypass", ["*", "rates.test"])
-def test_savings_rates_endpoint_serves_route_selection(tmp_path, monkeypatch, inherited_bypass):
+def test_savings_rates_endpoint_serves_route_selection(tmp_path, monkeypatch):
     import ssl
     import urllib.request
 
-    monkeypatch.setenv("NO_PROXY", inherited_bypass)
-    monkeypatch.setenv("no_proxy", inherited_bypass)
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
     with SavingsRatesEndpoint(

@@ -672,13 +672,13 @@
     "cowork-inference-macos": {
       "Cowork desktop tasks · macOS · Anthropic relay MPS": {
         "setup": 785,
-        "run": 6215,
-        "total": 7000
+        "run": 2735,
+        "total": 3520
       },
       "Cowork desktop tasks · macOS · Databricks Hosted": {
         "setup": 775,
-        "run": 10950,
-        "total": 11725
+        "run": 3990,
+        "total": 4765
       },
       "Cowork desktop tasks · macOS · Databricks Hosted GPT": {
         "setup": 320,
@@ -974,8 +974,8 @@
     "startup_seconds": 1500,
     "warmup_seconds": 240,
     "launches_per_source": {
-      "Anthropic relay MPS": 3,
-      "Databricks Hosted": 5,
+      "Anthropic relay MPS": 1,
+      "Databricks Hosted": 1,
       "Databricks Hosted GPT": 1,
       "Databricks Hosted OSS": 1
     },

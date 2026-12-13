@@ -140,7 +140,7 @@ def test_claude_subagent_audit_writes_one_timed_record(log_dir, tmp_path, decisi
         "session_id": "s1",
         "tool_name": "Agent",
         "tool_use_id": "call1",
-        "tool_input": {"prompt": "inspect parser", "model": "sonnet", "subagent_type": "Explore"},
+        "tool_input": {"prompt": "inspect parser", "subagent_type": "Explore", "model": "inherit"},
     }
     result = v2.route_claude_subagent(
         payload,
@@ -154,7 +154,7 @@ def test_claude_subagent_audit_writes_one_timed_record(log_dir, tmp_path, decisi
     assert len(records) == 1
     record = json.loads(records[0])
     assert type(record["routing_ms"]) is int and record["routing_ms"] >= 0
-    assert record["original"] == {"model": "sonnet", "subagent_type": "Explore"}
+    assert record["original"] == {"model": "inherit", "subagent_type": "Explore"}
     assert record["tool_use_id"] == "call1"
     assert json.loads((tmp_path / "decisions.jsonl").read_text())["requested_model"] == "selected"
 

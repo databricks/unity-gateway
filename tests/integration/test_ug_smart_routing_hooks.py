@@ -318,7 +318,6 @@ def test_smart_routing_claude_route_subagent_hook(
             "description": "Refactor the parser",
             "prompt": "Refactor the parser module into a package and add unit tests.",
             "subagent_type": "general-purpose",
-            "model": "sonnet",
         },
     }
     result = session.run(
@@ -383,7 +382,6 @@ def test_smart_routing_codex_route_subagent_hook(
         "tool_input": {
             "task_name": "Refactor the parser",
             "message": "Refactor the parser module into a package and add unit tests.",
-            "model": "gpt-5.5",
         },
     }
     result = session.run(
@@ -549,6 +547,82 @@ def _assert_claude_not_wrapped(session, transcript: str) -> None:
     session.assert_not_routed()
     canary = session.home / ".ucode" / "claude-smart-routing-canary.json"
     assert canary.is_file(), f"routing hooks were not armed: {canary}"
+
+
+@pytest.mark.live
+@pytest.mark.claude
+@pytest.mark.parametrize("SMART_ROUTER_CONFIG_VERSION", ["subagent_orch_v0"])
+def test_smart_routing_claude_keeps_a_named_spawn_model(
+    live_session, workspace, SMART_ROUTER_CONFIG_VERSION
+):
+    """Scenario: the Claude mod's routing CLI receives an Agent call that names a model.
+
+    Expected: the call is not routed. The CLI returns no decision, and no routing record
+    is written, so the spawn keeps the model it named.
+    """
+    session = live_session
+    session.env["SMART_ROUTER_CONFIG_VERSION"] = SMART_ROUTER_CONFIG_VERSION
+    payload = {
+        "session_id": "claude-named-model-hook",
+        "tool_name": "Agent",
+        "tool_input": {
+            "description": "Refactor the parser",
+            "prompt": "Refactor the parser module into a package and add unit tests.",
+            "subagent_type": "general-purpose",
+            "model": "sonnet",
+        },
+    }
+    result = session.run(
+        "claude-router-hook",
+        "route-subagent-mod",
+        "--host",
+        workspace,
+        *(arg for model in CLAUDE_MODELS for arg in ("--model", model)),
+        input_text=json.dumps(payload),
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "", result.stdout
+    decisions_path = session.home / ".ucode" / "claude-smart-routing-decisions.jsonl"
+    assert not decisions_path.exists(), f"hook routed a spawn that names a model: {decisions_path}"
+
+
+@pytest.mark.live
+@pytest.mark.codex
+@pytest.mark.parametrize("SMART_ROUTER_CONFIG_VERSION", ["subagent_orch_v0"])
+def test_smart_routing_codex_keeps_a_named_spawn_model(
+    live_session, workspace, SMART_ROUTER_CONFIG_VERSION
+):
+    """Scenario: a Codex spawn_agent call names a model.
+
+    Expected: the hook does not route the call, so the spawn keeps the named model,
+    and no routing record is written.
+    """
+    session = live_session
+    session.env["SMART_ROUTER_CONFIG_VERSION"] = SMART_ROUTER_CONFIG_VERSION
+    payload = {
+        "session_id": "codex-named-model-hook",
+        "tool_name": "spawn_agent",
+        "tool_input": {
+            "task_name": "Refactor the parser",
+            "message": "Refactor the parser module into a package and add unit tests.",
+            "model": "gpt-5.5",
+        },
+    }
+    result = session.run(
+        "codex-router-hook",
+        "route-subagent",
+        "--host",
+        workspace,
+        *(arg for model in CODEX_MODELS for arg in ("--model", model)),
+        input_text=json.dumps(payload),
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+    assert updated["model"] == "gpt-5.5", updated
+    decisions_path = session.home / ".ucode" / "codex-smart-routing-decisions.jsonl"
+    assert not decisions_path.exists(), f"hook routed a spawn that names a model: {decisions_path}"
 
 
 @pytest.mark.live

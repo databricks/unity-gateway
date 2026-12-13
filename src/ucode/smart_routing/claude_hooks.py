@@ -9,9 +9,11 @@ re-reading a running background task's output every few seconds.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import shlex
+import socket
 import sys
 from pathlib import Path
 
@@ -28,6 +30,8 @@ MOD_EVENTS = frozenset({ROUTE_SUBAGENT_MOD_EVENT, ROUTE_VALIDATION_MOD_EVENT})
 ROUTE_ORCH_PROMPT_EVENT = "route-orch-prompt"
 FIRST_PROMPT_HOOK_MARKER = f"{ROUTING_HOOK_COMMAND_MARKER} {ROUTE_FIRST_PROMPT_EVENT}"
 FIRST_PROMPT_SOCKET_ENV = "UCODE_CLAUDE_V2_SOCKET"
+HOLD_PENDING = "pending"
+HOLD_FAILED = "failed"
 
 
 def sync_smart_routing_hooks(doc: dict, state: dict, *, enabled: bool) -> None:
@@ -70,17 +74,42 @@ def held_prompt_digest(prompt: str) -> str:
 def first_prompt_hold_owns(prompt: object) -> bool:
     """Whether this prompt is being routed by the launch's first-prompt hold."""
     socket_path = os.environ.get(FIRST_PROMPT_SOCKET_ENV)
-    if not socket_path or not isinstance(prompt, str) or prompt.lstrip().startswith("/"):
+    if (
+        not socket_path
+        or not isinstance(prompt, str)
+        or not prompt.strip()
+        or prompt.lstrip().startswith("/")
+    ):
+        return False
+    try:
+        digest = held_prompt_digest(prompt)
+    except UnicodeError:
         return False
     path = Path(socket_path)
     if not path.exists():
         return False
     try:
-        return held_prompt_record(path).read_text(encoding="utf-8") == held_prompt_digest(prompt)
+        record = held_prompt_record(path).read_text(encoding="utf-8")
     except FileNotFoundError:
-        # Retirement removes the socket before the record, so no socket means no hold.
-        return path.exists()
+        # A hold that never published its claim still owns its first pending prompt.
+        record = HOLD_PENDING
     except (OSError, UnicodeError):
+        return False
+    if record != HOLD_PENDING and record != digest:
+        return False
+    # A stale socket and digest can survive failed cleanup; only a live hold owns a prompt.
+    if not hasattr(socket, "AF_UNIX"):
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.setblocking(False)
+            return probe.connect_ex(str(path)) in (
+                0,
+                errno.EAGAIN,
+                errno.EWOULDBLOCK,
+                errno.EINPROGRESS,
+            )
+    except OSError:
         return False
 
 

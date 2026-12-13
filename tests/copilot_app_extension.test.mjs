@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, join as joinPath } from "node:path";
@@ -208,11 +208,7 @@ async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = 
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const timed = () =>
-    readFileSync(log, "utf8")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
+  const timed = () => readCompleteJsonLines(log);
   const entries = () => timed().map(({ at, ...entry }) => entry);
   const { child, exited, waitFor, stderr } = watch(t, spawnChild(), entries);
   const sessions = () => (existsSync(join(dir, SESSIONS_FILE)) ? JSON.parse(readFileSync(join(dir, SESSIONS_FILE), "utf8")) : []);
@@ -245,6 +241,28 @@ function watch(t, child, entries) {
   }
   return { child, exited, waitFor, stderr: () => stderr };
 }
+
+function readCompleteJsonLines(path) {
+  const lines = readFileSync(path, "utf8").split("\n");
+  lines.pop(); // The writer may not have finished the last record yet.
+  return lines.map((line) => JSON.parse(line));
+}
+
+nodeTest("live JSON line logs expose only complete records", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ug-copilot-jsonl-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, "events.log");
+  writeFileSync(log, "");
+  assert.deepEqual(readCompleteJsonLines(log), []);
+  appendFileSync(log, '{"event":"start');
+  assert.deepEqual(readCompleteJsonLines(log), []);
+  appendFileSync(log, '"}\n{"event":');
+  assert.deepEqual(readCompleteJsonLines(log), [{ event: "start" }]);
+  appendFileSync(log, '"done"}\n');
+  assert.deepEqual(readCompleteJsonLines(log), [{ event: "start" }, { event: "done" }]);
+  appendFileSync(log, '{invalid}\n');
+  assert.throws(() => readCompleteJsonLines(log), SyntaxError);
+});
 
 const kinds = (entries, kind) => entries.filter((entry) => entry.kind === kind);
 
@@ -522,7 +540,7 @@ process.stdout.write("dbx");
   });
   const debugEvents = () =>
     existsSync(join(run.dir, DEBUG_LOG_FILE))
-      ? readFileSync(join(run.dir, DEBUG_LOG_FILE), "utf8").trim().split("\n").map((line) => JSON.parse(line))
+      ? readCompleteJsonLines(join(run.dir, DEBUG_LOG_FILE))
       : [];
   assert.ok(
     await run.waitFor(

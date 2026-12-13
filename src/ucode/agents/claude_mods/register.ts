@@ -13,7 +13,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { endSubagentRoutingTurn, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay } from './subagent-routing.ts';
+import { endSubagentRoutingTurn, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -30,7 +30,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
 import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
-import { canReviewRewrittenSpawn, isRoutingEnabled } from './routing-state.ts';
+import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled } from './routing-state.ts';
 import {
   AUTO_RETRY_HINT,
   LOGS_COMMAND_TIMEOUT_MS,
@@ -161,7 +161,20 @@ async function tick($: EngineInterface, state: WaitState, epoch: number): Promis
     + 'Inspect these existing agents once and report any incomplete work. If a result has arrived, use it. '
     + 'Do not restart work, spawn a monitor, or poll repeatedly. Preserve permissions, stops and the caller\'s budget. '
     + `This inspection has at most ${MAX_INSPECTION_STEPS} parent model steps and ${GRACE_MS / 1000} seconds; the native finite wait limit remains active.`;
-  void $.prompt.submit({ text: state.inspectionText }).catch(() => {});
+  const inspectionText = state.inspectionText;
+  try { await $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', inspectionText); }
+  catch { $.ui.log('Could not identify the background inspection to Smart Router.'); return; }
+  if (epoch !== state.epoch) {
+    await $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', undefined).catch(() => {
+      $.ui.log('Could not clear the background inspection marker.');
+    });
+    return;
+  }
+  void $.prompt.submit({ text: inspectionText }).finally(() =>
+    $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', undefined).catch(() => {
+      $.ui.log('Could not clear the background inspection marker.');
+    }),
+  ).catch(() => {});
 }
 
 async function completeBackgroundWait($: EngineInterface, state: WaitState, agentId: string | undefined, aborted: boolean): Promise<void> {
@@ -411,33 +424,6 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
   return current;
 }
 
-async function reviewableSpawn($: EngineInterface): Promise<boolean> {
-  try {
-    return canReviewRewrittenSpawn({
-      serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
-      nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
-      telemetry: await $.env.get('DISABLE_TELEMETRY'),
-      doNotTrack: await $.env.get('DO_NOT_TRACK'),
-    });
-  } catch {
-    return false;
-  }
-}
-
-// UG marks a turn it routed to plain native work beside the session
-// controls; the session's own orchestrator setting stays the user's.
-async function nativeOrchestratorTurn($: EngineInterface, options: PluginOptions): Promise<boolean> {
-  const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
-  if (!sessionFile) return false;
-  const marker = options.orchestratorTurnMarker;
-  if (typeof marker !== 'string' || !marker) return false;
-  try {
-    return (await $.fs.read(sessionFile.replace(/[^\\/]*$/, () => marker))).trim() === '1';
-  } catch {
-    return false;
-  }
-}
-
 async function readSessionEnvironment($: EngineInterface): Promise<Environment> {
   return { ...await readEnvironment($), ...await readSessionControls($) };
 }
@@ -490,10 +476,6 @@ async function installedSkillActive($: EngineInterface, options: PluginOptions):
 
 async function readOrchestratorState($: EngineInterface, options: PluginOptions, snapshot?: Environment): Promise<boolean> {
   if (!options.orchestratorInstructions) return false;
-  return await orchestratorSessionActive($, options, snapshot) && !await nativeOrchestratorTurn($, options);
-}
-
-async function orchestratorSessionActive($: EngineInterface, options: PluginOptions, snapshot?: Environment): Promise<boolean> {
   const current = snapshot ?? await readSessionEnvironment($);
   // An installed skill supersedes the orchestrator workflow, so its advice steps aside.
   return isRoutingEnabled(current) && current.ENABLE_SMART_ROUTER_ORCHESTRATOR === '1'
@@ -773,7 +755,8 @@ export function register(on: On, options: PluginOptions): void {
   const backgroundWait = new WaitState();
   registerBackgroundWait(on, backgroundWait);
   const auto: AutoPicker | undefined = options.ENABLE_SMART_ROUTER_AUTO_MODE === '1' && options.autoPicker ? JSON.parse(options.autoPicker as string) : undefined;
-  registerSavings(on, options, auto);
+  const rootPublication: RootPublicationState = {};
+  registerSavings(on, options, auto, rootPublication);
   const internalModels: string[] = [];
   const routingSync: RoutingSyncState = {
     verdict: options.startupValidation === '1' ? 'pending' : 'supported',
@@ -909,6 +892,7 @@ export function register(on: On, options: PluginOptions): void {
 
   on('prompt.submit', async ($, e, next) => {
     startStatusBandTurn();
+    await waitForRootPublication($, rootPublication.pending);
     await savingsPromptSubmit($, e, auto);
     return next(e);
   });
@@ -1042,13 +1026,36 @@ export function register(on: On, options: PluginOptions): void {
     // The stream router takes the few calls it needs, as the validator follows `$` no further.
     const routing = {
       session: {id: () => $.session.id(), model: () => $.session.model()},
-      reviewableSpawn: () => reviewableSpawn($),
+      settings: {read: () => $.settings.read()},
+      readTask: () => readSessionUserTask({
+        sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
+      }),
+      reviewableSpawn: async () => {
+        try {
+          return canReviewRewrittenSpawn({
+            serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
+            nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
+            telemetry: await $.env.get('DISABLE_TELEMETRY'),
+            doNotTrack: await $.env.get('DO_NOT_TRACK'),
+          });
+        } catch { return false; }
+      },
+      reviewableRewrite: async (tool: string, input: Record<string, unknown>, changed: Record<string, unknown>) => {
+        try {
+          const [original, rewritten] = await Promise.all([
+            $.tool.check({tool, input}),
+            $.tool.check({tool, input:changed}),
+          ]);
+          // Preserve the existing review requirement and ensure it covers the rewritten input.
+          return hasReviewGate(original.decision, rewritten.decision);
+        } catch { return false; }
+      },
       routingEnabled: async () => isRoutingEnabled({
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
       }),
       process: {run: (command: readonly string[], init: {stdin: string; timeoutMs: number}) => $.process.run(command, init)},
-      clock: {now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick)},
+      clock: {now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick)},
       ui: {invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text)},
     };
     return yield* routeAgentStream(routing, e, trackedStep(model ? {...e, model} : e));
@@ -1158,11 +1165,9 @@ export function register(on: On, options: PluginOptions): void {
               await syncAutoRouting($, options, auto, routingSync, 'picked');
               if (autoSave !== request) return;
               await recordSavingsModelSwitch($, auto);
-              // Under static Auto the /model confirmation lands before this save, so
-              // the fresh main model exists only here; record it as the root too.
-              if (options.orchestratorInstructions && await orchestratorSessionActive($, options)) {
-                await recordOrchestratorRoot($, auto);
-              }
+              // A static chooser save updates auto.variant without a native Set-model
+              // append, so the root is recorded here or it stays on the previous model.
+              if (options.orchestratorInstructions) scheduleRootPublication($, auto, rootPublication);
               $.ui.invalidate('ui.render');
               await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => {
                 $.ui.toast('Auto saved. Press Esc to close the main model chooser.');
@@ -1607,6 +1612,7 @@ export function register(on: On, options: PluginOptions): void {
       const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
       enabled &&= !verdict?.disabled;
       await setRouting($, options, enabled, 'manual');
+      if (enabled && options.orchestratorInstructions) scheduleRootPublication($, auto, rootPublication);
       showStatusBand();
       if (verdict?.disabled) {
         if (verdict.failed) warnValidationFailed();
@@ -1621,7 +1627,7 @@ export function register(on: On, options: PluginOptions): void {
     return {text: enabled ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY};
   });
   registerStatusBand(on, auto, options);
-  registerSubagentRouting(on, options, auto?.models.map(row => row.autoModel));
+  registerSubagentRouting(on, options, auto, ($) => waitForRootPublication($, rootPublication.pending));
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
     await completeBackgroundWait($, backgroundWait, e.agentId, e.isAborted).catch(() => {});
@@ -1766,14 +1772,10 @@ let rerun = false;
 let pricing: Promise<void> | undefined;
 let priceRequested: SessionUsage | null = null;
 
-// The serving model behind a picker selection: an Auto alias resolves to its target.
-function resolveMainModel(auto: AutoPicker | undefined, selected: string | null): string | null {
-  return selected && auto ? autoTarget(auto, selected) ?? selected : selected;
-}
-
 async function savingsMainModel($: EngineInterface, auto?: AutoPicker): Promise<string | null> {
   try {
-    return resolveMainModel(auto, str(await $.session.model()));
+    const selected = str(await $.session.model());
+    return selected && auto ? autoTarget(auto, selected) ?? selected : selected;
   } catch {
     return null;
   }
@@ -2255,33 +2257,64 @@ function flush($: EngineInterface): Promise<void> {
   return flushing;
 }
 
-// Record runs chain: an /model confirmation and a later chooser save can both record,
-// and a slowly-starting earlier interpreter must not overwrite the fresh root.
-let recordRootChain: Promise<void> = Promise.resolve();
+const ROOT_PUBLICATION_TIMEOUT_MS = 5000;
+const rootPublications = new Map<string, Promise<void>>();
+type RootPublicationState = { pending?: Promise<void> };
+
+async function waitForRootPublication(
+  $: { clock: Pick<EngineInterface['clock'], 'after'> }, pending: Promise<void> | undefined,
+  onTimeout?: () => void,
+): Promise<void> {
+  if (!pending) return;
+  let timer: { cancel: () => void } | undefined;
+  const deadline = new Promise<void>((resolve) => {
+    timer = $.clock.after(ROOT_PUBLICATION_TIMEOUT_MS, () => { onTimeout?.(); resolve(); });
+  });
+  try { await Promise.race([pending, deadline]); } finally { timer?.cancel(); }
+}
+
+function scheduleRootPublication($: EngineInterface, auto: AutoPicker | undefined, state: RootPublicationState, selectedModel?: string, after?: Promise<void>): void {
+  const pending = after
+    ? waitForRootPublication($, after).then(() => recordOrchestratorRoot($, auto, selectedModel))
+    : recordOrchestratorRoot($, auto, selectedModel);
+  state.pending = pending;
+  void pending.finally(() => { if (state.pending === pending) state.pending = undefined; });
+}
 
 // Record the selected root through UG using the same session key the gates read.
-async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker, chosen?: string): Promise<void> {
+async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker, selectedModel?: string): Promise<void> {
   try {
-    // Under Auto the session reports the alias, and a static variant re-targets without
-    // a /model confirmation; resolve the serving main model the way the savings tracker
-    // does, preferring the chooser's own confirmation text when the switch carries one.
-    const model = resolveMainModel(auto, chosen ?? str(await $.session.model()));
-    if (!model) return;
-    const payload = JSON.stringify({ session_id: await $.session.id() });
-    // A different interpreter can run the wrong ucode install, or none at all (which
-    // Windows surfaces as a bare failure), so skip like writeSessionControls instead of
-    // falling back to python3.
-    const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON');
-    if (!python) return;
-    // The write only touches a local session file, so the command path never waits on
-    // the interpreter startup; the runs chain so records land in switch order.
-    recordRootChain = recordRootChain.then(() =>
-      $.process.run(
-        [python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', model],
-        { stdin: payload, timeoutMs: 5000 },
-      ).catch(() => {
-        $.ui.log('Smart Router could not record the orchestrator root model.');
-      }));
+    let expired = false;
+    let session: string | undefined;
+    let captured: { model: string | undefined | null; python: string | undefined; enabled: boolean } | undefined;
+    const sessionRead = $.session.id().then((value) => { session = value; });
+    const selection = Promise.all([
+      sessionRead, selectedModel === undefined ? $.session.model() : Promise.resolve(selectedModel),
+      $.env.get('UCODE_SMART_ROUTER_PYTHON'), readSessionEnvironment($),
+    ]).then(([, selected, python, environment]) => {
+      captured = { model: servingRootModel(str(selected) ?? '', auto), python, enabled: isRoutingEnabled(environment) };
+    }, () => { if (!expired) $.ui.log('Smart Router could not record the orchestrator root model.'); });
+    const lookup = waitForRootPublication($, selection, () => { expired = true; });
+    await Promise.race([sessionRead, lookup]);
+    if (expired || !session) return;
+    const sessionId = session;
+    const previous = rootPublications.get(sessionId) ?? Promise.resolve();
+    const publication = previous.then(async () => {
+      try {
+        await lookup;
+        if (expired || !captured?.model || !captured.python || !captured.enabled) return;
+        const result = await $.process.run(
+          [captured.python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', captured.model],
+          { stdin: JSON.stringify({ session_id: sessionId }), timeoutMs: ROOT_PUBLICATION_TIMEOUT_MS },
+        );
+        if (result.exitCode !== 0) $.ui.log('Smart Router could not record the orchestrator root model.');
+      } catch {
+        if (!expired) $.ui.log('Smart Router could not record the orchestrator root model.');
+      }
+    });
+    rootPublications.set(sessionId, publication);
+    try { await publication; }
+    finally { if (rootPublications.get(sessionId) === publication) rootPublications.delete(sessionId); }
   } catch {}
 }
 
@@ -2406,7 +2439,7 @@ function renderUsageModels(ui: SavingsUi, usage: UsageSummary) {
   ] });
 }
 
-function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): void {
+function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | undefined, rootPublication: RootPublicationState): void {
   // Handle usage before the routing controls, including when savings is disabled.
   // Claude's native /usage command remains unchanged.
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
@@ -2452,25 +2485,36 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
   });
 
   // Native confirmations retain switches away and back between model requests.
-  on('session.append', { door: 'command' }, async ($, e, next) => {
-    const content = e.message?.content;
-    const setModel = Array.isArray(content) && content.find(
-      (block): block is { type: 'text'; text: string } =>
-        block.type === 'text' && block.text.startsWith(MODEL_SET_PREFIX));
-    const result = await next(e);
-    if (!e.agentId && setModel) {
-      if (options.ENABLE_SMART_ROUTING_SAVINGS === '1') await recordSavingsModelSwitch($, auto);
-      // The chooser's own confirmation names the picked model; record it resolved to the
-      // serving main model, gated on the live session state rather than the launch
-      // option alone, because a user can turn the orchestrator off mid-session.
-      const confirmed = str(setModel.text.slice(MODEL_SET_PREFIX.length));
-      const chosen = confirmed?.startsWith('`') ? confirmed.slice(1).split('`')[0] : undefined;
-      // An ineligible launch never records, even with the session flag on: without the
-      // orchestrator's own instructions this mod is not the session's orchestrator.
-      if (options.orchestratorInstructions && await orchestratorSessionActive($, options)) await recordOrchestratorRoot($, auto, chosen || undefined);
-    }
-    return result;
-  });
+  if (options.ENABLE_SMART_ROUTING_SAVINGS === '1' || options.orchestratorInstructions) {
+    on('session.append', { door: 'command' }, async ($, e, next) => {
+      const content = e.message?.content;
+      const modelText = Array.isArray(content) ? content.find(block =>
+        block && block.type === 'text' && typeof block.text === 'string' && block.text.startsWith(MODEL_SET_PREFIX))?.text : undefined;
+      const setModel = typeof modelText === 'string';
+      const selectedText = setModel ? modelText.slice(MODEL_SET_PREFIX.length) : '';
+      const confirmedModel = /^(`+)([^`\n]+)\1/.exec(selectedText)?.[2]
+        ?? /^[^<\n]+/.exec(selectedText)?.[0]?.trim();
+      let finishAppend: (() => void) | undefined;
+      if (!e.agentId && setModel && options.orchestratorInstructions) {
+        if (confirmedModel && /^[a-z0-9][a-z0-9._:/\[\]-]*$/.test(confirmedModel)) {
+          scheduleRootPublication($, auto, rootPublication, confirmedModel);
+        } else {
+          const settled = new Promise<void>((resolve) => { finishAppend = resolve; });
+          scheduleRootPublication($, auto, rootPublication, undefined, settled);
+        }
+      }
+      let result;
+      try {
+        result = await next(e);
+      } finally {
+        finishAppend?.();
+      }
+      if (!e.agentId && setModel && options.ENABLE_SMART_ROUTING_SAVINGS === '1') {
+        await recordSavingsModelSwitch($, auto);
+      }
+      return result;
+    });
+  }
 
   if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') return;
   const raw = options as Record<string, unknown>;

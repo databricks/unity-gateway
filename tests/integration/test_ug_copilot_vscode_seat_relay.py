@@ -37,7 +37,7 @@ def _runtime_path(app: Path) -> Path:
     name = "copilot-runtime.exe" if os.name == "nt" else "copilot-runtime"
     return (
         app
-        / "node_modules.asar.unpacked/@github"
+        / "node_modules.asar.unpacked/@microsoft"
         / f"copilot-sdk-{target}/prebuilds"
         / target
         / name
@@ -48,7 +48,7 @@ def _write_product(app: Path) -> None:
     """Mark ``app`` as a desktop VS Code app folder, since configure skips any other `code`."""
     app.mkdir(parents=True, exist_ok=True)
     (app / "product.json").write_text(
-        json.dumps({"nameShort": "Code", "nameLong": "Visual Studio Code", "version": "1.147.0"}),
+        json.dumps({"nameShort": "Code", "nameLong": "Visual Studio Code", "version": "1.148.0"}),
         encoding="utf-8",
     )
 

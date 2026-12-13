@@ -92,10 +92,45 @@ def _codex_app_server_root(*, create: bool) -> Path | None:
     return root
 
 
+def _process_alive(pid: int) -> bool:
+    """True while the recorded process exists; a foreign live process also counts as alive."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _write_pid_marker(directory: Path) -> None:
+    atomic_write_json(directory / _CODEX_APP_SERVER_PID_FILE, os.getpid())
+
+
+def mark_codex_app_server_session(controls: Path) -> None:
+    """Record the PID that survives the app-server exec.
+
+    Writing the marker is idempotent: the directory is already marked at
+    creation, and this re-record keeps any later ownership claim harmless.
+    """
+    _write_pid_marker(controls.parent)
+
+
 def codex_app_server_session_directory() -> Path | None:
     """Create one private app-server launch directory when POSIX ownership is available."""
     root = _codex_app_server_root(create=True)
-    return Path(tempfile.mkdtemp(prefix="ug-session-env-", dir=root)) if root else None
+    if root is None:
+        return None
+    directory = Path(tempfile.mkdtemp(prefix="ug-session-env-", dir=root))
+    # The marker must exist from creation on: prune only removes marked directories, so a
+    # launch that fails after this point would otherwise leak its directory forever.
+    try:
+        _write_pid_marker(directory)
+    except (OSError, RuntimeError):
+        # An unmarked directory can never be pruned, so undo the creation instead of leaking.
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    return directory
 
 
 def prune_stale_codex_app_server_sessions() -> None:
@@ -112,24 +147,17 @@ def prune_stale_codex_app_server_sessions() -> None:
             if info.st_uid != os.getuid():
                 continue
             pid = int(marker.read_text(encoding="utf-8"))
-            if pid <= 1:
+            if pid <= 1 or _process_alive(pid):
                 continue
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            try:
-                shutil.rmtree(directory)
-            except FileNotFoundError:
-                pass
-            except OSError as exc:
-                metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
-                logging.getLogger(__name__).warning("Could not remove a stale app-server session")
         except (OSError, ValueError, OverflowError):
             continue
-
-
-def mark_codex_app_server_session(controls: Path) -> None:
-    """Record the PID that survives the app-server exec."""
-    atomic_write_json(controls.parent / _CODEX_APP_SERVER_PID_FILE, os.getpid())
+        try:
+            shutil.rmtree(directory)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+            logging.getLogger(__name__).warning("Could not remove a stale app-server session")
 
 
 def session_env_path(env: Mapping[str, str] | None = None) -> Path:

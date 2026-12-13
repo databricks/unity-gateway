@@ -11,7 +11,15 @@ Recognized native startup failures permit five launch attempts within a 1,500-se
 functional failures are never retried. Component coverage checks recovery, exhaustion,
 cleanup failures, stale readiness, MCP gate ordering and onboarding appearing after a
 transient task screen.
-Native repeated-run validation is pending.
+Each macOS source keeps one Desktop/VM alive across its separately reported checks,
+with a readiness check before each task and at handoff. A completed task that fails its
+assertion keeps a healthy session available to later checks while preserving its own failure.
+Incomplete, missing, corrupt, dead or unhealthy saved state is stopped and replaced before the
+current independent check starts; an already-started functional task is never replayed.
+Follow-up commands must finish before the session counts as idle. Component cases cover those
+paths, MCP checkpoint handoff, cleanup after
+saved-state load failure and policy restoration only after confirmed shutdown. A real subprocess
+check verifies process identity with launch arguments. Native repeated-run validation is pending.
 
 Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
 loaded from the workflow revision. The integration container installs the CLI in its image
@@ -41,6 +49,14 @@ Its component configure journey generates the actual plugin and checks retained 
 MCP/skill refresh failures. Runtime host/selector/profile mismatches must stop before auth.
 Startup failures keep orchestration disabled until validation succeeds, without caching a
 permanent failure. Native-host cases cover readable alias labels with unchanged spawn IDs.
+Profile-edit component coverage replaces generated candidates, labels and source headers
+from the active Desktop profile, validates changes before child selection, and preserves
+explicit off. Prompt/compaction hooks suppress stale orchestration without network calls.
+Empty, rejected and timed-out inventories stay off after profile restoration; explicit on
+or a new session can validate again. Automatic recovery is outside this change.
+Explicit on authentication failures leave persisted controls off for OAuth and PAT;
+child routing stays disabled until a later explicit on succeeds.
+These are controlled component/native-host checks; live Desktop/gateway verification is pending.
 The macOS card assertion waits for asynchronous rendering while retaining per-child card counts;
 configure component fixtures do not depend on a globally installed `ug` executable.
 The existing HTTP recorder now pairs routing requests/responses in the delayed-upstream
@@ -94,7 +110,11 @@ stale rejection and fresh pending/completed sessions, not a new native Desktop p
 
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
-same-task recovery refuses duplicate Recents titles. Component checks cover returning through
+follow-ups focus the original task, type or paste the input, then submit once with Return.
+Shared routing jobs install the plugin after native onboarding, then reopen Desktop
+before warming the VM so its command catalog includes the plugin. Component checks
+cover setup before VM work, cleanup on setup failure, and reuse across later checks.
+Same-task recovery refuses duplicate Recents titles. Component checks cover returning through
 Recents and failure before input if the original task is unavailable or ambiguous. An exact
 window/process matcher distinguishes kinds, covers bare and AX-annotated errors, and rejects
 unrelated errors. This does not establish fresh macOS UI coverage.
@@ -272,9 +292,19 @@ after reconfigure removes UG's ordinary discovery picker. Ordinary launches, oth
 an internal Auto flag alone, routing disabled, and print mode keep their existing catalog path.
 The live journey retains saved-model restart, successful inference, and no-router assertions.
 
-Comment-triggered `/integration-test` runs require authorization and a successful shared
-Security Scan for the same pinned PR commit before CI secrets are supplied. The gate verifies
-that the scan came from main's `workflow_run` producer for the matching CI request. The gate, runner
+Comment-triggered `/integration-test <sha>` runs require the full 40-character reviewed SHA
+to exactly match the current PR head, member authorization, and a successful shared
+Security Scan for the same pinned PR commit before CI secrets are supplied.
+For fork PRs, authorization also requires GitHub's repository `pushed_at` to precede the
+comment's `created_at`. A push to any fork branch, equal timestamps, missing or malformed
+times, and API failures refuse the run. Same-repo reruns do not use this repository-wide check.
+The timestamp cases run the real Bash with synthetic GitHub CLI responses.
+`../test_integration_secrets.py` checks that the fork caller passes only the integration
+suite's 13 used secret entries and that integration passes only four to Cowork. It also
+checks reusable-workflow declarations. This does not validate credential permissions or expiry.
+The scanner recognizes the forwarded Codex OAuth token name. Budget-secret checks keep
+runner-job environment assertions separate from reusable-workflow secret maps.
+The gate verifies that the scan came from main's `workflow_run` producer for the matching CI request. The gate, runner
 selection and failure-reporting component tests are documented in the [main test guide](../README.md).
 The guide also covers trusted PR authors' event-based polling bypass, which does not apply to comments.
 These checks do not exercise live GitHub comment delivery, event/API freshness or credentialed runs.
@@ -1819,6 +1849,8 @@ Those component model-forwarding cases use a supported Codex version independent
 of the test runner's installed binaries.
 `../test_smart_router.py` checks orchestrator hook activation in fresh Python
 processes for both agents; this covers hook startup without live inference.
+Its reviewer-outage component cases keep the spawn during unavailable price refreshes
+and decline the fallback after root pricing is known; these are not live outage tests.
 The classifier reuses UG's model/config syntax; other native options with separate
 values retain their prior unrouted behavior rather than guessing their arity.
 Component tests also keep forwarded help/version and split/equals remote attachments
@@ -2625,10 +2657,12 @@ comment removes the label and reruns the gate; manually adding the label does no
 The separate comment-triggered `/ug-review` workflow runs the pinned Open Code Review
 action through the Databricks gateway's Anthropic route. Adding `ug-review` or `code-review` also
 requests review on in-repository PRs. Members can request reviews on any PR; GitHub-classified
-`CONTRIBUTOR`s can request them on their own PR. `/integration-test` uses the same policy
-and runs PR code with CI secrets, explicitly trusting prior contributors. First-time
-contributors still need a member. `../test_comment_command_authorization.py` covers the job
-conditions with synthetic events, including integration commands with or without a SHA,
+`CONTRIBUTOR`s can request them on their own PR. `/integration-test <sha>` requires a member
+or owner and the full 40-character reviewed head SHA because it runs PR code with CI secrets.
+`../test_comment_command_authorization.py` covers the job
+conditions with synthetic events, including bare and SHA-bearing commands whose syntax is
+then checked by the authorization step. `../test_integration_contract.py` executes that
+Bash step with synthetic GitHub CLI responses to check full-SHA approval and rejection,
 not live GitHub delivery or contributor classification.
 `../test_ug_review_bot.py` covers gateway authentication,
 OIDC-authenticated npm-proxy configuration and credential cleanup, and the workflow
@@ -3227,3 +3261,14 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+Desktop startup/cleanup follow-up component coverage checks delayed sidebar transitions under
+startup deadlines, separate warm-up completion time, snapshot polling before relaunch,
+bounded setup-only relaunch without replaying functional work, fail-closed UI retries with
+rotated/unreadable/oversized evidence, legitimate missing-log recovery, and correlated
+failed-check quarantine handling at finalization. Missing shutdown markers after healthy stops,
+passed-check crashes and cleanup/evidence
+failures remain fatal. PAT tests cover safe phase diagnostics, the parent timeout budget, and
+DNS-only creation retries; quarantine/workflow contracts distinguish unavailable lists from
+valid empty lists and bound independent cleanup steps. These Linux component checks do not
+establish native macOS recovery or identify the observed PAT timeout's network cause.

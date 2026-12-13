@@ -87,7 +87,7 @@ head, review finished without `ready-to-approve`, no
 `main`. A requested `/ug-review` or
 `/integration-test` counts as pending for 45 minutes. `/ug-review` and `/integration-test` wait until the `CI` workflow has started on the head (so
 request caps are not spent before CI runs); they are posted while it is still running, and only the final "ready" verdict waits for `test` and `e2e` to finish. `/integration-test` is
-posted pinned to the head: `/integration-test <head sha>`. A PR
+posted as plain text with the full 40-character reviewed head SHA: `/integration-test <head sha>`. A PR
 you fix this cycle gets its commands from the fixer procedure after the push, not from the plan.
 
 ## 3. Fixes

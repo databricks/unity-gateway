@@ -92,6 +92,11 @@ VSCODE_SHA256 = {
         "1.147.0",
         "win32-x64-archive",
     ): "42d65f18009959964d7cff8ca6f33149a195d52c08622821c8c681a08469c26e",
+    ("1.148.0", "linux-x64"): "7acdaf01a1d7a27c55828156ec3fdbe75b8e0809070fecd10de022c4982a0f16",
+    (
+        "1.148.0",
+        "win32-x64-archive",
+    ): "56ee0e1f9bd36c55c84bfc435971c9a95802a80197f7cc13c009bf686187abc7",
 }
 ALL_AGENTS = (*AGENT_PACKAGES, *NATIVE_AGENT_BINARIES)
 WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD"

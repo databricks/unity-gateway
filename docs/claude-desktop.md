@@ -361,7 +361,12 @@ ug cowork-smart-routing on
 ```
 
 `on` saves the workspace setting and refreshes the plugin without running router validation.
-Desktop validates the configured model list when a session starts. A rejected list or failed
+Desktop reads candidates, labels and source headers from the active profile without requiring
+plugin regeneration. Generated workspace identity guards and explicit session off remain in
+effect across profile edits. Child routing validates changed candidates before selection.
+Prompt and compaction context requires a successful verdict matching the current profile.
+Empty inventories disable routing until a new session or explicit `/smart-router on`.
+Desktop validates the current model list when a session starts. A rejected list or failed
 check disables routing and automatic orchestration for that session; prompt and compaction
 hooks return disabled context. The saved setting stays on, so another session can validate
 independently. These context hooks read the cached verdict without authenticating or
@@ -382,7 +387,7 @@ and resumed agents keep their existing behavior.
 Before authenticating, each hook checks that Desktop still selects the matching Gateway
 profile and workspace ID. A stale plugin left behind by a failed workspace refresh stays inactive.
 
-As with the CLI's default `subagent_orch_savings_v0_blind_subagent_model` version, enabling routing also turns on Smart Router
+As with the CLI's default `subagent_orch_savings_v1_blind_subagent_model` version, enabling routing also turns on Smart Router
 Orchestrator. Each prompt, and each compaction, carries the CLI's orchestration workflow and
 Agent guidance, so the parent delegates substantive work to the workflow's `ug:explorer`,
 `ug:researcher`, `ug:worker`, `ug:tester` and `ug:reviewer` role agents. Each role child gets a

@@ -5,6 +5,8 @@ on:
   schedule:
     - cron: '5 * * * *'
   workflow_dispatch:
+  # Callable so a release runs this exact gate before building (release.yml).
+  workflow_call:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   merge_group:
@@ -16,7 +18,9 @@ env:
   PYTHONUTF8: 1
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  # github.workflow is the caller's name when called, so release runs don't cancel
+  # or get cancelled by direct dispatch runs.
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.workflow }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
@@ -728,6 +732,7 @@ jobs:
       # Show redacted first-attempt diagnostics when pytest retries a failed case.
       - env:
           UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
+          UG_CI_OPENCODE_VERSION: ${{ steps.agent-cli.outputs.opencode-version }}
           UG_CI_PI_VERSION: ${{ steps.agent-cli.outputs.pi-version }}
         run: |
           if [ "$AGENT_BINARY" = opencode ] && [ -n "$UG_INTEGRATION_NPM_CACHE" ]; then
@@ -758,6 +763,15 @@ jobs:
           path: |
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/e2e-shard-report.json
+      - name: Upload OpenCode launch diagnostics
+        if: ${{ always() && matrix.group == 'opencode' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: opencode-launch-diagnostics-${{ matrix.os }}-${{ matrix.shard_index || 'all' }}
+          path: ${{ runner.temp }}/opencode-launch-diagnostics.jsonl
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Upload Pi launch diagnostics
         if: ${{ always() && matrix.group == 'pi' }}
         continue-on-error: true

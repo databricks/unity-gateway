@@ -299,6 +299,11 @@ end run"""
         raise RuntimeError(f"Native keyboard input failed: {result.stderr.strip()}")
 
 
+def submit_followup(desktop):
+    desktop.wait_for("Send message", enabled=True, role="AXButton")
+    keyboard(desktop, "return")
+
+
 def open_task_page(desktop, task_page):
     task_label = task_page.removesuffix(" - Claude")
     snapshot = desktop.wait_for((task_page, task_label, NEW_TASK_PAGE, "Show sidebar"))
@@ -513,6 +518,7 @@ def run_task(desktop, task, report, deadline=None):
 
 
 def _run_task(desktop, task, report, deadline, record):
+    report["taskFinished"] = False
     if task["capability"] == "file" and not task.get("followup"):
         select_folder(desktop, task)
         report["folderSelected"] = True
@@ -530,7 +536,7 @@ def _run_task(desktop, task, report, deadline, record):
     if deadline is not None and time.monotonic() >= deadline:
         raise RuntimeError("Cowork task deadline expired before submission")
     if task.get("followup"):
-        pointer_click(desktop, "AXButton", "Send message")
+        submit_followup(desktop)
     else:
         desktop.ui("click", "Start task")
     report["submitted"] = True
@@ -590,6 +596,7 @@ def _run_task(desktop, task, report, deadline, record):
         if result["status"] == "pending":
             time.sleep(3)
             continue
+        report["taskFinished"] = result.get("workComplete") is True
         record("observed", result.get("transcript"))
         desktop.save(
             "session.jsonl",
@@ -640,7 +647,7 @@ def _run_session_command(desktop, transcript, action, expected, name, task_page,
     vm_restarts = getattr(desktop, "vm_restarts", lambda: 0)
     restart_count = vm_restarts()
     record("send-start")
-    pointer_click(desktop, "AXButton", "Send message")
+    submit_followup(desktop)
     deadline = time.monotonic() + 60
     record("submitted")
     command = None
@@ -711,11 +718,13 @@ def run_session_toggles(desktop, task, report):
         phase_dir.mkdir()
         desktop.EVIDENCE = phase_dir
         phase_report = {"action": action, "nativeCommandVerified": False, "passed": False}
+        phase_report["pendingWork"] = "command"
         phases.append(phase_report)
         try:
             run_session_command(
                 desktop, transcript, action, [f"Smart Router is {action}"], task_page=task_page
             )
+            phase_report["pendingWork"] = None
             phase_report["nativeCommandVerified"] = True
             checkpoint = session_evidence["transcript_checkpoint"](transcript)
             phase = {
@@ -731,7 +740,14 @@ def run_session_toggles(desktop, task, report):
                 else 0,
             }
             desktop.save("task.json", json.dumps(phase, indent=2))
-            run_task(desktop, phase, phase_report)
+            phase_report["pendingWork"] = "task"
+            try:
+                run_task(desktop, phase, phase_report)
+            except Exception:
+                if phase_report.get("taskFinished") is True:
+                    phase_report["pendingWork"] = None
+                raise
+            phase_report["pendingWork"] = None
             capture_sessions(desktop, phase)
             decision = session["routingDecisions"][0]
             prefix = decision["decision_id"][:8]
@@ -742,6 +758,7 @@ def run_session_toggles(desktop, task, report):
                 )
                 for model_prefix in ("system.ai.", "databricks-"):
                     model = model.removeprefix(model_prefix)
+            phase_report["pendingWork"] = "command"
             run_session_command(
                 desktop,
                 transcript,
@@ -761,6 +778,8 @@ def run_session_toggles(desktop, task, report):
                 "logs-detail",
                 task_page=task_page,
             )
+            phase_report["pendingWork"] = None
+            phase_report["passed"] = True
             phase_report["logsDisplayVerified"] = True
             desktop.save("result.json", json.dumps(phase_report, indent=2))
         except Exception as exc:

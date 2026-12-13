@@ -1,12 +1,14 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
 import { RECIPE_FIELD } from '../hooks/constants.ts';
+import { withEntrypoint } from '../hooks/register.ts';
 
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 const body = '{"caller_field":"keep"}';
 const routed = { ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' };
 
-function setup(on: On, env: Record<string, string | undefined>) {
+function setup(on: On, env: Record<string, string | undefined>, version = '2.1.290') {
+  on('session.version', () => ({ value: { version } }));
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => { env[e.name] = e.value; return { value: undefined }; });
   on('session.start', ($, e) => ({ cwd: e.cwd }));
@@ -148,4 +150,205 @@ test('unavailable attribution storage preserves an admitted Cowork child', async
     prompt: 'Read the file', parentModel: 'parent', background: true, fork: false,
     permissionMode: 'default', cwd: '/work'});
   expect(result).toEqual({agentId: 'child-one', model: 'child-model'});
+});
+
+const UG_AGENT = 'ucode/1.2.3 claude/2.1.290 (linux ubuntu-24.04; x86_64)';
+
+test('an interactive session appends the cli entrypoint to the ug User-Agent', async ($, on) => {
+  const env = setup(on, { ANTHROPIC_CUSTOM_HEADERS: `X-Team: eng\nUser-Agent: ${UG_AGENT}` });
+
+  await $.session.start(start);
+
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(
+    'X-Team: eng\nUser-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.290 (external, cli) (linux ubuntu-24.04; x86_64)',
+  );
+});
+
+test('a non-interactive session appends the sdk-cli entrypoint', async ($, on) => {
+  const env = setup(on, { ANTHROPIC_CUSTOM_HEADERS: `User-Agent: ${UG_AGENT}` });
+
+  await $.session.start({ ...start, isInteractive: false });
+
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(
+    'User-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.290 (external, sdk-cli) (linux ubuntu-24.04; x86_64)',
+  );
+});
+
+test('an admin User-Agent is left untouched', async ($, on) => {
+  const admin = 'User-Agent: corp-agent/1 claude/2.1.290 (linux; x86_64)';
+  const env = setup(on, { ANTHROPIC_CUSTOM_HEADERS: admin });
+
+  await $.session.start({ ...start, isInteractive: false });
+
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(admin);
+});
+
+test('missing headers or a usable configured Claude version leave the User-Agent untouched', () => {
+  const unknown = 'User-Agent: ucode/1.2.3 claude/unknown (linux; x86_64)';
+  expect(withEntrypoint(unknown, true)).toBeUndefined();
+  expect(withEntrypoint(unknown, false, 'invalid')).toBeUndefined();
+  expect(withEntrypoint('User-Agent: ucode/1.2.3 (linux; x86_64)', false)).toBeUndefined();
+  expect(withEntrypoint('X-Team: eng', true)).toBeUndefined();
+});
+
+test('a running version tags an unknown configured version in both modes', async ($, on) => {
+  const original = 'User-Agent: ucode/1.2.3 claude/unknown (macos 26.7; arm64)';
+  const env = setup(on, { ANTHROPIC_CUSTOM_HEADERS: original }, '2.1.325');
+  for (const [interactive, entrypoint] of [[true, 'cli'], [false, 'sdk-cli']] as const) {
+    env.ANTHROPIC_CUSTOM_HEADERS = original;
+    await $.session.start({ ...start, isInteractive: interactive });
+    expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(
+      `User-Agent: ucode/1.2.3 claude/unknown claude-code/2.1.325 (external, ${entrypoint}) (macos 26.7; arm64)`,
+    );
+  }
+});
+
+test('unknown interactivity never defaults to interactive', async ($, on) => {
+  const header = `User-Agent: ${UG_AGENT}`;
+  const env = setup(on, { ANTHROPIC_CUSTOM_HEADERS: header });
+
+  await $.session.start({ surface: 'terminal', cwd: '/work' } as never);
+
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(header);
+  expect(withEntrypoint(header, undefined)).toBeUndefined();
+});
+
+test('identical entrypoint tags are unchanged', () => {
+  const tagged = 'User-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.290 (external, cli) (linux; x86_64)';
+  expect(withEntrypoint(tagged, true, '2.1.290')).toBeUndefined();
+  expect(withEntrypoint(tagged, true, '2.1.325')).toBe(
+    'User-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.325 (external, cli) (linux; x86_64)',
+  );
+});
+
+test('unchanged entrypoint tags are not rewritten on later turns', async ($, on) => {
+  const original = 'User-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.290 (external, cli) (linux; x86_64)';
+  const env: Record<string, string | undefined> = { ANTHROPIC_CUSTOM_HEADERS: original };
+  let writes = 0;
+  on('session.version', () => ({ value: { version: '2.1.290' } }));
+  on('env.get', ($, e) => ({ value: env[e.name] }));
+  on('env.set', ($, e) => { writes++; env[e.name] = e.value; return { value: undefined }; });
+  on('session.start', ($, e) => ({ cwd: e.cwd }));
+  on('turn.step', async function* ($, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null };
+  });
+
+  await $.session.start(start);
+  for (let i = 0; i < 2; i++) {
+    const stream = $.turn.step({ turnId: 'parent', index: i, model: 'parent-model', messageCount: 1 });
+    await stream.next();
+  }
+  expect(writes).toBe(0);
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(original);
+});
+
+test('nested sessions replace inherited entrypoint tags in both directions', async ($, on) => {
+  const original = 'X-Team: eng\nUser-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.290 (external, cli) (linux; x86_64)';
+  const env = setup(on, { ANTHROPIC_CUSTOM_HEADERS: original }, '2.1.325');
+
+  await $.session.start({ ...start, isInteractive: false });
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(
+    'X-Team: eng\nUser-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.325 (external, sdk-cli) (linux; x86_64)',
+  );
+  await $.session.start(start);
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(
+    'X-Team: eng\nUser-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.325 (external, cli) (linux; x86_64)',
+  );
+});
+
+test('foreign or older Claude User-Agents remain untouched', () => {
+  expect(withEntrypoint('User-Agent: ucode/1.2.3 claude-code/2.1.325 (linux ubuntu-24.04; x86_64)', true)).toBeUndefined();
+  expect(withEntrypoint('User-Agent: corp/1 claude-cli/2.1.325 (external, cli) (linux; x86_64)', false)).toBeUndefined();
+  expect(withEntrypoint('User-Agent: ucode/1.2.3 claude/2.1.290 claude-cli/2.1.325 (external, cli) (linux; x86_64)', false)).toBeUndefined();
+  expect(withEntrypoint('User-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.325 (internal, cli) (linux; x86_64)', false)).toBeUndefined();
+  expect(withEntrypoint('User-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.290 (external, cli) claude-cli/2.1.325 (linux; x86_64)', false)).toBeUndefined();
+});
+
+test('running version wins over configure-time version, with a safe fallback', async ($, on) => {
+  const env = setup(on, { ANTHROPIC_CUSTOM_HEADERS: `User-Agent: ${UG_AGENT}` }, '2.1.325');
+  await $.session.start(start);
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(
+    'User-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.325 (external, cli) (linux ubuntu-24.04; x86_64)',
+  );
+  expect(withEntrypoint(`User-Agent: ${UG_AGENT}`, true, 'bad version')).toBe(
+    'User-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.290 (external, cli) (linux ubuntu-24.04; x86_64)',
+  );
+});
+
+test('entrypoint tagging preserves CRLF headers', () => {
+  const original = `X-Team: eng\r\nUser-Agent: ${UG_AGENT}\r\nX-Launch: kept`;
+  expect(withEntrypoint(original, true, '2.1.325')).toBe(
+    'X-Team: eng\r\nUser-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.325 (external, cli) (linux ubuntu-24.04; x86_64)\r\nX-Launch: kept',
+  );
+});
+
+test('an unavailable running version falls back to the configured version', async ($, on) => {
+  const env: Record<string, string | undefined> = { ANTHROPIC_CUSTOM_HEADERS: `User-Agent: ${UG_AGENT}` };
+  on('session.version', () => { throw new Error('version unavailable'); });
+  on('env.get', ($, e) => ({ value: env[e.name] }));
+  on('env.set', ($, e) => { env[e.name] = e.value; return { value: undefined }; });
+  on('session.start', ($, e) => ({ cwd: e.cwd }));
+
+  await $.session.start(start);
+
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(
+    'User-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.290 (external, cli) (linux ubuntu-24.04; x86_64)',
+  );
+});
+
+test('header access failures do not block the recipe or event forwarding', async ($, on) => {
+  const original = `User-Agent: ${UG_AGENT}`;
+  const env: Record<string, string | undefined> = {
+    ...routed, ANTHROPIC_CUSTOM_HEADERS: original, CLAUDE_CODE_EXTRA_BODY: body,
+  };
+  let failedOperation: 'get' | 'set' = 'get';
+  on('session.version', () => ({ value: { version: '2.1.325' } }));
+  on('env.get', ($, e) => {
+    if (e.name === 'ANTHROPIC_CUSTOM_HEADERS' && failedOperation === 'get') throw new Error('header read failed');
+    return { value: env[e.name] };
+  });
+  on('env.set', ($, e) => {
+    if (e.name === 'ANTHROPIC_CUSTOM_HEADERS' && failedOperation === 'set') throw new Error('header write failed');
+    env[e.name] = e.value;
+    return { value: undefined };
+  });
+  on('session.start', ($, e) => ({ cwd: e.cwd }));
+  const event = { turnId: 'parent', index: 0, model: 'parent-model', messageCount: 1 } as const;
+  const chunk = { kind: 'text', index: 0, text: 'Answer' } as const;
+  const result = { turnId: event.turnId, index: event.index, answer: chunk.text, toolUses: [], stopReason: 'end_turn', usage: null } as const;
+  on('turn.step', async function* () { yield chunk; return result; });
+
+  for (const operation of ['get', 'set'] as const) {
+    failedOperation = operation;
+    env.CLAUDE_CODE_EXTRA_BODY = body;
+    expect((await $.session.start(start)).cwd).toBe('/work');
+    expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
+    env.CLAUDE_CODE_EXTRA_BODY = body;
+    const stream = $.turn.step(event);
+    expect(await stream.next()).toEqual({ done: false, value: chunk });
+    expect(await stream.next()).toEqual({ done: true, value: result });
+    expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
+    expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(original);
+  }
+});
+
+test('repeated turns restore one entrypoint and preserve launch headers in both modes', async ($, on) => {
+  const original = `X-Team: eng\nUser-Agent: ${UG_AGENT}\nX-Launch: kept`;
+  const env = setup(on, { ANTHROPIC_CUSTOM_HEADERS: original });
+  const event = { turnId: 'parent', index: 1, model: 'parent-model', messageCount: 3 };
+  on('turn.step', async function* () {
+    return { turnId: event.turnId, index: event.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null } as const;
+  });
+  for (const [interactive, entrypoint] of [[true, 'cli'], [false, 'sdk-cli']] as const) {
+    env.ANTHROPIC_CUSTOM_HEADERS = original;
+    await $.session.start({ ...start, isInteractive: interactive });
+    for (let i = 0; i < 3; i++) {
+      if (i === 1) env.ANTHROPIC_CUSTOM_HEADERS = original;
+      const stream = $.turn.step(event);
+      await stream.next();
+      expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(
+        `X-Team: eng\nUser-Agent: ucode/1.2.3 claude/2.1.290 claude-code/2.1.290 (external, ${entrypoint}) (linux ubuntu-24.04; x86_64)\nX-Launch: kept`,
+      );
+    }
+  }
 });

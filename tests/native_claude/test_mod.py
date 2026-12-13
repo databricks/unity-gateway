@@ -161,6 +161,158 @@ def test_header_mod_validation_and_merge(native_binary, tmp_path):
             assert "CLAUDE_CODE_GATEWAY_HINT_HEADERS" not in writes
 
 
+def _require_managed_mod_http_hooks():
+    if sys.platform != "linux" or shutil.which("bwrap") is None:
+        pytest.skip("Managed-mod proof needs Linux bubblewrap to isolate OS-managed settings")
+    supported = tuple(int(part) for part in os.environ["UCODE_TEST_CLAUDE_VERSION"].split(".")) >= (
+        2,
+        1,
+        321,
+    )
+    if not supported:
+        pytest.skip(
+            "Engine HTTP hooks require 2.1.321; older-version launch refusal has unit coverage"
+        )
+
+
+def test_header_mod_sends_the_print_entrypoint_in_the_user_agent(native_binary, tmp_path):
+    """`claude -p` reports isInteractive=false for gateway interaction-mode attribution."""
+    _require_managed_mod_http_hooks()
+    version = os.environ["UCODE_TEST_CLAUDE_VERSION"]
+    ug_agent = f"ucode/1.2.3 claude/{version} (linux ubuntu-24.04; x86_64)"
+    # The empty managed policy mounted over /etc/claude-code keeps this machine's own policy, and
+    # its credentials, out of the run; the only request goes to the fixture server.
+    managed = _enable_header_mod({}, tmp_path / "managed-mod")
+    managed["env"] = {
+        "ANTHROPIC_CUSTOM_HEADERS": f"User-Agent: {ug_agent}",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    }
+    replies = [
+        {
+            "content": [{"type": "text", "text": "ok"}],
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }
+    ]
+    headers: list[dict[str, str]] = []
+    with (
+        messages_api(replies, headers=headers) as (api, requests),
+        Session(
+            native_binary, tmp_path, {}, api=api, managed_settings=managed, tools=()
+        ) as session,
+    ):
+        assert session.send("Reply with ok.")["result"] == "ok"
+    assert requests and headers
+    for request_headers in headers:
+        assert request_headers["user-agent"] == (
+            f"ucode/1.2.3 claude/{version} claude-code/{version} "
+            "(external, sdk-cli) (linux ubuntu-24.04; x86_64)"
+        )
+
+
+def test_header_mod_with_configure_written_settings(native_binary, tmp_path, monkeypatch):
+    """A configured managed plugin tags requests when launch settings also contain the UA."""
+    _require_managed_mod_http_hooks()
+    from tests.test_claude_header_mod import _managed_env
+    from ucode.agents import claude
+
+    managed_path, _, _ = _managed_env(tmp_path, monkeypatch)
+    claude.write_tool_config(
+        {"workspace": "https://example.cloud.databricks.com", "codex_models": []}, None
+    )
+    managed = json.loads(managed_path.read_text())
+    launch = json.loads((tmp_path / "ucode-settings.json").read_text())
+    assert managed["enabledPlugins"][claude.CLAUDE_HEADER_MOD_ID]
+    assert launch["env"]["ANTHROPIC_CUSTOM_HEADERS"] == managed["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+    replies = [
+        {
+            "content": [{"type": "text", "text": "ok"}],
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }
+    ]
+    headers: list[dict[str, str]] = []
+    with messages_api(replies, headers=headers) as (api, requests):
+        # Replace only the endpoint and credentials, so this proof cannot reach a real service.
+        for settings in (managed, launch):
+            settings.pop("apiKeyHelper", None)
+            settings["env"].update(
+                {
+                    "ANTHROPIC_BASE_URL": api,
+                    "ANTHROPIC_API_KEY": "fixture-dummy-key",
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                }
+            )
+        with Session(
+            native_binary,
+            tmp_path / "session",
+            launch["env"],
+            api=api,
+            managed_settings=managed,
+            tools=(),
+            extra_body=None,
+            enable_header_mod_in_launch=False,
+            enable_elegant_meadow=False,
+        ) as session:
+            assert session.send("Reply with ok.")["result"] == "ok"
+    assert requests and headers
+    for request_headers in headers:
+        assert (
+            f"claude-code/{os.environ['UCODE_TEST_CLAUDE_VERSION']} (external, sdk-cli)"
+            in request_headers["user-agent"]
+        )
+
+
+def test_published_config_recipe_mod_tags_print_requests(native_binary, tmp_path, monkeypatch):
+    """Published configuration enables the recipe mod without the launch-header mod."""
+    _require_managed_mod_http_hooks()
+    from tests.test_published_agent_config import _manifest, _raw_config
+    from ucode import published_agent_config
+    from ucode.agents import claude
+
+    monkeypatch.setattr(claude, "claude_header_mod_root", lambda: tmp_path / "managed-mod")
+    monkeypatch.setattr(claude, "agent_version", lambda *_args: "2.1.290")
+    monkeypatch.setattr(claude, "ug_version", lambda: "1.2.3")
+    manifest = _manifest(_raw_config(claude_config={}))
+    managed = published_agent_config.build_claude(
+        manifest, "https://example.cloud.databricks.com"
+    ).doc
+    assert managed["enabledPlugins"][claude.CLAUDE_ROUTER_MOD_ID]
+    assert claude.CLAUDE_HEADER_MOD_ID not in managed["enabledPlugins"]
+    replies = [
+        {
+            "content": [{"type": "text", "text": "ok"}],
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }
+    ]
+    headers: list[dict[str, str]] = []
+    with messages_api(replies, headers=headers) as (api, requests):
+        managed.pop("apiKeyHelper", None)
+        managed["env"].update(
+            {
+                "ANTHROPIC_BASE_URL": api,
+                "ANTHROPIC_API_KEY": "fixture-dummy-key",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            }
+        )
+        with Session(
+            native_binary,
+            tmp_path,
+            {},
+            api=api,
+            managed_settings=managed,
+            tools=(),
+            extra_body=None,
+            enable_header_mod_in_launch=False,
+            enable_elegant_meadow=False,
+        ) as session:
+            assert session.send("Reply with ok.")["result"] == "ok"
+    assert requests and headers
+    for request_headers in headers:
+        assert (
+            f"claude/2.1.290 claude-code/{os.environ['UCODE_TEST_CLAUDE_VERSION']} (external, sdk-cli)"
+            in request_headers["user-agent"]
+        )
+
+
 def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
     from ucode.agents.claude import CLAUDE_ROUTER_MOD_NAME
 
@@ -1399,17 +1551,7 @@ def test_managed_cache_boundary_uses_native_fetch_for_parent_and_child(native_bi
     gateway cases omit EXTRA_BODY and prove one trailing system marker moves to the request root
     for parent, ordinary-child, and routed-child requests, with opt-out requests as controls.
     """
-    if sys.platform != "linux" or shutil.which("bwrap") is None:
-        pytest.skip("Managed-mod proof needs Linux bubblewrap to isolate OS-managed settings")
-    supported = tuple(int(part) for part in os.environ["UCODE_TEST_CLAUDE_VERSION"].split(".")) >= (
-        2,
-        1,
-        321,
-    )
-    if not supported:
-        pytest.skip(
-            "Engine HTTP hooks require 2.1.321; older-version launch refusal has unit coverage"
-        )
+    _require_managed_mod_http_hooks()
     parent_model = "system.ai.gpt-6-1-terra"
     child_model = "system.ai.gpt-6-1-sol"
     explicit_root_control = {"type": "ephemeral", "ttl": "5m"}

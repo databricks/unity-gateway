@@ -134,9 +134,9 @@ After inference, three fresh Cowork tasks run through the same native UI:
    `--mcp system.ai.web_search` (the service in `task-fixture.json`). The task requires the
    Desktop profile's `web_search` connector to be UG's stdio proxy for that
    service. Ask Cowork to search for Databricks' official website with that connector's
-   `mcp__web_search__web_search` tool. On macOS, the MCP leg applies Desktop's managed
+   `mcp__web_search__web_search` tool. On macOS, each shared Desktop session applies the managed
    `disabledBuiltinTools` setting before inference to remove the competing native `WebSearch`;
-   the original profile is restored after the app stops. Require a
+   the original profile is restored after final shutdown is confirmed. Require a
    successful `mcp__web_search__web_search` call with a nonempty query whose result contains a
    `databricks.com` or `www.databricks.com` URL, and a completed answer repeating one of those
    URLs, including its path, ignoring Markdown, trailing slashes, and the `utm_source` attribution
@@ -156,7 +156,12 @@ After inference, three fresh Cowork tasks run through the same native UI:
    is kept outside the profile, the job masks it in logs, and evidence redaction covers its value
    and any `dapi…` token. PAT creation permits three DNS-resolution attempts with short
    backoff; HTTP failures, response loss, timeouts and TLS failures are not retried because
-   creation may already have succeeded. Persistent DNS failures still fail setup.
+   creation may already have succeeded. Persistent DNS failures still fail setup. macOS allows
+   120 seconds for the helper, covering three 30-second socket timeouts and 2/4-second DNS
+   backoff; DNS and response-body reads can still hit that outer limit. Allowlisted
+   phase/attempt/elapsed diagnostics go to `desktop-pat-create.json`, including parent timeouts;
+   token stdout, headers and arbitrary stderr are excluded. A timeout leaves creation outcome
+   unknown; this does not add retries or reconciliation for potentially minted tokens.
 
 `session-evidence.py` reads the native Desktop transcript belonging to the submitted
 prompt and requires an assistant `end_turn`. Every prepared macOS and Windows file, skill,
@@ -169,8 +174,9 @@ and echoed prompts cannot satisfy these assertions.
 Follow-up checkpoints use the latest nonempty string `uuid`, ignoring trailing native
 metadata such as `last-prompt` and `atis-latch`; a transcript without a valid UUID fails.
 `tests/test_cowork_session_evidence.py` exercises these rejection cases offline.
-Each task selects and checks the target model the same way, has a five-minute response limit, and
-stops Desktop before the next task. The skill is an ordinary user-authored plugin;
+Each task selects and checks the target model the same way and has a five-minute response limit.
+Windows stops Desktop between tasks. Each macOS source keeps one Desktop process and VM
+for all of its checks, opening a fresh task for each capability. The skill is an ordinary user-authored plugin;
 this does not verify Unity Catalog skill downloads or UG's downloaded-skill propagation.
 On macOS, Desktop copies installed plugins into its native runtime directory. The test
 identifies the copy by matching both the skill instructions and random reference-file bytes
@@ -187,8 +193,12 @@ macOS Databricks Hosted leg runs `macos/terminal.py --capability routing-on`, fo
 `routing-off`, as separate check steps. Both select
 Sonnet 4.6 as the parent through the native model picker and toggle routing through
 installed `ug cowork-smart-routing` commands. Each macOS routing check configures routing
-and then reopens Desktop against the account the leg's onboarding created. The off check
-enables then disables routing before its second launch; the on check additionally checks
+and opens a new task in the same Desktop process. Before the first VM warm-up, the
+shared routing lane completes native onboarding, enables the UG routing plugin,
+and closes Desktop as required by the setup command. Reopening loads the command
+catalog with the plugin present; all functional tasks then share that process and VM.
+The off check
+enables then disables routing before its task; the on check additionally checks
 off/on toggles within the same task. Their evidence is separate.
 
 Every macOS Desktop launch must record current-launch `[VM:start] Startup complete`
@@ -196,26 +206,64 @@ before an actual test prompt is submitted. Onboarding, model selection and a sma
 setup-only warm-up task request startup: opening Cowork without a task produced no
 VM-start or guest-boot events in native CI. The warm-up must finish before opening the
 first test task, and its reply does not satisfy any functional assertion.
-MCP checks also wait for a new `web_search` connection from the current Desktop launch
-before preparing or opening the functional MCP task. A relaunch takes a fresh VM and
-connector log checkpoint; warm-up work may repeat, but the functional task is never replayed.
+MCP checks wait for a new `web_search` connection from the current Desktop launch and
+recheck VM health after connector readiness, before preparing or opening the functional MCP
+task. Every launch, including one started by another check, saves its connector log checkpoint
+before Desktop starts. After VM readiness, warm-up completion gets its separate 240-second
+allowance, capped at startup's absolute deadline plus 240 seconds. A warm-up retry still needs
+remaining startup time; functional work starts only after warm-up completes and is never
+replayed. The probe-wide alarm continues to bound the full journey.
 A native guest connection timeout or startup failure permits up to five total launch attempts
 within a 1,500-second startup budget. Each retry waits for automatic recovery to
 exit (up to 30 seconds), stops remaining Desktop processes, and takes a fresh log checkpoint.
-Unrelated UI errors, missing/rotated evidence, exhausted startup budgets and functional
-assertion failures are not retried. Attempt timelines and redacted native logs are retained.
+Pre-functional navigation readiness timeouts can also restart Desktop, at most twice inside
+those same launch/startup caps, after confirmed shutdown. Sidebar expansion is pressed once;
+its transition has a separate bounded wait clipped to the startup deadline. Snapshot subprocess
+timeouts keep polling within that wait's remaining time; only exhausted readiness waits or
+timed-out setup actions request a relaunch. Authentication,
+configuration, unknown UI errors, missing/rotated evidence, exhausted startup budgets and
+functional assertion failures are not retried. Both UI and VM retries require an `available`
+or `missing` current-launch evidence summary first. Rotated, unreadable, oversized or invalid
+checkpoint evidence fails without relaunch, after full process cleanup; a genuinely absent
+log or a readable log with no new markers still permits bounded setup recovery.
+Attempt timelines, failed UI snapshots and
+redacted native logs are retained.
 
-Inference/file and inference/MCP share the successful launch checkpoint. Routing checks
-also recheck startup health before session toggles. Routing bootstrap retains its readiness
-recheck before intentional shutdown and its ordered startup/shutdown verification. Each
-phase reserves 1,500 seconds for startup, 240 for warm-up completion, and the existing
-900-second allowance for configuration and functional work. Component tests exercise retry
+All checks share the successful launch checkpoint and recheck VM health before tasks
+and process handoff. Routing checks also recheck startup health before session toggles.
+Final job cleanup verifies readiness before intentional shutdown and ordered startup/shutdown
+evidence. Each check retains its own result and redacted log slice. A completed task that fails
+its assertions can keep a healthy Desktop session for later independent checks; that original
+failure remains recorded. Saved handoffs correlate the owning check, outcome and idle proof
+with that result. A later terminal Desktop death/health failure preserves quarantine only
+when the workflow confirms that exact check already failed in non-strict quarantine mode,
+the correlated result still proves idle work, current-launch VM evidence is available and
+contains startup completion, and shutdown/state clearing both succeed. The saved checkpoint
+survives a dead-process load error; missing, rotated, unreadable or incomplete VM evidence
+never qualifies for quarantine softening. A healthy stop still requires an ordered shutdown
+marker; missing that marker alone is an evidence failure, not a terminal VM-health failure.
+Known pre-stop Desktop death or explicit guest-vsock/startup/reinstall failure remains eligible
+only under the failed-check and trustworthy-evidence conditions above.
+A late crash after a passed check remains a failure, including a check on the quarantine list.
+Unknown provenance and diagnostic/stop/clear/restore failures remain fatal.
+Interrupted, unfinished, unknown or unhealthy work clears the handoff
+and stops Desktop, so the current independent check launches a replacement without replaying an
+already-started task. Follow-up commands must also finish before a task counts as idle. The shared
+MCP policy and original backup remain in place across recoveries. Cleanup steps have individual
+ceilings totaling 12 minutes, added to the model-source job ceilings to preserve their prior
+setup/work allowance; this is not a guaranteed reserve against setup overruns or runner loss.
+Quarantine-list loading reports `loaded`, `loaded_empty`, `unavailable` or `invalid`. Missing or
+invalid lists warn and retain the non-strict all-false fallback; strict fetch failures still fail. The workflow always stops
+remaining processes, restores the MCP policy only after shutdown is confirmed, and removes private
+process state/logs after successful cleanup. Each phase reserves
+1,500 seconds for startup, 240 for warm-up completion, and the existing 900-second allowance
+for configuration and functional work. Component tests exercise retry
 recovery, exhaustion, cleanup failure, stale readiness and suppression of prompts until
 readiness; native reliability requires repeated runs of the complete desktop job.
 The startup window includes cold image preparation and all relaunches; a native run
 spent nearly five minutes preparing its first image and exhausted 600 seconds during
 attempt two. PR runtime budgets add the bounded startup/warm-up allowance once per
-Desktop launch (five Hosted, three relay, one GPT or OSS) to the previous task limits.
+Desktop launch (one per source) to the previous task limits.
 
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,
@@ -309,8 +357,8 @@ after three days.
 The named `desktop-ci` Databricks profile contains host/auth metadata, not a
 token. No Claude.ai login is used. The test verifies the configured provider/model
 and desktop response; it does not independently trace gateway HTTP requests.
-Code-tab, MCP services other than `system.ai.web_search`, file writes, and Cowork VM readiness are
-outside these tests.
+Code-tab, MCP services other than `system.ai.web_search`, and file writes are outside these tests.
+VM readiness is verified from current-launch native startup markers and process liveness.
 
 ## macOS
 
@@ -348,7 +396,8 @@ before input. The routing journey retains its page while the initial task runs a
 from a valid final response snapshot. Returning home before that final snapshot preserves
 the earlier navigation target.
 Same-task follow-ups require the original task page in the same readiness
-snapshot as the enabled composer; recovery through Recents
+snapshot as the enabled composer. Enter submits once from that focused composer;
+native transcript receipts and visible output still determine success. Recovery through Recents
 fails on missing or duplicate titles, while native session-ID/checkpoint evidence still
 determines whether the command or task completed in the intended conversation. Renamed
 tasks are not guessed. Windows currently runs only independent new-task cases through its
