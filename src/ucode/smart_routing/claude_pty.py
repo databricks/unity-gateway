@@ -227,15 +227,6 @@ def request_first_prompt_route(path: Path, payload: dict, *, timeout: float = 5.
         response = json.loads(raw) if raw else None
     except (OSError, ValueError):
         return None
-    if isinstance(response, dict) and response.get("action") == "block":
-        model = response.get("model")
-        if valid_model_name(model):
-            from ucode.smart_routing import orchestrator
-
-            # The pick lands before the replay marker opens the claim: a hook claiming in
-            # between would otherwise find a claimable replay with no held model to reuse.
-            orchestrator.record_held_prompt_pick(payload, model)
-            orchestrator.allow_prompt_route_replay(payload)
     return response if isinstance(response, dict) else None
 
 

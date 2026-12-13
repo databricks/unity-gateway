@@ -369,12 +369,11 @@ test('a call without usable routed brief text keeps its own prompt', {
   on('fs.write', () => ({ value: undefined }));
   on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model ?? e.parentModel }));
   on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
-  const bad: Record<string, unknown>[] = [{}, { prompt: '' }, { prompt: 7 }, { prompt: 'unrelated text' },
-    { prompt: 'x'.repeat(200_001) + originalInput.prompt }];
+  const bad: Record<string, unknown>[] = [{}, { prompt: '' }, { prompt: 7 }, { prompt: 'unrelated text' }];
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
     model: 'system.ai.claude-sonnet-5', rationale: 'Small task', ...bad.shift(),
   }) } }));
-  for (let call = 0; call < 5; call += 1) {
+  for (let call = 0; call < 4; call += 1) {
     await $.tool.call({ tool: 'Agent', tool_use_id: `call-kept-${call}`, ...originalInput });
     await $.agent.spawn({
       tool_use_id: `call-kept-${call}`, prompt: originalInput.prompt, description: originalInput.description,
@@ -385,7 +384,7 @@ test('a call without usable routed brief text keeps its own prompt', {
   }
   // The spawn never substitutes the prompt, so the forwarded call is the delivery:
   // per bad shape it carries the parent's own prompt, never a broken brief.
-  expect(calls.map((c) => c.prompt)).toEqual(Array(5).fill(originalInput.prompt));
+  expect(calls.map((c) => c.prompt)).toEqual(Array(4).fill(originalInput.prompt));
   expect(bad.length).toBe(0);
 });
 for (const [name, value] of [

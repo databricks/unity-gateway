@@ -11,11 +11,6 @@ from ucode.smart_routing import hooks
 from ucode.workspace import workspace_id_args
 
 ROUTING_HOOK_COMMAND_MARKER = "codex-router-hook"
-ROUTING_HOOK_TIMEOUT_SECONDS = 35
-# One routing decision per user prompt, before the root's first call.
-ROUTE_ORCH_PROMPT_EVENT = "route-orch-prompt"
-# Hands a late prompt-time decision to the root on its next tool call.
-ROUTE_DELIVER_EVENT = "deliver-route"
 
 
 def routing_models(state: dict) -> list[str]:
@@ -39,45 +34,10 @@ def remove_smart_routing_hooks(doc: dict) -> bool:
     return hooks.remove_managed_hooks(doc, ROUTING_HOOK_COMMAND_MARKER)
 
 
-def prompt_route_hook_groups(
-    state: dict, *, available_models: list[str] | None = None
-) -> dict[str, list[dict]]:
-    """The prompt-time route hook and its guarded deliver group, for an orchestrated launch.
-
-    The launch sets the orchestrator's root model and prices only when the feature is
-    on, so without it the prompt hook could never route and would only cost a `ug`
-    start per prompt; the deliver group also needs a platform that can fork a worker.
-    """
-    from ucode.constants import AGENT_CODEX
-    from ucode.smart_routing import orchestrator
-    from ucode.smart_routing.config import first_prompt_routing_enabled
-
-    # Subagent-only presets satisfy the orchestration gate but never route the root's
-    # prompt, so their launches stay free of the blocking prompt hook (and its deliver
-    # group); the standing context hook covers their prompts instead. The launch builds
-    # its hooks before the new session's controls exist, so the gate reads the launch's
-    # own flags — an enclosing session's controls must not mask a launch that
-    # explicitly routes its prompts.
-    if not (
-        orchestrator.feature_enabled(agent=AGENT_CODEX)
-        and first_prompt_routing_enabled(agent=AGENT_CODEX)
-    ):
-        return {}
-    prompt_argv = _routing_hook_argv(
-        state, ROUTE_ORCH_PROMPT_EVENT, available_models=available_models
-    )
-    groups = {"UserPromptSubmit": [{"hooks": [_routing_command_hook(prompt_argv)]}]}
-    if orchestrator.async_route_enabled(AGENT_CODEX):
-        groups["PreToolUse"] = [_route_deliver_hook_group(state)]
-    return groups
-
-
-def _routing_hook_groups(
-    state: dict, *, available_models: list[str] | None = None
-) -> dict[str, list[dict]]:
+def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
     session_argv = _routing_hook_argv(state, "session-start")
     subagent_argv = _routing_hook_argv(state, "record-subagent")
-    groups = {
+    return {
         "PreToolUse": [_pre_tool_use_hook_group(state)],
         "SessionStart": [
             {
@@ -88,29 +48,6 @@ def _routing_hook_groups(
         "SubagentStart": [
             {
                 "hooks": [_routing_command_hook(subagent_argv)],
-            }
-        ],
-    }
-    for event, extra in prompt_route_hook_groups(state, available_models=available_models).items():
-        groups.setdefault(event, []).extend(extra)
-    return groups
-
-
-def _route_deliver_hook_group(state: dict) -> dict:
-    """A POSIX shell guard so tool calls with no pending decision cost no process start."""
-    from ucode.smart_routing.orchestrator import ROUTE_PENDING_FILE, ROUTE_WAIT_SECONDS
-    from ucode.smart_routing.session_env import SESSION_ENV_VAR
-
-    argv = _routing_hook_argv(state, ROUTE_DELIVER_EVENT)
-    guard = f'[ -e "${{{SESSION_ENV_VAR}%/*}}/{ROUTE_PENDING_FILE}" ] || exit 0; exec '
-    # 10 s above the wait, so the hook never cuts off a decision the worker can still record.
-    return {
-        "matcher": ".*",
-        "hooks": [
-            {
-                "type": "command",
-                "command": guard + shlex.join(argv),
-                "timeout": int(ROUTE_WAIT_SECONDS) + 10,
             }
         ],
     }
@@ -152,7 +89,7 @@ def _routing_hook_argv(
         ROUTING_HOOK_COMMAND_MARKER,
         event,
     ]
-    if event not in ("route-subagent", ROUTE_ORCH_PROMPT_EVENT):
+    if event != "route-subagent":
         return argv
     models = available_models if available_models is not None else routing_models(state)
     return [*argv, *route_args(state, models)]
@@ -181,7 +118,7 @@ def _routing_command_hook(argv: list[str], *, status: str | None = None) -> dict
         "type": "command",
         "command": shlex.join(argv),
         "command_windows": subprocess.list2cmdline(argv),
-        "timeout": ROUTING_HOOK_TIMEOUT_SECONDS,
+        "timeout": 35,
     }
     if status:
         hook["statusMessage"] = status

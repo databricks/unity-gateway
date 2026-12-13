@@ -201,16 +201,6 @@ def route_pre_tool_use(
     available_models = orchestrator.explorer_route_models(
         payload, available_models, agent=AGENT_CODEX
     )
-    if orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX) is not None:
-        # An explorer whose filtered menu came back empty keeps the session's root
-        # model; its harness-filled ``model`` field is not the caller's choice, so it
-        # must not read as a named model that skips the route.
-        tool_input = payload.get("tool_input")
-        if isinstance(tool_input, dict) and "model" in tool_input:
-            payload = {
-                **payload,
-                "tool_input": {k: v for k, v in tool_input.items() if k != "model"},
-            }
     name_suffix = " [orchestrator on]" if orchestrator.enabled(agent=AGENT_CODEX) else ""
     # The interposer records the human's latest turn beside the session controls;
     # hook subprocesses read it there. The shared state is only read when the

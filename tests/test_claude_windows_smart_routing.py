@@ -124,7 +124,6 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     assert captured["plugin_agents"] == []
     assert settings["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
     assert v2.ENABLE_SMART_ROUTING_ENV_VAR not in settings["env"]
-    # Without orchestration, no blocking prompt route is installed.
     assert "UserPromptSubmit" not in settings["hooks"]
     # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
     pretooluse = settings["hooks"]["PreToolUse"]

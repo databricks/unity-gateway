@@ -26,8 +26,6 @@ ROUTE_FIRST_PROMPT_EVENT = "route-first-prompt"
 ROUTE_SUBAGENT_MOD_EVENT = "route-subagent-mod"
 ROUTE_VALIDATION_MOD_EVENT = "route-validation-mod"
 MOD_EVENTS = frozenset({ROUTE_SUBAGENT_MOD_EVENT, ROUTE_VALIDATION_MOD_EVENT})
-# One routing decision per user prompt, before the root's first call.
-ROUTE_ORCH_PROMPT_EVENT = "route-orch-prompt"
 FIRST_PROMPT_HOOK_MARKER = f"{ROUTING_HOOK_COMMAND_MARKER} {ROUTE_FIRST_PROMPT_EVENT}"
 FIRST_PROMPT_SOCKET_ENV = "UCODE_CLAUDE_V2_SOCKET"
 HOLD_PENDING = "pending"
@@ -91,7 +89,6 @@ def first_prompt_hold_owns(prompt: object) -> bool:
     try:
         record = held_prompt_record(path).read_text(encoding="utf-8")
     except FileNotFoundError:
-        # A hold that never published its claim still owns its first pending prompt.
         record = HOLD_PENDING
     except (OSError, UnicodeError):
         return False
@@ -122,12 +119,7 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
     # never waits on it. The hold hook must block, and exits fast for any call
     # that is not a subagent's poll of a running task.
     recorder["async"] = True
-    # The session-start hook only writes the routing canary, which no routing
-    # decision reads, so Claude Code need not wait for a CLI start before its
-    # first request.
-    session_start = _routing_command_hook(session_argv)
-    session_start["async"] = True
-    groups = {
+    return {
         "PreToolUse": [
             {
                 "matcher": claude_poll_hold.POLL_TOOL_MATCHER,
@@ -147,7 +139,7 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
         "SessionStart": [
             {
                 "matcher": "startup|resume|clear",
-                "hooks": [session_start],
+                "hooks": [_routing_command_hook(session_argv)],
             }
         ],
         "SubagentStart": [
@@ -156,22 +148,6 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
             }
         ],
     }
-    from ucode.constants import AGENT_CLAUDE
-    from ucode.smart_routing import orchestrator
-
-    # The launch sets the orchestrator's root model and prices only when the feature
-    # is on, so without it this blocking hook could never route and would only cost
-    # a CLI start per prompt. Subagent-only presets keep their prompts free of the
-    # blocking hook too: the standing context hook covers their prompts instead.
-    prompt_routing = state.get("prompt_routing")
-    if prompt_routing is None:
-        prompt_routing = orchestrator.prompt_route_active(AGENT_CLAUDE)
-    if orchestrator.feature_enabled(agent=AGENT_CLAUDE) and prompt_routing:
-        prompt_argv = routing_hook_argv(state, ROUTE_ORCH_PROMPT_EVENT)
-        groups["UserPromptSubmit"] = [
-            {"hooks": [_routing_command_hook(prompt_argv, status="Routing the prompt")]}
-        ]
-    return groups
 
 
 def _poll_hook_argv(event: str) -> list[str]:
@@ -200,7 +176,7 @@ def routing_hook_argv(state: dict, event: str) -> list[str]:
         ROUTING_HOOK_COMMAND_MARKER,
         event,
     ]
-    if event not in MOD_EVENTS and event != ROUTE_ORCH_PROMPT_EVENT:
+    if event not in MOD_EVENTS:
         return argv
     argv += ["--host", workspace, *workspace_id_args(workspace)]
     profile = state.get("profile")

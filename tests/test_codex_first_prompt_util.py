@@ -133,32 +133,6 @@ def test_signs_in_through_the_databricks_cli_like_its_launch(tmp_path, monkeypat
     # No stale launch token to replace, so the CLI's cached token isn't skipped.
     assert cli_logins == [("launcher-login", False)]
     assert authorizations == ["Bearer cli-token"]
-    # The versioned contract advertises the conversation identity a capable client sets.
-    assert routing["version"] == codex_first_prompt_util.ROUTING_FILE_VERSION == 2
-    assert routing["conversationEnv"] == codex_first_prompt_util.CONVERSATION_ENV_VAR
-    # A client that supplies no conversation still keeps one routing owner: the
-    # registered prompt hook reuses the helper's selection instead of routing again.
-    assert codex_first_prompt_util.CONVERSATION_ENV_VAR not in routing["env"]
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-    monkeypatch.setattr(
-        cli,
-        "_prompt_route_decision",
-        lambda *_a: pytest.fail("the first prompt was routed twice"),
-    )
-    cli._orchestrator_prompt_route(
-        {
-            "hook_event_name": "UserPromptSubmit",
-            "session_id": "identity-less-client",
-            "turn_id": "turn-1",
-            "prompt": PROMPT,
-        },
-        agent="codex",
-        host=WS,
-        profile=None,
-        use_pat=False,
-        models=[],
-        provider=None,
-    )
 
 
 @pytest.mark.parametrize(

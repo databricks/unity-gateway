@@ -892,10 +892,7 @@ class TestLaunchCodex:
         routing = json.loads(routing_file.read_text())
         if os.name != "nt":
             assert routing_file.stat().st_mode & 0o777 == 0o600
-        assert routing["version"] == codex_first_prompt_util.ROUTING_FILE_VERSION == 2
-        # The versioned client contract names the conversation identity a capable
-        # client sets before running the command.
-        assert routing["conversationEnv"] == codex_first_prompt_util.CONVERSATION_ENV_VAR
+        assert routing["version"] == 1
         assert routing["command"] == [
             sys.executable,
             "-P",
@@ -1736,46 +1733,6 @@ class TestLaunchCodex:
         assert routing_commands[0].startswith("/bin/ug codex-router-hook route-subagent ")
         assert "--model system.ai.gpt-5-6-sol" in routing_commands[0]
         assert "--model old" not in routing_commands[0]
-
-    def test_v2_hooks_register_the_prompt_route_and_deliver_events(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
-        monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".codex"))
-        # A launch whose prompts route, not a subagent-only preset.
-        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
-        monkeypatch.delenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, raising=False)
-        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
-        monkeypatch.setattr(v2.os, "fork", lambda: 1, raising=False)
-
-        configured = v2._v2_hooks(
-            {"workspace": WS, "profile": "myprof"},
-            ["system.ai.gpt-5-6-sol"],
-        )
-        prompt_commands = [
-            hook["command"] for group in configured["UserPromptSubmit"] for hook in group["hooks"]
-        ]
-        assert any("codex-router-hook route-orch-prompt" in command for command in prompt_commands)
-        assert any("--model system.ai.gpt-5-6-sol" in command for command in prompt_commands), (
-            prompt_commands
-        )
-        deliver = [
-            hook
-            for group in configured["PreToolUse"]
-            for hook in group["hooks"]
-            if "deliver-route" in hook["command"]
-        ]
-        assert len(deliver) == 1
-        assert deliver[0]["command"].startswith(
-            '[ -e "${UCODE_SESSION_ENV_FILE%/*}/orchestrator-route-pending" ] || exit 0; exec '
-        )
-        from ucode.smart_routing import codex_hooks, orchestrator
-
-        # The hook outlives the decision wait, so it never cuts off a decision still recording.
-        assert deliver[0]["timeout"] - orchestrator.ROUTE_WAIT_SECONDS >= 10
-        # The configure path registers the same deliver group through the same builder.
-        configure = codex_hooks._routing_hook_groups({"workspace": WS, "profile": "myprof"})
-        assert [g for g in configure["PreToolUse"] if g["matcher"] == ".*"] == [
-            g for g in configured["PreToolUse"] if deliver[0] in g["hooks"]
-        ]
 
     def test_missing_cached_models_starts_with_bootstrap_model(self, monkeypatch):
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")

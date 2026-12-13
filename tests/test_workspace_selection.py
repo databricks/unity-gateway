@@ -289,13 +289,6 @@ class TestHelperArgv:
         del state["_claude_launch_provider"]
         assert "--provider" not in routing_hook_argv(state, ROUTE_SUBAGENT_MOD_EVENT)
 
-    def test_claude_prompt_route_hook_carries_the_workspace_selection(self, selected):
-        from ucode.smart_routing.claude_hooks import ROUTE_ORCH_PROMPT_EVENT, routing_hook_argv
-
-        argv = routing_hook_argv({"workspace": SHARED}, ROUTE_ORCH_PROMPT_EVENT)
-        assert argv[argv.index("--host") + 1] == SHARED
-        assert argv[argv.index("--workspace-id") + 1] == WSID
-
     def test_codex_router_hook_preserves_selection_and_launch_provider(self, selected):
         state = {"workspace": SHARED, "_codex_launch_provider": "new.schema.provider"}
         argv = _routing_hook_argv(state, "route-subagent")
