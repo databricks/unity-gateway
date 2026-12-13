@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import runpy
+import shlex
 import signal
 import struct
 import subprocess
@@ -192,6 +193,7 @@ def test_identity_diagnostics_compare_keys_without_values_or_hashes():
             "otherDifferenceCount": 1,
             "externalBearerCommand": False,
             "cwdInIdentity": False,
+            "pathMatches": False,
         }
     }
     serialized = json.dumps(result)
@@ -203,6 +205,7 @@ def test_identity_diagnostics_compare_keys_without_values_or_hashes():
         "otherDifferenceCount": 1,
         "externalBearerCommand": False,
         "cwdInIdentity": True,
+        "pathMatches": None,
     }
     assert all(
         value not in json.dumps(result)
@@ -230,6 +233,114 @@ def test_identity_diagnostics_compares_process_cwd_without_recording_paths(tmp_p
     finally:
         child.terminate()
         child.wait(timeout=5)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process environment inspection requires POSIX")
+def test_identity_diagnostics_rejects_empty_process_environment():
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        env={},
+        stdin=subprocess.DEVNULL,
+    )
+    try:
+        assert identity["process_environment"](child.pid) is None
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="login shell experiment requires POSIX")
+def test_login_shell_path_runs_real_shell_without_recording_values(tmp_path, monkeypatch):
+    shell_globals = identity["login_shell_path"].__globals__
+    monkeypatch.setitem(shell_globals, "configured_login_shell", lambda: "/bin/sh")
+    candidate, status = identity["login_shell_path"](
+        {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}, timeout=5
+    )
+    assert isinstance(candidate, str) and candidate
+    assert status == {"status": "available", "source": "configured_login_shell"}
+    assert candidate not in json.dumps(status)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="login shell experiment requires POSIX")
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ("/bin/sleep 30", "timeout"),
+        ("while :; do printf '%01024d' 0; done", "output_limit"),
+        ("exit 7", "shell_failed"),
+        ("printf 'unexpected output'", "invalid_output"),
+    ],
+)
+def test_login_shell_path_is_bounded_and_reports_failure(tmp_path, monkeypatch, body, reason):
+    shell = tmp_path / "shell"
+    shell.write_text("#!/bin/sh\n" + body + "\n")
+    shell.chmod(0o700)
+    monkeypatch.setitem(
+        identity["login_shell_path"].__globals__, "configured_login_shell", lambda: str(shell)
+    )
+    started = time.monotonic()
+    candidate, status = identity["login_shell_path"](
+        {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}, timeout=0.3
+    )
+    assert time.monotonic() - started < 3
+    assert candidate is None
+    assert status == {"status": "unavailable", "reason": reason}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="login shell experiment requires POSIX")
+def test_warmup_cancellation_reaps_login_shell_process_group(tmp_path):
+    shell = tmp_path / "shell"
+    shell.write_text(
+        "#!/bin/sh\n"
+        f"touch {shlex.quote(str(tmp_path / 'ready'))}\n"
+        "/bin/sleep 2\n"
+        f"touch {shlex.quote(str(tmp_path / 'leaked'))}\n"
+    )
+    shell.chmod(0o700)
+    parent_source = """
+import runpy, signal, sys
+from pathlib import Path
+readiness = runpy.run_path(sys.argv[1])
+diagnostics = runpy.run_path(Path(sys.argv[1]).parent / 'macos/diagnostics.py')
+readiness['login_shell_path'].__globals__['configured_login_shell'] = lambda: sys.argv[2]
+def stop(*_args):
+    raise diagnostics['ProbeStopped']('stopped')
+signal.signal(signal.SIGTERM, stop)
+try:
+    readiness['warm_shared_backend'](Path(sys.argv[3]), Path(sys.argv[4]), 'web_search')
+except diagnostics['ProbeStopped']:
+    print('stop propagated')
+"""
+    parent = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            parent_source,
+            str(READINESS),
+            str(shell),
+            str(tmp_path),
+            str(tmp_path / "profile"),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not (tmp_path / "ready").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert (tmp_path / "ready").exists()
+        parent.send_signal(signal.SIGTERM)
+        stdout, stderr = parent.communicate(timeout=10)
+        assert parent.returncode == 0, stderr
+        assert stdout.strip() == "stop propagated"
+        time.sleep(2.2)
+        assert not (tmp_path / "leaked").exists()
+        assert not (tmp_path / "mcp-warmup.json").exists()
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            parent.wait()
 
 
 @pytest.mark.parametrize(
@@ -334,7 +445,12 @@ def test_connector_checker_reaps_child_if_stopped_during_cleanup(tmp_path, stop_
             child.wait()
 
 
-def test_warm_shared_backend_answers_initialize_through_the_profile_connector(tmp_path):
+def test_warm_shared_backend_answers_initialize_through_the_profile_connector(
+    tmp_path, monkeypatch
+):
+    if os.name == "posix":
+        shell_globals = warm_shared_backend.__globals__["login_shell_path"].__globals__
+        monkeypatch.setitem(shell_globals, "configured_login_shell", lambda: "/bin/sh")
     responder = tmp_path / "responder.py"
     responder.write_text(
         "import json, sys\n"
@@ -362,15 +478,121 @@ def test_warm_shared_backend_answers_initialize_through_the_profile_connector(tm
 
     artifact = (evidence / "mcp-warmup.json").read_text()
     record = json.loads(artifact)
-    assert set(record) == {"warmup", "returncode", "fullEnvironment", "defaultEnvironment"}
+    assert set(record) == {
+        "warmup",
+        "returncode",
+        "fullEnvironment",
+        "defaultEnvironment",
+        "loginShellPath",
+    }
     assert record["returncode"] == 0
-    for name in ("fullEnvironment", "defaultEnvironment"):
+    for name in (
+        ("fullEnvironment", "defaultEnvironment") if os.name == "posix" else ("fullEnvironment",)
+    ):
         assert record[name]["initialized"] is True
         assert record[name]["status"] == "initialized"
         assert record[name]["returncode"] == 0
         assert record[name]["shutdown"] == "graceful"
+    if os.name == "posix":
+        assert record["loginShellPath"]["status"] == "available"
+    else:
+        assert record["loginShellPath"]["status"] == "unavailable"
+        assert record["defaultEnvironment"]["status"] == "path_unavailable"
     # Only allowlisted status is persisted, never raw connector output or argv.
     assert str(responder) not in artifact
+
+
+@pytest.mark.skipif(os.name != "posix", reason="login shell experiment requires POSIX")
+@pytest.mark.parametrize("profile_override", [False, True])
+def test_warmup_and_reference_share_one_login_shell_candidate(
+    tmp_path, monkeypatch, profile_override
+):
+    shell = tmp_path / "shell"
+    shell.write_text(
+        "#!/bin/sh\n"
+        f"printf x >> {shlex.quote(str(tmp_path / 'shell-calls'))}\n"
+        "printf '\\036UG-COWORK-LOGIN-PATH\\037%s\\000' '/candidate-ci-path'\n"
+    )
+    shell.chmod(0o700)
+    shell_globals = warm_shared_backend.__globals__["login_shell_path"].__globals__
+    monkeypatch.setitem(shell_globals, "configured_login_shell", lambda: str(shell))
+    expected = "/profile-ci-path" if profile_override else "/candidate-ci-path"
+    source = (
+        "import json,os,sys; sys.stdin.readline(); "
+        "assert os.environ['PATH'] == os.environ['EXPECTED_PATH']; "
+        "print(json.dumps({'jsonrpc':'2.0','id':1,'result':{"
+        "'protocolVersion':'2025-06-18','capabilities':{},"
+        "'serverInfo':{'name':'test','version':'1'}}}), flush=True)"
+    )
+    configured = {"EXPECTED_PATH": expected}
+    if profile_override:
+        configured["PATH"] = expected
+    profile = tmp_path / "profile.json"
+    profile.write_text(
+        json.dumps(
+            {
+                "managedMcpServers": [
+                    {
+                        "name": "web_search",
+                        "command": sys.executable,
+                        "args": ["-c", source],
+                        "env": configured,
+                    }
+                ]
+            }
+        )
+    )
+    record, candidate = warm_shared_backend(tmp_path, profile, "web_search")
+    assert (tmp_path / "shell-calls").read_text() == "x"
+    assert candidate == "/candidate-ci-path"
+    assert record["defaultEnvironment"]["initialized"] is True
+    assert record["defaultEnvironment"]["pathSource"] == (
+        "profile" if profile_override else "configured_login_shell"
+    )
+    refs = identity["profile_candidates"](profile, "web_search", os.environ, default_path=candidate)
+    assert refs["defaultEnvironment"]["PATH"] == expected
+    assert (
+        identity["compare_start_environments"](
+            {"PATH": expected}, {"defaultEnvironment": refs["defaultEnvironment"]}
+        )["defaultEnvironment"]["pathMatches"]
+        is True
+    )
+    assert candidate not in (tmp_path / "mcp-warmup.json").read_text()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="login shell experiment requires POSIX")
+def test_warmup_reports_unavailable_login_path_without_starting_default(tmp_path, monkeypatch):
+    shell_globals = warm_shared_backend.__globals__["login_shell_path"].__globals__
+    monkeypatch.setitem(shell_globals, "configured_login_shell", lambda: str(tmp_path / "missing"))
+    source = (
+        "import json,sys; sys.stdin.readline(); "
+        "print(json.dumps({'jsonrpc':'2.0','id':1,'result':{"
+        "'protocolVersion':'2025-06-18','capabilities':{},"
+        "'serverInfo':{'name':'test','version':'1'}}}), flush=True)"
+    )
+    profile = tmp_path / "profile.json"
+    profile.write_text(
+        json.dumps(
+            {
+                "managedMcpServers": [
+                    {
+                        "name": "web_search",
+                        "command": sys.executable,
+                        "args": ["-c", source],
+                    }
+                ]
+            }
+        )
+    )
+    record, candidate = warm_shared_backend(tmp_path, profile, "web_search")
+    assert candidate is None
+    assert record["loginShellPath"] == {"status": "unavailable", "reason": "launch_failed"}
+    assert record["fullEnvironment"]["initialized"] is True
+    assert record["defaultEnvironment"]["status"] == "path_unavailable"
+    references = identity["profile_candidates"](
+        profile, "web_search", os.environ, default_path=candidate, include_default=False
+    )
+    assert set(references) == {"fullEnvironment"}
 
 
 def test_warm_shared_backend_records_unavailable_connector_without_raising(tmp_path):
@@ -399,10 +621,10 @@ def test_warm_shared_backend_reports_parent_launch_failure_without_raising(tmp_p
     # A NUL byte makes the launch itself fail on the warm-up's side of the subprocess.
     warm_shared_backend(evidence, Path(str(tmp_path / "profile") + "\0bad"), "web_search")
 
-    assert json.loads((evidence / "mcp-warmup.json").read_text()) == {
-        "warmup": "unavailable",
-        "errorType": "ValueError",
-    }
+    record = json.loads((evidence / "mcp-warmup.json").read_text())
+    assert record["warmup"] == "unavailable"
+    assert record["errorType"] == "ValueError"
+    assert record["loginShellPath"]["status"] in {"available", "unavailable"}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="macOS probe uses POSIX signals")

@@ -219,7 +219,9 @@ connector's process-start environment with the two warm-up inputs in memory, rec
 allowlisted differing key names, the count of other differences, external-command and working-directory
 inclusion flags, and whether its working directory matches the warm-up. It records no environment
 values, paths or hashes; executable, package and source timestamps are not compared.
-The warm-up remains diagnostic and
+The default warm-up tests a PATH from the configured login shell; the native PATH equality and
+backend match determine whether that candidate applies. If derivation fails, the default
+warm-up is unavailable and the full-environment check still runs. The warm-up remains diagnostic and
 does not replace the MCP tool assertion. After VM readiness, warm-up completion gets its separate 240-second
 allowance, capped at startup's absolute deadline plus 240 seconds. A warm-up retry still needs
 remaining startup time; functional work starts only after warm-up completes and is never

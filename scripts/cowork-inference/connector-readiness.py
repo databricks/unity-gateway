@@ -3,11 +3,13 @@
 import base64
 import hashlib
 import json
+import os
 import runpy
 import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
@@ -15,6 +17,9 @@ _diagnostics = runpy.run_path(str(Path(__file__).parent / "macos/diagnostics.py"
 redact = _diagnostics["redact"]
 defer_stop_signals = runpy.run_path(str(Path(__file__).parent / "signal-cleanup.py"))[
     "defer_stop_signals"
+]
+login_shell_path = runpy.run_path(str(Path(__file__).parent / "mcp-identity-diagnostics.py"))[
+    "login_shell_path"
 ]
 
 
@@ -33,6 +38,14 @@ def log_checkpoint(log):
 def warm_shared_backend(evidence, profile_path, server_name):
     """Warm the shared backend before each Desktop launch attempt; failures are
     evidence-only (see tests/failure_log/2026-12-12-cowork-mcp-connector-cold-start.md)."""
+    deadline = time.monotonic() + 150
+    record: dict[str, Any]
+    try:
+        candidate, path_status = login_shell_path(os.environ)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        if type(exc).__name__ == "ProbeStopped":
+            raise
+        candidate, path_status = None, {"status": "unavailable", "reason": "cleanup_failed"}
     try:
         child = process.popen(
             [
@@ -42,14 +55,17 @@ def warm_shared_backend(evidence, profile_path, server_name):
                 str(profile_path),
                 "--server",
                 server_name,
+                "--warmup-stdin",
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE,
         )
         try:
-            stdout, _ = child.communicate(timeout=150)
+            stdout, _ = child.communicate(
+                input=json.dumps({"path": candidate}), timeout=max(0, deadline - time.monotonic())
+            )
         except BaseException:
             with defer_stop_signals():
                 try:
@@ -84,6 +100,9 @@ def warm_shared_backend(evidence, profile_path, server_name):
                         "status": variant.get("status"),
                         "shutdown": variant.get("shutdown"),
                         "backend": variant.get("backend"),
+                        **(
+                            {"pathSource": variant["pathSource"]} if "pathSource" in variant else {}
+                        ),
                     }
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         if type(exc).__name__ == "ProbeStopped":
@@ -91,13 +110,14 @@ def warm_shared_backend(evidence, profile_path, server_name):
             # different runpy copy of the class than the signal handler raises.
             raise
         record = {"warmup": "unavailable", "errorType": type(exc).__name__}
+    record["loginShellPath"] = path_status
     try:
         (Path(evidence) / "mcp-warmup.json").write_text(json.dumps(record), encoding="utf-8")
     except OSError as exc:
         if type(exc).__name__ == "ProbeStopped":
             raise
         # Evidence-only: a broken evidence dir must not fail the Desktop launch.
-    return record
+    return record, candidate
 
 
 def wait_for_connector(log, offset, prefix_hash, deadline):
