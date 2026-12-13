@@ -29,10 +29,11 @@ from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
     catalog_slugs,
     codex_config_args,
-    codex_config_precedence_paths,
     codex_managed_config_path,
     custom_catalog_models,
+    first_config_value,
     is_codex_app_server_launch,
+    report_default_model,
     strip_hook_trust_state,
 )
 from ucode.config_io import (
@@ -1980,29 +1981,17 @@ def default_model(state: dict) -> str | None:
     if isinstance(state.get("codex_default_model"), str):
         return state["codex_default_model"]
     if smart_routing_v2.smart_routing_enabled(None, default=False, agent=AGENT_CODEX):
-        return _smart_routing_config_model(state)
+        return settings_default_model(state)
     return None
 
 
-def _smart_routing_config_model(state: dict) -> str | None:
-    """Read the startup model in managed, profile, then user config precedence."""
+def settings_default_model(state: dict) -> str | None:
+    """The default model set in Codex's settings: the workspace's published default, else
+    the ``model`` key across Codex's config precedence."""
     model = state.get("codex_default_model")
     if isinstance(model, str) and model.strip():
         return model
-
-    for path in config_precedence_paths():
-        model = read_toml_safe(path).get("model")
-        if isinstance(model, str) and model.strip():
-            return model
-    return None
-
-
-def config_precedence_paths() -> tuple[Path, ...]:
-    """Return Codex config paths in managed, profile, then user precedence."""
-    return codex_config_precedence_paths(
-        codex_managed_config_path(),
-        CODEX_CONFIG_PATH,
-    )
+    return first_config_value(codex_managed_config_path(), CODEX_CONFIG_PATH, "model")
 
 
 def clear_model_preferences(state: dict) -> bool:
@@ -2659,9 +2648,13 @@ def launch(
             f"{LEGACY_LAYOUT_CODEX_VERSION_TEXT} or newer, then run `codex --version` to verify "
             "the active installation."
         )
+        # The legacy layout has no profile document to layer, so report the settings
+        # default as ordinary config overrides alongside `--profile`.
+        legacy_doc: dict = {}
+        report_default_model(legacy_doc, settings_default_model(state))
         _run_codex(
             state,
-            [binary, "--profile", CODEX_PROFILE_NAME],
+            [binary, *codex_config_args(legacy_doc), "--profile", CODEX_PROFILE_NAME],
             tool_args,
             otel_tracing=otel_tracing,
             workspace=workspace,
@@ -2769,6 +2762,9 @@ def launch(
         threading.Thread(target=relay[0].serve_forever, daemon=True).start()
         port = relay[0].server_address[1]
         provider_config["base_url"] = f"http://{LOOPBACK_HOST}:{port}/v1"
+    # The default model set in Codex's settings — the same resolution the routed launch
+    # reports; a caller's `-m`, `-c model=` or `-p` never feeds it.
+    report_default_model(profile_doc, settings_default_model(state))
     _run_codex(
         state,
         [binary, *codex_config_args(profile_doc)],
@@ -2788,13 +2784,14 @@ def _launch_smart_routing(
 ) -> None:
     """Launch the Codex TUI through the smart-routing interposer."""
     binary = SPEC["binary"]
-    configured_model = _smart_routing_config_model(state)
+    settings_model = settings_default_model(state)
     # Prefer the custom catalog if it exists.
     models = (
         available_models
         if available_models is not None
         else custom_catalog_models() or routing_models(state)
     )
+    configured_model = settings_model
     if launch_config is not None:
         configured_model = (
             configured_model if configured_model in models else launch_config.get("model")
@@ -2809,6 +2806,7 @@ def _launch_smart_routing(
         tool_args,
         binary=binary,
         start_model=start_model,
+        configured_model=settings_model or None,
         render_overlay=_render_launch_overlay,
         **(
             {"launch_config": launch_config, "available_models": models}

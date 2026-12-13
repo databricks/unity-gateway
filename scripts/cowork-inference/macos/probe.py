@@ -19,7 +19,7 @@ from controls import (
     model_option_label,
 )
 from desktop_session import DesktopExited, DesktopSession
-from diagnostics import ProbeStopped, record_prompt_failure, redact
+from diagnostics import ProbeStopped, capture_connector_trace_safely, record_prompt_failure, redact
 from terminal import PROBE_TIMEOUT_SECONDS, VM_STARTUP_TIMEOUT_SECONDS, VM_WARMUP_TIMEOUT_SECONDS
 
 from ucode.os_compatibility import subprocess_cross_os as process
@@ -818,6 +818,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
     global EVIDENCE, STARTUP_DEADLINE
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
+    started_ms = int(datetime.now(UTC).timestamp() * 1000)
     baseline_evidence = EVIDENCE
     if capability != "inference":
         EVIDENCE = baseline_evidence / capability
@@ -931,6 +932,9 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                         saved_session_discarded = True
                         vm_checkpoint = None
                         saved = None
+                        # The saved Desktop is replaced by a fresh launch; its trace
+                        # window must not leak into the replacement launch.
+                        mcp_state = {} if MCP_SERVICE else None
             elif capability != "inference" and not saved_session_discarded:
                 stop_desktop_processes()
         if capability == "inference":
@@ -972,6 +976,11 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                 task = tasks.prepare_task(capability, sys.modules[__name__])
                 save("task.json", json.dumps(task, indent=2))
             report.update(capability=capability, passed=False, submitted=False)
+        if mcp_state is not None:
+            # Desktop parks the managed connector during the launching step, before
+            # any mcp step starts, so the trace window must cover the whole shared
+            # Desktop launch, not just the current step.
+            started_ms = mcp_state.setdefault("traceStartedMs", started_ms)
         if capability == "mcp":
             log_offset, log_prefix = (
                 mcp_state["checkpoint"]
@@ -995,6 +1004,12 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
             if owns_launch and time.monotonic() >= startup_deadline:
                 raise RuntimeError("Cowork VM startup budget expired before launch")
             if owns_launch:
+                # Warm before each launch attempt so backend startup does not race the
+                # VM boot; a cold backend is what parks Desktop's connector.
+                if MCP_SERVICE:
+                    tasks.warm_shared_backend(
+                        EVIDENCE, Path.home() / DESKTOP_PROFILE, tasks.FIXTURE["mcpServer"]
+                    )
                 vm_checkpoint = vm_log_checkpoint(vm_log)
                 if vm_state is not None:
                     vm_state["checkpoint"] = vm_checkpoint
@@ -1106,7 +1121,13 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
         STARTUP_DEADLINE = None
         if capability == "mcp":
             deadline = time.monotonic() + CONNECTOR_READY_TIMEOUT_SECONDS
-            tasks.wait_for_connector(desktop_log, log_offset, log_prefix, deadline)
+            try:
+                tasks.wait_for_connector(desktop_log, log_offset, log_prefix, deadline)
+            except tasks.ConnectorTimeout:
+                capture_connector_trace_safely(
+                    Path.home() / ".ucode/mcp-proxy", EVIDENCE, started_ms, report
+                )
+                raise
             wait_for_vm_startup(
                 vm_log, vm_checkpoint, app, report, "startup-after-connector", timeout=0
             )
