@@ -31,6 +31,7 @@ from ucode import metrics
 from ucode.smart_routing.claude_hooks import (
     HOLD_FAILED,
     HOLD_PENDING,
+    OWNS_EVENT_METHOD,
     held_prompt_digest,
     held_prompt_record,
 )
@@ -277,6 +278,8 @@ def serve_first_prompt_socket(
     def serve() -> None:
         attempted = False
         claimed = False
+        held_prompt: str | None = None
+        owns_granted = 0
         server = None
         bound = False
         try:
@@ -345,6 +348,7 @@ def serve_first_prompt_socket(
                                 rationale = routed.rationale
                                 if valid_model_name(model):
                                     claimed = True
+                                    held_prompt = prompt
                                     response = {
                                         "action": "block",
                                         "model": model,
@@ -378,6 +382,22 @@ def serve_first_prompt_socket(
                                     _retire_hold(path)
                                 finally:
                                     server.close()
+                        elif isinstance(request, dict) and request.get("method") == (
+                            OWNS_EVENT_METHOD
+                        ):
+                            # The module hook asks the one authority that knows: this
+                            # hold. Yes only for the event it blocked and that event's
+                            # replay — at most two answers — and no for a /command it
+                            # never claimed, a failed route, or any later prompt.
+                            owns = bool(
+                                claimed
+                                and held_prompt is not None
+                                and request.get("prompt") == held_prompt
+                                and owns_granted < 2
+                            )
+                            if owns:
+                                owns_granted += 1
+                            response = {"owns": owns}
                     except Exception as exc:  # noqa: BLE001 - hooks must fail open
                         log(f"[ERR] first-prompt request: {exc!r}")
                     stream.write((json.dumps(response) + "\n").encode())

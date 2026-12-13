@@ -1605,30 +1605,6 @@ def prompt_route_output(
     }
 
 
-def first_prompt_belongs_to_hold(payload: dict) -> bool:
-    """Whether this event is the session's first prompt and the launch's hold owns it.
-
-    The claim is an O_EXCL create of the session's first-prompt-seen file, so exactly
-    one module-hook invocation — the one that sees the session's first
-    UserPromptSubmit — can defer to the hold, and only while the hold's socket is
-    live. Every later event loses the claim and routes normally, whatever its text:
-    ownership never depends on matching prompt text against hold state.
-    """
-    from ucode.smart_routing.claude_hooks import first_prompt_hold_active
-
-    path = _session_file(payload, "first-prompt-seen")
-    if path is None:
-        return False
-    try:
-        with path.open("x", encoding="utf-8") as handle:
-            handle.write(str(os.getpid()))
-    except OSError:
-        # Not created — a duplicate of this session's first event, a later one, or a
-        # claim that cannot be written — so the module hook does not defer.
-        return False
-    return first_prompt_hold_active()
-
-
 def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> dict | None:
     """The prompt-time route's hook output for this event, or None when this prompt does not route.
 
@@ -1656,10 +1632,12 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     # turn clean, and a stale pick or delegated marker never pins its spawns.
     reset_turn(payload)
     if agent == AGENT_CLAUDE:
-        if first_prompt_belongs_to_hold(payload):
-            # The session's first UserPromptSubmit belongs to the launch's first-prompt
-            # hold while its socket is live; every later event — the replay included —
-            # routes normally, whatever its text.
+        from ucode.smart_routing.claude_hooks import first_prompt_hold_owns_event
+
+        if first_prompt_hold_owns_event(payload):
+            # The live hold owns this event — the one it blocked, or that event's
+            # replay — and is the only router call this prompt gets; every other
+            # event, whatever its text, routes normally.
             return None
         if (
             installed_skill_active(payload)
@@ -2396,7 +2374,6 @@ def hook_output(payload: object, *, agent: str, launch: dict | None = None) -> d
                 "root-model",
                 "spawned-tool-uses",
                 "explorer-filter",
-                "first-prompt-seen",
             ):
                 path = _session_file(payload, kind)
                 if path is not None:
