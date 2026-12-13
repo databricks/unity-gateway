@@ -286,16 +286,18 @@ def _presumed_ug_trace_leaves(settings: dict, workspace: str) -> list:
     env = settings.get("env")
     env = env if isinstance(env, dict) else {}
     leaves: list = []
+    has_ug_helper = _is_ug_otel_headers_helper(settings.get("otelHeadersHelper"))
     endpoint = env.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
-    # Only presume the generic OTEL env keys belong to ug when the endpoint is a ug gateway URL.
-    if _is_ug_otel_traces_endpoint(endpoint):
+    # Only presume OTEL env keys belong to ug when paired with ug's own helper and gateway URL,
+    # so an admin's own Databricks traces URL + custom helper survives an older manifest.
+    if has_ug_helper and _is_ug_otel_traces_endpoint(endpoint):
         leaves.append([["env", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"], endpoint])
         leaves.extend(
             [["env", key], value]
             for key, value in _otel_trace_env(workspace).items()
             if key != "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" and env.get(key) == value
         )
-    if _is_ug_otel_headers_helper(settings.get("otelHeadersHelper")):
+    if has_ug_helper:
         leaves.append([["otelHeadersHelper"], settings["otelHeadersHelper"]])
     return leaves
 

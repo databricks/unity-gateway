@@ -2400,24 +2400,15 @@ class TestWriteToolConfigManagedSettings:
             ),
             encoding="utf-8",
         )
-        # No ug_tracing record exists in the fresh manifest (legacy format).
-        state = {
-            "workspace": WS,
-            "codex_models": [],
-            claude.SETTINGS_PASSTHROUGH_STATE_KEY: {
-                "env": {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://admin.example/traces"}
-            },
-        }
+        # No passthrough and no ug_tracing record: both the helper and other-workspace endpoint drop.
+        state = {"workspace": WS, "codex_models": []}
         claude.write_tool_config(state, "databricks-claude-sonnet-4")
 
         written = json.loads(managed_path.read_text())
-        assert (
-            written["env"]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == "https://admin.example/traces"
-        )
         assert "otelHeadersHelper" not in written
-        assert "OTEL_TRACES_EXPORTER" not in written["env"]
+        assert not any(key in written["env"] for key in claude.CLAUDE_OTEL_TRACE_ENV_KEYS)
 
-    def test_tracing_off_without_trace_record_keeps_admin_generic_otel_env(
+    def test_tracing_off_without_trace_record_keeps_admin_databricks_otel_env(
         self, tmp_path, monkeypatch
     ):
         managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
@@ -2425,7 +2416,7 @@ class TestWriteToolConfigManagedSettings:
             "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
             "OTEL_TRACES_EXPORTER": "otlp",
             "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/protobuf",
-            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://admin.example/v1/traces",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://admin-ws.cloud.databricks.com/ai-gateway/otel/v1/traces",
         }
         managed_path.write_text(
             json.dumps({"env": admin_env, "otelHeadersHelper": "admin-otel-helper"}),
