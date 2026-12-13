@@ -903,18 +903,19 @@ def test_raising_router_leaves_a_clean_turn(monkeypatch, agent, capsys):
     for kind in ("delegated", "pick", "task"):
         orchestrator._session_file(payload, kind).write_text("stale")
     output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
-    # A failed route answers with the standing delegation context, exactly as if no
-    # route had run — never a native "do not spawn" override off a failure.
-    _assert_standing(output, payload, agent=agent)
-    for kind in ("delegated", "pick"):
-        assert not orchestrator._session_file(payload, kind).exists()
-    # The seeded task never carries over: Claude's standing flow rewrites it with
-    # this prompt, Codex's clears it entirely.
+    # Read the turn files before `_assert_standing`: its oracle call rewrites them.
+    leftovers = [
+        kind for kind in ("delegated", "pick") if orchestrator._session_file(payload, kind).exists()
+    ]
     task = orchestrator._session_file(payload, "task")
-    if agent == AGENT_CLAUDE:
-        assert task.read_text("utf-8") == "fix the parser"
-    else:
-        assert not task.exists()
+    task_text = task.read_text("utf-8") if task.exists() else None
+    # A failed route answers with the standing delegation context, never a native
+    # "do not spawn" override off a failure.
+    _assert_standing(output, payload, agent=agent)
+    assert leftovers == []
+    # The seeded task never carries over: Claude's standing flow rewrites it with this
+    # prompt, Codex's clears it entirely.
+    assert task_text == ("fix the parser" if agent == AGENT_CLAUDE else None)
     # The same failure through main(): the standing context is emitted, never silence.
     later = {**payload, "turn_id": "turn2", "prompt": "fix the parser again"}
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(later)))
