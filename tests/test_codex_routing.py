@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import urllib.error
+from decimal import Decimal
 
 import pytest
 
-from ucode.smart_routing import codex_routing, session_log
+from ucode.smart_routing import codex_routing, orchestrator, pricing, session_log
 from ucode.smart_routing.codex_hooks import routing_models
 
 WS = "https://example.databricks.com"
@@ -599,6 +600,68 @@ def test_audited_decision_is_appended_to_session_log(tmp_path, monkeypatch):
     assert record["harness"] == "codex"
     assert record["selected_model"] == "system.ai.gpt-5-6-sol"
     assert isinstance(record["routing_ms"], int)
+
+
+@pytest.mark.parametrize("existing_decision", [False, True])
+def test_declined_reviewer_is_logged_without_pending_decision(
+    tmp_path, monkeypatch, existing_decision
+):
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    monkeypatch.setenv("UCODE_ORCHESTRATOR_ROOT_MODEL", "system.ai.gpt-6-2-sol")
+    cache = tmp_path / "prices.json"
+    monkeypatch.setenv("UCODE_ORCHESTRATOR_PRICE_CACHE", str(cache))
+    pricing.write_price_cache(
+        cache,
+        {
+            "system.ai.gpt-6-2-sol": pricing.ModelPrice(
+                input=Decimal("1"), output=Decimal("1"), cache_read=Decimal("1")
+            )
+        },
+    )
+    # The Codex turn-routing producer belongs to the later hook integration.
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda _payload, _agent: True)
+    decisions = tmp_path / "decisions.jsonl"
+    previous = '{"session_id":"existing","decision_id":"prior"}\n'
+    if existing_decision:
+        decisions.write_text(previous)
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", decisions)
+    monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
+    monkeypatch.setattr(
+        codex_routing,
+        "request_routing_decision",
+        lambda *_args, **_kwargs: (
+            codex_routing.RoutingDecision(model="system.ai.gpt-6-2-sol", rationale="root cost"),
+            None,
+        ),
+    )
+    payload = {
+        "session_id": "review-session",
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "reviewer", "message": "Review this change"},
+    }
+
+    output = codex_routing.route_pre_tool_use(
+        payload,
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-6-2-sol"],
+        audit_decision=True,
+    )
+
+    assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert output["hookSpecificOutput"]["permissionDecisionReason"] == (
+        orchestrator.SELECTIVE_DECLINE_REASON
+    )
+    if existing_decision:
+        assert decisions.read_text() == previous
+    else:
+        assert not decisions.exists()
+    (record,) = session_log.read_decisions("codex", "review-session")
+    assert record["selected_model"] == "system.ai.gpt-6-2-sol"
+    assert record["rationale"] == "(declined) root cost"
 
 
 def test_failed_routing_writes_no_session_log(tmp_path, monkeypatch):

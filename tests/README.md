@@ -1194,7 +1194,8 @@ delivery, the fail-closed behavior for unreadable or marker-corrupt skills, and 
 hash-bound contract the library extracts. The actual bundled skill
 is checked for both contract delivery and the absence of an unsupported capability claim.
 `test_codex_smart_routing_v2.py` checks root-model cleanup and recording on the first turn,
-including failed selection and missing-prompt behavior.
+including failed selection and missing-prompt behavior. `test_codex_routing.py` checks that
+an expensive reviewer is denied and logged without leaving a pending decision.
 The proxy tests exercise a local relay with a simulated upstream gateway;
 none of these component checks is a live Codex, gateway, or quality run.
 
@@ -3101,7 +3102,8 @@ nested spawns, model changes while children run, extra cost, workspace/session i
 absent child events, cold-resume suppression, malformed snapshots, recovery after
 collector startup failures, footer write failures and queue overflow, delayed controls
 reads, missing/expired rates, and reuse of workspace prices across app-server launches with a
-partial cache miss. Asynchronous footer polls retry transient read-sharing errors
+partial cache miss. Unpriced services are cached per workspace until expiry; failed fetches are not.
+Asynchronous footer polls retry transient read-sharing errors
 within their unchanged four-second deadline, preserve persistent permission errors, and still fail
 invalid JSON immediately. Fresh-session checks use one polled snapshot for both identity and values.
 `test_codex_metadata.py` checks registered hook receipts, opt-in raw events,

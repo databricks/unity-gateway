@@ -672,7 +672,7 @@ def _codex_savings_launch(
             # The first app-server hook needs prices cached before the client can submit a
             # prompt, and a POSIX launch execs this process away, so the fetch cannot
             # outlive startup: refresh only what the fresh cache lacks, bounded in time.
-            cached = pricing.read_price_cache(price_cache) or {}
+            cached = pricing.read_price_cache_keys(price_cache)
             missing = {service for service in services if pricing.model_key(service) not in cached}
             if missing:
                 prepared = threading.Thread(
