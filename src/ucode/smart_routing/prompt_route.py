@@ -6,17 +6,27 @@ Re-homed from the CLI wiring piece (PR #2301) so the hook that
 directly, and this module owns the token discipline and the router call that
 piece made. The CLI keeps its own hook-token helper for its subagent hooks;
 the two stay aligned until the CLI side retires.
+
+Run with ``--refresh-token`` this module is the hook's refresh child: it prints
+one JSON line (``{"token": ...}`` or null) and nothing else, so an abandoned
+refresh can be killed with its whole process group.
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
-import threading
+import signal
+import subprocess
+import sys
 import time
+from contextlib import suppress
 
-from ucode import custom_oauth
+from ucode import custom_oauth, tls
 from ucode.constants import AGENT_CLAUDE
 from ucode.databricks import ensure_pat_bearer
+from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import load_full_state
 
 # The `databricks auth token` subprocess a refresh starts with, its own timeout
@@ -31,12 +41,18 @@ PROMPT_HOOK_TIMEOUT_S = 35.0
 # the launch's own 20 s Claude-side selection budget, whatever the refresh left of the
 # hook's deadline — a slow routes:select blocks the turn for that long and no longer.
 ROUTE_SELECTION_TIMEOUT_S = 20.0
+# The grace a killed refresh child gets between terminate and kill.
+REFRESH_KILL_GRACE_S = 2.0
+# A new session gives the refresh child its own process group, so the whole
+# group — the child plus any `databricks auth` process it started — can be killed
+# at the deadline instead of outliving the hook. POSIX only; elsewhere the child
+# itself is terminated.
+_PROCESS_GROUPS = hasattr(os, "setsid") and hasattr(os, "killpg")
 
 
 def _oauth_token_is_fresh(token: str, buffer_seconds: float = 120) -> bool:
     import base64
     import binascii
-    import json
 
     try:
         payload = token.split(".")[1]
@@ -47,10 +63,100 @@ def _oauth_token_is_fresh(token: str, buffer_seconds: float = 120) -> bool:
     return time.time() < expires_at - buffer_seconds
 
 
-def _router_hook_token(
-    host: str, profile: str | None, use_pat: bool, refresh_before: float | None = None
+def _refresh_token_child_argv(host: str, profile: str | None, *, force_refresh: bool) -> list[str]:
+    """The refresh child's command: this module run with ``--refresh-token``.
+
+    ``-P`` keeps a ``ucode`` package in the project's working directory from
+    shadowing the installed one, the same isolation the poll hooks use.
+    """
+    argv = [
+        sys.executable,
+        "-P",
+        "-m",
+        "ucode.smart_routing.prompt_route",
+        "--refresh-token",
+        "--host",
+        host,
+    ]
+    if profile:
+        argv += ["--profile", profile]
+    if force_refresh:
+        argv.append("--force-refresh")
+    return argv
+
+
+def _kill_refresh_child(proc) -> None:
+    """Terminate the refresh child and, on POSIX, its whole process group.
+
+    The group is the point: a refresh may itself have started a ``databricks auth``
+    re-auth, and an abandoned refresh must not leave that running on every prompt.
+    """
+    if _PROCESS_GROUPS:
+        with suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(proc.pid, signal.SIGTERM)
+    else:
+        with suppress(OSError):
+            proc.terminate()
+    with suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=REFRESH_KILL_GRACE_S)
+        return
+    if _PROCESS_GROUPS:
+        with suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    else:
+        with suppress(OSError):
+            proc.kill()
+    with suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=REFRESH_KILL_GRACE_S)
+
+
+def _refresh_token_child(
+    host: str, profile: str | None, *, force_refresh: bool, deadline: float
 ) -> str | None:
-    # The launch-time OAUTH_TOKEN is never refreshed, so a long session must not reuse it expired.
+    """Run the refresh in a child process and kill its group at ``deadline``.
+
+    The refresh's whole path — the token subprocess, the re-auth probe, the
+    re-fetch — runs against the caller's absolute deadline: a refresh that is
+    still running when it passes is killed with its process group, and its late
+    result is never used.
+    """
+    argv = _refresh_token_child_argv(host, profile, force_refresh=force_refresh)
+    group = {"start_new_session": True} if _PROCESS_GROUPS else {}
+    try:
+        proc = subprocess_cross_os.popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            **group,
+        )
+    except OSError:
+        return None
+    try:
+        out, _err = proc.communicate(timeout=max(deadline - time.monotonic(), 0.0))
+    except subprocess.TimeoutExpired:
+        _kill_refresh_child(proc)
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        minted = json.loads(out or "")
+    except ValueError:
+        return None
+    if not isinstance(minted, dict):
+        return None
+    token = minted.get("token")
+    return token if isinstance(token, str) and token else None
+
+
+def _router_hook_token(host: str, profile: str | None, use_pat: bool, refresh_before: float):
+    """The routing call's token, or None when no token can be had in time.
+
+    The launch-time OAUTH_TOKEN is never refreshed, so a long session must not
+    reuse it expired. A refresh that cannot even fit its first token subprocess
+    before ``refresh_before`` fails open to native instead of starting.
+    """
     if use_pat and not ensure_pat_bearer(profile):
         return None
     token = os.environ.get("DATABRICKS_BEARER", "").strip()
@@ -59,34 +165,14 @@ def _router_hook_token(
     oauth_token = os.environ.get("OAUTH_TOKEN", "").strip()
     if _oauth_token_is_fresh(oauth_token):
         return oauth_token
-    # Refresh through the same client the launch used, including CLI-backed custom OAuth.
-    state = {**load_full_state().get("workspaces", {}).get(host, {}), "profile": profile}
-    if refresh_before is None:
-        try:
-            return custom_oauth.launch_token(state, host, force_refresh=bool(oauth_token))
-        except RuntimeError:
-            return None
     remaining = refresh_before - time.monotonic()
     if remaining < TOKEN_REFRESH_SUBPROCESS_S:
         # Not even the first token subprocess fits: the hook fails open to native.
         return None
-    # The refresh's whole path — the token subprocess, the re-auth probe, the
-    # re-fetch — runs against the caller's absolute deadline: a refresh that is still
-    # running when it passes is abandoned, and its late result is never used.
-    minted: list[str | None] = []
-
-    def refresh() -> None:
-        try:
-            minted.append(custom_oauth.launch_token(state, host, force_refresh=bool(oauth_token)))
-        except RuntimeError:
-            minted.append(None)
-
-    worker = threading.Thread(target=refresh, name="router-token-refresh", daemon=True)
-    worker.start()
-    worker.join(max(refresh_before - time.monotonic(), 0.0))
-    if minted and time.monotonic() < refresh_before:
-        return minted[0]
-    return None
+    # Refresh through the same client the launch used, including CLI-backed custom OAuth.
+    return _refresh_token_child(
+        host, profile, force_refresh=bool(oauth_token), deadline=refresh_before
+    )
 
 
 def prompt_route_decision(payload, agent, host, profile, use_pat, models, provider):
@@ -135,3 +221,30 @@ def prompt_route_decision(payload, agent, host, profile, use_pat, models, provid
         timeout=min(ROUTE_SELECTION_TIMEOUT_S, remaining),
     )
     return decision
+
+
+def main() -> None:
+    """The refresh child's entry: mint the token and print it as one JSON line.
+
+    A failed refresh prints null rather than failing, so the parent fails open
+    to the turn's native outcome instead of a broken hook.
+    """
+    tls.apply()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--refresh-token", action="store_true")
+    parser.add_argument("--host", required=True)
+    parser.add_argument("--profile")
+    parser.add_argument("--force-refresh", action="store_true")
+    args = parser.parse_args()
+    if not args.refresh_token:
+        return
+    state = {**load_full_state().get("workspaces", {}).get(args.host, {}), "profile": args.profile}
+    try:
+        token = custom_oauth.launch_token(state, args.host, force_refresh=args.force_refresh)
+    except RuntimeError:
+        token = None
+    print(json.dumps({"token": token}))
+
+
+if __name__ == "__main__":
+    main()

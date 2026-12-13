@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import sys
-import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -619,45 +620,104 @@ def test_inactive_routing_still_clears_the_last_turn(monkeypatch):
     assert not orchestrator._prompt_route_claimed(payload)
 
 
-def test_router_hook_token_refresh_failure_fails_open(monkeypatch):
-    """A refresh that raises leaves the hook without a token, never an exception."""
+def test_refresh_token_child_reports_a_failed_refresh_as_null(monkeypatch, capsys):
+    """The child prints null for a refresh that raises, never a broken hook."""
     from ucode.smart_routing import prompt_route
-
-    monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
-    monkeypatch.delenv("OAUTH_TOKEN", raising=False)
-    monkeypatch.setattr(prompt_route, "load_full_state", lambda: {"workspaces": {}})
 
     def raising_refresh(*_args, **_kwargs):
         raise RuntimeError("no custom OAuth client")
 
     monkeypatch.setattr(prompt_route.custom_oauth, "launch_token", raising_refresh)
-    assert prompt_route._router_hook_token("https://w", None, False) is None
-    assert prompt_route._router_hook_token("https://w", None, False, time.monotonic() + 20) is None
+    monkeypatch.setattr(prompt_route, "load_full_state", lambda: {"workspaces": {}})
+    monkeypatch.setattr(sys, "argv", ["prompt_route", "--refresh-token", "--host", "https://w"])
+    prompt_route.main()
+    assert json.loads(capsys.readouterr().out) == {"token": None}
 
 
-def test_router_hook_token_abandons_a_slow_refresh(monkeypatch):
-    """A refresh still running past the caller's deadline is never used."""
+def test_router_hook_token_refresh_failure_fails_open(monkeypatch):
+    """A refresh child that fails, or prints unusable output, leaves no token."""
     from ucode.smart_routing import prompt_route
 
     monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
     monkeypatch.delenv("OAUTH_TOKEN", raising=False)
     monkeypatch.setattr(prompt_route, "load_full_state", lambda: {"workspaces": {}})
     monkeypatch.setattr(prompt_route, "TOKEN_REFRESH_SUBPROCESS_S", 0.0)
-    started, late = threading.Event(), threading.Event()
+    for script in (
+        "import json; print(json.dumps({'token': None}))",  # the refresh itself failed
+        "print('not json')",  # the child's output is unusable
+        "import sys; sys.exit(3)",  # the child itself failed
+    ):
+        monkeypatch.setattr(
+            prompt_route,
+            "_refresh_token_child_argv",
+            lambda _host, _profile, force_refresh, _script=script: [
+                sys.executable,
+                "-c",
+                _script,
+            ],
+        )
+        assert (
+            prompt_route._router_hook_token("https://w", None, False, time.monotonic() + 20) is None
+        )
+    monkeypatch.setattr(
+        prompt_route,
+        "_refresh_token_child_argv",
+        lambda _host, _profile, force_refresh: [
+            sys.executable,
+            "-c",
+            "import json; print(json.dumps({'token': 'minted'}))",
+        ],
+    )
+    assert (
+        prompt_route._router_hook_token("https://w", None, False, time.monotonic() + 20) == "minted"
+    )
 
-    def slow_refresh(*_args, **_kwargs):
-        started.set()
-        late.wait(5)
-        return "late-token"
 
-    monkeypatch.setattr(prompt_route.custom_oauth, "launch_token", slow_refresh)
-    deadline = time.monotonic() + 0.2
+def test_abandoned_refresh_kills_its_process_group(monkeypatch):
+    """A refresh abandoned at the deadline leaves no child process behind."""
+    from ucode.smart_routing import prompt_route
+
+    monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+    monkeypatch.delenv("OAUTH_TOKEN", raising=False)
+    monkeypatch.setattr(prompt_route, "load_full_state", lambda: {"workspaces": {}})
+    monkeypatch.setattr(prompt_route, "TOKEN_REFRESH_SUBPROCESS_S", 0.0)
+    monkeypatch.setattr(
+        prompt_route,
+        "_refresh_token_child_argv",
+        lambda _host, _profile, force_refresh: [
+            sys.executable,
+            "-c",
+            "import time; time.sleep(30)",
+        ],
+    )
+    spawned: list = []
+    real_popen = prompt_route.subprocess.Popen
+
+    def recording_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(prompt_route.subprocess, "Popen", recording_popen)
+    start = time.monotonic()
+    deadline = time.monotonic() + 0.5
     try:
         assert prompt_route._router_hook_token("https://w", None, False, deadline) is None
-        assert started.is_set()
+        assert time.monotonic() - start < 10
+        (child,) = spawned
+        # The child is reaped, and its whole process group is empty: no refresh child
+        # and no `databricks auth` child it started survives the abandoned refresh.
+        assert child.poll() is not None
+        if hasattr(os, "killpg"):
+            with pytest.raises(ProcessLookupError):
+                os.killpg(child.pid, 0)
     finally:
-        # Release the worker whatever the asserts decide, so it never outlives the test.
-        late.set()
+        for proc in spawned:
+            with suppress(ProcessLookupError, OSError):
+                if hasattr(os, "killpg"):
+                    os.killpg(proc.pid, 9)
+                else:
+                    proc.kill()
 
 
 def test_codex_first_prompt_handoff_replaces_the_router_call(monkeypatch):
@@ -821,3 +881,61 @@ def test_prompt_route_bounds_the_router_call_for_both_agents(monkeypatch, agent)
     assert handed == [prompt_route_module.ROUTE_SELECTION_TIMEOUT_S]
     assert elapsed < 2.0
     assert orchestrator.NATIVE_TURN_INSTRUCTION in output["hookSpecificOutput"]["additionalContext"]
+
+
+def test_prompt_without_turn_identity_clears_the_last_turn(monkeypatch):
+    """A prompt with no turn identity always clears the previous turn's markers.
+
+    Without a claim identity the prompt can never carry this turn's own route, so a
+    stale pick surviving it could pin a later spawn to the previous turn's model.
+    """
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "prompt": "fix the parser",
+    }
+    assert orchestrator._prompt_claim_digest(payload) is None
+    for kind in ("delegated", "pick"):
+        orchestrator._session_file(payload, kind).write_text("stale")
+    output = orchestrator.hook_output(
+        payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+    )
+    assert output is not None
+    for kind in ("delegated", "pick"):
+        assert not orchestrator._session_file(payload, kind).exists()
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_down_router_fails_open_through_the_module_hook(monkeypatch, agent, capsys):
+    """A router that errors never crashes the hook: the turn runs on, unrouted."""
+    from ucode.smart_routing import codex_routing, v2
+    from ucode.smart_routing import prompt_route as prompt_route_module
+
+    _prompt_routing_on(monkeypatch)
+    _priced_root(monkeypatch, agent)
+    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+
+    def down_router(*_args, **_kwargs):
+        raise OSError("routes:select unreachable")
+
+    if agent == AGENT_CLAUDE:
+        monkeypatch.setattr(v2, "request_claude_routing_decision", down_router)
+    else:
+        monkeypatch.setattr(codex_routing, "request_routing_decision", down_router)
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn1",
+        "prompt": "fix the parser",
+    }
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["orchestrator", "--agent", agent, "--host", "https://routing-test", "--model", "m"],
+    )
+    # A broken hook must never block the agent: the down router emits no output at all.
+    orchestrator.main()
+    assert capsys.readouterr().out == ""

@@ -46,7 +46,7 @@ from ucode.smart_routing.session_env import (
     effective_environment,
     session_env_path,
 )
-from ucode.workspace import pin, workspace_id_args
+from ucode.workspace import pin
 
 if TYPE_CHECKING:
     from ucode.smart_routing.routing import RoutingDecision
@@ -341,26 +341,23 @@ def _prompt_route_hook(argv: list[str], launch: dict | None, *, agent: str) -> d
     lifecycle registrations keep the plain 5 s entry. The options mirror the arguments
     the CLI's own routing hooks carry (workspace, auth profile, provider, models).
     """
-    from ucode.smart_routing import prompt_route
+    from ucode.smart_routing import codex_hooks, prompt_route
 
     route_argv = [*argv]
     source = launch or {}
     host = str(source.get("host") or "")
     if host:
-        # The selector args keep a multi-workspace host's routes:select on the
-        # workspace the launch chose, exactly as the CLI's own hooks carry them.
-        route_argv += ["--host", host, *workspace_id_args(host)]
-        profile = source.get("profile")
-        if isinstance(profile, str) and profile:
-            route_argv += ["--profile", profile]
-        if source.get("use_pat"):
-            route_argv.append("--use-pat")
-        provider = source.get("provider")
-        if isinstance(provider, str) and provider:
-            route_argv += ["--provider", provider]
-        for model in source.get("models") or []:
-            if isinstance(model, str) and model:
-                route_argv += ["--model", model]
+        # The CLI routing hooks' own options builder, so this argv cannot drift from
+        # the hooks it replaces: selector args, auth profile, provider, models.
+        route_argv += codex_hooks.route_args(
+            {
+                "workspace": host,
+                "profile": source.get("profile"),
+                "use_pat": bool(source.get("use_pat")),
+                "_codex_launch_provider": source.get("provider"),
+            },
+            list(source.get("models") or []),
+        )
     hook = {
         "type": "command",
         "command": shlex.join(route_argv),
@@ -1115,9 +1112,10 @@ def _remember_user_task(payload: dict, *, agent: str) -> bool:
     if not _orchestrating(agent) or not isinstance(prompt, str) or not prompt.strip():
         _remove_state_file(path)
         return False
-    if _prompt_claim_digest(payload) is not None and not _prompt_route_claimed(payload):
-        # A claimed route belongs to this turn and must survive the standing hook; a
-        # prompt without any turn identity cannot be judged stale, so its markers stay.
+    if _prompt_claim_digest(payload) is None or not _prompt_route_claimed(payload):
+        # A claimed route belongs to this turn and must survive the standing hook. A
+        # prompt without any turn identity cannot carry a claim, so its previous
+        # markers are always cleared: a stale pick must never pin a later spawn.
         for kind in ("delegated", "pick"):
             previous = _session_file(payload, kind)
             if previous is not None:
@@ -1517,13 +1515,11 @@ def prompt_route_output(
     Each new prompt starts from a clean turn state, so an earlier turn's path, pin, or
     owner count never carries over. The session's orchestrator setting is never written
     here; a user who turns the orchestrator off gets no routing at all.
+
+    The caller guarantees the payload is the user's own prompt event: a child's brief
+    or a completion notice never reaches here, so its turn state is kept untouched.
     """
     if not feature_enabled(agent=agent):
-        return None
-    if codex_child_prompt(payload) or synthetic_prompt(payload):
-        # A child's own prompt (Codex delivers a spawned child's brief as a UserPromptSubmit that
-        # carries the child's agent_id and the root's session_id) or a background agent's
-        # completion notice belongs to the current turn: keep its state and make no new route.
         return None
     # Every prompt starts a clean turn, so stale delegate state never outlives a disable.
     reset_turn(payload)
