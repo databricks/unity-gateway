@@ -208,6 +208,25 @@ def test_pi_diagnostics_discard_untrusted_metadata(tmp_path, monkeypatch):
         )
 
 
+def test_pi_validation_disables_side_effects_before_a_possible_retry():
+    from tests.pi_timeout_diagnostics import run_pi_validation
+
+    result = run_pi_validation(
+        [sys.executable, "-c", "import json, sys; print(json.dumps(sys.argv[1:]))"],
+        dict(os.environ),
+        2,
+        "gemini",
+        "system.ai.gemini-4-neon",
+    )
+    assert result.returncode == 0
+    assert json.loads(result.stdout) == [
+        "--no-tools",
+        "--no-extensions",
+        "--no-mcp",
+        "--no-session",
+    ]
+
+
 _WORKSPACE_QUOTA_ERROR = (
     '{"error_code":"REQUEST_LIMIT_EXCEEDED","message":"REQUEST_LIMIT_EXCEEDED: '
     'Exceeded workspace input tokens per minute rate limit for databricks-gemini-4-neon."}'

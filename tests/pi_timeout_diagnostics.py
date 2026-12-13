@@ -122,9 +122,10 @@ def _workspace_input_rate_limited(result):
 
 
 def run_pi_validation(command, env, timeout, family, model):
+    # A retry must not replay tools, extension hooks, MCP calls, or a persisted session.
+    command = [*command, "--no-tools", "--no-extensions", "--no-mcp", "--no-session"]
     result = run_pi(command, env, timeout, family, model)
     if _workspace_input_rate_limited(result):
-        # The fixed, text-only validation prompt is safe to retry after the quota window.
         print("Pi validation hit the workspace input token rate limit; retrying in 65s", flush=True)
         time.sleep(65)
         return run_pi(command, env, timeout, family, model)
