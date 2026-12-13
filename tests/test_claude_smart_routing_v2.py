@@ -913,6 +913,83 @@ class TestDirectModelCommand:
 
 
 class TestFirstPromptHook:
+    @pytest.fixture
+    def routed_claude_session(self, monkeypatch):
+        """A prompt-routing Claude session: session env, V2 flags, and a live token."""
+        controls: dict[str, str] = {}
+        session_env.start_session(controls)
+        for key, value in controls.items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.setenv(
+            v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+            config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0,
+        )
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+        from ucode.smart_routing import prompt_route as prompt_route_module
+
+        monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *a, **_k: "token")
+
+    def test_held_claude_session_routes_nothing(self, tmp_path, monkeypatch, routed_claude_session):
+        """A held session's module hook routes nothing and emits main's standing output.
+
+        The launch's first-prompt hold owns prompt-time routing for the whole session
+        in this slice: the first prompt, the replay, and every later prompt all get
+        main's standing output and zero router calls from the module hook.
+        """
+        routed: list[str] = []
+
+        def route(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
+            routed.append(prompt)
+            return routing.RoutingDecision(model="databricks-claude-haiku-5-5"), None
+
+        monkeypatch.setattr(v2, "request_claude_routing_decision", route)
+        socket = tmp_path / "first.sock"
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket))
+        launch = {"host": "https://w", "models": ["databricks-claude-haiku-5-5"]}
+        for turn_id, prompt in (
+            ("turn1", "fix the parser"),
+            ("turn2", "fix the parser"),  # the hold's replay
+            ("turn3", "fix the tests"),
+        ):
+            payload = {
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "s1",
+                "turn_id": turn_id,
+                "prompt": prompt,
+            }
+            held = orchestrator.hook_output(payload, agent="claude", launch=launch)
+            # Exactly main's standing output: the same call with no launch at all.
+            assert held == orchestrator.hook_output(payload, agent="claude")
+        assert routed == []
+        # No routing state is left behind: the standing flow is all that ran.
+        assert not list(session_env.session_env_path().parent.glob("orchestrator-prompt-routed-*"))
+
+    def test_hold_less_claude_session_routes_each_prompt(self, monkeypatch, routed_claude_session):
+        """A Claude session without the hold keeps this slice's per-prompt routing."""
+        routed: list[str] = []
+
+        def route(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
+            routed.append(prompt)
+            return routing.RoutingDecision(model="databricks-claude-haiku-5-5"), None
+
+        monkeypatch.setattr(v2, "request_claude_routing_decision", route)
+        payload = {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "s1",
+            "turn_id": "turn1",
+            "prompt": "fix the parser",
+        }
+        output = orchestrator.hook_output(
+            payload, agent="claude", launch={"host": "https://w", "models": ["x"]}
+        )
+        assert routed == ["fix the parser"]
+        # Without prices the pick is priced as native, which still proves the route:
+        # the turn got the routed instruction, not the standing output.
+        assert (
+            orchestrator.NATIVE_TURN_INSTRUCTION
+            in output["hookSpecificOutput"]["additionalContext"]
+        )
+
     @requires_pty
     def test_renders_boxed_router_notice(self):
         model = "system.ai.claude-sonnet-4-6[1m]"

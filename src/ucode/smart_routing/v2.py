@@ -31,6 +31,7 @@ from ucode.codex_config import (
     custom_catalog_models,
     custom_catalog_path,
     is_codex_app_server_launch,
+    report_default_model,
 )
 from ucode.config_io import (
     APP_DIR,
@@ -57,7 +58,7 @@ from ucode.constants import (
     TRUE_ENV_VALUES,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
 )
-from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token
+from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token, state_cli_profile
 from ucode.databricks import (
     AnthropicModelCatalog,
     build_auth_token_argv,
@@ -1119,22 +1120,6 @@ def _route_claude_subagent(
         decision_fn=select_spawn,
         model_id_mapper=lambda model: model,
     )
-    if route is None:
-        # An explorer whose filtered menu came back empty keeps the session's root
-        # model; its harness-filled ``model`` field is not the caller's choice, so
-        # the pin is applied after the named-model guard skipped the route.
-        explorer_pin = orchestrator.explorer_root_pick(
-            payload, available_models, agent=AGENT_CLAUDE
-        )
-        if explorer_pin is not None:
-            selected_decision = explorer_pin
-            route = routing.SpawnRoute(
-                brief_input if isinstance(brief_input, dict) else {},
-                routing.spawn_assignment(brief_input if isinstance(brief_input, dict) else {})
-                or "",
-                explorer_pin,
-                explorer_pin.model,
-            )
     routing_ms = round((time.monotonic() - started) * 1000)
     if route is None:
         if claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
@@ -1563,15 +1548,23 @@ def launch_claude(
     routing_state = {
         **state,
         "claude_models": {str(index): model for index, model in enumerate(model_ids)},
-        # The launch's own prompt-routing capability, which also carries the platform
-        # fallbacks (Windows) the settings env's flags alone do not encode: subagent-only
-        # launches never pay a blocking prompt hook that cannot route.
-        "prompt_routing": route_first_prompt,
     }
     sync_smart_routing_hooks(settings, routing_state, enabled=True)
     if route_first_prompt:
         sync_first_prompt_hook(settings, hook_executable)
-    orchestrator.sync_hooks(settings, agent="claude")
+    orchestrator.sync_hooks(
+        settings,
+        agent="claude",
+        launch={
+            "host": workspace,
+            # The CLI profile the saved state authenticates with, so the hook's
+            # token path resolves the machine's credentials, not the default profile.
+            "profile": state_cli_profile(state),
+            "use_pat": bool(state.get("use_pat")),
+            "provider": state.get("_claude_launch_provider"),
+            "models": model_ids,
+        },
+    )
     model_setting = _ClaudeModelSettingGuard(user_settings_path)
 
     def route_prompt(prompt: str) -> claude_pty.FirstPromptRoute:
@@ -1797,20 +1790,22 @@ def _cached_routing_models(state: dict) -> list[str]:
 
 def _v2_hooks(state: dict, available_models: list[str]) -> dict:
     # Codex combines hook sources itself; copying user hooks here would register them twice.
-    from ucode.smart_routing import codex_hooks
-
     doc = {
         "hooks": {
             "PreToolUse": merge_pre_tool_use_hooks([], state, available_models=available_models),
         }
     }
-    orchestrator.sync_hooks(doc, agent="codex")
-    # The launch overlay outranks the config file, so the prompt-time route hooks must
-    # ride it too, built by the same builder the enable path registers with.
-    for event, groups in codex_hooks.prompt_route_hook_groups(
-        state, available_models=available_models
-    ).items():
-        doc["hooks"][event] = [*doc["hooks"].get(event, []), *groups]
+    orchestrator.sync_hooks(
+        doc,
+        agent="codex",
+        launch={
+            "host": str(state.get("workspace") or ""),
+            "profile": state_cli_profile(state),
+            "use_pat": bool(state.get("use_pat")),
+            "provider": state.get("_codex_launch_provider"),
+            "models": available_models,
+        },
+    )
     return doc["hooks"]
 
 
@@ -1908,6 +1903,7 @@ def launch_codex(
     render_overlay: Callable[..., dict],
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
+    configured_model: str | None = None,
 ) -> NoReturn:
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
 
@@ -1947,6 +1943,8 @@ def launch_codex(
             overlay["model"] = start_model
     overlay["hooks"] = _v2_hooks(state, available_models)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
+    # The settings default, resolved by the caller; never the start model or a caller pick.
+    report_default_model(overlay, configured_model)
     overlay["features.hooks"] = True
     overlay["features.multi_agent_v2.non_code_mode_only"] = False
     overlay["features.multi_agent_v2.root_agent_usage_hint_text"] = (
