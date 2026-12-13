@@ -106,6 +106,31 @@ def _record(
         pass
 
 
+def _workspace_input_rate_limited(result):
+    if result.returncode == 0 or result.stdout.strip():
+        return False
+    try:
+        error = json.loads(result.stderr)
+    except ValueError:
+        return False
+    return (
+        isinstance(error, dict)
+        and error.get("error_code") == "REQUEST_LIMIT_EXCEEDED"
+        and isinstance(error.get("message"), str)
+        and "Exceeded workspace input tokens per minute rate limit" in error["message"]
+    )
+
+
+def run_pi_validation(command, env, timeout, family, model):
+    result = run_pi(command, env, timeout, family, model)
+    if _workspace_input_rate_limited(result):
+        # The fixed, text-only validation prompt is safe to retry after the quota window.
+        print("Pi validation hit the workspace input token rate limit; retrying in 65s", flush=True)
+        time.sleep(65)
+        return run_pi(command, env, timeout, family, model)
+    return result
+
+
 def run_pi(command, env, timeout, family, model):
     started = time.monotonic()
     try:
