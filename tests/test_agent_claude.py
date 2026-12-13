@@ -2534,12 +2534,17 @@ class TestWriteToolConfigManagedSettings:
             )
             return json.loads(managed_path.read_text())
 
-        assert [row["model"] for row in apply(None)["modelPicker"]["options"]] == derived_rows
+        first = apply(None)
+        assert [row["model"] for row in first["modelPicker"]["options"]] == derived_rows
 
         managed = apply({"modelPicker": ADMIN_NATIVE_PICKER})
         assert managed["modelPicker"] == ADMIN_NATIVE_PICKER, managed
 
-        assert [row["model"] for row in apply(None)["modelPicker"]["options"]] == derived_rows
+        # Withdrawing the admin's picker restores the derived catalog whole: the stale-leaf
+        # withdrawal must not strip keys (e.g. replaceBuiltInOptions) the overlay just rendered.
+        restored = apply(None)
+        assert restored["modelPicker"] == first["modelPicker"], restored
+        assert restored["modelPicker"]["replaceBuiltInOptions"] is True
 
     def test_static_model_list_outranks_admin_native_model_picker(self, tmp_path, monkeypatch):
         # `models.sources` turns the ownership table's `models` feature on: ug writes the static
@@ -2564,6 +2569,68 @@ class TestWriteToolConfigManagedSettings:
             "system.ai.claude-opus-4-8",
             "system.ai.glm-5-3",
         ]
+
+    @pytest.mark.parametrize(
+        "admin_settings",
+        [{"availableModels": ["system.ai.glm-5-3"]}, {"enforceAvailableModels": True}],
+        ids=["available-models", "enforce-available-models"],
+    )
+    def test_admin_allow_list_keys_pass_through_beside_derived_picker(
+        self, tmp_path, monkeypatch, admin_settings
+    ):
+        # availableModels/enforceAvailableModels filter the picker's rows rather than replace
+        # them, so they never stand the derived catalog down: the admin's key passes through
+        # next to ug's family rows.
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        manifest = _picker_manifest(native_settings=admin_settings)
+        monkeypatch.setattr(
+            claude,
+            "refresh_managed_config",
+            lambda *a, **kw: _managed_config_result(manifest),
+        )
+        state = resolve_state(manifest, {"workspace": WS, "codex_models": []}, "claude")
+
+        claude.write_tool_config(state, None, derive_managed_model_inputs=True)
+
+        managed = json.loads(managed_path.read_text())
+        for key, value in admin_settings.items():
+            assert managed[key] == value, managed
+        assert managed["modelPicker"]["replaceBuiltInOptions"] is True, managed
+        assert [row["model"] for row in managed["modelPicker"]["options"]] == [
+            "system.ai.claude-opus-4-8[1m]",
+            "system.ai.claude-sonnet-4-6[1m]",
+            "system.ai.claude-haiku-4-5",
+            "system.ai.claude-fable-5-1",
+        ]
+
+    def test_admin_enforce_available_models_survives_curation(self, tmp_path, monkeypatch):
+        # The admin enforces their allow-list without curating models, then curates sources:
+        # the now-reserved leaf turns stale, but the withdrawal must not delete the
+        # enforceAvailableModels the static overlay itself renders (nor KeyError recording it).
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        sources = ["system.ai.claude-opus-4-8", "system.ai.glm-5-3"]
+
+        def apply(*, native_settings: dict | None, curated: bool) -> dict:
+            manifest = _picker_manifest(
+                native_settings=native_settings, sources=sources if curated else None
+            )
+            monkeypatch.setattr(
+                claude,
+                "refresh_managed_config",
+                lambda *a, **kw: _managed_config_result(manifest),
+            )
+            state = resolve_state(manifest, {"workspace": WS, "codex_models": []}, "claude")
+            claude.write_tool_config(state, None, derive_managed_model_inputs=True)
+            return json.loads(managed_path.read_text())
+
+        uncurated = apply(native_settings={"enforceAvailableModels": True}, curated=False)
+        assert uncurated["enforceAvailableModels"] is True
+        assert "availableModels" not in uncurated
+
+        curated = apply(native_settings={"enforceAvailableModels": True}, curated=True)
+        assert curated["enforceAvailableModels"] is True, curated
+        assert curated["availableModels"] == sources
+        assert [row["model"] for row in curated["modelPicker"]["options"]] == sources
 
     @pytest.mark.parametrize(
         ("ug_version", "agent_version"),
