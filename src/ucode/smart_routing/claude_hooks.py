@@ -79,6 +79,10 @@ def first_prompt_hold_owns(prompt: object) -> bool:
         or prompt.lstrip().startswith("/")
     ):
         return False
+    try:
+        digest = held_prompt_digest(prompt)
+    except UnicodeError:
+        return False
     path = Path(socket_path)
     if not path.exists():
         return False
@@ -88,7 +92,7 @@ def first_prompt_hold_owns(prompt: object) -> bool:
         record = HOLD_PENDING
     except (OSError, UnicodeError):
         return False
-    if record != HOLD_PENDING and record != held_prompt_digest(prompt):
+    if record != HOLD_PENDING and record != digest:
         return False
     # A stale socket and digest can survive failed cleanup; only a live hold owns a prompt.
     if not hasattr(socket, "AF_UNIX"):

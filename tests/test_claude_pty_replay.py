@@ -634,6 +634,55 @@ class TestLongBlockedPrompt:
 # ---------------------------------------------------------------------------
 
 
+class TestFirstPromptHoldOwnership:
+    @pytest.fixture
+    def live_hold(self, tmp_path, monkeypatch):
+        from ucode.smart_routing import claude_hooks
+
+        socket_path = tmp_path / "first.sock"
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        stop, ready = threading.Event(), threading.Event()
+        server = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            _route_sonnet,
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        try:
+            assert ready.wait(5)
+            yield socket_path
+        finally:
+            stop.set()
+            server.join(5)
+            assert not server.is_alive()
+
+    def test_enabled_hold_owns_eligible_prompt(self, live_hold):
+        from ucode.smart_routing import claude_hooks
+
+        assert claude_hooks.first_prompt_hold_owns("private task")
+
+    def test_disabled_hold_does_not_own_prompt(self, live_hold, monkeypatch):
+        from ucode.smart_routing import claude_hooks
+
+        monkeypatch.delenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV)
+        assert not claude_hooks.first_prompt_hold_owns("private task")
+
+    def test_failed_hold_record_lookup_does_not_claim_prompt(self, live_hold, monkeypatch):
+        from ucode.smart_routing import claude_hooks
+
+        record = claude_hooks.held_prompt_record(live_hold)
+        read_text = Path.read_text
+
+        def unreadable(path, *args, **kwargs):
+            if path == record:
+                raise PermissionError("hold record unavailable")
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", unreadable)
+        assert not claude_hooks.first_prompt_hold_owns("private task")
+
+
 class TestOnSubmittedPromptCallback:
     def test_hold_record_is_private_and_removed_at_shutdown(self, tmp_path):
         from ucode.smart_routing.claude_hooks import held_prompt_record
@@ -695,6 +744,34 @@ class TestOnSubmittedPromptCallback:
         finally:
             stop.set()
             server.join(5)
+            assert not server.is_alive()
+
+    @pytest.mark.parametrize("phase", ["pending", "after_request"])
+    def test_invalid_unicode_never_leaves_a_claimed_hold(self, tmp_path, monkeypatch, phase):
+        from ucode.smart_routing import claude_hooks
+
+        socket_path = tmp_path / "first.sock"
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        stop, ready = threading.Event(), threading.Event()
+        server = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            _route_sonnet,
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        try:
+            assert ready.wait(5)
+            if phase == "pending":
+                assert not claude_hooks.first_prompt_hold_owns("\ud800")
+            else:
+                response = claude_pty.request_first_prompt_route(socket_path, {"prompt": "\ud800"})
+                assert response["action"] == "allow"
+                assert not claude_hooks.first_prompt_hold_owns("later prompt")
+        finally:
+            stop.set()
+            server.join(5)
+            assert not server.is_alive()
 
     def test_inflight_hold_owns_prompt_until_the_routing_decision(self, tmp_path, monkeypatch):
         from ucode.smart_routing import claude_hooks

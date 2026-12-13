@@ -110,7 +110,6 @@ from ucode.smart_routing.config import (
     selected_version,
 )
 from ucode.smart_routing.session_env import (
-    CLAUDE_NATIVE_MARKER_FILE,
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
@@ -477,7 +476,6 @@ def _claude_mod_launch_options(
             if source.get(SESSION_ENV_VAR, "").strip()
             else ""
         ),
-        "orchestratorTurnMarker": CLAUDE_NATIVE_MARKER_FILE,
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",
@@ -675,7 +673,7 @@ def _codex_savings_launch(
             # The first app-server hook needs prices cached before the client can submit a
             # prompt, and a POSIX launch execs this process away, so the fetch cannot
             # outlive startup: refresh only what the fresh cache lacks, bounded in time.
-            cached = pricing.read_price_cache(price_cache) or {}
+            cached = pricing.read_price_cache_keys(price_cache)
             missing = {service for service in services if pricing.model_key(service) not in cached}
             if missing:
                 prepared = threading.Thread(
@@ -728,12 +726,6 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": "",
                     "title": "Orchestrator delegation instructions",
                     "description": "Agent tool guidance for an eligible orchestration launch",
-                },
-                "orchestratorTurnMarker": {
-                    "type": "string",
-                    "default": "",
-                    "title": "Native-turn marker",
-                    "description": "File beside the session controls that marks a turn routed to native work",
                 },
                 "installedSkillRecord": {
                     "type": "string",
@@ -1063,11 +1055,10 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     def complete(output: dict | None) -> dict | None:
-        # A missing _legacy_hook_registered comes from a caller predating the contract
-        # (the mod on main), which cannot vouch that no legacy PreToolUse hook is
-        # registered: the marker is written so such a hook cannot route the same spawn
-        # a second time. Only an explicit False, sent once the mod has read the
-        # session settings and verified no legacy hook is registered, skips it.
+        # Only an explicit False (the mod verified no legacy hook) skips the dedupe
+        # marker; a missing flag cannot vouch, so the marker is written. The marker
+        # must not depend on the orchestrator feature: routing stays on with the
+        # orchestrator off, and a legacy hook would then route the spawn twice.
         if not hook_output and payload.get("_legacy_hook_registered") is not False:
             orchestrator.note_mod_route(payload)
         return output
@@ -1136,19 +1127,16 @@ def _route_claude_subagent(
                 else None
             )
             fallback = named_model or orchestrator._session_root_model(payload, AGENT_CLAUDE)
-            if (
-                routing_attempted
-                and "reviewer" in orchestrator.spawn_roles(payload)
-                and not orchestrator.installed_skill_active(payload)
-                and orchestrator._delegating_turn(payload, AGENT_CLAUDE)
-            ):
+            # selective_decline itself checks the reviewer role, an installed skill and a
+            # delegating turn, so its verdict on the fallback prices decides both branches.
+            fallback_decline = orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
+            if routing_attempted and fallback_decline:
+                # The router is down, so the pick falls back to the session's root; deny only
+                # when the price gates would decline that fallback anyway. Unknown prices keep
+                # the spawn, exactly as selective_decline treats them.
                 decline = orchestrator.REVIEW_ROUTER_FAILURE_REASON
             else:
-                decline = (
-                    orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
-                    if named_model or routing_attempted
-                    else None
-                )
+                decline = fallback_decline if (named_model or routing_attempted) else None
                 if decline == orchestrator.SELECTIVE_DECLINE_REASON:
                     decline = orchestrator.REVIEW_NO_ROUTE_DECLINE_REASON
             if decline:
