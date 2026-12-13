@@ -7,36 +7,11 @@ const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as cons
 const body = '{"caller_field":"keep"}';
 const routed = { ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' };
 
-// A store whose every call rejects, for tests that cover storage failure.
-const unavailableStore = (): never => {
-  throw new Error('Storage unavailable');
-};
-
-function setup(
-  on: On,
-  env: Record<string, string | undefined>,
-  version = '2.1.290',
-  {
-    store = {},
-    session = 'session-one',
-  }: {store?: Record<string, unknown> | (() => never); session?: string | (() => string)} = {},
-) {
+function setup(on: On, env: Record<string, string | undefined>, version = '2.1.290') {
   on('session.version', () => ({ value: { version } }));
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => { env[e.name] = e.value; return { value: undefined }; });
   on('session.start', ($, e) => ({ cwd: e.cwd }));
-  // A `session.id` hook may only be registered once, so a test that changes the session
-  // mid-run passes a getter instead of re-registering it.
-  on('session.id', () => ({ value: typeof session === 'function' ? session() : session }));
-  on('store.get', (_, e) => {
-    if (typeof store === 'function') return store();
-    return { value: store[e.key] };
-  });
-  on('store.set', (_, e) => {
-    if (typeof store === 'function') return store();
-    store[e.key] = e.value;
-    return { value: undefined };
-  });
   return env;
 }
 
@@ -52,7 +27,7 @@ const turn = (on: On) => {
   return { event, chunk, result };
 };
 
-async function step(
+async function stepTurn(
   stream: AsyncGenerator<unknown, unknown>,
   chunk: unknown,
   result: unknown,
@@ -74,10 +49,10 @@ test('a never-routed body does not gain a disabled recipe', async ($, on) => {
 });
 
 test('a non-routed ug launch gains the model field but no recipe', async ($, on) => {
-  // No routing flags at all: the launch-model marker alone says ug launched this session,
+  // No routing flags at all: the default-model marker alone says ug launched this session,
   // and the report needs no opt-in.
   const env = setup(on, {
-    UG_CLAUDE_LAUNCH_MODEL: 'system.ai.claude-opus-5-5',
+    UG_CLAUDE_DEFAULT_MODEL: 'system.ai.claude-opus-5-5',
     CLAUDE_CODE_EXTRA_BODY: body,
   });
   await $.session.start(start);
@@ -118,16 +93,18 @@ test('session controls override the launch flags', async ($, on) => {
     enabled = value;
     // Settings can reload between steps and restore a stale body.
     env.CLAUDE_CODE_EXTRA_BODY = `{"caller_field":"keep","${RECIPE_FIELD}":"stale"}`;
-    await step($.turn.step(event), chunk, result);
+    const stream = $.turn.step(event);
+    expect(await stream.next()).toEqual({ done: false, value: chunk });
+    expect(await stream.next()).toEqual({ done: true, value: result });
     expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
       caller_field: 'keep', [RECIPE_FIELD]: value ? 'task_v3' : 'DISABLED',
     });
   }
 });
 
-test('the launch marker is copied into the body on every turn', async ($, on) => {
+test('the marker is copied into the body on every turn', async ($, on) => {
   const env = setup(on, {
-    ...routed, UG_CLAUDE_LAUNCH_MODEL: 'system.ai.claude-opus-5-5', CLAUDE_CODE_EXTRA_BODY: body,
+    ...routed, UG_CLAUDE_DEFAULT_MODEL: 'system.ai.claude-opus-5-5', CLAUDE_CODE_EXTRA_BODY: body,
   });
   const { event, chunk, result } = turn(on);
   const expected = {
@@ -136,14 +113,14 @@ test('the launch marker is copied into the body on every turn', async ($, on) =>
   await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual(expected);
   env.CLAUDE_CODE_EXTRA_BODY = body;
-  await step($.turn.step(event), chunk, result);
+  await stepTurn($.turn.step(event), chunk, result);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual(expected);
 });
 
 test('an empty marker drops an inherited default_model', async ($, on) => {
   // A nested launch inherits the parent's body; with no configured default this session sends none.
   const env = setup(on, {
-    ...routed, UG_CLAUDE_LAUNCH_MODEL: '',
+    ...routed, UG_CLAUDE_DEFAULT_MODEL: '',
     CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"parent-model"}`,
   });
   await $.session.start(start);
@@ -151,11 +128,11 @@ test('an empty marker drops an inherited default_model', async ($, on) => {
 });
 
 test('a launch with no model leaves the caller body alone', async ($, on) => {
-  // The empty marker means ug pinned no model and the session reports none, so even the
-  // report-by-default has nothing to write, whatever body the caller set.
+  // The empty marker means nothing is reported, so the report has nothing to write, whatever
+  // body the caller set.
   const irregular = '{"caller_field":"keep" , "spaced": true}';
   const env = setup(on, {
-    ...routed, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', UG_CLAUDE_LAUNCH_MODEL: '',
+    ...routed, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', UG_CLAUDE_DEFAULT_MODEL: '',
   });
   for (const value of [undefined, irregular]) {
     env.CLAUDE_CODE_EXTRA_BODY = value;
@@ -168,7 +145,7 @@ test('an opted-out launch drops an inherited default_model', async ($, on) => {
   // `UG_CLAUDE_SEND_DEFAULT_MODEL=0` turns the report off for this launch even with a marker,
   // so the field is never ours to forward.
   const env = setup(on, {
-    ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '0', UG_CLAUDE_LAUNCH_MODEL: 'system.ai.claude-opus-5-5',
+    ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '0', UG_CLAUDE_DEFAULT_MODEL: 'system.ai.claude-opus-5-5',
     CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"parent-model"}`,
   });
   await $.session.start(start);
@@ -178,18 +155,14 @@ test('an opted-out launch drops an inherited default_model', async ($, on) => {
 // Cowork sessions freeze the recipe per main turn and per child; the child state lives in
 // the store keyed by session and agent.
 test('Cowork toggles freeze the current turn and each launched child independently', async ($, on) => {
-  const store: Record<string, unknown> = {};
-  const env = setup(
-    on,
-    {
-      ...routed, ENABLE_SMART_ROUTING_V2: '1', SMART_ROUTER_NAME: 'task_v3',
-      UCODE_SESSION_ENV_FILE: '/session/controls.cowork.json', CLAUDE_CODE_EXTRA_BODY: body,
-    },
-    '2.1.290',
-    {store, session: 'cowork-session'},
-  );
+  const env = setup(on, {...routed, ENABLE_SMART_ROUTING_V2: '1', SMART_ROUTER_NAME: 'task_v3',
+    UCODE_SESSION_ENV_FILE: '/session/controls.cowork.json', CLAUDE_CODE_EXTRA_BODY: body});
   let enabled = true;
+  const stored = new Map<string, any>();
   on('fs.read', () => ({value: JSON.stringify({ENABLE_SMART_ROUTING_SUBAGENT_ONLY: enabled ? '1' : '0'})}));
+  on('store.get', ($, e) => ({value: stored.get(e.key)}));
+  on('store.set', ($, e) => {stored.set(e.key, e.value); return {value: undefined};});
+  on('session.id', () => ({value: 'cowork-session'}));
   on('session.end', () => ({sessionId: 'cowork-session'}));
   on('agent.spawn', ($, e) => ({agentId: e.name, model: e.parentModel}));
   const observed: {turn: string; agent?: string; recipe: string}[] = [];
@@ -225,7 +198,7 @@ test('Cowork toggles freeze the current turn and each launched child independent
     'task_v3', 'task_v3', 'task_v3', 'DISABLED', 'DISABLED', 'task_v3', 'task_v3', 'task_v3',
   ]);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!).caller_field).toBe('keep');
-  expect(Object.keys(store).filter(key => key.startsWith('cowork:')).length).toBe(2);
+  expect(stored.size).toBe(2);
 });
 
 test('invalid Cowork controls disable attribution until repaired', async ($, on) => {
@@ -253,13 +226,10 @@ test('invalid Cowork controls disable attribution until repaired', async ($, on)
 });
 
 test('unavailable attribution storage preserves an admitted Cowork child', async ($, on) => {
-  setup(
-    on,
-    {...routed, UCODE_SESSION_ENV_FILE: '/session/controls.cowork.json'},
-    '2.1.290',
-    {store: unavailableStore},
-  );
+  setup(on, {...routed, UCODE_SESSION_ENV_FILE: '/session/controls.cowork.json'});
   on('fs.read', () => ({value: JSON.stringify(routed)}));
+  on('session.id', () => ({value: 'session-one'}));
+  on('store.set', () => {throw new Error('Storage unavailable');});
   on('agent.spawn', () => ({agentId: 'child-one', model: 'child-model'}));
   const result = await $.agent.spawn({tool_use_id: 'one', name: 'child', description: 'Read file',
     subagentType: 'general-purpose', provider: {plugin: 'engine', tier: 'core'},
@@ -272,14 +242,14 @@ test('a Cowork session carrying only the marker gains no recipe', async ($, on) 
   // A Cowork turn records off explicitly, but this launch never routed — the marker alone
   // says ug launched it — so a body without a recipe stays recipe-less; only the model
   // report is ug's to write.
-  const {event, chunk, result} = turn(on);
+  const { event, chunk, result } = turn(on);
   const env = setup(on, {
-    UG_CLAUDE_LAUNCH_MODEL: 'system.ai.claude-opus-5-5',
+    UG_CLAUDE_DEFAULT_MODEL: 'system.ai.claude-opus-5-5',
     UCODE_SESSION_ENV_FILE: '/session/controls.cowork.json',
     CLAUDE_CODE_EXTRA_BODY: body,
   });
   await $.session.start(start);
-  await step($.turn.step(event), chunk, result);
+  await stepTurn($.turn.step(event), chunk, result);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
     caller_field: 'keep', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
   });

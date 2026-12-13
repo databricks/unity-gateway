@@ -331,12 +331,17 @@ A failed write attempts to restore prior values and reports failure; the native 
 The launch and explicit toggles replace any existing `smart_router_recipe_name` body field.
 The gateway must support body-recipe parsing.
 
-Every ug launch — a nested `ug claude` included — gets `default_model` merged into the body,
-routed or not. It is the default model from the session's settings: ug's or the workspace's
-configured default, Auto's main model, or Claude's settings `model` (managed, then project-local,
-project, and user). A `--model` on the command line, a resume's `--model`, and Claude's runtime
-model never feed it, and the field is absent when no setting exists. An `env.ANTHROPIC_MODEL` in a settings file is read ahead of any `model`, and a static-Auto launch with a saved preference reports none. The launch resolves the
-value into the marker, and the mod copies a non-empty marker into the body:
+A ug-launched session — a nested `ug claude` included — gets `default_model` merged into the
+body, routed or not, whenever the recipe mod is installed and a default model resolves. The
+value is the session's configured default: the workspace's managed default, else the first
+one Claude's own settings files set (managed and its drop-ins, project-local, project, then
+user, with an `env.ANTHROPIC_MODEL` read ahead of a `model` within each file). An Auto alias
+at the winning tier reports its target model, resolved through ug's Auto configuration; one
+that cannot be verified reports nothing. ug's own choices never feed it: a `--model` on the
+command line, a resume's `--model`, a budget recommendation, the model `ug configure`
+wrote, and ug's `ucode-settings.json` are all excluded, and the field is absent when no
+default resolves. The launch resolves the value into the `UG_CLAUDE_DEFAULT_MODEL` marker,
+and the mod copies a non-empty marker into the body:
 
 - `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts a launch out; a launch the mod manages that opted
   out drops the field, inherited or not. An empty marker drops it too.
@@ -346,9 +351,9 @@ value into the marker, and the mod copies a non-empty marker into the body:
   non-empty marker. A nested `ug claude` sets its own.
 
 The managed mod files changed, so run bare or `--global` `ug configure` once after
-upgrading (`--user` and `UG_SKIP_OS_SETTINGS=1` runs don't install the recipe mod). On a
-machine carrying the published-config marker, a bare run skips the machine-wide files, so
-only the administrator's managed or `--global` run updates the mod.
+upgrading (`--user` and `UG_SKIP_OS_SETTINGS=1` runs install no machine-wide files and
+remove nothing). On a machine carrying the published-config marker, a bare run skips the
+machine-wide files, so only the administrator's managed or `--global` run updates the mod.
 
 The baseline comes from native plugin options and survives `/clear`, `/compact`, and
 plugin reloads. Toggles affect future requests and newly spawned hooks; already running

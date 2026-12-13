@@ -1541,8 +1541,6 @@ class TestV2Launch:
         else:
             refresh_prices.assert_not_called()
         assert captured["argv"][3:5] == ["--model", "opus"]
-        # The user's own `--model` never becomes the configured default in the marker.
-        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == ""
         assert captured["argv"][-1] == "--debug"
         assert captured["routed_model"] == claude_pty.FirstPromptRoute(
             model="system.ai.claude-sonnet-5[1m]",
@@ -1918,8 +1916,6 @@ class TestV2Launch:
         assert {k: v for k, v in captured["modelOverrides"].items() if is_auto_model(k)} == {
             auto_variant(rows[0]): models[0]
         }
-        # The managed picker names a row, not a configured default, so the marker stays empty.
-        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == ""
 
     def test_auto_launch_serves_configured_static_catalog_row(self, tmp_path, monkeypatch):
         """A managed static Auto catalog drives the mod without a custom-model slot.
@@ -1997,9 +1993,6 @@ class TestV2Launch:
         assert auto["staticModel"] == auto_variant(rows[0])
         assert auto["preferSaved"] is True
         assert captured["argv"][captured["argv"].index("--model") + 1] == auto_variant(rows[0])
-        # Static Auto without a launch model starts on the saved main model, which only
-        # the routing mod holds: no launch model is reported for the alias.
-        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == ""
         assert [row["model"] for row in auto["models"]] == models
         assert {row["autoModel"] for row in auto["models"]} == set(aliases)
         # The managed aliases stay in the managed file; launch settings carry no copies.
@@ -2926,9 +2919,7 @@ class TestV2HeadlessClaude:
     """Print-mode launches route the prompt before launch instead of through the PTY."""
 
     @staticmethod
-    def _launch(
-        monkeypatch, tmp_path, tool_args, *, stdin=None, route=None, exit_code=0, default_model=None
-    ):
+    def _launch(monkeypatch, tmp_path, tool_args, *, stdin=None, route=None, exit_code=0):
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
@@ -2989,7 +2980,6 @@ class TestV2HeadlessClaude:
                 binary="claude",
                 user_settings_path=tmp_path / "settings.json",
                 launch_model=None,
-                default_model=default_model,
                 compose_settings=lambda args: ({}, list(args)),
                 launch_model_args=claude._launch_model_args,
                 model_name=claude._maybe_add_1m_suffix,
@@ -3027,31 +3017,6 @@ class TestV2HeadlessClaude:
 
         assert prompts == []
         assert launched["argv"].count("--model") == 1
-
-    def test_print_mode_reports_the_model_before_routing(self, tmp_path, monkeypatch):
-        """The marker names the model the session would have used without the router."""
-        launched, _prompts = self._launch(
-            monkeypatch,
-            tmp_path,
-            ["-p", "fix the parser"],
-            default_model="system.ai.claude-opus-4-8",
-        )
-        argv = launched["argv"]
-        assert argv[argv.index("--model") + 1] == "system.ai.claude-sonnet-5[1m]"
-        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == "system.ai.claude-opus-4-8"
-
-    def test_forwarded_model_does_not_override_the_launch_marker(self, tmp_path, monkeypatch):
-        """A caller's `--model` drops ug's own on the routed path too, but the configured
-        default still rides the marker — a resume then overwrites the stored snapshot."""
-        launched, _prompts = self._launch(
-            monkeypatch,
-            tmp_path,
-            ["-p", "fix the parser", "--model", "caller-model"],
-            default_model="system.ai.claude-opus-4-8",
-        )
-        assert launched["argv"].count("--model") == 1
-        assert launched["argv"][launched["argv"].index("--model") + 1] == "caller-model"
-        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == "system.ai.claude-opus-4-8"
 
     def test_router_failure_launches_on_claude_default(self, tmp_path, monkeypatch, capsys, caplog):
         caplog.set_level("DEBUG", logger="ucode.smart_routing.v2")

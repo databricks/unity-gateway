@@ -334,12 +334,13 @@ Relayed launches are unaffected.
 ### Default-model reporting for Claude Code
 
 A `ug claude` launch sends `default_model` to the gateway, routed or not, when the managed
-recipe mod that writes the field is installed (bare or `--global` `ug configure`; on a machine
-carrying the published-config marker, a bare run skips the machine-wide files, so only the
-administrator's managed or `--global` run installs it). A `--user` or `UG_SKIP_OS_SETTINGS=1`
-install sends nothing. `default_model` is the default model from the session's settings (ug's or the workspace's configured default, Auto's main model, or Claude's settings `model`); it is absent when none is configured, and a static-Auto launch with a saved preference reports none. A `--model` never feeds it. `UG_CLAUDE_SEND_DEFAULT_MODEL=0` (any
-false value: `0`, `false`, `no`, `off`) opts a launch out; see
-[docs/claude-mod.md](docs/claude-mod.md) for the rules.
+recipe mod that writes the field is installed (bare or `--global` `ug configure`; a `--user`
+or `UG_SKIP_OS_SETTINGS=1` run installs no machine-wide files and removes nothing, and on a
+machine carrying the published-config marker only the administrator's managed or `--global`
+run does). The field is the session's configured default model — the workspace's managed
+default, else what Claude's own settings files set — absent when none resolves, and a
+`--model` never feeds it. `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts a launch out. The resolution
+rules live in [docs/claude-mod.md](docs/claude-mod.md).
 
 ### TLS certificates behind an inspection proxy
 

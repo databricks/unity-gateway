@@ -162,9 +162,9 @@ from .request_tags import request_tags_header_value
 GATEWAY_MODEL_DISCOVERY_ENV_VAR = "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY"
 # If set, Claude Code launches in headless mode instead of the interactive login flow.
 CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
-# The launch's model, empty when it pins none: the recipe mod reads it to tell a ug launch
-# from a foreign one and to report `default_model` for it.
-CLAUDE_LAUNCH_MODEL_ENV_VAR = "UG_CLAUDE_LAUNCH_MODEL"
+# The session's configured default model, empty when none resolves: the recipe mod reads it
+# to tell a ug launch from a foreign one and to report `default_model` for it.
+CLAUDE_DEFAULT_MODEL_ENV_VAR = "UG_CLAUDE_DEFAULT_MODEL"
 CLAUDE_CONFIG_DIR = Path.home() / ".claude"
 CLAUDE_SETTINGS_PATH = CLAUDE_CONFIG_DIR / "ucode-settings.json"
 CLAUDE_CODE_CONFIG_PATH = Path.home() / ".claude.json"
@@ -3039,7 +3039,9 @@ def _denies_web_search_or_unreadable(path: Path) -> bool:
 
 
 def native_settings_paths() -> tuple[Path, ...]:
-    """Native managed, user and project settings that can affect a Claude launch."""
+    """Native settings that can affect a Claude launch, in Claude's own precedence order:
+    the managed file and its drop-ins, then project-local and project settings (nearest
+    directory first), then the user file."""
     managed_path = _managed_settings_path()
     config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     directories = [Path.cwd(), *Path.cwd().parents]
@@ -3057,12 +3059,12 @@ def native_settings_paths() -> tuple[Path, ...]:
             if managed_path
             else []
         ),
-        Path(config_dir) / "settings.json" if config_dir else CLAUDE_USER_SETTINGS_PATH,
         *(
             d / ".claude" / name
             for d in directories
-            for name in ("settings.json", "settings.local.json")
+            for name in ("settings.local.json", "settings.json")
         ),
+        Path(config_dir) / "settings.json" if config_dir else CLAUDE_USER_SETTINGS_PATH,
     )
 
 
@@ -3117,34 +3119,62 @@ def _compose_v2_settings(
     return settings, remaining
 
 
-def _claude_settings_default_model() -> str | None:
-    """The `model` (or `env.ANTHROPIC_MODEL`) Claude's settings files set, in Claude's precedence:
-    managed, project-local, project, then user. Auto aliases are skipped; their target is
-    resolved from the launch's own configuration."""
-    from ucode.agents.claude_auto import is_auto_model
+def settings_default_model(state: dict) -> str | None:
+    """The default model a Claude session is configured with: the workspace's managed
+    default, else the first one Claude's own settings files set."""
+    from ucode.agents.claude_auto import auto_model_target, is_auto_model, model_available
 
-    cwd_claude = Path.cwd() / ".claude"
-    paths = [
-        _managed_settings_path(),
-        cwd_claude / "settings.local.json",
-        cwd_claude / "settings.json",
-        CLAUDE_USER_SETTINGS_PATH,
-    ]
-    documents = [read_json_safe(path) for path in paths if path is not None]
-    # Claude reads an env ANTHROPIC_MODEL ahead of any settings `model`, in any tier.
-    env_models = [
-        doc.get("env", {}).get("ANTHROPIC_MODEL") if isinstance(doc.get("env"), dict) else None
-        for doc in documents
-    ]
-    candidates = env_models + [doc.get("model") for doc in documents]
-    return next(
-        (
-            model
-            for model in candidates
-            if isinstance(model, str) and model and not is_auto_model(model)
-        ),
-        None,
-    )
+    model = state.get("claude_default_model")
+    if not (isinstance(model, str) and model):
+        model = _settings_default_model_from_files()
+    if not (isinstance(model, str) and model):
+        return None
+    if not is_auto_model(model):
+        return model
+    # An Auto alias stands for its target model; one that cannot be verified reports
+    # nothing, never a lower tier's model.
+    managed_path = _managed_settings_path()
+    managed = read_json_safe(managed_path) if managed_path is not None else {}
+    for source in (managed, read_json_safe(CLAUDE_SETTINGS_PATH)):
+        overrides = source.get("modelOverrides")
+        if isinstance(overrides, dict):
+            target = overrides.get(model, overrides.get(model + "[1m]"))
+            if isinstance(target, str) and not is_auto_model(target):
+                return target
+    target = auto_model_target(model)
+    if target and model_available(target, managed):
+        return target
+    return None
+
+
+def _settings_default_model_from_files() -> str | None:
+    """The first default model set in Claude's settings files: the managed file and its
+    drop-ins, then project-local, project, and user, with an ``env.ANTHROPIC_MODEL`` read
+    ahead of a ``model`` within each file. ug's own files and picks never feed this."""
+    managed_path = _managed_settings_path()
+    # A managed env.ANTHROPIC_MODEL ug itself last applied is its launch pick, not a
+    # configured default, so the administrator's own — or a lower tier — wins instead.
+    applied = managed_file_snapshots("claude", _parse_managed_settings).last_applied_by_ug or {}
+    applied_env = applied.get("env")
+    ug_applied_model = applied_env.get("ANTHROPIC_MODEL") if isinstance(applied_env, dict) else None
+    for path in native_settings_paths():
+        try:
+            settings = read_native_settings(path)
+        except (OSError, RuntimeError, ValueError):
+            continue  # An unreadable scope sets no model.
+        env = settings.get("env")
+        env_model = env.get("ANTHROPIC_MODEL") if isinstance(env, dict) else None
+        if path == managed_path and env_model == ug_applied_model:
+            env_model = None
+        model = env_model if isinstance(env_model, str) and env_model else settings.get("model")
+        if isinstance(model, str) and model:
+            return model
+    return None
+
+
+def _set_default_model_marker(state: dict) -> None:
+    """Set the marker whose value the recipe mod reports as ``default_model``."""
+    os.environ[CLAUDE_DEFAULT_MODEL_ENV_VAR] = settings_default_model(state) or ""
 
 
 def _launch_model_args(tool_args: list[str], launch_model: str | None) -> list[str]:
@@ -3602,6 +3632,9 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     binary = SPEC["binary"]
     workspace = state.get("workspace")
     relayed = bool(state.get("claude_relayed"))
+    # The relayed, routed and direct children all inherit the process environment, so the
+    # marker is set once here rather than per launch path.
+    _set_default_model_marker(state)
     # Routing can enable discovery late; refresh after proxy setup and before either handoff.
     if (
         workspace
@@ -3617,12 +3650,6 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         relayed_start_model = options.user_pinned_model or options.launch_model
         if relayed_start_model:
             relayed_start_model = maybe_add_gpt_1m_suffix(relayed_start_model)
-        # The configured default only; a caller's `--model` never feeds the marker.
-        os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = (
-            maybe_add_gpt_1m_suffix(options.launch_model)
-            if options.launch_model
-            else _claude_settings_default_model() or ""
-        )
         _launch_relayed(
             state, binary, [*_launch_model_args(tool_args, relayed_start_model), *tool_args]
         )
@@ -3639,8 +3666,11 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     # Launch-only start model (e.g. a budget recommendation) that differs from the model `ug
     # configure` wrote to ANTHROPIC_MODEL. A managed ANTHROPIC_MODEL outranks the process env and
     # --settings, so only Claude Code's own `--model` flag can override it without a file write.
-    # A pinned `--model` still wins the argv through `start_model`; the default stays for the marker.
-    session_model = maybe_add_gpt_1m_suffix(options.launch_model) if options.launch_model else None
+    session_model = (
+        maybe_add_gpt_1m_suffix(options.launch_model)
+        if options.launch_model and not pinned_model
+        else None
+    )
     managed_path = _managed_settings_path()
     managed = read_json_safe(managed_path) if managed_path is not None else {}
     managed_env = managed.get("env")
@@ -3710,7 +3740,6 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 user_settings_path=CLAUDE_USER_SETTINGS_PATH,
                 launch_model=pinned_model,
                 default_model=session_model,
-                settings_default_model=_claude_settings_default_model(),
                 orchestrator_root_model=managed_model,
                 compose_settings=functools.partial(
                     _compose_v2_settings, server_side_web_search=server_side_search
@@ -3769,10 +3798,6 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         }
         settings_override = _merge_claude_settings(settings_override or {}, {"env": fallback_env})
         os.environ.update(fallback_env)
-    # The configured default, never the user's `--model`; empty when none is configured.
-    os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = (
-        session_model or _claude_settings_default_model() or ""
-    )
     if relayed:
         _launch_relayed(
             state,

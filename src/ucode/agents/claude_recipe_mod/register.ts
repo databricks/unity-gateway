@@ -10,9 +10,11 @@ import { isRoutingEnabled } from './routing-state.ts';
 // beside ug-headers as the organization's mod and lists it with it in the managed prepend tier.
 // A `/smart-router` toggle lands in the environment during its command, and this mod re-reads
 // the flags on every turn step, so the next request carries it whatever the order of the mods.
-// Only the recipe and launch-model fields in the request body are managed; other fields and
-// unrouted bodies are left untouched. The mod also tags Claude's entrypoint for published
-// configurations, which enable the recipe mod without the launch-header mod.
+// Only the recipe and default-model fields in the request body are managed: a ug launch —
+// routed or carrying its default-model marker — gains `default_model` from the marker, while
+// other fields and sessions ug did not launch are left untouched. The mod also tags Claude's
+// entrypoint for published configurations, which enable the recipe mod without the
+// launch-header mod.
 
 // Preserve Claude's entrypoint for gateway interaction-mode parsing.
 export function withEntrypoint(headers: string | undefined, interactive: boolean | undefined, runningVersion?: string): string | undefined {
@@ -92,11 +94,12 @@ async function apply(
   recordDisabledRecipe = false,
 ): Promise<void> {
   if (flags === undefined) flags = await routingFlags($);
-  const launchModel = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
-  // A ug launch carries routing flags or its launch-model marker; neither means the
+  const routed = flags !== null;
+  const defaultModel = await $.env.get('UG_CLAUDE_DEFAULT_MODEL');
+  // A ug launch carries routing flags or its default-model marker; neither means the
   // session is not ug's, and its body is left alone. The marker is inherited by a plain
   // claude subprocess of a ug session, which counts as part of that session.
-  if (flags === null && typeof launchModel !== 'string') return;
+  if (!routed && typeof defaultModel !== 'string') return;
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
   let body: Record<string, unknown>;
   try {
@@ -109,22 +112,22 @@ async function apply(
   // The recipe: a routed session carries one, a disabled session only rewrites one already
   // there, and a body ug never routed gains none.
   let recipe: string | undefined;
-  if (flags !== null && isRoutingEnabled(flags)) {
+  if (routed && isRoutingEnabled(flags)) {
     const configured = await $.env.get('SMART_ROUTER_NAME');
     recipe = typeof configured === 'string' && configured.trim() ? configured : DEFAULT_RECIPE;
-  } else if (flags !== null && recordDisabledRecipe) {
+  } else if (routed && recordDisabledRecipe) {
     // Explicit task controls record off even when a settings reload dropped the recipe field;
     // a session carrying only the marker never routed, so nothing is recorded for it.
     recipe = DISABLED_RECIPE;
-  } else if (flags !== null && RECIPE_FIELD in body) {
+  } else if (routed && RECIPE_FIELD in body) {
     recipe = DISABLED_RECIPE;
   }
-  // The model field is the launch marker, which ug resolves from settings; an empty marker or
-  // the opt-out drops any inherited field.
+  // The default-model field is the launch's marker, which ug resolves from the session's
+  // settings; an empty marker or the opt-out drops any inherited field.
   const fields: Record<string, unknown> = {};
   if (recipe !== undefined && body[RECIPE_FIELD] !== recipe) fields[RECIPE_FIELD] = recipe;
-  if (!envDisabled(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL')) && typeof launchModel === 'string' && launchModel) {
-    if (body[DEFAULT_MODEL_FIELD] !== launchModel) fields[DEFAULT_MODEL_FIELD] = launchModel;
+  if (!envDisabled(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL')) && typeof defaultModel === 'string' && defaultModel) {
+    if (body[DEFAULT_MODEL_FIELD] !== defaultModel) fields[DEFAULT_MODEL_FIELD] = defaultModel;
   } else if (DEFAULT_MODEL_FIELD in body) {
     fields[DEFAULT_MODEL_FIELD] = undefined; // Dropped by the JSON merge.
   }

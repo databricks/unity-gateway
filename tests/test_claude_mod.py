@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from ucode.agents import claude, claude_auto
+from ucode.agents import claude
 from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import config, route_validation, routing, v2
 
@@ -51,8 +51,8 @@ def test_plugin_contains_mod_entry_point(tmp_path):
 
 
 def test_the_mods_default_recipe_matches_the_launch_default():
-    """The recipe mod reads these values as literals, so a rename or edit on either side
-    must fail here rather than silently disable it."""
+    """The recipe mod bundles these constants, and it is the only extra-body writer: its fallback
+    recipe must not drift from the launch-side default in ``routing.ROUTER_NAME``."""
     constants = (
         Path(v2.__file__).parents[1] / "agents" / "claude_mods" / "constants.ts"
     ).read_text(encoding="utf-8")
@@ -61,8 +61,7 @@ def test_the_mods_default_recipe_matches_the_launch_default():
 
 
 def test_the_mods_timeout_reason_matches_route_validation():
-    """The recipe mod reads these values as literals, so a rename or edit on either side
-    must fail here rather than silently disable it."""
+    """The mod records a startup check with no result like the Python timeout."""
     constants = (
         Path(v2.__file__).parents[1] / "agents" / "claude_mods" / "constants.ts"
     ).read_text(encoding="utf-8")
@@ -70,26 +69,13 @@ def test_the_mods_timeout_reason_matches_route_validation():
     assert match and match.group(1) == route_validation.TIMED_OUT_FAILURE_REASON
 
 
-def test_the_mods_auto_alias_matches_claude_auto():
-    """The recipe mod reads these values as literals, so a rename or edit on either side
-    must fail here rather than silently disable it."""
-    constants = (
-        Path(v2.__file__).parents[1] / "agents" / "claude_mods" / "constants.ts"
-    ).read_text(encoding="utf-8")
-    model = re.search(r"export const AUTO_MODEL = '([^']+)'", constants)
-    prefix = re.search(r"export const AUTO_MODEL_PREFIX = '([^']+)'", constants)
-    assert model and prefix
-    assert model.group(1) == claude_auto.AUTO_MODEL
-    assert prefix.group(1) == claude_auto.AUTO_PREFIX
-
-
 def test_the_mods_marker_matches_the_launch_constant():
-    """The recipe mod reads these values as literals, so a rename or edit on either side
-    must fail here rather than silently disable it."""
+    """The recipe mod reads the marker as a literal, so a rename or edit on either side must
+    fail here rather than silently stop reporting the default model."""
     register = (
         Path(v2.__file__).parents[1] / "agents" / "claude_recipe_mod" / "register.ts"
     ).read_text(encoding="utf-8")
-    assert re.search(rf"env\.get\('{claude.CLAUDE_LAUNCH_MODEL_ENV_VAR}'\)", register)
+    assert re.search(rf"env\.get\('{claude.CLAUDE_DEFAULT_MODEL_ENV_VAR}'\)", register)
 
 
 def test_native_subagent_statusline_command(tmp_path):

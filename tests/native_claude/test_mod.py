@@ -764,10 +764,7 @@ def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
     controls = session_env.start_session(env)
     try:
         with Session(native_binary, tmp_path / "routed", env) as session:
-            body = dict(session.observe()["body"])
-            # The launch-model report is on by default; its value is not this test's subject.
-            body.pop("default_model", None)
-            assert body == {
+            assert session.observe()["body"] == {
                 "caller_field": "keep",
                 "smart_router_recipe_name": "task_v3",
             }
@@ -778,9 +775,7 @@ def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
                 # A turn applies the managed mod's write before the next request, as it does
                 # for the header mod's variables.
                 session.send("Reply OK.", expect_error=True)
-                body = dict(session.observe()["body"])
-                body.pop("default_model", None)
-                assert body == {
+                assert session.observe()["body"] == {
                     "caller_field": "keep",
                     "smart_router_recipe_name": recipe,
                 }
@@ -794,39 +789,21 @@ DEFAULT_MODEL_REPLY = {
 }
 
 
-def test_default_model_is_absent_without_a_configured_default(native_binary, tmp_path):
-    """Without ug's marker there is no configured default, so the session's own Opus model is
-    not reported; the field stays absent."""
-    with Session(
-        native_binary,
-        tmp_path / "default",
-        {
-            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
-            "SMART_ROUTER_NAME": "task_v3",
-            "ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.claude-opus-9-9[1m]",
-        },
-        model=None,
-    ) as session:
-        session.send("Reply OK.", expect_error=True)
-        launched = session.observe()
-    assert dict(launched["body"]) == {"caller_field": "keep", "smart_router_recipe_name": "task_v3"}
-
-
 @pytest.mark.parametrize(
     ("session_env", "extra_env", "default_model", "recipe", "switch_model"),
     [
         # The configured default from ug's marker rides the body beside the recipe.
         (
             {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"},
-            {"UG_CLAUDE_LAUNCH_MODEL": "claude-sonnet-4-6"},
+            {"UG_CLAUDE_DEFAULT_MODEL": "claude-sonnet-4-6"},
             "claude-sonnet-4-6",
             "task_v3",
             True,
         ),
-        # The opt-out turns the report off; the recipe still rides the body.
+        # The opt-out turns the report off despite the marker; the recipe still rides the body.
         (
             {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"},
-            {"UG_CLAUDE_SEND_DEFAULT_MODEL": "0"},
+            {"UG_CLAUDE_DEFAULT_MODEL": "claude-sonnet-4-6", "UG_CLAUDE_SEND_DEFAULT_MODEL": "0"},
             None,
             "task_v3",
             False,
@@ -834,7 +811,7 @@ def test_default_model_is_absent_without_a_configured_default(native_binary, tmp
         # No routing flags at all: the marker alone says ug launched this session.
         (
             {},
-            {"UG_CLAUDE_LAUNCH_MODEL": "claude-haiku-4-5-20251001"},
+            {"UG_CLAUDE_DEFAULT_MODEL": "claude-haiku-4-5-20251001"},
             "claude-haiku-4-5-20251001",
             None,
             False,
@@ -874,7 +851,7 @@ def test_default_model_reaches_the_gateway_request_body(
         else:
             assert request["smart_router_recipe_name"] == recipe
     if switch_model:
-        # The switch changed the wire's model, but not the launch-model field.
+        # The switch changed the wire's model, but not the default-model field.
         assert requests[-1]["model"] != requests[0]["model"]
 
 

@@ -1312,7 +1312,6 @@ def launch_claude(
     launch_model_args: Callable[[list[str], str | None], list[str]],
     model_name: Callable[[str], str],
     default_model: str | None = None,
-    settings_default_model: str | None = None,
     orchestrator_root_model: str | None = None,
     relayed: bool = False,
     discovery_catalog: AnthropicModelCatalog | None = None,
@@ -1320,7 +1319,6 @@ def launch_claude(
     """Launch Claude in the first-prompt routing PTY wrapper."""
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
     from ucode.agents.claude import (
-        CLAUDE_LAUNCH_MODEL_ENV_VAR,
         GATEWAY_MODEL_DISCOVERY_ENV_VAR,
         relayed_launch_args,
         resolve_picker_model_id,
@@ -1681,12 +1679,6 @@ def launch_claude(
                 _write_routed_claude_plugin(plugin_dir)
             except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
                 raise ClaudeRoutingSetupError("Failed to write Claude smart-routing files") from exc
-            # The configured default: ug's, the workspace's or Claude's settings. A `--model`
-            # never feeds it; Auto's alias resolves to its main model.
-            report_model = default_model or settings_default_model or ""
-            if auto_picker and is_auto_model(report_model):
-                report_model = "" if auto_config.get("preferSaved") else auto_config["mainModel"]
-            os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = report_model
             model_args = launch_model_args(remaining, start_model)
             argv = [
                 binary,
