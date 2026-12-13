@@ -1577,27 +1577,41 @@ test('the routed effort rides the spawn unless the caller already set one', asyn
   await card.unmount();
 });
 
-test('a non-Claude routed model keeps its native effort unchanged', async ($, on) => {
+test('a routed GPT model takes the routed effort', async ($, on) => {
   const spawns: any[] = [];
+  let routedModel = 'gpt-6-2-sol[1m]';
   on('session.id', () => ({ value: 'non-claude-effort' }));
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-    model: 'system.ai.gpt-6-1', rationale: 'Task', effort: 'high',
+    model: routedModel, rationale: 'Task', effort: 'high',
   }) } }));
   on('tool.call', () => ({ result: 'ok' }));
   on('agent.spawn', ($, e) => { spawns.push(e); return { model: e.model, agentId: 'child' }; });
   on('fs.write', () => ({ value: undefined }));
   on('ui.log', () => ({ value: undefined }));
-  for (const [id, effort] of [['non-claude-unset', undefined], ['non-claude-parent', 'low']] as const) {
+  for (const [id, effort] of [['non-claude-unset', undefined], ['non-claude-parent', 'medium']] as const) {
     await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
     await $.agent.spawn({
       tool_use_id: id, prompt: originalInput.prompt, description: originalInput.description,
-      subagentType: originalInput.subagent_type, parentModel: 'system.ai.gpt-6-1',
+      subagentType: originalInput.subagent_type, parentModel: 'claude-opus-5-5',
       provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
       permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', ...(effort ? { effort } : {}),
     });
   }
-  expect('effort' in spawns[0]).toBe(false);
-  expect(spawns[1].effort).toBe('low');
+  expect(spawns[0].effort).toBe('high');
+  expect(spawns[1].effort).toBe('high');
+  // The other T1-c Claude review targets route the same way.
+  for (const model of ['gpt-6-1-terra[1m]', 'claude-haiku-5-5[1m]']) {
+    routedModel = model;
+    await $.tool.call({ tool: 'Agent', tool_use_id: model, ...originalInput });
+    await $.agent.spawn({
+      tool_use_id: model, prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel: 'claude-opus-5-5',
+      provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+      permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace',
+    });
+  }
+  expect(spawns[2].effort).toBe('high');
+  expect(spawns[3].effort).toBe('high');
 });
 
 test('parent effort does not override a routed effort', async ($, on) => {
@@ -1620,7 +1634,7 @@ test('parent effort does not override a routed effort', async ($, on) => {
   expect(spawned.effort).toBe('high');
 });
 
-test('routed effort only replaces a native level for the same model', async ($, on) => {
+test('routed effort applies across parent models and unset native effort', async ($, on) => {
   const spawns: any[] = [];
   let proposed = 'high';
   on('session.id', () => ({ value: 'native-capability' }));
@@ -1648,13 +1662,13 @@ test('routed effort only replaces a native level for the same model', async ($, 
   proposed = 'max';
   await spawn('max', 'system.ai.claude-sonnet-5', 'low');
   expect(spawns[0].effort).toBe('high');
-  expect('effort' in spawns[1]).toBe(false);
-  expect(spawns[2].effort).toBe('low');
+  expect(spawns[1].effort).toBe('high');
+  expect(spawns[2].effort).toBe('high');
   expect(spawns[3].effort).toBe('low');
   expect(spawns[4].effort).toBe('low');
 });
 
-test('missing or invalid parent model preserves effort and allows the spawn', async ($, on) => {
+test('missing or invalid parent model still allows the routed effort', async ($, on) => {
   const spawns: any[] = [];
   on('session.id', () => ({ value: 'invalid-parent' }));
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
@@ -1662,6 +1676,7 @@ test('missing or invalid parent model preserves effort and allows the spawn', as
   }) } }));
   on('tool.call', () => ({ result: 'ok' }));
   on('agent.spawn', ($, e) => { spawns.push(e); return { model: e.model, agentId: 'child' }; });
+  on('fs.write', () => ({ value: undefined }));
   on('ui.log', () => ({ value: undefined }));
   for (const [id, parentModel] of [['missing-parent', undefined], ['invalid-parent', 42]] as const) {
     await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
@@ -1673,8 +1688,8 @@ test('missing or invalid parent model preserves effort and allows the spawn', as
     } as any);
   }
   expect(spawns.length).toBe(2);
-  expect(spawns[0].effort).toBe('low');
-  expect(spawns[1].effort).toBe('low');
+  expect(spawns[0].effort).toBe('high');
+  expect(spawns[1].effort).toBe('high');
 });
 
 test('explicit reasoning_effort prevents a routed override', async ($, on) => {

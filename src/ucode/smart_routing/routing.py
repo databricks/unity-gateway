@@ -54,14 +54,82 @@ ROUTER_EFFORT_NONE_VALUE = "provider_default"
 def codex_effort_level(effort: str | None, model: str) -> str | None:
     """Map a routed effort level onto the levels the selected Codex model accepts.
 
-    The spawn hook has no model list, so it can verify only the catalog's hosted
-    levels. A model the catalog does not list gets no effort and keeps its own
-    default.
+    The spawn hook has no live model list, so the levels come from the hosted
+    catalog, then the Codex model catalog the launch configured — Codex's own
+    model list, which also covers its native GPT models and the levels Codex
+    validates the spawn against. A routed ``max`` maps to the model's top
+    supported level when the model has no ``max``; a model that reports no
+    levels gets no effort and keeps its own default.
     """
     if effort is None:
         return None
-    hosted = match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS) or ()
-    return effort if effort in hosted else None
+    supported = (
+        match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS)
+        or codex_catalog_efforts(model)
+        or ()
+    )
+    if effort in supported:
+        return effort
+    if effort == "max" and supported:
+        return supported[-1]
+    return None
+
+
+def codex_catalog_efforts(model: str) -> tuple[str, ...] | None:
+    """Reasoning levels the configured Codex model catalog lists for ``model``.
+
+    The routed launch configures Codex with this catalog (its own model list) and
+    leaves it beside the session controls, which the hook subprocess reads through
+    the session env file; the managed or user config names a persistent catalog
+    for hooks an earlier version persisted. Unreadable files and models the
+    catalog does not list — including entries that accept no reasoning effort at
+    all — leave no levels.
+    """
+    # Imported here, not at module scope: session_env imports this module first.
+    from ucode.codex_config import custom_catalog_path
+    from ucode.smart_routing.session_env import SESSION_ENV_VAR
+
+    candidates: list[Path] = []
+    session = os.environ.get(SESSION_ENV_VAR, "").strip()
+    if session:
+        candidates.append(Path(session).with_suffix(".models.json"))
+    configured = custom_catalog_path()
+    if configured is not None:
+        candidates.append(configured)
+    for path in candidates:
+        try:
+            catalog = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        entries = catalog.get("models") if isinstance(catalog, dict) else None
+        if not isinstance(entries, list):
+            continue
+        key = codex_model_key(model)
+        entry = next(
+            (
+                candidate
+                for candidate in entries
+                if isinstance(candidate, dict)
+                and isinstance(candidate.get("slug"), str)
+                and (candidate["slug"] == model or codex_model_key(candidate["slug"]) == key)
+            ),
+            None,
+        )
+        if entry is None:
+            continue
+        levels = entry.get("supported_reasoning_levels")
+        if not isinstance(levels, list):
+            return None
+        efforts = tuple(
+            level["effort"]
+            for level in levels
+            if isinstance(level, dict)
+            and isinstance(level.get("effort"), str)
+            and level["effort"]
+            and level["effort"] != "none"
+        )
+        return efforts or None
+    return None
 
 
 def codex_model_key(model: str) -> str:

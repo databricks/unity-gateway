@@ -627,9 +627,9 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
         rationale: route.rationale,
         seconds,
         sessionId,
-        // Only forward levels proven for routed spawns; explicit call effort wins.
+        // Only forward levels Claude's Agent input accepts; explicit call effort wins.
         ...(typeof route.effort === 'string' && ROUTED_SPAWN_EFFORT_LEVELS.includes(route.effort)
-          && /^claude-[a-z]+-\d/.test(explanationModelId(route.model)) && !hasExplicitEffort(input)
+          && !hasExplicitEffort(input)
           ? { effort: route.effort } : {}),
         ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
         ...(brief ? { prompt: brief } : {}),
@@ -782,10 +782,10 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
-    // Replace an existing native effort only for the same model.
-    const effort = route?.effort && claudeEffort(e.effort) && typeof e.parentModel === 'string'
-      && launchedSelected(route.model, e.parentModel, route.exactLaunch)
-      ? { effort: route.effort } : {}
+    // The routed effort rides the spawn whenever the record carries one; an explicit
+    // call effort never does (routeCall drops it), so any effort still on the spawn is
+    // an inherited default the router's per-model choice replaces.
+    const effort = route?.effort ? { effort: route.effort } : {}
     let result
     try {
       result = await next(route ? { ...e, model: route.model, ...effort, ...(label ? { description: label } : {}) } : e)
