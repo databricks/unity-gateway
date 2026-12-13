@@ -122,20 +122,9 @@ def first_prompt_hold_owns(prompt: object) -> bool:
         return False
     if record != HOLD_PENDING and record != digest:
         return False
-    # A stale socket and digest can survive failed cleanup; only a live hold owns a prompt.
-    if not hasattr(socket, "AF_UNIX"):
-        return False
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-            probe.setblocking(False)
-            return probe.connect_ex(str(path)) in (
-                0,
-                errno.EAGAIN,
-                errno.EWOULDBLOCK,
-                errno.EINPROGRESS,
-            )
-    except OSError:
-        return False
+    # A stale socket and digest can survive failed cleanup; only a live hold owns a
+    # prompt, and liveness is the one probe every ownership check shares.
+    return first_prompt_hold_active()
 
 
 def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:

@@ -1218,16 +1218,6 @@ def _answer_delivery_context() -> str:
     return claude_answer_delivery.UNAVAILABLE_CONTEXT
 
 
-def codex_child_prompt(payload: dict) -> bool:
-    """A prompt event raised inside a spawned child rather than by the user (it carries agent_id).
-
-    Codex 0.171 delivers a child's brief as a UserPromptSubmit with the child's agent_id and the
-    root's session_id; root prompts carry no agent_id on Codex 0.171 or Claude Code 2.1.325, whose
-    subagents raise SubagentStart instead.
-    """
-    return bool(payload.get("agent_id"))
-
-
 def _prompt_event_identity(payload: dict) -> str | None:
     """The prompt event's turn identity shared by every hook invocation for that event."""
     for key in ("turn_id", "prompt_id"):
@@ -1252,7 +1242,9 @@ def _prompt_claim_digest(payload: dict) -> str | None:
     turn = _prompt_event_identity(payload)
     if turn is None:
         return None
-    return hashlib.sha256(f"{session}\0{turn}\0{prompt}".encode()).hexdigest()[:32]
+    return hashlib.sha256(
+        f"{session}\0{turn}\0{prompt}".encode("utf-8", "surrogatepass")
+    ).hexdigest()[:32]
 
 
 def _prompt_route_claimed(payload: dict) -> bool:
@@ -1362,7 +1354,8 @@ def record_codex_first_prompt_decision(
     if path is None:
         return
     state = {
-        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        # surrogatepass: a best-effort handoff must not raise on a lone surrogate.
+        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8", "surrogatepass")).hexdigest(),
         "model": decision.model if decision else None,
         "rationale": decision.rationale if decision else "",
         "route_options": list(decision.route_options) if decision else [],
@@ -1375,7 +1368,8 @@ def record_codex_first_prompt_decision(
 def _first_prompt_decision_matches(state: object, prompt: str) -> bool:
     return (
         isinstance(state, dict)
-        and state.get("prompt_sha256") == hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        and state.get("prompt_sha256")
+        == hashlib.sha256(prompt.encode("utf-8", "surrogatepass")).hexdigest()
         and (state.get("model") is None or isinstance(state.get("model"), str))
         and isinstance(state.get("rationale"), str)
         and isinstance(state.get("route_options"), list)
@@ -1638,23 +1632,29 @@ def first_prompt_belongs_to_hold(payload: dict) -> bool:
 def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> dict | None:
     """The prompt-time route's hook output for this event, or None when this prompt does not route.
 
-    The synchronous path of the CLI wiring piece: a child's or a completion notice's
-    prompt keeps the current turn, sessions without V2 prompt routing never call the
-    router, the session's first prompt defers to the launch's hold while its socket is
-    live, a turn the user's installed skill or the caller's own agents direct makes no
-    router call at all, and only then does the claim drop duplicate hooks for one
-    event — a prompt that never routes writes no claim, so the standing hook still
-    clears the last turn's state.
+    The synchronous path of the CLI wiring piece: a completion notice keeps the
+    current turn, sessions without V2 prompt routing never call the router, the claim
+    drops duplicate hooks for one event, the reset clears the last turn's publication
+    before any step that can fail, the session's first prompt defers to the launch's
+    hold while its socket is live, and a turn the user's installed skill or the
+    caller's own agents direct makes no router call at all.
     """
     if launch is None:
         return None
-    if codex_child_prompt(payload) or synthetic_prompt(payload):
+    if synthetic_prompt(payload):
         return None
     if not prompt_route_active(agent):
         # Sessions without V2 prompt routing (subagent-only, or the orchestrator off)
         # never route the root's prompt, so they make no router call here; the
         # orchestrator hook supplies the standing context instead.
         return None
+    if not prompt_route_claim(payload, agent=agent):
+        # A duplicate hook for a prompt that is already being routed.
+        return None
+    # Reset the last turn's publication before any step that can fail: the checks
+    # below, the router call, or the publication itself, whatever breaks leaves this
+    # turn clean, and a stale pick or delegated marker never pins its spawns.
+    reset_turn(payload)
     if agent == AGENT_CLAUDE:
         if first_prompt_belongs_to_hold(payload):
             # The session's first UserPromptSubmit belongs to the launch's first-prompt
@@ -1670,13 +1670,6 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             # The user's installed skill or the caller's own agents direct this turn:
             # no router call at all, and the standing hook delivers their context.
             return None
-    if not prompt_route_claim(payload, agent=agent):
-        # A duplicate hook for a prompt that is already being routed.
-        return None
-    # Reset the last turn's publication before any router call: a router that raises
-    # or picks nothing leaves this turn native, and a stale pick or delegated marker
-    # must never pin this turn's spawns.
-    reset_turn(payload)
     if agent == AGENT_CODEX:
         handoff = take_codex_first_prompt_decision(payload)
         if handoff is not None:
@@ -2403,6 +2396,7 @@ def hook_output(payload: object, *, agent: str, launch: dict | None = None) -> d
                 "root-model",
                 "spawned-tool-uses",
                 "explorer-filter",
+                "first-prompt-seen",
             ):
                 path = _session_file(payload, kind)
                 if path is not None:

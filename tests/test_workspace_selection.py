@@ -337,13 +337,10 @@ class TestHelperArgv:
             "argv",
             ["prompt_route", "--refresh-token", "--host", SHARED, "--workspace-id", WSID],
         )
-        try:
-            prompt_route.main()
-            assert json.loads(capsys.readouterr().out) == {"token": "minted"}
-        finally:
-            # pin() is process-global; restore the selection for the rest of the worker.
-            workspace_mod._pinned = False
-            workspace_mod.activate(None, None)
+        # The autouse _reset_selected_workspace fixture restores the selection and
+        # _pinned through monkeypatch, so no manual undo is needed here.
+        prompt_route.main()
+        assert json.loads(capsys.readouterr().out) == {"token": "minted"}
 
     def test_codex_first_prompt_route_command(self, selected, tmp_path, monkeypatch):
         routing_file = tmp_path / "routing.json"

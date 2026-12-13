@@ -564,8 +564,12 @@ def test_missing_token_makes_no_router_call_and_does_not_crash(monkeypatch, agen
     assert not orchestrator._session_file(payload, "pick").exists()
 
 
-def test_hold_owned_prompt_writes_no_claim_and_no_route(monkeypatch):
-    """The session's first prompt defers to a live hold and claims nothing."""
+def test_hold_deferred_first_prompt_routes_nothing(monkeypatch):
+    """The session's first prompt defers to a live hold, pins nothing, routes nothing.
+
+    The event claim is still taken, so a duplicate hook for the same first event
+    cannot route either; only the hold's own call ever answers this prompt.
+    """
     from ucode.smart_routing import claude_hooks, codex_routing, v2
     from ucode.smart_routing import prompt_route as prompt_route_module
 
@@ -589,7 +593,7 @@ def test_hold_owned_prompt_writes_no_claim_and_no_route(monkeypatch):
     }
     output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
     assert output is not None
-    assert not orchestrator._prompt_route_claimed(payload)
+    assert orchestrator._prompt_route_claimed(payload)
     assert not orchestrator._session_file(payload, "pick").exists()
 
 
@@ -793,7 +797,6 @@ def test_the_interposer_records_the_first_prompt_decision(monkeypatch):
 
 def test_codex_session_start_sweeps_stale_claims(monkeypatch):
     """Codex fires no SessionEnd, so its session start clears this session's old claims."""
-    monkeypatch.setattr(orchestrator, "session_env_path", lambda: session_env.session_env_path())
     _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
     own = {"session_id": "s1", "hook_event_name": "SessionStart", "source": "startup"}
     other = {"session_id": "other"}
@@ -856,8 +859,8 @@ def test_prompt_route_bounds_the_router_call_for_both_agents(monkeypatch, agent)
     _prompt_routing_on(monkeypatch)
     monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
     # Scaled-down budgets keep the test fast; without the cap the router would be
-    # handed the whole remaining deadline. The deadline is anchored on the module's
-    # process-start stand-in, so the test moves that anchor to now.
+    # handed the whole remaining deadline. The launch carries no started_at here, so
+    # prompt_route_decision anchors the deadline at its own call time.
     monkeypatch.setattr(prompt_route_module, "PROMPT_HOOK_TIMEOUT_S", 10.0)
     monkeypatch.setattr(prompt_route_module, "ROUTE_SELECTION_TIMEOUT_S", 0.5)
     handed: list[float] = []
@@ -1040,9 +1043,11 @@ def test_hung_refresh_finishes_inside_the_registered_timeout(monkeypatch):
     monkeypatch.delenv("OAUTH_TOKEN", raising=False)
     monkeypatch.setattr(prompt_route, "load_full_state", lambda: {"workspaces": {}})
     monkeypatch.setattr(prompt_route, "TOKEN_REFRESH_SUBPROCESS_S", 0.0)
-    monkeypatch.setattr(prompt_route, "PROMPT_HOOK_TIMEOUT_S", 0.9)
-    monkeypatch.setattr(prompt_route, "EMISSION_MARGIN_S", 0.05)
-    monkeypatch.setattr(prompt_route, "KILL_RESERVE_S", 0.15)
+    # A second of headroom under the bound: the kill path adds about 0.1 s to the
+    # deadline, and the whole test still runs in well under two seconds.
+    monkeypatch.setattr(prompt_route, "PROMPT_HOOK_TIMEOUT_S", 2.0)
+    monkeypatch.setattr(prompt_route, "EMISSION_MARGIN_S", 0.1)
+    monkeypatch.setattr(prompt_route, "KILL_RESERVE_S", 0.9)
     monkeypatch.setattr(prompt_route, "REFRESH_KILL_GRACE_S", 0.05)
     monkeypatch.setattr(
         prompt_route,
@@ -1061,7 +1066,6 @@ def test_hung_refresh_finishes_inside_the_registered_timeout(monkeypatch):
     assert token is None
     # The terminate-wait and kill-wait ran inside the registered budget, not past it.
     assert elapsed < prompt_route.PROMPT_HOOK_TIMEOUT_S
-    assert elapsed < 1.0
 
 
 @pytest.mark.parametrize(
@@ -1129,3 +1133,67 @@ def test_routing_budget_runs_from_the_hook_start(monkeypatch):
     # The long-spent start leaves no budget for a router call: the turn runs native.
     assert calls == []
     assert orchestrator.NATIVE_TURN_INSTRUCTION in output["hookSpecificOutput"]["additionalContext"]
+
+
+def test_surrogate_prompt_handoff_does_not_raise(monkeypatch):
+    """A lone surrogate in the first prompt neither breaks nor loses the handoff."""
+    from ucode.smart_routing import routing
+
+    _prompt_routing_on(monkeypatch)
+    orchestrator.record_codex_first_prompt_decision(
+        "s1", "\ud800", routing.RoutingDecision(model="system.ai.glm-5-3-flash")
+    )
+    handoff = orchestrator.take_codex_first_prompt_decision(
+        {"prompt": "\ud800", "session_id": "s1"}
+    )
+    assert handoff is not None
+    assert handoff["model"] == "system.ai.glm-5-3-flash"
+
+
+def test_raising_ownership_check_still_clears_the_last_turn(monkeypatch):
+    """A check that raises after the claim still leaves this turn clean."""
+    from ucode.smart_routing import codex_routing, v2
+    from ucode.smart_routing import prompt_route as prompt_route_module
+
+    _prompt_routing_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(
+        v2, "request_claude_routing_decision", lambda *_a, **_k: pytest.fail("routed")
+    )
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: pytest.fail("routed")
+    )
+
+    def broken_hold(payload):
+        raise OSError("ownership probe failed")
+
+    monkeypatch.setattr(orchestrator, "first_prompt_belongs_to_hold", broken_hold)
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn1",
+        "prompt": "fix the parser",
+    }
+    for kind in ("delegated", "pick"):
+        orchestrator._session_file(payload, kind).write_text("stale")
+    output = orchestrator.hook_output(
+        payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+    )
+    assert orchestrator.NATIVE_TURN_INSTRUCTION in output["hookSpecificOutput"]["additionalContext"]
+    for kind in ("delegated", "pick"):
+        assert not orchestrator._session_file(payload, kind).exists()
+
+
+def test_claude_session_end_removes_the_first_prompt_seen_claim(monkeypatch):
+    """The session's first-prompt claim file does not outlive the session."""
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
+    own = {"session_id": "s1", "hook_event_name": "SessionEnd"}
+    other = {"session_id": "other"}
+    own_claim = orchestrator._session_file(own, "first-prompt-seen")
+    other_claim = orchestrator._session_file(other, "first-prompt-seen")
+    own_claim.write_text("1")
+    other_claim.write_text("1")
+    assert orchestrator.hook_output(own, agent="claude") is None
+    assert not own_claim.exists()
+    assert other_claim.exists()

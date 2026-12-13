@@ -914,67 +914,6 @@ class TestDirectModelCommand:
 
 class TestFirstPromptHook:
     @requires_pty
-    def test_first_prompt_pays_one_router_call_with_both_hooks_registered(
-        self, tmp_path, monkeypatch
-    ):
-        """A V2 launch registers the hold hook and the module hook; a prompt routes once."""
-        from ucode.smart_routing import claude_pty
-
-        controls: dict[str, str] = {}
-        session_env.start_session(controls)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
-        monkeypatch.setenv(
-            v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
-            config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0,
-        )
-        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-        hold_calls: list[str] = []
-        socket_path = tmp_path / "first.sock"
-        stop, ready = threading.Event(), threading.Event()
-
-        def route_once(prompt: str):
-            hold_calls.append(prompt)
-            return claude_pty.FirstPromptRoute(
-                model="sonnet", display_model="sonnet", rationale="Narrow task"
-            )
-
-        server = claude_pty.serve_first_prompt_socket(
-            socket_path,
-            route_once,
-            lambda *_args: None,
-            stop,
-            log=lambda message: ready.set() if message.startswith("[READY]") else None,
-        )
-        payload = {
-            "hook_event_name": "UserPromptSubmit",
-            "session_id": "s1",
-            "turn_id": "turn1",
-            "prompt": "fix the parser",
-        }
-        try:
-            assert ready.wait(5)
-            monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
-            assert claude_pty.request_first_prompt_route(socket_path, payload)["action"] == "block"
-            # The module hook runs for the same event with its routing options; the
-            # hold owns the prompt, so the turn never pays a second router call.
-            monkeypatch.setattr(
-                v2,
-                "request_claude_routing_decision",
-                lambda *_args, **_kwargs: pytest.fail("second router call"),
-            )
-            output = orchestrator.hook_output(
-                payload,
-                agent="claude",
-                launch={"host": "https://w", "models": ["databricks-claude-haiku-5-5"]},
-            )
-            assert hold_calls == ["fix the parser"]
-            assert output is not None
-        finally:
-            stop.set()
-            server.join(5)
-
-    @requires_pty
     def test_only_the_first_prompt_defers_to_the_hold(self, tmp_path, monkeypatch):
         """The hold owns the session's first prompt event; later events route, any text.
 
