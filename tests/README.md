@@ -1194,7 +1194,8 @@ delivery, the fail-closed behavior for unreadable or marker-corrupt skills, and 
 hash-bound contract the library extracts. The actual bundled skill
 is checked for both contract delivery and the absence of an unsupported capability claim.
 `test_codex_smart_routing_v2.py` checks root-model cleanup and recording on the first turn,
-including failed selection and missing-prompt behavior.
+including failed selection and missing-prompt behavior. `test_codex_routing.py` checks that
+an expensive reviewer is denied and logged without leaving a pending decision.
 The proxy tests exercise a local relay with a simulated upstream gateway;
 none of these component checks is a live Codex, gateway, or quality run.
 
