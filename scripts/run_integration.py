@@ -412,6 +412,26 @@ def managed_process(command, *, interrupt=False, **kwargs):
             proc.wait(timeout=5)
 
 
+def collect_version_snapshot(command: list[str], *, timeout: float = 5) -> dict:
+    try:
+        result = subprocess.run(  # noqa: TID251 - runner cannot import UG
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=True,
+        )
+        snapshot = json.loads(result.stdout)
+        return {"status": "captured", **snapshot}
+    except subprocess.TimeoutExpired:
+        return {"status": "timeout"}
+    except Exception as exc:
+        return {"status": "unavailable", "error_type": type(exc).__name__}
+
+
 def version_timeout_snapshot(pid: int) -> dict:
     """Record bounded process metadata without command lines or process output."""
     if os.name != "nt":
@@ -435,24 +455,15 @@ ConvertTo-Json -Compress -Depth 4 -InputObject @{ processes = $items; truncated 
         powershell = (
             Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         )
-        result = subprocess.run(  # noqa: TID251 - runner cannot import UG
+        return collect_version_snapshot(
             [
                 str(powershell),
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
                 script.replace("$ROOT_PID", str(pid)),
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-            check=True,
+            ]
         )
-        snapshot = json.loads(result.stdout)
-        return {"status": "captured", **snapshot}
     except Exception as exc:
         return {"status": "unavailable", "error_type": type(exc).__name__}
 
