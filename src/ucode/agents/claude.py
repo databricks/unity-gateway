@@ -994,6 +994,22 @@ class ManagedModelInputs:
     picker_catalog: AnthropicModelCatalog | None
 
 
+def _admin_owns_picker(
+    state: dict, *, provider: str | None = None, parent_schema: str | None = None
+) -> bool:
+    """Whether an admin-authored ``modelPicker`` in ``agent_native_config`` owns the picker.
+
+    The ownership table reserves ``CLAUDE_MANAGED_PICKER_KEYS`` only under the ``models``
+    feature (a static list, a provider, or a UC location); with none of those, a
+    ``modelPicker`` the admin authored is theirs and ug's derived catalog stands down.
+    ``availableModels`` and ``enforceAvailableModels`` never stand it down: they filter the
+    picker's rows rather than replace them.
+    """
+    if provider or parent_schema or state.get("claude_static_models"):
+        return False
+    return "modelPicker" in (state.get(SETTINGS_PASSTHROUGH_STATE_KEY) or {})
+
+
 def managed_model_inputs(state: dict, managed: dict | None) -> ManagedModelInputs:
     """The managed-file model inputs for a Claude source with no provider or UC location.
 
@@ -1005,7 +1021,8 @@ def managed_model_inputs(state: dict, managed: dict | None) -> ManagedModelInput
     defaults = managed_resolve.managed_claude_family_models(managed) or {}
     root_model = managed_resolve.managed_default_model(managed, "claude")
     picker_catalog = None
-    if defaults and not state.get("claude_static_models"):
+    # An admin-authored picker in agent_native_config outranks the derived default catalog.
+    if defaults and not state.get("claude_static_models") and not _admin_owns_picker(state):
         picker_catalog = default_model_picker_catalog(defaults, launch_model=root_model)
     return ManagedModelInputs(defaults, root_model, picker_catalog)
 
@@ -2123,7 +2140,10 @@ def write_tool_config(
         )
 
     # The admin's settings may not displace anything ug writes, except the hooks and deny lists ug
-    # only merges its own entries into.
+    # only merges its own entries into. The ownership table reserves the picker keys only while
+    # the config curates a model list; without one, an admin-authored modelPicker passes through
+    # (see _admin_owns_picker) and only modelPicker itself is held back for ug's derived catalog.
+    curated_models = bool(provider or parent_schema or state.get("claude_static_models"))
     passthrough = plan_settings_passthrough(
         state.get(SETTINGS_PASSTHROUGH_STATE_KEY),
         reserved_paths=[
@@ -2132,7 +2152,11 @@ def write_tool_config(
                 for path in managed_file_keys
                 if path[0] != "hooks" and path != CLAUDE_PERMISSIONS_DENY_PATH
             ),
-            *([key] for key in CLAUDE_MANAGED_PICKER_KEYS),
+            *(
+                [[key] for key in CLAUDE_MANAGED_PICKER_KEYS]
+                if curated_models
+                else ([["modelPicker"]] if "modelPicker" in overlay else [])
+            ),
             [MANAGED_MCP_SETTINGS_KEY],
         ],
     )
@@ -2170,6 +2194,9 @@ def write_tool_config(
                 previous_leaves=previous_leaves,
                 snapshots=managed_snapshots,
                 is_shared_list=_is_shared_claude_list,
+                # The overlay owns these paths this run, so withdrawing a stale admin leaf must
+                # not delete the value ug just rendered (e.g. its picker re-owning a key).
+                owned_paths=managed_keys,
             ),
             passthrough.items_at([CLAUDE_ALLOWED_MCP_SERVERS_KEY])
             if [CLAUDE_ALLOWED_MCP_SERVERS_KEY] in passthrough.paths

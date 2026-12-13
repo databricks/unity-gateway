@@ -1696,6 +1696,7 @@ def apply_settings_passthrough(
     snapshots: ManagedFileSnapshots,
     is_shared_list: Callable[[list[str]], bool] = lambda path: False,
     restore_baseline: bool = True,
+    owned_paths: list[list[str]] | None = None,
 ) -> dict:
     """Write ``passthrough``'s leaves into ``doc`` and withdraw ones the admin has since dropped.
 
@@ -1706,7 +1707,10 @@ def apply_settings_passthrough(
 
     ``previous_leaves`` is the ``[path, value]`` list :meth:`SettingsPassthrough.record` saved last
     time. When ``restore_baseline`` is True, a dropped scalar path is withdrawn by the three-way
-    rule ``ucode revert`` uses; when False, dropped paths are deleted directly.
+    rule ``ucode revert`` uses; when False, dropped paths are deleted directly. ``owned_paths``
+    are paths the caller renders itself this run: a dropped leaf overlapping one is left for the
+    caller's fresh value instead of withdrawn, so the withdrawal can't delete keys the caller
+    just wrote (e.g. ug's overlay re-owning a picker key the admin stopped delivering).
     """
     previous = _recorded_leaves(previous_leaves)
     applied = passthrough.paths
@@ -1718,7 +1722,14 @@ def apply_settings_passthrough(
         for path, value in previous
         if path not in shared_paths and _is_shared(path, value, is_shared_list)
     ]
-    stale = [path for path, _ in previous if path not in applied and path not in shared_paths]
+    owned = owned_paths or []
+    stale = [
+        path
+        for path, _ in previous
+        if path not in applied
+        and path not in shared_paths
+        and not any(_overlaps(path, candidate) for candidate in owned)
+    ]
     if stale:
         if restore_baseline:
             if snapshots.last_applied_by_ug is not None:
