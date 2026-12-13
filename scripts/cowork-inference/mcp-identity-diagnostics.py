@@ -3,10 +3,15 @@
 import ctypes
 import json
 import os
+import queue
 import shutil
+import signal
+import stat
 import struct
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 from ucode.mcp_proxy_runtime import _RUNTIME_ENV_KEYS
@@ -172,6 +177,201 @@ def path_shape(path, caller_path):
             components.append({"unknown": True})
             unknown += 1
     return {"status": "available", "components": components, "unknownCount": unknown}
+
+
+SHELL_FLAGS = ("-ilc", "-lc", "-ic", "-c")
+SHELL_MARKER = b"\x1eUG-COWORK-PATH\x1f"
+SHELL_COMMAND = "command printf '\\036UG-COWORK-PATH\\037%s\\000' \"$PATH\""
+
+
+def configured_account_shell():
+    import pwd
+
+    return pwd.getpwuid(os.getuid()).pw_shell
+
+
+def shell_path(shell, flag, environment, *, timeout, stop):
+    if flag not in SHELL_FLAGS or not os.path.isabs(shell):
+        return None, "invalid_shell"
+    try:
+        child = process.popen(
+            [shell, flag, SHELL_COMMAND],
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except (OSError, ValueError):
+        return None, "launch_failed"
+    stream = child.stdout
+    assert stream is not None
+    outcome = queue.Queue(maxsize=1)
+
+    def read_output():
+        try:
+            output = bytearray()
+            while chunk := os.read(stream.fileno(), 4096):
+                output.extend(chunk)
+                if len(output) > 65536:
+                    outcome.put(("output_limit", None))
+                    return
+            outcome.put(("read", bytes(output)))
+        except OSError:
+            outcome.put(("read_error", None))
+
+    threading.Thread(target=read_output, daemon=True).start()
+    deadline = time.monotonic() + timeout
+    try:
+        while not stop.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None, "timeout"
+            try:
+                status, output = outcome.get(timeout=min(remaining, 0.1))
+                break
+            except queue.Empty:
+                continue
+        else:
+            return None, "stopped"
+        if status != "read":
+            return None, status
+        try:
+            child.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            return None, "timeout"
+        if child.returncode:
+            return None, "shell_failed"
+        if output.count(SHELL_MARKER) != 1:
+            return None, "invalid_output"
+        value, separator, _ = output.split(SHELL_MARKER, 1)[1].partition(b"\0")
+        if not separator or not value or len(value) > 16384:
+            return None, "invalid_output"
+        return os.fsdecode(value), "available"
+    finally:
+        # Kill descendants too, even if the shell exited after spawning a process.
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            child.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        stream.close()
+
+
+def _path_union(first, second):
+    if not isinstance(first, str) or not isinstance(second, str):
+        return None
+    parts = first.split(os.pathsep) + second.split(os.pathsep)
+    if len(parts) > MAX_PATH_COMPONENTS or any(not os.path.isabs(part) for part in parts):
+        return None
+    return os.pathsep.join(dict.fromkeys(parts))
+
+
+def compare_shell_paths(actual, caller_environment, shell_matches, stop, *, budget=8):
+    result = {"status": "unavailable", "candidates": {}}
+    if (
+        not isinstance(actual, str)
+        or not isinstance(caller_environment, dict)
+        or shell_matches is not True
+        or os.name != "posix"
+    ):
+        return result
+    try:
+        shell = configured_account_shell()
+    except (ImportError, KeyError, OSError):
+        return result
+    deadline = time.monotonic() + budget
+    caller_path = caller_environment.get("PATH")
+    environments = {
+        "inherited": caller_environment,
+        "default": {
+            key: caller_environment[key] for key in DEFAULT_KEYS if key in caller_environment
+        },
+    }
+    for name, environment in environments.items():
+        for flag in SHELL_FLAGS:
+            remaining = deadline - time.monotonic()
+            if stop.is_set():
+                return result
+            if remaining <= 0:
+                candidate, status = None, "budget_exhausted"
+            else:
+                candidate, status = shell_path(
+                    shell, flag, environment, timeout=min(1, remaining), stop=stop
+                )
+            first = _path_union(candidate, caller_path)
+            second = _path_union(caller_path, candidate)
+            result["candidates"][f"{name}_{flag[1:]}"] = {
+                "status": status,
+                "exact": candidate == actual if candidate is not None else None,
+                "candidateThenCaller": first == actual if first is not None else None,
+                "callerThenCandidate": second == actual if second is not None else None,
+            }
+    result["status"] = (
+        "complete"
+        if all(item["status"] == "available" for item in result["candidates"].values())
+        else "partial"
+    )
+    return result
+
+
+def unknown_path_sources(
+    path, caller_path, *, paths_file=Path("/etc/paths"), paths_dir=Path("/etc/paths.d")
+):
+    shape = path_shape(path, caller_path)
+    if shape["status"] != "available":
+        return {"status": "unavailable", "matches": [], "unmatchedCount": None}
+    unknown = [index for index, item in enumerate(shape["components"]) if item.get("unknown")]
+    try:
+        with os.scandir(paths_dir) as entries:
+            names = []
+            for entry_index, entry in enumerate(entries):
+                if entry_index >= 64:
+                    return {"status": "unavailable", "matches": [], "unmatchedCount": None}
+                if entry.is_file(follow_symlinks=False):
+                    names.append(entry.name)
+        files = [paths_file, *(paths_dir / name for name in sorted(names))]
+    except OSError:
+        return {"status": "unavailable", "matches": [], "unmatchedCount": None}
+    matches = []
+    remaining = set(unknown)
+    partial = False
+    parts = path.split(os.pathsep)
+    for file_index, filename in enumerate(files):
+        try:
+            fd = os.open(
+                filename, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            )
+            with os.fdopen(fd, "rb") as file:
+                if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                    partial = True
+                    continue
+                data = file.read(65537)
+            if len(data) > 65536 or len(data.splitlines()) > MAX_PATH_COMPONENTS:
+                partial = True
+                continue
+            for component_index, line in enumerate(data.splitlines()):
+                value = os.fsdecode(line)
+                for index in tuple(remaining):
+                    if parts[index] == value:
+                        matches.append(
+                            {
+                                "relayIndex": index,
+                                "fileIndex": file_index,
+                                "componentIndex": component_index,
+                            }
+                        )
+                        remaining.remove(index)
+        except OSError:
+            partial = True
+    return {
+        "status": "partial" if partial else "available",
+        "matches": sorted(matches, key=lambda x: x["relayIndex"]),
+        "unmatchedCount": len(remaining),
+    }
 
 
 def process_start_path_matches(root_pid, actual):

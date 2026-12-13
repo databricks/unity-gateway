@@ -668,3 +668,95 @@ def test_connector_trace_prefers_recent_files_and_events(tmp_path):
     assert result["truncated"] is True
     assert len(result["events"]) == 1
     assert "private" not in artifact
+
+
+def test_unknown_path_sources_report_only_indexes(tmp_path):
+    paths = tmp_path / "private-paths"
+    paths.write_text("/private/system-one\n/private/system-two\n")
+    directory = tmp_path / "secret-directory"
+    directory.mkdir()
+    (directory / "secret-z").write_text("/private/z\n")
+    (directory / "secret-a").write_text("/private/a\n/private/second\n")
+    result = identity["unknown_path_sources"](
+        "/private/a:/usr/bin:/private/system-two:/private/missing:/private/second",
+        "/private/caller",
+        paths_file=paths,
+        paths_dir=directory,
+    )
+    assert result == {
+        "status": "available",
+        "matches": [
+            {"relayIndex": 0, "fileIndex": 1, "componentIndex": 0},
+            {"relayIndex": 2, "fileIndex": 0, "componentIndex": 1},
+            {"relayIndex": 4, "fileIndex": 1, "componentIndex": 1},
+        ],
+        "unmatchedCount": 1,
+    }
+    assert "private" not in json.dumps(result) and "secret" not in json.dumps(result)
+    paths.unlink()
+    partial = identity["unknown_path_sources"](
+        "/private/system-two", "", paths_file=paths, paths_dir=directory
+    )
+    assert partial["status"] == "partial" and partial["unmatchedCount"] == 1
+    assert identity["unknown_path_sources"](None, "")["status"] == "unavailable"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="shell probes require POSIX")
+def test_shell_path_candidates_use_real_shell_without_exposing_paths(monkeypatch, tmp_path):
+    import threading
+
+    globals_ = identity["compare_shell_paths"].__globals__
+    monkeypatch.setitem(globals_, "configured_account_shell", lambda: "/bin/sh")
+    environment = {
+        "PATH": "/private/first:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "SECRET": "sensitive",
+    }
+    result = identity["compare_shell_paths"](
+        environment["PATH"], environment, True, threading.Event()
+    )
+    assert result["status"] == "complete"
+    assert len(result["candidates"]) == 8
+    assert result["candidates"]["inherited_c"]["exact"] is True
+    assert result["candidates"]["default_c"]["exact"] is True
+    assert "/private/" not in json.dumps(result) and "sensitive" not in json.dumps(result)
+    mismatch = identity["compare_shell_paths"]("/different", environment, True, threading.Event())
+    assert mismatch["candidates"]["inherited_c"]["exact"] is False
+    assert (
+        identity["compare_shell_paths"](None, environment, True, threading.Event())["status"]
+        == "unavailable"
+    )
+    assert (
+        identity["compare_shell_paths"]("/x", environment, False, threading.Event())["status"]
+        == "unavailable"
+    )
+    assert globals_["_path_union"]("/a:/b:/a", "/b:/c") == "/a:/b:/c"
+    assert globals_["_path_union"]("/a::/b", "/b") is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process-group cleanup requires POSIX")
+def test_shell_path_timeout_and_stop_kill_descendants(tmp_path):
+    import threading
+
+    shell = tmp_path / "slow-shell"
+    sentinel = tmp_path / "survived"
+    shell.write_text(f"#!/bin/sh\n(sleep 1; touch '{sentinel}') &\nwait\n")
+    shell.chmod(0o700)
+    start = time.monotonic()
+    value, status = identity["shell_path"](
+        str(shell), "-c", dict(os.environ), timeout=0.15, stop=threading.Event()
+    )
+    assert value is None and status == "timeout"
+    assert time.monotonic() - start < 2
+    stopped = threading.Event()
+    timer = threading.Timer(0.15, stopped.set)
+    timer.start()
+    try:
+        value, status = identity["shell_path"](
+            str(shell), "-c", dict(os.environ), timeout=3, stop=stopped
+        )
+        assert value is None and status == "stopped"
+    finally:
+        timer.join()
+    time.sleep(1.1)
+    assert not sentinel.exists()

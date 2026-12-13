@@ -139,6 +139,7 @@ class StartupBackendSampler:
         references=None,
         warmup_cwd=None,
         caller_path=None,
+        caller_environment=None,
         timeout=60,
         interval=1,
     ):
@@ -210,6 +211,7 @@ class StartupBackendSampler:
                         diagnostic_attempts += 1
                         actual = identity["process_environment"](client["pid"])
                         if actual is not None:
+                            shell_matches = identity["shell_matches_account"](actual, client["pid"])
                             diagnostics = {
                                 "status": "available",
                                 "clientPid": client["pid"],
@@ -230,14 +232,34 @@ class StartupBackendSampler:
                                 "desktopStartPathMatchesRelay": identity[
                                     "process_start_path_matches"
                                 ](root_pid, actual),
-                                "relayShellMatchesAccount": identity["shell_matches_account"](
-                                    actual, client["pid"]
+                                "relayShellMatchesAccount": shell_matches,
+                                "unknownPathSources": identity["unknown_path_sources"](
+                                    actual.get("PATH"), caller_path
                                 ),
                                 "relayPathMatchesLaunchd": identity["path_matches_launchd"](actual),
                                 "processStartEnvironment": identity["compare_start_environments"](
                                     actual, references
                                 ),
                             }
+                            with self._lock:
+                                if self._stop.is_set():
+                                    return
+                                self._result["identityDiagnostics"] = dict(diagnostics)
+                            try:
+                                diagnostics["shellPathCandidates"] = identity[
+                                    "compare_shell_paths"
+                                ](
+                                    actual.get("PATH"),
+                                    caller_environment,
+                                    shell_matches is True
+                                    and identity["shell_matches_account"](actual) is True,
+                                    self._stop,
+                                )
+                            except Exception:
+                                diagnostics["shellPathCandidates"] = {
+                                    "status": "unavailable",
+                                    "candidates": {},
+                                }
                         elif diagnostic_attempts >= 3 or result.get("status") == "matched":
                             diagnostics = {"status": "unavailable", "reason": "process_inspection"}
                     except Exception:

@@ -219,7 +219,11 @@ connector's process-start environment with the two warm-up inputs in memory, rec
 allowlisted differing key names, the count of other differences, external-command and working-directory
 inclusion flags, and whether its working directory matches the warm-up. It records no environment
 values, paths or hashes. The relay PATH shape uses fixed public-directory labels, indexes into
-the probe's PATH, empty markers and an unknown count. Process-start comparisons cannot detect
+the probe's PATH, empty markers and an unknown count. Unknown components may also match
+zero-based file and line indexes in `/etc/paths` followed by sorted `/etc/paths.d` files;
+file names and values are omitted. Bounded account-shell probes compare four fixed shell modes
+against inherited and default-filtered caller environments, including ordered deduplicated unions
+with caller PATH. Only candidate names, statuses and equality booleans are saved. Process-start comparisons cannot detect
 later in-process changes; executable, package and source timestamps are not compared.
 The warm-up remains diagnostic and
 does not replace the MCP tool assertion. After VM readiness, warm-up completion gets its separate 240-second

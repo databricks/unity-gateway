@@ -1065,6 +1065,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                             ),
                             warmup_cwd=tasks.diagnostic_current_cwd(),
                             caller_path=os.environ.get("PATH"),
+                            caller_environment=dict(os.environ),
                         )
                     except RuntimeError:
                         mcp_state["earlyBackendReuse"] = {"status": "unavailable"}

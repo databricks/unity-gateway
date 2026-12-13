@@ -601,6 +601,39 @@ sys.stdin.readline()
                 release.set()
             assert inspected.wait(10)
             assert blocked.snapshot() == stopped
+            monkeypatch.setitem(observer["identity"], "process_environment", original_inspect)
+            entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+            original_compare = observer["identity"]["compare_shell_paths"]
+
+            def block_shell_inspection(*args, **kwargs):
+                entered.set()
+                release.wait(10)
+                finished.set()
+                return {"status": "unavailable", "candidates": {}}
+
+            # Only the external shell inspection is blocked; Desktop and its connection are real.
+            monkeypatch.setitem(observer["identity"], "compare_shell_paths", block_shell_inspection)
+            blocked_shell = observer["StartupBackendSampler"](
+                desktop.pid,
+                str(tmp_path),
+                {"fullEnvironment": warm_observation},
+                references={"fullEnvironment": dict(environment)},
+                timeout=15,
+                interval=0.1,
+            )
+            try:
+                assert entered.wait(10)
+                start = time.monotonic()
+                stopped_shell = blocked_shell.stop()
+                assert time.monotonic() - start < 1
+                assert stopped_shell["status"] == "matched"
+                assert stopped_shell["backend"] == warm_observation["backends"][0]
+                assert stopped_shell["identityDiagnostics"]["status"] == "available"
+            finally:
+                release.set()
+            assert finished.wait(10)
+            assert blocked_shell.snapshot() == stopped_shell
+            monkeypatch.setitem(observer["identity"], "compare_shell_paths", original_compare)
         else:
             assert diagnostic["backend"] == early["backend"]
         assert diagnostic["status"] == "available"
