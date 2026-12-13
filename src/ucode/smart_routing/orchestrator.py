@@ -23,7 +23,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ucode import claude_answer_delivery, claude_transcript, skills
+from ucode import claude_answer_delivery, claude_transcript, skills, tls
 from ucode.config_io import atomic_write_json
 from ucode.constants import (
     AGENT_CLAUDE,
@@ -46,6 +46,7 @@ from ucode.smart_routing.session_env import (
     effective_environment,
     session_env_path,
 )
+from ucode.workspace import pin, workspace_id_args
 
 if TYPE_CHECKING:
     from ucode.smart_routing.routing import RoutingDecision
@@ -169,6 +170,8 @@ COMPACT_WORKFLOW = """Workflow (compact):
 - Read the full workflow file named above only for a situation these rules do not cover."""
 # One prompt-time routing decision picks the session's path before the root runs.
 PROMPT_ROUTE_MIN_SHARE = Decimal("0.5")
+# The attach instruction is Claude-only: Codex keeps native permission review when
+# routing is skipped, so its root always writes the owner's full brief itself.
 PROMPT_DELEGATE_CONTEXT = {
     "claude": (
         "Smart Router: delegate this whole task now. Your first action is one Agent call with "
@@ -178,17 +181,11 @@ PROMPT_DELEGATE_CONTEXT = {
         "returns, confirm any required output file exists, then relay the owner's result to the "
         "user faithfully and in full."
     ),
-    "codex": (
-        "Smart Router: delegate this whole task now. Your first action is one spawn_agent call "
-        'with agent_type "reviewer" for a code review, otherwise "worker", and message "Do the '
-        "task.\" Smart Router attaches the task verbatim and has already picked the owner's "
-        "model. Do not read files first. When it returns, confirm any required output file "
-        "exists, then relay the owner's result to the user faithfully and in full."
-    ),
 }
 # Server review never runs a rewritten brief unreviewed and telemetry opt-outs keep UG from
 # editing a spawn at all; under either, nothing attaches the request, so the delegation
 # instruction instead points the root at the full request preserved in its own prompt.
+# For Codex this is also the only instruction: its spawns never get an attached brief.
 PROMPT_FULL_BRIEF_CONTEXT = {
     "claude": (
         "Smart Router: delegate this whole task now. Your first action is one Agent call with "
@@ -350,7 +347,9 @@ def _prompt_route_hook(argv: list[str], launch: dict | None, *, agent: str) -> d
     source = launch or {}
     host = str(source.get("host") or "")
     if host:
-        route_argv += ["--host", host]
+        # The selector args keep a multi-workspace host's routes:select on the
+        # workspace the launch chose, exactly as the CLI's own hooks carry them.
+        route_argv += ["--host", host, *workspace_id_args(host)]
         profile = source.get("profile")
         if isinstance(profile, str) and profile:
             route_argv += ["--profile", profile]
@@ -1328,6 +1327,78 @@ def reset_turn(payload: dict) -> None:
         return
 
 
+@contextmanager
+def _route_lock(path: Path) -> Iterator[None]:
+    """Serialise a state file's updates so two hooks for one session never interleave."""
+    from ucode.os_compatibility.file_lock_cross_os import (
+        acquire_exclusive_file_lock,
+        release_file_lock,
+    )
+
+    with open(path.with_name(path.name + ".lock"), "a", encoding="utf-8") as handle:
+        acquire_exclusive_file_lock(handle)
+        try:
+            yield
+        finally:
+            release_file_lock(handle)
+
+
+def record_codex_first_prompt_decision(
+    session_id: str | None, prompt: str, decision: RoutingDecision | None
+) -> None:
+    """Publish the interposer's first decision without retaining the prompt text.
+
+    The interposer is the launch's first-prompt router for a terminal Codex session, so
+    its selection — including a failed one — is that conversation's handoff: the prompt
+    hook reuses it instead of selecting the same prompt a second time.
+    """
+    if not _orchestrating(AGENT_CODEX):
+        return
+    path = _session_file({"session_id": session_id}, "first-prompt-decision")
+    if path is None:
+        return
+    state = {
+        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        "model": decision.model if decision else None,
+        "rationale": decision.rationale if decision else "",
+        "route_options": list(decision.route_options) if decision else [],
+    }
+    with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
+        _write_private_text(path, json.dumps(state))
+
+
+def _first_prompt_decision_matches(state: object, prompt: str) -> bool:
+    return (
+        isinstance(state, dict)
+        and state.get("prompt_sha256") == hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        and (state.get("model") is None or isinstance(state.get("model"), str))
+        and isinstance(state.get("rationale"), str)
+        and isinstance(state.get("route_options"), list)
+    )
+
+
+def take_codex_first_prompt_decision(payload: dict) -> dict | None:
+    """Consume the interposer's decision for the same prompt."""
+    prompt = payload.get("prompt")
+    if not isinstance(prompt, str):
+        return None
+    session_scoped = _session_file(payload, "first-prompt-decision")
+    if session_scoped is None:
+        return None
+    with suppress(OSError, RuntimeError, UnicodeError, ValueError), _route_lock(session_scoped):
+        try:
+            state = json.loads(session_scoped.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            state = None
+        if state is not None:
+            # One conversation's slot holds one prompt's decision; a stale record is
+            # dropped so the next first prompt starts clean.
+            session_scoped.unlink()
+            if _first_prompt_decision_matches(state, prompt):
+                return state
+    return None
+
+
 def _mark_session(payload: dict, flag: str) -> bool:
     """Record a session flag; False when the marker could not be published."""
     marker = _delegation_marker(payload)
@@ -1533,7 +1604,7 @@ def prompt_route_output(
         return _native_turn_output()
     instruction = (
         PROMPT_DELEGATE_CONTEXT[agent]
-        if brief_attachment_available(agent=agent)
+        if agent == AGENT_CLAUDE and brief_attachment_available(agent=agent)
         else PROMPT_FULL_BRIEF_CONTEXT[agent]
     )
     return {
@@ -1556,16 +1627,14 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     """The prompt-time route's hook output for this event, or None when this prompt does not route.
 
     The synchronous path of the CLI wiring piece: a child's or a completion notice's
-    prompt keeps the current turn, the claim drops duplicate hooks for one event, sessions
-    without V2 prompt routing never call the router, and a prompt the launch's first-prompt
-    hold owns routes no second call of its own.
+    prompt keeps the current turn, sessions without V2 prompt routing never call the
+    router, a prompt the launch's first-prompt hold owns routes no second call of its
+    own, and only then does the claim drop duplicate hooks for one event — a prompt that
+    never routes writes no claim, so the standing hook still clears the last turn's state.
     """
     if launch is None:
         return None
     if codex_child_prompt(payload) or synthetic_prompt(payload):
-        return None
-    if not prompt_route_claim(payload, agent=agent):
-        # A duplicate hook for a prompt that is already being routed.
         return None
     if not prompt_route_active(agent):
         # Sessions without V2 prompt routing (subagent-only, or the orchestrator off)
@@ -1577,9 +1646,24 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
 
         if first_prompt_hold_owns(payload.get("prompt")):
             # The first-prompt hold routes this event and blocks it; its replay reuses
-            # the hold's pick above, so this event makes no router call of its own.
+            # the hold's pick, so this event makes no router call of its own.
             # A hold that later fails completes the turn's native outcome itself.
             return None
+    if not prompt_route_claim(payload, agent=agent):
+        # A duplicate hook for a prompt that is already being routed.
+        return None
+    if agent == AGENT_CODEX:
+        handoff = take_codex_first_prompt_decision(payload)
+        if handoff is not None:
+            # The interposer already routed this first prompt between the TUI and the
+            # app-server; its selection is the turn's decision, so no second call.
+            return prompt_route_output(
+                payload,
+                handoff["model"],
+                handoff["rationale"],
+                agent=agent,
+                route_options=handoff["route_options"],
+            )
     from ucode.smart_routing import prompt_route
 
     decision = prompt_route._prompt_route_decision(
@@ -2268,6 +2352,10 @@ def hook_output(payload: object, *, agent: str, launch: dict | None = None) -> d
             marker = _session_file(payload, "turn-native")
             if marker is not None:
                 _remove_state_file(marker)
+            # Codex fires no SessionEnd, so this start is the only sweeper for the
+            # previous process generation's routing claims of this session.
+            for claim in task.parent.glob(f"orchestrator-prompt-routed-*-{suffix}"):
+                _remove_state_file(claim)
         return None
     if event == "SessionEnd":
         task = _session_file(payload, "task")
@@ -2445,15 +2533,23 @@ def record_session_root_model(payload: dict, model: str, *, agent: str) -> bool:
 
 
 def main() -> None:
+    # This ``python -m`` module makes routes:select requests, so the trust store applies
+    # to the whole process before any of them (AGENTS.md).
+    tls.apply()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent", choices=(AGENT_CLAUDE, AGENT_CODEX), required=True)
     parser.add_argument("--record-root-model", dest="record_root_model")
     parser.add_argument("--host")
+    parser.add_argument("--workspace-id")
     parser.add_argument("--profile")
     parser.add_argument("--use-pat", action="store_true")
     parser.add_argument("--provider")
     parser.add_argument("--model", action="append")
     args = parser.parse_args()
+    if args.host and args.workspace_id:
+        # Activate the launch's workspace before any state load can move the selection,
+        # the same way the CLI's own hooks pin theirs.
+        pin(args.host, args.workspace_id)
     try:
         payload = json.load(sys.stdin)
     except (OSError, UnicodeError, ValueError):

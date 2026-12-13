@@ -57,7 +57,7 @@ from ucode.constants import (
     TRUE_ENV_VALUES,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
 )
-from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token
+from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token, state_cli_profile
 from ucode.databricks import (
     AnthropicModelCatalog,
     build_auth_token_argv,
@@ -1556,7 +1556,9 @@ def launch_claude(
         agent="claude",
         launch={
             "host": workspace,
-            "profile": state.get("profile"),
+            # The CLI profile the saved state authenticates with, so the hook's
+            # token path resolves the machine's credentials, not the default profile.
+            "profile": state_cli_profile(state),
             "use_pat": bool(state.get("use_pat")),
             "provider": state.get("_claude_launch_provider"),
             "models": model_ids,
@@ -1797,7 +1799,7 @@ def _v2_hooks(state: dict, available_models: list[str]) -> dict:
         agent="codex",
         launch={
             "host": str(state.get("workspace") or ""),
-            "profile": state.get("profile"),
+            "profile": state_cli_profile(state),
             "use_pat": bool(state.get("use_pat")),
             "provider": state.get("_codex_launch_provider"),
             "models": available_models,

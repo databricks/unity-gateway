@@ -194,6 +194,11 @@ class _Session:
                 no_prompt = True
             else:
                 route = self.route_decision(prompt)
+                from ucode.smart_routing import orchestrator
+
+                orchestrator.record_codex_first_prompt_decision(
+                    params.get("threadId"), prompt, route[0]
+                )
         with self._lock:
             return self._on_tui_frame_locked(msg, params, method, route, no_prompt, raw)
 
