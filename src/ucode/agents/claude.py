@@ -3275,7 +3275,10 @@ def _settings_default_model_from_files() -> str | None:
 
 def _set_default_model_marker(state: dict) -> None:
     """Set the marker whose value the recipe mod reports as ``default_model``."""
-    os.environ[CLAUDE_DEFAULT_MODEL_ENV_VAR] = settings_default_model(state) or ""
+    try:
+        os.environ[CLAUDE_DEFAULT_MODEL_ENV_VAR] = settings_default_model(state) or ""
+    except Exception:  # noqa: BLE001 - a reporting marker must never block a launch.
+        os.environ[CLAUDE_DEFAULT_MODEL_ENV_VAR] = ""
 
 
 def _launch_model_args(tool_args: list[str], launch_model: str | None) -> list[str]:

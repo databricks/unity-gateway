@@ -4662,52 +4662,77 @@ class TestClaudeLaunch:
         assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == "managed.default"
         assert launch_v2.call_args.kwargs["launch_model"] == "caller-model"
 
-    def test_settings_default_model_prefers_the_managed_state_default(self, monkeypatch, tmp_path):
-        """The workspace's configured default outranks anything Claude's settings set."""
-        isolate_default_model_settings(monkeypatch, tmp_path)
-        (tmp_path / "user-settings.json").write_text(json.dumps({"model": "user.model"}))
-        assert (
-            claude.settings_default_model({"claude_default_model": "managed.default"})
-            == "managed.default"
+    def test_default_model_marker_degrades_to_empty_when_resolution_raises(self, monkeypatch):
+        """A reporting marker never blocks a launch: a resolution error leaves it empty."""
+        monkeypatch.setenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, "stale.model")
+        monkeypatch.setattr(
+            claude, "settings_default_model", Mock(side_effect=FileNotFoundError("cwd"))
         )
 
-    def test_settings_default_model_reads_the_user_file(self, monkeypatch, tmp_path):
-        """With no managed default, the user file's `model` is the session's default."""
-        isolate_default_model_settings(monkeypatch, tmp_path)
-        (tmp_path / "user-settings.json").write_text(json.dumps({"model": "user.model"}))
-        assert claude.settings_default_model({}) == "user.model"
+        claude._set_default_model_marker({})
 
-    def test_settings_default_model_reads_env_model_ahead_of_model(self, monkeypatch, tmp_path):
-        """Claude applies a settings env ANTHROPIC_MODEL ahead of the same file's `model`."""
-        isolate_default_model_settings(monkeypatch, tmp_path)
-        (tmp_path / "user-settings.json").write_text(
-            json.dumps({"model": "file.model", "env": {"ANTHROPIC_MODEL": "env.model"}})
-        )
-        assert claude.settings_default_model({}) == "env.model"
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
 
-    def test_settings_default_model_env_model_outranks_a_higher_tier_model(
-        self, monkeypatch, tmp_path
+    @pytest.mark.parametrize(
+        ("state", "files", "expected"),
+        [
+            pytest.param(
+                {"claude_default_model": "managed.default"},
+                {"user-settings.json": {"model": "user.model"}},
+                "managed.default",
+                id="workspace-default-outranks-files",
+            ),
+            pytest.param(
+                {},
+                {"user-settings.json": {"model": "user.model"}},
+                "user.model",
+                id="user-file-model",
+            ),
+            pytest.param(
+                {},
+                {
+                    "user-settings.json": {
+                        "model": "file.model",
+                        "env": {"ANTHROPIC_MODEL": "env.model"},
+                    }
+                },
+                "env.model",
+                id="env-model-ahead-of-model-in-one-file",
+            ),
+            pytest.param(
+                {},
+                {
+                    "managed-settings.json": {"model": "managed.model"},
+                    "user-settings.json": {
+                        "env": {"ANTHROPIC_MODEL": "user.env.model"},
+                        "model": "user.model",
+                    },
+                },
+                "user.env.model",
+                id="env-model-in-lower-tier-outranks-higher-tier-model",
+            ),
+            pytest.param(
+                {},
+                {
+                    ".claude/settings.json": {"model": "project.model"},
+                    ".claude/settings.local.json": {"model": "local.model"},
+                    "user-settings.json": {"model": "user.model"},
+                },
+                "local.model",
+                id="project-local-outranks-project-and-user",
+            ),
+        ],
+    )
+    def test_settings_default_model_follows_claude_precedence(
+        self, monkeypatch, tmp_path, state, files, expected
     ):
-        """A user-tier env.ANTHROPIC_MODEL beats a higher-tier managed `model`: Claude reads
-        env across every tier before it falls back to any `model`."""
+        """Each case writes the settings tiers it names and asserts Claude's precedence picks one."""
         isolate_default_model_settings(monkeypatch, tmp_path)
-        managed = tmp_path / "managed-settings.json"
-        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
-        managed.write_text(json.dumps({"model": "managed.model"}))
-        (tmp_path / "user-settings.json").write_text(
-            json.dumps({"env": {"ANTHROPIC_MODEL": "user.env.model"}, "model": "user.model"})
-        )
-        assert claude.settings_default_model({}) == "user.env.model"
-
-    def test_settings_default_model_prefers_the_project_tier(self, monkeypatch, tmp_path):
-        """Project-local beats project, and the project tier beats the user file."""
-        isolate_default_model_settings(monkeypatch, tmp_path)
-        project = tmp_path / ".claude"
-        project.mkdir()
-        (project / "settings.json").write_text(json.dumps({"model": "project.model"}))
-        (project / "settings.local.json").write_text(json.dumps({"model": "local.model"}))
-        (tmp_path / "user-settings.json").write_text(json.dumps({"model": "user.model"}))
-        assert claude.settings_default_model({}) == "local.model"
+        for name, content in files.items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(content))
+        assert claude.settings_default_model(state) == expected
 
     def test_settings_default_model_honors_claude_config_dir(self, monkeypatch, tmp_path):
         """CLAUDE_CONFIG_DIR relocates the user tier."""

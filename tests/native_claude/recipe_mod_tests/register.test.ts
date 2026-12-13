@@ -117,28 +117,19 @@ test('the marker is copied into the body on every turn', async ($, on) => {
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual(expected);
 });
 
-test('an empty marker preserves a caller-set or inherited default_model on a routed launch', async ($, on) => {
-  // Preserving, never deleting: a nested launch inherits the parent's body, and an empty marker
-  // writes nothing, so the inherited field stays while the recipe is still recorded.
-  const env = setup(on, {
-    ...routed, UG_CLAUDE_DEFAULT_MODEL: '',
-    CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"parent-model"}`,
-  });
-  await $.session.start(start);
-  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
-    caller_field: 'keep', [DEFAULT_MODEL_FIELD]: 'parent-model', [RECIPE_FIELD]: 'stable',
-  });
-});
-
-test('a whitespace-only marker counts as empty and keeps a caller default_model', async ($, on) => {
+test('an unset, empty, or whitespace-only marker preserves a caller-set or inherited default_model on a routed launch', async ($, on) => {
+  // Preserving, never deleting: a nested launch inherits the parent's body, and a marker that is
+  // absent or blank writes nothing, so the caller's field stays while the recipe is still recorded.
   const caller = `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"caller-model"}`;
-  const env = setup(on, {
-    ...routed, UG_CLAUDE_DEFAULT_MODEL: '   ', CLAUDE_CODE_EXTRA_BODY: caller,
-  });
-  await $.session.start(start);
-  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
-    caller_field: 'keep', [DEFAULT_MODEL_FIELD]: 'caller-model', [RECIPE_FIELD]: 'stable',
-  });
+  const env = setup(on, { ...routed });
+  for (const marker of [undefined, '', '   ']) {
+    env.UG_CLAUDE_DEFAULT_MODEL = marker;
+    env.CLAUDE_CODE_EXTRA_BODY = caller;
+    await $.session.start(start);
+    expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+      caller_field: 'keep', [DEFAULT_MODEL_FIELD]: 'caller-model', [RECIPE_FIELD]: 'stable',
+    });
+  }
 });
 
 test('an unset marker keeps a caller default_model on an unrouted body untouched', async ($, on) => {
