@@ -19,6 +19,7 @@ from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
 )
 from ucode.smart_routing import config, orchestrator, session_env
@@ -1047,13 +1048,14 @@ def test_surrogate_prompt_handoff_does_not_raise(monkeypatch):
     assert handoff["model"] == "system.ai.glm-5-3-flash"
 
 
-def test_raising_route_step_still_clears_the_last_turn(monkeypatch):
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_raising_route_step_still_clears_the_last_turn(monkeypatch, agent):
     """Any failure after the routing gate still leaves this turn clean."""
     from ucode.smart_routing import codex_routing, v2
     from ucode.smart_routing import prompt_route as prompt_route_module
 
     _prompt_routing_on(monkeypatch)
-    _priced_root(monkeypatch, AGENT_CLAUDE)
+    _priced_root(monkeypatch, agent)
     monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
     monkeypatch.setattr(
         v2, "request_claude_routing_decision", lambda *_a, **_k: pytest.fail("routed")
@@ -1072,15 +1074,23 @@ def test_raising_route_step_still_clears_the_last_turn(monkeypatch):
         "turn_id": "turn1",
         "prompt": "fix the parser",
     }
-    for kind in ("delegated", "pick"):
+    for kind in ("delegated", "pick", "task"):
         orchestrator._session_file(payload, kind).write_text("stale")
-    output = orchestrator.hook_output(
-        payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
-    )
+    output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    # Read the task before the standing oracle: its own launch-less hook_output call
+    # runs Claude's standing flow again and would rewrite the task.
+    task = orchestrator._session_file(payload, "task")
+    task_text = task.read_text("utf-8") if task.exists() else None
     # A broken step answers with the standing context, not a native override.
-    _assert_standing(output, payload, agent=AGENT_CLAUDE)
+    _assert_standing(output, payload, agent=agent)
     for kind in ("delegated", "pick"):
         assert not orchestrator._session_file(payload, kind).exists()
+    # The seeded task never carries over: Claude's standing flow rewrites it with
+    # this prompt, Codex's clears it entirely.
+    if agent == AGENT_CLAUDE:
+        assert task_text == "fix the parser"
+    else:
+        assert task_text is None
 
 
 def test_refresh_child_keeps_stdout_to_the_json_line(monkeypatch, capsys):
@@ -1206,9 +1216,15 @@ def test_codex_prompt_model_records_the_root_before_the_gate(monkeypatch):
         in output["hookSpecificOutput"]["additionalContext"]
     )
     # The record survives a turn the gate leaves to the standing context: drop the
-    # price cache and the next prompt answers standing, root record intact.
-    monkeypatch.delenv("UCODE_ORCHESTRATOR_PRICE_CACHE", raising=False)
-    later = {**payload, "turn_id": "turn2", "prompt": "fix the parser again"}
+    # price cache and the next prompt — carrying no model of its own, so only the
+    # recorded root can answer — answers standing, record intact.
+    monkeypatch.delenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, raising=False)
+    later = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn2",
+        "prompt": "fix the parser again",
+    }
     standing = orchestrator.hook_output(
         later, agent=AGENT_CODEX, launch=_routing_launch(AGENT_CODEX)
     )
@@ -1296,7 +1312,7 @@ def test_unpriced_pick_answers_standing(monkeypatch, agent):
         and (price := pricing.load_price(raw)) is not None
     }
     pricing.write_price_cache(cache, priced)
-    monkeypatch.setenv("UCODE_ORCHESTRATOR_PRICE_CACHE", str(cache))
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, str(cache))
     monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
 
     def route(_workspace, _token, _prompt, _models, _provider=None, **_kwargs):
