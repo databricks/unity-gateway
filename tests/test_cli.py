@@ -2203,6 +2203,58 @@ class TestSubcommandRouting:
         assert result.output == ""
         mock_request.assert_not_called()
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY routing is POSIX-only")
+    def test_unanswered_hold_completes_the_turns_native_outcome(self, tmp_path, monkeypatch):
+        """A hold that accepts a prompt but never answers still leaves it an outcome.
+
+        The module hook stays off held sessions, so the CLI's hold hook is the only
+        one that can complete the turn: the native instruction answers in the hold's
+        place, and no second router call is made.
+        """
+        import socket
+
+        from ucode.smart_routing import claude_hooks, config, orchestrator, session_env
+
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0)
+        controls: dict[str, str] = {}
+        session_env.start_session(controls)
+        for key, value in controls.items():
+            monkeypatch.setenv(key, value)
+        socket_path = tmp_path / "first.sock"
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        served = threading.Event()
+
+        def accept_and_close_without_answer() -> None:
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(str(socket_path))
+            server.listen(1)
+            served.set()
+            conn, _ = server.accept()
+            conn.recv(4096)
+            conn.close()
+            # The listener stays open: the hold is alive but never answers.
+            server.accept()
+
+        listener = threading.Thread(target=accept_and_close_without_answer, daemon=True)
+        listener.start()
+        assert served.wait(5)
+        payload = json.dumps(
+            {"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "fix it"}
+        )
+        result = runner.invoke(
+            app,
+            ["claude-router-hook", "route-first-prompt", "--socket", str(socket_path)],
+            input=payload,
+        )
+        assert result.exit_code == 0, result.output
+        output = json.loads(result.output)
+        assert (
+            output["hookSpecificOutput"]["additionalContext"]
+            == orchestrator.NATIVE_TURN_INSTRUCTION
+        )
+
     @staticmethod
     def _invoke_codex_subagent_hook(token_env):
         routed = {

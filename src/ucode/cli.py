@@ -3771,19 +3771,7 @@ def _oauth_token_is_fresh(token: str, buffer_seconds: float = 120) -> bool:
     return time.time() < expires_at - buffer_seconds
 
 
-# The `databricks auth token` subprocess a refresh starts with, its own timeout
-# bounding that first wait; the refresh's later steps (the `auth login --help` probe,
-# a re-authentication, the re-fetch) are bounded by the caller's absolute deadline
-# instead, so a refresh that outlives it is abandoned rather than blowing the hook's
-# own timeout.
-TOKEN_REFRESH_SUBPROCESS_S = 15.0
-# The UserPromptSubmit hook's registered timeout, with the same 2 s emission margin.
-PROMPT_HOOK_TIMEOUT_S = 35.0
-
-
-def _router_hook_token(
-    host: str, profile: str | None, use_pat: bool, refresh_before: float | None = None
-) -> str | None:
+def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | None:
     # The launch-time OAUTH_TOKEN is never refreshed, so a long session must not reuse it expired.
     if use_pat and not ensure_pat_bearer(profile):
         return None
@@ -3795,202 +3783,10 @@ def _router_hook_token(
         return oauth_token
     # Refresh through the same client the launch used, including CLI-backed custom OAuth.
     state = {**load_full_state().get("workspaces", {}).get(host, {}), "profile": profile}
-    if refresh_before is None:
-        try:
-            return custom_oauth.launch_token(state, host, force_refresh=bool(oauth_token))
-        except RuntimeError:
-            return None
-    remaining = refresh_before - time.monotonic()
-    if remaining < TOKEN_REFRESH_SUBPROCESS_S:
-        # Not even the first token subprocess fits: the hook fails open to native.
-        return None
-    # The refresh's whole path — the token subprocess, the re-auth probe, the
-    # re-fetch — runs against the caller's absolute deadline: a refresh that is still
-    # running when it passes is abandoned, and its late result is never used.
-    minted: list[str | None] = []
-
-    def refresh() -> None:
-        try:
-            minted.append(custom_oauth.launch_token(state, host, force_refresh=bool(oauth_token)))
-        except RuntimeError:
-            minted.append(None)
-
-    worker = threading.Thread(target=refresh, name="router-token-refresh", daemon=True)
-    worker.start()
-    worker.join(max(refresh_before - time.monotonic(), 0.0))
-    if minted and time.monotonic() < refresh_before:
-        return minted[0]
-    return None
-
-
-def _orchestrator_prompt_route(
-    payload: dict,
-    *,
-    agent: str,
-    host: str | None,
-    profile: str | None,
-    use_pat: bool,
-    models: list[str],
-    provider: str | None,
-) -> None:
-    """Route this user prompt and print the turn's hook output."""
-    import json
-    import sys
-
-    from ucode.smart_routing import orchestrator, routing
-
-    if orchestrator.codex_child_prompt(payload) or orchestrator.synthetic_prompt(payload):
-        # A child's own prompt (Codex delivers a spawned child's brief as a UserPromptSubmit carrying
-        # the child's agent_id) or a background agent's completion notice continues the turn.
-        return
-    if not orchestrator.prompt_route_claim(payload, agent=agent):
-        # A duplicate hook for a prompt that is already being routed.
-        return
-    if not orchestrator.prompt_route_active(agent):
-        # Sessions without V2 prompt routing (subagent-only, or the orchestrator off)
-        # never route the root's prompt, so they make no router call here; the
-        # orchestrator hook supplies the standing context instead.
-        return
-    if agent == AGENT_CODEX:
-        handoff = orchestrator.take_codex_first_prompt_decision(payload)
-        if handoff is not None:
-            output = orchestrator.prompt_route_output(
-                payload,
-                handoff["model"],
-                handoff["rationale"],
-                agent=agent,
-                route_options=handoff["route_options"],
-            )
-            if output is not None:
-                sys.stdout.write(json.dumps(output))
-            return
-    held = orchestrator.held_prompt_pick(payload)
-    if held:
-        # The first-prompt hold already routed this prompt; its selection is the
-        # turn's decision, so the replay pays for no second router call.
-        decision = routing.RoutingDecision(model=held)
-        output = orchestrator.prompt_route_output(
-            payload, decision.model, decision.rationale, agent=agent
-        )
-        if output is not None:
-            sys.stdout.write(json.dumps(output))
-        return
-    if agent == AGENT_CLAUDE:
-        from ucode.smart_routing.claude_hooks import first_prompt_hold_owns
-
-        if first_prompt_hold_owns(payload.get("prompt")):
-            # The first-prompt hold routes this event and blocks it; its replay reuses
-            # the hold's pick above, so this event makes no router call of its own.
-            # A hold that later fails completes the turn's native outcome itself.
-            return
-    if orchestrator.async_route_enabled(agent):
-        # The worker owns this turn's state: the reset and the nonce replacement share
-        # the marker's lock, so a late worker's publication cannot repin a turn whose
-        # reset already happened, and a prompt that never reaches its worker leaves no
-        # stale pin or brief behind.
-        nonce = orchestrator.begin_async_route(payload)
-        if nonce is not None:
-            # Route in a detached worker so the root's first call does not wait on it.
-            try:
-                forked = os.fork()
-            except OSError:
-                # A worker that could not start must not leave the hooks waiting 25s.
-                orchestrator.discard_route(payload)
-            else:
-                if forked == 0:
-                    _async_prompt_route_worker(
-                        payload, agent, host, profile, use_pat, models, provider, nonce
-                    )
-                return
-    decision = _prompt_route_decision(payload, agent, host, profile, use_pat, models, provider)
-    output = orchestrator.prompt_route_output(
-        payload,
-        decision.model if decision else None,
-        decision.rationale if decision else "",
-        agent=agent,
-        route_options=decision.route_options if decision else (),
-        reasoning_effort=decision.reasoning_effort if decision else None,
-    )
-    if output is not None:
-        sys.stdout.write(json.dumps(output))
-
-
-def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provider):
-    """The router's pick for this prompt, or None when no pick can be made.
-
-    Authentication and routing share one absolute deadline: the request gets only the
-    budget the refresh left, and a deadline the refresh already exhausted emits the
-    turn's native outcome without a request at all.
-    """
-    prompt = payload.get("prompt")
-    deadline = time.monotonic() + PROMPT_HOOK_TIMEOUT_S - 2.0
-    token = _router_hook_token(host, profile, use_pat, deadline) if host else None
-    if not (host and token and isinstance(prompt, str) and prompt.strip()):
-        return None
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        return None
-    from ucode.smart_routing import routing
-
-    # This prompt is the human's latest message, so it is the policy layer's instruction too.
-    policy_version = routing.configured_policy_version()
-    latest_user_instruction = prompt if policy_version else None
-    if agent == AGENT_CLAUDE:
-        decision, _ = smart_routing_v2.request_claude_routing_decision(
-            host,
-            token,
-            prompt,
-            models,
-            provider,
-            policy_version=policy_version,
-            latest_user_instruction=latest_user_instruction,
-            timeout=min(smart_routing_v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S, remaining),
-        )
-        return decision
-    from ucode.smart_routing.codex_routing import request_routing_decision
-
-    decision, _ = request_routing_decision(
-        host,
-        token,
-        prompt,
-        models,
-        **({"provider": provider} if provider else {}),
-        policy_version=policy_version,
-        latest_user_instruction=latest_user_instruction,
-        timeout=remaining,
-    )
-    return decision
-
-
-def _async_prompt_route_worker(payload, agent, host, profile, use_pat, models, provider, nonce):
-    """Worker (forked): make the route call, record the decision, and exit."""
     try:
-        # Detach from the hook's stdio so Codex does not wait on this worker.
-        os.setsid()
-        devnull = os.open(os.devnull, os.O_RDWR)
-        for fd in (0, 1, 2):
-            os.dup2(devnull, fd)
-        _async_prompt_route_body(payload, agent, host, profile, use_pat, models, provider, nonce)
-    finally:
-        os._exit(0)
-
-
-def _async_prompt_route_body(payload, agent, host, profile, use_pat, models, provider, nonce):
-    from ucode.smart_routing import orchestrator
-
-    try:
-        decision = _prompt_route_decision(payload, agent, host, profile, use_pat, models, provider)
-    except Exception:  # noqa: BLE001 - a failed route must still release the waiting hooks.
-        decision = None
-    orchestrator.finish_async_route(
-        payload,
-        decision.model if decision else None,
-        decision.rationale if decision else "",
-        agent=agent,
-        nonce=nonce,
-        route_options=decision.route_options if decision else (),
-        reasoning_effort=decision.reasoning_effort if decision else None,
-    )
+        return custom_oauth.launch_token(state, host, force_refresh=bool(oauth_token))
+    except RuntimeError:
+        return None
 
 
 @app.command("codex-router-hook", hidden=True)
@@ -4055,33 +3851,8 @@ def codex_router_hook_cmd(
         # When matched is None the harness didn't report the subagent model —
         # the PreToolUse hook already injected the routed model, so emit nothing.
         return
-    from ucode.smart_routing.codex_hooks import (
-        ROUTE_DELIVER_EVENT,
-        ROUTE_ORCH_PROMPT_EVENT,
-        ROUTING_HOOK_TIMEOUT_SECONDS,
-    )
-
-    if event == ROUTE_DELIVER_EVENT:
-        from ucode.smart_routing import orchestrator
-
-        delivered = orchestrator.deliver_route(payload, agent=AGENT_CODEX)
-        if delivered is not None:
-            sys.stdout.write(json.dumps(delivered))
-        return
-    if event == ROUTE_ORCH_PROMPT_EVENT:
-        _orchestrator_prompt_route(
-            payload,
-            agent=AGENT_CODEX,
-            host=host,
-            profile=profile,
-            use_pat=use_pat,
-            models=model or [],
-            provider=provider,
-        )
-        return
     if event != "route-subagent":
         return
-    lost_instruction = None
     from ucode.smart_routing.codex_metadata import stamp_spawn
     from ucode.smart_routing.codex_savings import record_spawn
 
@@ -4091,54 +3862,13 @@ def codex_router_hook_cmd(
     if enabled:
         if not host:
             return
-        from ucode.smart_routing import orchestrator
-
-        routed_ready = True
-        # The spawn hook runs under its own 35 s timeout; the wait, the token fetch,
-        # and the router call share it, with 2 s left to emit the result.
-        hook_deadline = time.monotonic() + ROUTING_HOOK_TIMEOUT_SECONDS - 2.0
-        if (
-            orchestrator.async_route_enabled(AGENT_CODEX)
-            and not payload.get("agent_id")
-            and (orchestrator.route_pending(payload) or orchestrator.route_lost(payload))
-        ):
-            # A root spawn pins and briefs from this turn's decision, never from a
-            # pending one. A done decision stays for the root's deliver hook; a LOST one
-            # keeps every root spawn of the turn native, since waiting again into a fresh
-            # router call would push the spawn hook past its own timeout. A child's spawn
-            # is its own routing and never waits on the root's decision.
-            waited = orchestrator.discard_route_after_wait(payload)
-            routed_ready = waited is True
-            if isinstance(waited, dict):
-                # This waiter declared the decision lost, and the loss carries the
-                # turn's one-shot native instruction, claimed with it under the turn's
-                # lock; the lost marker keeps the turn from rerouting.
-                lost_instruction = waited.get("instruction")
-        pinned = None
-        token = None
-        if routed_ready:
-            # The same no-request decisions route_pre_tool_use applies, with the
-            # explorer's menu filtered the same way first: a pinned pick or the
-            # root-model fallback on an emptied menu reuses the prompt's selection
-            # without fetching credentials at all.
-            filtered_models = orchestrator.explorer_route_models(
-                payload, model or [], agent=AGENT_CODEX
-            )
-            pinned = orchestrator.pinned_pick(payload, agent=AGENT_CODEX) or (
-                orchestrator.explorer_root_pick(payload, filtered_models, agent=AGENT_CODEX)
-            )
-            if pinned is None:
-                # The remaining deadline bounds the fetch: a refresh whose whole
-                # subprocess path cannot fit it is never started.
-                token = _router_hook_token(host, profile, use_pat, hook_deadline)
-        remaining = hook_deadline - time.monotonic()
-        if pinned is not None or (token and remaining > 0):
+        token = _router_hook_token(host, profile, use_pat)
+        if token:
             output = route_pre_tool_use(
                 payload,
                 workspace=host,
-                token=token or "",
+                token=token,
                 available_models=model or [],
-                timeout=remaining,
                 audit_decision=True,
                 show_notice=show_subagent_model,
                 **({"provider": provider} if provider else {}),
@@ -4149,12 +3879,6 @@ def codex_router_hook_cmd(
         return
     record_spawn(payload, output, environment)
     output = stamp_spawn(payload, enabled=enabled, output=output)
-    if lost_instruction is not None:
-        instruction = lost_instruction["hookSpecificOutput"]["additionalContext"]
-        if output is None:
-            output = lost_instruction
-        else:
-            output.setdefault("hookSpecificOutput", {})["additionalContext"] = instruction
     if output is not None:
         sys.stdout.write(json.dumps(output))
 
@@ -4190,7 +3914,6 @@ def smart_router_first_prompt_route_cmd(
         token=lambda: _router_hook_token(host, profile, use_pat),
         available_models=model or [],
         provider=provider,
-        conversation=os.environ.get(codex_first_prompt_util.CONVERSATION_ENV_VAR),
     )
     if routed:
         sys.stdout.write(routed + "\n")
@@ -4405,19 +4128,6 @@ def claude_router_hook_cmd(
             )
         # When matched is None the harness didn't report the subagent model —
         # routing already injected the selected model, so emit nothing.
-        return
-    from ucode.smart_routing.claude_hooks import ROUTE_ORCH_PROMPT_EVENT
-
-    if event == ROUTE_ORCH_PROMPT_EVENT:
-        _orchestrator_prompt_route(
-            payload,
-            agent=AGENT_CLAUDE,
-            host=host,
-            profile=profile,
-            use_pat=use_pat,
-            models=model or [],
-            provider=provider,
-        )
         return
     if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
         return
