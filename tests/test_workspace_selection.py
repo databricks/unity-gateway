@@ -312,6 +312,40 @@ class TestHelperArgv:
         assert argv[argv.index("--host") + 1] == SHARED
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
+    def test_orchestrator_main_pins_the_workspace_before_routing(self, monkeypatch, capsys):
+        """``orchestrator.main`` activates the launch's workspace before the hook runs."""
+        import io as io_module
+        import sys as sys_module
+
+        from ucode.smart_routing import orchestrator
+
+        order: list[str] = []
+        monkeypatch.setattr(
+            orchestrator, "pin", lambda host, workspace_id: order.append((host, workspace_id))
+        )
+        monkeypatch.setattr(
+            orchestrator,
+            "hook_output",
+            lambda *args, **kwargs: order.append("hook") or None,
+        )
+        monkeypatch.setattr(sys_module, "stdin", io_module.StringIO("{}"))
+        monkeypatch.setattr(
+            sys_module,
+            "argv",
+            [
+                "orchestrator",
+                "--agent",
+                "codex",
+                "--host",
+                SHARED,
+                "--workspace-id",
+                WSID,
+            ],
+        )
+        orchestrator.main()
+        assert order == [(SHARED, WSID), "hook"]
+        assert capsys.readouterr().out == ""
+
     def test_refresh_token_child_argv_preserves_selection(self, selected):
         from ucode.smart_routing.prompt_route import _refresh_token_child_argv
 

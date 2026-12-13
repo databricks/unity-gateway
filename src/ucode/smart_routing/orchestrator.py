@@ -355,7 +355,9 @@ def _prompt_route_hook(argv: list[str], launch: dict | None, *, agent: str) -> d
                 "workspace": host,
                 "profile": source.get("profile"),
                 "use_pat": bool(source.get("use_pat")),
-                "_codex_launch_provider": source.get("provider"),
+                # The neutral launch key, so no agent's hook rides another agent's
+                # state key; route_args keeps the Codex key as its legacy spelling.
+                "_launch_provider": source.get("provider"),
             },
             list(source.get("models") or []),
         )
@@ -1609,14 +1611,23 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     """The prompt-time route's hook output for this event, or None when this prompt does not route.
 
     The synchronous path of the CLI wiring piece: a completion notice keeps the
-    current turn, sessions without V2 prompt routing never call the router, the claim
-    drops duplicate hooks for one event, the reset clears the last turn's publication
-    before any step that can fail, the session's first prompt defers to the launch's
-    hold while its socket is live, and a turn the user's installed skill or the
-    caller's own agents direct makes no router call at all.
+    current turn, held Claude sessions (their launch routes the first prompt through
+    the PTY hold) route nothing here, sessions without V2 prompt routing never call
+    the router, the claim drops duplicate hooks for one event, the reset clears the
+    last turn's publication before any step that can fail and again when one breaks,
+    and a turn the user's installed skill or the caller's own agents direct makes no
+    router call at all.
     """
     if launch is None:
         return None
+    if agent == AGENT_CLAUDE:
+        from ucode.smart_routing.claude_hooks import FIRST_PROMPT_SOCKET_ENV
+
+        if os.environ.get(FIRST_PROMPT_SOCKET_ENV, "").strip():
+            # This launch routes its first prompt through the PTY hold; coordinating
+            # per-prompt routing with that hold is its own slice, so the module hook
+            # stays off held sessions entirely and the standing output stands.
+            return None
     if synthetic_prompt(payload):
         return None
     if not prompt_route_active(agent):
@@ -1624,22 +1635,15 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
         # never route the root's prompt, so they make no router call here; the
         # orchestrator hook supplies the standing context instead.
         return None
-    if not prompt_route_claim(payload, agent=agent):
-        # A duplicate hook for a prompt that is already being routed.
-        return None
-    # Reset the last turn's publication before any step that can fail: the checks
-    # below, the router call, or the publication itself, whatever breaks leaves this
-    # turn clean, and a stale pick or delegated marker never pins its spawns.
-    reset_turn(payload)
-    if agent == AGENT_CLAUDE:
-        from ucode.smart_routing.claude_hooks import first_prompt_hold_owns_event
-
-        if first_prompt_hold_owns_event(payload):
-            # The live hold owns this event — the one it blocked, or that event's
-            # replay — and is the only router call this prompt gets; every other
-            # event, whatever its text, routes normally.
+    try:
+        if not prompt_route_claim(payload, agent=agent):
+            # A duplicate hook for a prompt that is already being routed.
             return None
-        if (
+        # Reset the last turn's publication before any step that can fail: the checks
+        # below, the router call, or the publication itself, whatever breaks leaves
+        # this turn clean, and a stale pick or delegated marker never pins its spawns.
+        reset_turn(payload)
+        if agent == AGENT_CLAUDE and (
             installed_skill_active(payload)
             or _prompt_invokes_installed_skill(payload)
             or caller_agents_active(payload)
@@ -1648,39 +1652,45 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             # The user's installed skill or the caller's own agents direct this turn:
             # no router call at all, and the standing hook delivers their context.
             return None
-    if agent == AGENT_CODEX:
-        handoff = take_codex_first_prompt_decision(payload)
-        if handoff is not None:
-            # The interposer already routed this first prompt between the TUI and the
-            # app-server; its selection is the turn's decision, so no second call.
-            return prompt_route_output(
-                payload,
-                handoff["model"],
-                handoff["rationale"],
-                agent=agent,
-                route_options=handoff["route_options"],
-                reasoning_effort=handoff.get("reasoning_effort"),
-            )
-    from ucode.smart_routing import prompt_route
+        if agent == AGENT_CODEX:
+            handoff = take_codex_first_prompt_decision(payload)
+            if handoff is not None:
+                # The interposer already routed this first prompt between the TUI and
+                # the app-server; its selection is the turn's decision, so no second
+                # call.
+                return prompt_route_output(
+                    payload,
+                    handoff["model"],
+                    handoff["rationale"],
+                    agent=agent,
+                    route_options=handoff["route_options"],
+                    reasoning_effort=handoff.get("reasoning_effort"),
+                )
+        from ucode.smart_routing import prompt_route
 
-    decision = prompt_route.prompt_route_decision(
-        payload,
-        agent,
-        launch.get("host"),
-        launch.get("profile"),
-        bool(launch.get("use_pat")),
-        launch.get("models") or [],
-        launch.get("provider"),
-        started_at=launch.get("started_at"),
-    )
-    return prompt_route_output(
-        payload,
-        decision.model if decision else None,
-        decision.rationale if decision else "",
-        agent=agent,
-        route_options=decision.route_options if decision else (),
-        reasoning_effort=decision.reasoning_effort if decision else None,
-    )
+        decision = prompt_route.prompt_route_decision(
+            payload,
+            agent,
+            launch.get("host"),
+            launch.get("profile"),
+            bool(launch.get("use_pat")),
+            launch.get("models") or [],
+            launch.get("provider"),
+            started_at=launch.get("started_at"),
+        )
+        return prompt_route_output(
+            payload,
+            decision.model if decision else None,
+            decision.rationale if decision else "",
+            agent=agent,
+            route_options=decision.route_options if decision else (),
+            reasoning_effort=decision.reasoning_effort if decision else None,
+        )
+    except Exception:
+        # Whatever broke after the routing gate — the claim, a check, the router call,
+        # or the publication — this turn is left clean.
+        reset_turn(payload)
+        raise
 
 
 def _orchestrating(agent: str) -> bool:

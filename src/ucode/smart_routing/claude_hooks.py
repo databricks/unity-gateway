@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import errno
 import hashlib
-import json
 import os
 import shlex
 import socket
@@ -31,12 +30,6 @@ FIRST_PROMPT_HOOK_MARKER = f"{ROUTING_HOOK_COMMAND_MARKER} {ROUTE_FIRST_PROMPT_E
 FIRST_PROMPT_SOCKET_ENV = "UCODE_CLAUDE_V2_SOCKET"
 HOLD_PENDING = "pending"
 HOLD_FAILED = "failed"
-# The module hook's ownership question over the hold's own socket: the hold is the
-# single authority on which events it owns, so the hook never guesses from state.
-OWNS_EVENT_METHOD = "owns_event"
-# A hold that cannot answer inside this window does not own the event; the query
-# rides inside the routing budget, which is absolute.
-OWNS_EVENT_TIMEOUT_S = 0.5
 
 
 def sync_smart_routing_hooks(doc: dict, state: dict, *, enabled: bool) -> None:
@@ -76,70 +69,6 @@ def held_prompt_digest(prompt: str) -> str:
     return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
 
 
-def first_prompt_hold_active() -> bool:
-    """Whether the launch's first-prompt hold socket is live, whatever its record says.
-
-    Ownership of a prompt is decided per event, not per text: the module hook claims
-    the session's first UserPromptSubmit for itself and defers it only while this
-    socket is live. The hold's record stays the serve loop's own protocol state.
-    """
-    socket_path = os.environ.get(FIRST_PROMPT_SOCKET_ENV)
-    if not socket_path:
-        return False
-    path = Path(socket_path)
-    if not path.exists():
-        return False
-    if not hasattr(socket, "AF_UNIX"):
-        return False
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-            probe.setblocking(False)
-            return probe.connect_ex(str(path)) in (
-                0,
-                errno.EAGAIN,
-                errno.EWOULDBLOCK,
-                errno.EINPROGRESS,
-            )
-    except OSError:
-        return False
-
-
-def first_prompt_hold_owns_event(payload: dict) -> bool:
-    """Ask the live first-prompt hold whether it owns this prompt event.
-
-    The hold answers for the event it blocked and that event's replay, and for
-    nothing else — not a ``/command`` it never claimed, not a failed route, not any
-    later prompt. A missing or dead socket, or a query that errors or times out,
-    answers no, so the prompt routes normally.
-    """
-    if not first_prompt_hold_active():
-        return False
-    prompt = payload.get("prompt")
-    if not isinstance(prompt, str) or not prompt.strip():
-        return False
-    request = {
-        "method": OWNS_EVENT_METHOD,
-        "prompt": prompt,
-        "session_id": payload.get("session_id"),
-    }
-    for key in ("turn_id", "prompt_id"):
-        value = payload.get(key)
-        if isinstance(value, (str, int)) and str(value):
-            request[key] = value
-    try:
-        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        client.settimeout(OWNS_EVENT_TIMEOUT_S)
-        with client:
-            client.connect(os.environ[FIRST_PROMPT_SOCKET_ENV])
-            client.sendall((json.dumps(request) + "\n").encode())
-            with client.makefile("rb") as stream:
-                raw = stream.readline()
-        response = json.loads(raw) if raw else None
-    except (OSError, ValueError):
-        return False
-    return isinstance(response, dict) and response.get("owns") is True
-
-
 def first_prompt_hold_owns(prompt: object) -> bool:
     """Whether this prompt is being routed by the launch's first-prompt hold."""
     socket_path = os.environ.get(FIRST_PROMPT_SOCKET_ENV)
@@ -165,9 +94,20 @@ def first_prompt_hold_owns(prompt: object) -> bool:
         return False
     if record != HOLD_PENDING and record != digest:
         return False
-    # A stale socket and digest can survive failed cleanup; only a live hold owns a
-    # prompt, and liveness is the one probe every ownership check shares.
-    return first_prompt_hold_active()
+    # A stale socket and digest can survive failed cleanup; only a live hold owns a prompt.
+    if not hasattr(socket, "AF_UNIX"):
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.setblocking(False)
+            return probe.connect_ex(str(path)) in (
+                0,
+                errno.EAGAIN,
+                errno.EWOULDBLOCK,
+                errno.EINPROGRESS,
+            )
+    except OSError:
+        return False
 
 
 def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:

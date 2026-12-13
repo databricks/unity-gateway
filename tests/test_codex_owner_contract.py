@@ -764,19 +764,39 @@ def test_the_interposer_records_the_first_prompt_decision(monkeypatch):
 
 def test_codex_session_start_sweeps_stale_claims(monkeypatch):
     """Codex fires no SessionEnd, so its session start clears this session's old claims."""
-    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
+    from ucode.smart_routing import codex_routing, routing
+    from ucode.smart_routing import prompt_route as prompt_route_module
+
+    _prompt_routing_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CODEX)
+    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    routed_prompt = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn1",
+        "prompt": "fix the parser",
+    }
+
+    def route(_workspace, _token, _prompt, _models, _provider=None, **_kwargs):
+        return routing.RoutingDecision(model="system.ai.glm-5-3-flash"), None
+
+    monkeypatch.setattr(codex_routing, "request_routing_decision", route)
+    # A previous prompt's route claim, created through the hook path itself.
+    assert orchestrator.hook_output(
+        routed_prompt, agent=AGENT_CODEX, launch=_routing_launch(AGENT_CODEX)
+    )
+    assert orchestrator._prompt_route_claimed(routed_prompt)
     own = {"session_id": "s1", "hook_event_name": "SessionStart", "source": "startup"}
     other = {"session_id": "other"}
     own_suffix = orchestrator._session_digest(own)
     other_suffix = orchestrator._session_digest(other)
     directory = session_env.session_env_path().parent
-    stale_own = directory / f"orchestrator-prompt-routed-deadbeef-{own_suffix}"
     stale_other = directory / f"orchestrator-prompt-routed-feedface-{other_suffix}"
     stale_lock = directory / f"orchestrator-first-prompt-decision-{own_suffix}.lock"
-    for path in (stale_own, stale_other, stale_lock):
+    for path in (stale_other, stale_lock):
         path.write_text("private")
     orchestrator.hook_output(own, agent=AGENT_CODEX)
-    assert not stale_own.exists()
+    assert not list(directory.glob(f"orchestrator-prompt-routed-*-{own_suffix}"))
     assert not stale_lock.exists()
     assert stale_other.exists()
 
@@ -1117,9 +1137,9 @@ def test_surrogate_prompt_handoff_does_not_raise(monkeypatch):
     assert handoff["model"] == "system.ai.glm-5-3-flash"
 
 
-def test_raising_ownership_check_still_clears_the_last_turn(monkeypatch):
-    """A check that raises after the claim still leaves this turn clean."""
-    from ucode.smart_routing import claude_hooks, codex_routing, v2
+def test_raising_route_step_still_clears_the_last_turn(monkeypatch):
+    """Any failure after the routing gate still leaves this turn clean."""
+    from ucode.smart_routing import codex_routing, v2
     from ucode.smart_routing import prompt_route as prompt_route_module
 
     _prompt_routing_on(monkeypatch)
@@ -1132,10 +1152,10 @@ def test_raising_ownership_check_still_clears_the_last_turn(monkeypatch):
         codex_routing, "request_routing_decision", lambda *_a, **_k: pytest.fail("routed")
     )
 
-    def broken_hold(payload):
-        raise OSError("ownership query failed")
+    def broken_claim(payload, *, agent):
+        raise OSError("claim write failed")
 
-    monkeypatch.setattr(claude_hooks, "first_prompt_hold_owns_event", broken_hold)
+    monkeypatch.setattr(orchestrator, "prompt_route_claim", broken_claim)
     payload = {
         "hook_event_name": "UserPromptSubmit",
         "session_id": "s1",
@@ -1150,38 +1170,3 @@ def test_raising_ownership_check_still_clears_the_last_turn(monkeypatch):
     assert orchestrator.NATIVE_TURN_INSTRUCTION in output["hookSpecificOutput"]["additionalContext"]
     for kind in ("delegated", "pick"):
         assert not orchestrator._session_file(payload, kind).exists()
-
-
-def test_dead_hold_socket_routes_the_prompt(monkeypatch):
-    """A hold socket that cannot answer does not own the event: the prompt routes."""
-    from ucode.smart_routing import claude_hooks, codex_routing, routing, v2
-    from ucode.smart_routing import prompt_route as prompt_route_module
-
-    _prompt_routing_on(monkeypatch)
-    _priced_root(monkeypatch, AGENT_CLAUDE)
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
-    routed: list[str] = []
-
-    def route(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
-        routed.append(prompt)
-        return routing.RoutingDecision(model="databricks-claude-haiku-5-5"), None
-
-    monkeypatch.setattr(v2, "request_claude_routing_decision", route)
-    monkeypatch.setattr(
-        codex_routing, "request_routing_decision", lambda *_a, **_k: pytest.fail("routed")
-    )
-    # A socket path with no listener behind it: the query fails, ownership is no.
-    dead = session_env.session_env_path().parent / "dead.sock"
-    dead.write_text("")
-    monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(dead))
-    payload = {
-        "hook_event_name": "UserPromptSubmit",
-        "session_id": "s1",
-        "turn_id": "turn1",
-        "prompt": "fix the parser",
-    }
-    output = orchestrator.hook_output(
-        payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
-    )
-    assert routed == ["fix the parser"]
-    assert output is not None

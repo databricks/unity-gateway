@@ -913,286 +913,82 @@ class TestDirectModelCommand:
 
 
 class TestFirstPromptHook:
-    @requires_pty
-    def test_hold_owns_only_its_blocked_event_and_replay(self, tmp_path, monkeypatch):
-        """The hold answers for the event it blocked and that event's replay, only.
+    @pytest.fixture
+    def routed_claude_session(self, monkeypatch):
+        """A prompt-routing Claude session: session env, V2 flags, and a live token."""
+        controls: dict[str, str] = {}
+        session_env.start_session(controls)
+        for key, value in controls.items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.setenv(
+            v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+            config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0,
+        )
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+        from ucode.smart_routing import prompt_route as prompt_route_module
 
-        Both orders of the parallel race hold: the module hook's query can land
-        before the hold's replay request (read-before-release) or after it
-        (read-after-release), and either way the replay never pays a second router
-        call. Every later prompt — repeated text included — routes normally.
+        monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *a, **_k: "token")
+
+    def test_held_claude_session_routes_nothing(self, tmp_path, monkeypatch, routed_claude_session):
+        """A held session's module hook routes nothing and emits main's standing output.
+
+        The launch's first-prompt hold owns prompt-time routing for the whole session
+        in this slice: the first prompt, the replay, and every later prompt all get
+        main's standing output and zero router calls from the module hook.
         """
-        from ucode.smart_routing import claude_pty
+        routed: list[str] = []
 
-        controls: dict[str, str] = {}
-        session_env.start_session(controls)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
-        monkeypatch.setenv(
-            v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
-            config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0,
-        )
-        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-        from ucode.smart_routing import prompt_route as prompt_route_module
+        def route(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
+            routed.append(prompt)
+            return routing.RoutingDecision(model="databricks-claude-haiku-5-5"), None
 
-        monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *a, **_k: "token")
-        hold_calls: list[str] = []
-        socket_path = tmp_path / "first.sock"
-        stop, ready = threading.Event(), threading.Event()
-
-        def route_once(prompt: str):
-            hold_calls.append(prompt)
-            return claude_pty.FirstPromptRoute(
-                model="sonnet", display_model="sonnet", rationale="Narrow task"
-            )
-
-        server = claude_pty.serve_first_prompt_socket(
-            socket_path,
-            route_once,
-            lambda *_args: None,
-            stop,
-            log=lambda message: ready.set() if message.startswith("[READY]") else None,
-        )
-        held = "fix the parser"
-        payload = {
-            "hook_event_name": "UserPromptSubmit",
-            "session_id": "s1",
-            "turn_id": "turn1",
-            "prompt": held,
-        }
+        monkeypatch.setattr(v2, "request_claude_routing_decision", route)
+        socket = tmp_path / "first.sock"
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket))
         launch = {"host": "https://w", "models": ["databricks-claude-haiku-5-5"]}
-        try:
-            assert ready.wait(5)
-            monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
-            assert claude_pty.request_first_prompt_route(socket_path, payload)["action"] == (
-                "block"
-            )
-            # The blocked event's module hook defers: the hold's call is the only one.
-            monkeypatch.setattr(
-                v2,
-                "request_claude_routing_decision",
-                lambda *_args, **_kwargs: pytest.fail("second router call"),
-            )
-            assert orchestrator.hook_output(payload, agent="claude", launch=launch) is not None
-            assert hold_calls == [held]
-
-            # Read-before-release: the replay's module hook queries before the hold
-            # has seen the replay request, and still defers.
-            replay = {**payload, "turn_id": "turn2"}
-            assert orchestrator.hook_output(replay, agent="claude", launch=launch) is not None
-            # Read-after-release: the replay request lands, and a duplicate hook for
-            # the same replay event still defers.
-            assert claude_pty.request_first_prompt_route(socket_path, replay) == {"action": "allow"}
-            assert orchestrator.hook_output(replay, agent="claude", launch=launch) is not None
-            assert hold_calls == [held]
-
-            # Later prompts route, whatever their text.
-            routed: list[str] = []
-
-            def route_next(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
-                routed.append(prompt)
-                return routing.RoutingDecision(model="databricks-claude-haiku-5-5"), None
-
-            monkeypatch.setattr(v2, "request_claude_routing_decision", route_next)
-            repeated = {**payload, "turn_id": "turn3"}
-            orchestrator.hook_output(repeated, agent="claude", launch=launch)
-            later = {**payload, "turn_id": "turn4", "prompt": "fix the tests"}
-            orchestrator.hook_output(later, agent="claude", launch=launch)
-            assert routed == [held, "fix the tests"]
-            assert hold_calls == [held]
-        finally:
-            stop.set()
-            server.join(5)
-
-    @requires_pty
-    def test_command_first_prompt_routes_when_the_hold_skips_it(self, tmp_path, monkeypatch):
-        """/command the hold never claims is not owned: the module hook routes it."""
-        from ucode.smart_routing import claude_pty
-
-        controls: dict[str, str] = {}
-        session_env.start_session(controls)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
-        monkeypatch.setenv(
-            v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
-            config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0,
-        )
-        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-        from ucode.smart_routing import prompt_route as prompt_route_module
-
-        monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *a, **_k: "token")
-        hold_calls: list[str] = []
-        socket_path = tmp_path / "first.sock"
-        stop, ready = threading.Event(), threading.Event()
-        server = claude_pty.serve_first_prompt_socket(
-            socket_path,
-            lambda prompt: (
-                hold_calls.append(prompt)
-                or claude_pty.FirstPromptRoute(
-                    model="sonnet", display_model="sonnet", rationale="Narrow task"
-                )
-            ),
-            lambda *_args: None,
-            stop,
-            log=lambda message: ready.set() if message.startswith("[READY]") else None,
-        )
-        command = "/compact everything"
-        payload = {
-            "hook_event_name": "UserPromptSubmit",
-            "session_id": "s1",
-            "turn_id": "turn1",
-            "prompt": command,
-        }
-        try:
-            assert ready.wait(5)
-            monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
-            assert claude_pty.request_first_prompt_route(socket_path, payload) == {
-                "action": "allow"
+        for turn_id, prompt in (
+            ("turn1", "fix the parser"),
+            ("turn2", "fix the parser"),  # the hold's replay
+            ("turn3", "fix the tests"),
+        ):
+            payload = {
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "s1",
+                "turn_id": turn_id,
+                "prompt": prompt,
             }
-            routed: list[str] = []
+            held = orchestrator.hook_output(payload, agent="claude", launch=launch)
+            # Exactly main's standing output: the same call with no launch at all.
+            assert held == orchestrator.hook_output(payload, agent="claude")
+        assert routed == []
+        # No routing state is left behind: the standing flow is all that ran.
+        assert not list(session_env.session_env_path().parent.glob("orchestrator-prompt-routed-*"))
 
-            def route_next(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
-                routed.append(prompt)
-                return routing.RoutingDecision(model="databricks-claude-haiku-5-5"), None
+    def test_hold_less_claude_session_routes_each_prompt(self, monkeypatch, routed_claude_session):
+        """A Claude session without the hold keeps this slice's per-prompt routing."""
+        routed: list[str] = []
 
-            monkeypatch.setattr(v2, "request_claude_routing_decision", route_next)
-            orchestrator.hook_output(
-                payload, agent="claude", launch={"host": "https://w", "models": ["x"]}
-            )
-            assert routed == [command]
-            assert hold_calls == []
-        finally:
-            stop.set()
-            server.join(5)
+        def route(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
+            routed.append(prompt)
+            return routing.RoutingDecision(model="databricks-claude-haiku-5-5"), None
 
-    @requires_pty
-    def test_failed_hold_route_still_routes_the_prompt(self, tmp_path, monkeypatch):
-        """A first prompt whose hold route failed is not owned: the hook routes it."""
-        from ucode.smart_routing import claude_pty
-
-        controls: dict[str, str] = {}
-        session_env.start_session(controls)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
-        monkeypatch.setenv(
-            v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
-            config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0,
-        )
-        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-        from ucode.smart_routing import prompt_route as prompt_route_module
-
-        monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *a, **_k: "token")
-        socket_path = tmp_path / "first.sock"
-        stop, ready = threading.Event(), threading.Event()
-        server = claude_pty.serve_first_prompt_socket(
-            socket_path,
-            lambda _prompt: claude_pty.FirstPromptRoute(
-                model="bad model", display_model="bad model", rationale="unroutable"
-            ),
-            lambda *_args: None,
-            stop,
-            log=lambda message: ready.set() if message.startswith("[READY]") else None,
-        )
+        monkeypatch.setattr(v2, "request_claude_routing_decision", route)
         payload = {
             "hook_event_name": "UserPromptSubmit",
             "session_id": "s1",
             "turn_id": "turn1",
             "prompt": "fix the parser",
         }
-        try:
-            assert ready.wait(5)
-            monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
-            assert claude_pty.request_first_prompt_route(socket_path, payload) == {
-                "action": "allow"
-            }
-            routed: list[str] = []
-
-            def route_next(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
-                routed.append(prompt)
-                return routing.RoutingDecision(model="databricks-claude-haiku-5-5"), None
-
-            monkeypatch.setattr(v2, "request_claude_routing_decision", route_next)
-            orchestrator.hook_output(
-                payload, agent="claude", launch={"host": "https://w", "models": ["x"]}
-            )
-            assert routed == ["fix the parser"]
-        finally:
-            stop.set()
-            server.join(5)
-
-    @requires_pty
-    def test_no_turn_id_replay_defers_even_when_the_transcript_grows(self, tmp_path, monkeypatch):
-        """The replay defers without a turn id, whatever the transcript fallback says."""
-        from ucode.smart_routing import claude_pty
-
-        controls: dict[str, str] = {}
-        session_env.start_session(controls)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
-        monkeypatch.setenv(
-            v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
-            config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0,
+        output = orchestrator.hook_output(
+            payload, agent="claude", launch={"host": "https://w", "models": ["x"]}
         )
-        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-        from ucode.smart_routing import prompt_route as prompt_route_module
-
-        monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *a, **_k: "token")
-        socket_path = tmp_path / "first.sock"
-        stop, ready = threading.Event(), threading.Event()
-        server = claude_pty.serve_first_prompt_socket(
-            socket_path,
-            lambda _prompt: claude_pty.FirstPromptRoute(
-                model="sonnet", display_model="sonnet", rationale="Narrow task"
-            ),
-            lambda *_args: None,
-            stop,
-            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        assert routed == ["fix the parser"]
+        # Without prices the pick is priced as native, which still proves the route:
+        # the turn got the routed instruction, not the standing output.
+        assert (
+            orchestrator.NATIVE_TURN_INSTRUCTION
+            in output["hookSpecificOutput"]["additionalContext"]
         )
-        transcript = tmp_path / "transcript.jsonl"
-        transcript.write_bytes(b"x" * 100)
-        payload = {
-            "hook_event_name": "UserPromptSubmit",
-            "session_id": "s1",
-            "prompt": "fix the parser",
-            "transcript_path": str(transcript),
-        }
-        try:
-            assert ready.wait(5)
-            monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
-            assert claude_pty.request_first_prompt_route(socket_path, payload)["action"] == (
-                "block"
-            )
-            # The blocked event's own module hook defers first.
-            monkeypatch.setattr(
-                v2,
-                "request_claude_routing_decision",
-                lambda *_args, **_kwargs: pytest.fail("second router call"),
-            )
-            assert (
-                orchestrator.hook_output(
-                    payload, agent="claude", launch={"host": "https://w", "models": ["x"]}
-                )
-                is not None
-            )
-            # The transcript grows between the blocked event and its replay, so the
-            # claim digest's fallback identity changes; the hold still owns the replay.
-            with transcript.open("ab") as handle:
-                handle.write(b"y" * 100)
-            routed: list[str] = []
-
-            def route_next(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
-                routed.append(prompt)
-                return routing.RoutingDecision(model="databricks-claude-haiku-5-5"), None
-
-            monkeypatch.setattr(v2, "request_claude_routing_decision", route_next)
-            output = orchestrator.hook_output(
-                payload, agent="claude", launch={"host": "https://w", "models": ["x"]}
-            )
-            assert routed == []
-            assert output is not None
-        finally:
-            stop.set()
-            server.join(5)
 
     @requires_pty
     def test_renders_boxed_router_notice(self):
