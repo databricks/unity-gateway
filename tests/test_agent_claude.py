@@ -4033,7 +4033,9 @@ class TestClaudeLaunch:
         monkeypatch.setattr(claude.subprocess, "Popen", Process)
 
         with pytest.raises(SystemExit) as exc:
-            claude.launch(state, tool_args, options=options)
+            claude.launch(
+                {**state, "claude_default_model": "managed.default"}, tool_args, options=options
+            )
 
         assert exc.value.code == 0
         assert calls[0] == (
@@ -4043,9 +4045,10 @@ class TestClaudeLaunch:
             f"tok:{WS}:{expected_profile}:False",
         )
         argv = next(call[1] for call in calls if call[0] == "popen")
-        # The relayed child inherits the marker set once at launch; neither a caller's
-        # `--model` nor a budget pick ever becomes the configured default it carries.
-        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == "user.default"
+        # The relayed child inherits the marker set once at launch: the workspace's managed
+        # default outranks the user file, and neither a caller's `--model` nor a budget pick
+        # ever becomes the configured default it carries.
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == "managed.default"
         model_flags = [arg for arg in argv if arg == "--model"]
         assert len(model_flags) == (1 if model_args or "--model" in tool_args else 0)
         if model_args:
@@ -4177,7 +4180,6 @@ class TestClaudeLaunch:
         settings_path.write_text(
             json.dumps({"model": saved_model, "env": {"USER_SETTING": "keep"}})
         )
-        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", settings_path)
         original_settings = settings_path.read_bytes()
         isolate_default_model_settings(monkeypatch, tmp_path)
         monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", settings_path)
@@ -4276,6 +4278,20 @@ class TestClaudeLaunch:
             json.dumps({"model": "file.model", "env": {"ANTHROPIC_MODEL": "env.model"}})
         )
         assert claude.settings_default_model({}) == "env.model"
+
+    def test_settings_default_model_env_model_outranks_a_higher_tier_model(
+        self, monkeypatch, tmp_path
+    ):
+        """A user-tier env.ANTHROPIC_MODEL beats a higher-tier managed `model`: Claude reads
+        env across every tier before it falls back to any `model`."""
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        managed = tmp_path / "managed-settings.json"
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
+        managed.write_text(json.dumps({"model": "managed.model"}))
+        (tmp_path / "user-settings.json").write_text(
+            json.dumps({"env": {"ANTHROPIC_MODEL": "user.env.model"}, "model": "user.model"})
+        )
+        assert claude.settings_default_model({}) == "user.env.model"
 
     def test_settings_default_model_prefers_the_project_tier(self, monkeypatch, tmp_path):
         """Project-local beats project, and the project tier beats the user file."""
@@ -6374,24 +6390,6 @@ class TestEnsureHooksModulesGate:
 
         features = json.loads(path.read_text())["cachedGrowthBookFeatures"]
         assert features["tengu_plugin_hooks_modules"] is True
-
-    def test_relayed_launch_sets_the_default_model_marker(self, tmp_path, monkeypatch):
-        """A relayed launch sends its requests through Databricks AI Gateway with the body
-        forwarded as-is, and the gateway strips `default_model` before the upstream, so the
-        relayed child gets the same marker as a plain launch."""
-        isolate_default_model_settings(monkeypatch, tmp_path)
-        monkeypatch.setattr(claude, "CLAUDE_CODE_CONFIG_PATH", tmp_path / ".claude.json")
-        monkeypatch.setattr(claude, "_launch_relayed", lambda *args: None)
-        monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())
-        monkeypatch.setenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, "")
-
-        claude.launch(
-            {"workspace": WS, "claude_relayed": True, "claude_default_model": "managed.default"},
-            [],
-            options=LaunchOptions(),
-        )
-
-        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == "managed.default"
 
 
 class TestManagedUserAgent:

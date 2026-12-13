@@ -331,49 +331,17 @@ A failed write attempts to restore prior values and reports failure; the native 
 The launch and explicit toggles replace any existing `smart_router_recipe_name` body field.
 The gateway must support body-recipe parsing.
 
-A ug-launched session — a nested `ug claude` included — gets `default_model` merged into the
-body, routed or not, whenever the recipe mod is installed and a default model resolves. The
-value is the session's configured default: the workspace's managed default
-(`state["claude_default_model"]`), else the first one Claude's own settings files set (managed
-and its drop-ins, project-local, project, then user, with an `env.ANTHROPIC_MODEL` read ahead
-of a `model` within each file). In the managed file, only the `env.ANTHROPIC_MODEL` value ug
-last applied as its own launch pick is skipped; the workspace's managed default never is.
-An Auto alias at the winning tier reports its target model. The target comes from the first
-`modelOverrides` entry in the managed file, then in `ucode-settings.json`, then ug's Auto
-configuration. `ucode-settings.json` supplies only these Auto targets; its own `model` and
-`env.ANTHROPIC_MODEL` are never read as the configured default. An Auto alias whose target
-cannot be verified reports nothing, with no fallthrough to a lower tier. ug's own choices
-never feed the value: a `--model` on the command line, a resume's `--model`, a budget
-recommendation, and the model `ug configure` wrote are all excluded, and the field is absent
-when no default resolves. The launch resolves the value into the `UG_CLAUDE_DEFAULT_MODEL`
-marker, and the mod acts on it:
+A ug-launched session gets a root `default_model` in its request body, routed or not. `ug`
+resolves it into the `UG_CLAUDE_DEFAULT_MODEL` marker, and the recipe mod copies a non-empty
+marker into `CLAUDE_CODE_EXTRA_BODY`:
 
-- A non-empty marker sets `default_model` in the body, replacing a different value a caller
-  put there.
-- An empty or unset marker sets nothing. A `default_model` the caller already put in
-  `CLAUDE_CODE_EXTRA_BODY` is kept, routed or not. The mod never removes that field.
-- A session carrying neither ug's routing flags nor its marker is left untouched. The
-  marker lives in ug's own environment: a plain `claude` started under a ug session — a
-  script, a hook, a `claude -p` one-liner — counts as part of that session and inherits a
-  non-empty marker. A nested `ug claude` sets its own.
+- The workspace's managed default (`state["claude_default_model"]`), if set.
+- Otherwise the first `env.ANTHROPIC_MODEL` across Claude's settings tiers (managed, then project-local, project, user), then the first `model` across the same tiers. The managed `env.ANTHROPIC_MODEL` that ug itself last applied is skipped. `ucode-settings.json` is never read.
+- An Auto alias reports its target from `modelOverrides` (managed, then `ucode-settings.json`) or ug's Auto configuration. An unverifiable target reports nothing and never falls through to a lower tier.
+- `--model`, budget recommendations, and ug's own picks never feed it. An empty marker sets nothing, and the mod never removes a `default_model` the caller set.
 
-Relayed launches get the marker too. A plain launch points `ANTHROPIC_BASE_URL` at
-`<workspace>/ai-gateway/anthropic` (`build_tool_base_url` in `src/ucode/databricks.py`). A
-relayed launch points it at the local relay, which forwards each request, body unchanged, to
-`<workspace>/ai-gateway/anthropic/` (`_RELAY_ROUTES` and `_request_body` in
-`src/ucode/gateway_proxy.py`). Subscription and Anthropic MPS routes sit behind that same
-AI Gateway route, so every `ug claude` request reaches Databricks AI Gateway and none is sent
-to Anthropic directly.
-
-This depends on AI Gateway. The gateway must strip `default_model` from `anthropic/v1/messages`
-bodies before forwarding upstream, because Anthropic rejects unknown root fields. AI Gateway
-PR databricks-eng-ghes/universe#60005893 does this in `SmartRouterRecipeParser.extractAndRemoveRootFields`
-and `DefaultModelParser`.
-
-The managed mod files changed, so run bare or `--global` `ug configure` once after
-upgrading (`--user` and `UG_SKIP_OS_SETTINGS=1` runs install no machine-wide files and
-remove nothing). On a machine carrying the published-config marker, a bare run skips the
-machine-wide files, so only the administrator's managed or `--global` run updates the mod.
+Relayed launches send it too. Every Claude request goes through Databricks AI Gateway, which
+must strip `default_model` before forwarding to the upstream provider.
 
 The baseline comes from native plugin options and survives `/clear`, `/compact`, and
 plugin reloads. Toggles affect future requests and newly spawned hooks; already running

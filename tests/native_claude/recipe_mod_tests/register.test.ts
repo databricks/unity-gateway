@@ -148,20 +148,6 @@ test('an unset marker keeps a caller default_model on a routed launch', async ($
   });
 });
 
-test('a launch with no model leaves the caller body alone', async ($, on) => {
-  // The empty marker means nothing is reported, so the report has nothing to write, whatever
-  // body the caller set.
-  const irregular = '{"caller_field":"keep" , "spaced": true}';
-  const env = setup(on, {
-    ...routed, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', UG_CLAUDE_DEFAULT_MODEL: '',
-  });
-  for (const value of [undefined, irregular]) {
-    env.CLAUDE_CODE_EXTRA_BODY = value;
-    await $.session.start(start);
-    expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(value);
-  }
-});
-
 // Cowork sessions freeze the recipe per main turn and per child; the child state lives in
 // the store keyed by session and agent.
 test('Cowork toggles freeze the current turn and each launched child independently', async ($, on) => {

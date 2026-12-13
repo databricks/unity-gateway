@@ -140,9 +140,7 @@ class Session:
         )
         if nonessential:
             process_env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = nonessential
-        # Extra entries only add keys, the way `launch_settings` is guarded above: an
-        # override could silently drop a fixture essential like `CLAUDE_CODE_MAX_RETRIES`.
-        # Checked last so it also covers the nonessential-traffic key set above.
+        # Add-only: an override could drop fixture essentials like CLAUDE_CODE_MAX_RETRIES.
         overlap = set(extra_process_env or {}).intersection(process_env)
         assert not overlap, f"extra_process_env overlaps fixture keys: {sorted(overlap)}"
         process_env.update(extra_process_env or {})

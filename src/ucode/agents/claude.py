@@ -3148,25 +3148,31 @@ def settings_default_model(state: dict) -> str | None:
 
 
 def _settings_default_model_from_files() -> str | None:
-    """The first default model set in Claude's settings files: the managed file and its
-    drop-ins, then project-local, project, and user, with an ``env.ANTHROPIC_MODEL`` read
-    ahead of a ``model`` within each file. ug's own files and picks never feed this."""
+    """The default Claude's settings files set, in precedence order: the first
+    ``env.ANTHROPIC_MODEL`` in any tier (the managed file and its drop-ins, then project-local,
+    project, and user), and only if none sets one, the first ``model``. ug's own files and
+    picks never feed this."""
     managed_path = _managed_settings_path()
     # A managed env.ANTHROPIC_MODEL ug itself last applied is its launch pick, not a
     # configured default, so the administrator's own — or a lower tier — wins instead.
     applied = managed_file_snapshots("claude", _parse_managed_settings).last_applied_by_ug or {}
     applied_env = applied.get("env")
     ug_applied_model = applied_env.get("ANTHROPIC_MODEL") if isinstance(applied_env, dict) else None
+    settings_by_path: list[tuple[Path, dict]] = []
     for path in native_settings_paths():
         try:
-            settings = read_native_settings(path)
+            settings_by_path.append((path, read_native_settings(path)))
         except (OSError, RuntimeError, ValueError):
             continue  # An unreadable scope sets no model.
+    for path, settings in settings_by_path:
         env = settings.get("env")
         env_model = env.get("ANTHROPIC_MODEL") if isinstance(env, dict) else None
         if path == managed_path and env_model == ug_applied_model:
-            env_model = None
-        model = env_model if isinstance(env_model, str) and env_model else settings.get("model")
+            continue
+        if isinstance(env_model, str) and env_model:
+            return env_model
+    for _path, settings in settings_by_path:
+        model = settings.get("model")
         if isinstance(model, str) and model:
             return model
     return None

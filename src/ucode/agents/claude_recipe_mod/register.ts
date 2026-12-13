@@ -10,12 +10,8 @@ import { isRoutingEnabled } from './routing-state.ts';
 // beside ug-headers as the organization's mod and lists it with it in the managed prepend tier.
 // A `/smart-router` toggle lands in the environment during its command, and this mod re-reads
 // the flags on every turn step, so the next request carries it whatever the order of the mods.
-// Only the recipe and default-model fields in the request body are managed: a ug launch —
-// routed or carrying its default-model marker — gains `default_model` from a non-empty marker.
-// Neither field is ever removed, so a caller's own `default_model` survives an empty marker;
-// other fields and sessions ug did not launch are left untouched. The mod also tags Claude's
-// entrypoint for published configurations, which enable the recipe mod without the
-// launch-header mod.
+// Only the recipe and `default_model` body fields are managed, and neither is ever removed.
+// The mod also tags Claude's entrypoint for published configurations.
 
 // Preserve Claude's entrypoint for gateway interaction-mode parsing.
 export function withEntrypoint(headers: string | undefined, interactive: boolean | undefined, runningVersion?: string): string | undefined {
@@ -123,8 +119,7 @@ async function apply(
   } else if (routed && RECIPE_FIELD in body) {
     recipe = DISABLED_RECIPE;
   }
-  // The default-model field is the launch's marker, which ug resolves from the session's
-  // settings. An empty marker sets nothing, so a `default_model` the caller put in the body stays.
+  // An empty marker sets nothing, so a caller's `default_model` stays.
   const fields: Record<string, unknown> = {};
   if (recipe !== undefined && body[RECIPE_FIELD] !== recipe) fields[RECIPE_FIELD] = recipe;
   if (defaultModel && body[DEFAULT_MODEL_FIELD] !== defaultModel) fields[DEFAULT_MODEL_FIELD] = defaultModel;

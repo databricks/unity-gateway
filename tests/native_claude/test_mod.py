@@ -825,26 +825,26 @@ def test_default_model_reaches_the_gateway_request_body(
             tmp_path / "wire",
             session_env,
             api=api,
-            extra_process_env=extra_env or None,
+            extra_process_env=extra_env,
         ) as session,
     ):
         assert session.send("Reply with ok.")["result"] == "ok"
+        first_turn = len(requests)
         if switch_model:
             session.send("/model haiku")
             assert session.send("Reply with ok.")["result"] == "ok"
     assert requests, "no /v1/messages request reached the recorder"
     for request in requests:
-        if default_model is None:
-            assert "default_model" not in request
-        else:
-            assert request["default_model"] == default_model
+        assert request["default_model"] == default_model
         if recipe is None:
             assert "smart_router_recipe_name" not in request
         else:
             assert request["smart_router_recipe_name"] == recipe
     if switch_model:
         # The switch changed the wire's model, but not the default-model field.
-        assert requests[-1]["model"] != requests[0]["model"]
+        first_models = {request["model"] for request in requests[:first_turn]}
+        switched_models = {request["model"] for request in requests[first_turn:]}
+        assert switched_models and switched_models.isdisjoint(first_models)
 
 
 @pytest.mark.parametrize("flag", [None, "", "0"])
