@@ -3,12 +3,10 @@ import logging
 import os
 import runpy
 import signal
-import struct
 import subprocess
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -20,7 +18,7 @@ capture_connector_trace = diagnostics["capture_connector_trace"]
 READINESS = DIAGNOSTICS.parents[1] / "connector-readiness.py"
 warm_shared_backend = runpy.run_path(str(READINESS))["warm_shared_backend"]
 checker = runpy.run_path(str(READINESS.parent / "mcp-connect-check.py"))
-identity = runpy.run_path(str(READINESS.parent / "mcp-identity-diagnostics.py"))
+warmup_path = runpy.run_path(str(READINESS.parent / "macos/warmup-path.py"))
 
 
 def test_connector_failure_artifact_keeps_correlated_metadata_without_payloads(tmp_path):
@@ -178,133 +176,6 @@ def test_connector_timeout_is_a_distinct_runtime_error(tmp_path):
         readiness["wait_for_connector"](log, 0, "", time.monotonic() - 1)
 
 
-def test_identity_diagnostics_compare_keys_without_values_or_hashes():
-    raw = (
-        struct.pack("=i", 2)
-        + b"/tmp/python\0\0python\0script.py\0"
-        + b"PATH=/desktop path\0DATABRICKS_BEARER=desktop-secret\0XDG_CUSTOM=private\0"
-    )
-    actual = identity["_darwin_environment"](raw)
-    baseline = {"PATH": "/warm path", "DATABRICKS_BEARER": "warm-secret"}
-    result = identity["compare_start_environments"](actual, {"fullEnvironment": baseline})
-    assert result == {
-        "fullEnvironment": {
-            "differentKeys": ["DATABRICKS_BEARER", "PATH"],
-            "otherDifferenceCount": 1,
-            "externalBearerCommand": False,
-            "cwdInIdentity": False,
-        }
-    }
-    serialized = json.dumps(result)
-    assert all(value not in serialized for value in ("desktop-secret", "warm-secret", "private"))
-    actual = {"DATABRICKS_BEARER_COMMAND": "secret-command", "PRIVATE_NAME": "secret-value"}
-    result = identity["compare_start_environments"](actual, {"fullEnvironment": {}})
-    assert result["fullEnvironment"] == {
-        "differentKeys": ["DATABRICKS_BEARER_COMMAND"],
-        "otherDifferenceCount": 1,
-        "externalBearerCommand": False,
-        "cwdInIdentity": True,
-    }
-    assert all(
-        value not in json.dumps(result)
-        for value in ("secret-command", "secret-value", "PRIVATE_NAME")
-    )
-    with pytest.raises(ValueError):
-        identity["_darwin_environment"](struct.pack("=i", 2) + b"/tmp/python\0\0one\0")
-    assert identity["external_bearer_command"]({"DATABRICKS_BEARER_COMMAND": "  "}) is False
-    assert identity["cwd_in_identity"]({"PATH": "/bin", "DATABRICKS_BEARER_COMMAND": "  "})
-    assert identity["cwd_in_identity"]({"PATH": "/bin", "DATABRICKS_BEARER_COMMAND": "cmd"})
-    assert identity["cwd_in_identity"]({"PATH": "relative"})
-    assert not identity["cwd_in_identity"]({"PATH": "/bin"})
-
-
-@pytest.mark.skipif(os.name != "posix", reason="process cwd inspection requires POSIX")
-def test_identity_diagnostics_compares_process_cwd_without_recording_paths(tmp_path):
-    child = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(30)"],
-        cwd=tmp_path,
-        stdin=subprocess.DEVNULL,
-    )
-    try:
-        assert identity["cwd_matches"](child.pid, str(tmp_path)) is True
-        assert identity["cwd_matches"](child.pid, os.getcwd()) is False
-    finally:
-        child.terminate()
-        child.wait(timeout=5)
-
-
-@pytest.mark.skipif(os.name != "posix", reason="process environment inspection requires POSIX")
-def test_identity_diagnostics_rejects_empty_process_environment():
-    child = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(30)"],
-        env={},
-        stdin=subprocess.DEVNULL,
-    )
-    try:
-        assert identity["process_environment"](child.pid) is None
-    finally:
-        child.terminate()
-        child.wait(timeout=5)
-
-
-def test_path_shape_preserves_order_without_recording_private_paths():
-    caller = "/private/caller-one:/usr/bin:/private/caller-two"
-    relay = (
-        "/usr/local/bin:/private/caller-two:/bin:/private/unknown::/usr/sbin:/private/caller-one"
-    )
-    result = identity["path_shape"](relay, caller)
-    assert result == {
-        "status": "available",
-        "components": [
-            {"system": "usr_local_bin"},
-            {"callerIndex": 2},
-            {"system": "bin"},
-            {"unknown": True},
-            {"empty": True},
-            {"system": "usr_sbin"},
-            {"callerIndex": 0},
-        ],
-        "unknownCount": 1,
-    }
-    assert "/private/" not in json.dumps(result)
-    assert identity["path_shape"](None, caller)["unknownCount"] is None
-    assert identity["path_shape"](":".join(["/x"] * 257), caller)["status"] == "unavailable"
-
-
-@pytest.mark.skipif(os.name != "posix", reason="account and process inspection require POSIX")
-def test_path_source_comparisons_return_only_booleans():
-    import pwd
-
-    shell = pwd.getpwuid(os.getuid()).pw_shell
-    assert identity["shell_matches_account"]({"SHELL": shell}) is True
-    assert identity["shell_matches_account"]({"SHELL": shell}, os.getpid()) is True
-    assert identity["shell_matches_account"]({"SHELL": shell + "/different"}) is False
-    assert identity["shell_matches_account"]({}) is None
-    assert identity["process_start_path_matches"](os.getpid(), {"PATH": "synthetic"}) is False
-    assert identity["process_start_path_matches"](os.getpid(), {}) is None
-
-
-def test_launchd_path_comparison_is_bounded_and_returns_no_path(monkeypatch):
-    globals_ = identity["path_matches_launchd"].__globals__
-    monkeypatch.setitem(globals_, "sys", SimpleNamespace(platform="darwin"))
-
-    def run(args, **kwargs):
-        assert args == ["/bin/launchctl", "getenv", "PATH"]
-        assert kwargs["timeout"] == 2
-        assert kwargs["stderr"] == subprocess.DEVNULL
-        return subprocess.CompletedProcess(args, 0, stdout="/private/path\n")
-
-    monkeypatch.setitem(globals_, "process", SimpleNamespace(run=run))
-    assert identity["path_matches_launchd"]({"PATH": "/private/path"}) is True
-    assert identity["path_matches_launchd"]({"PATH": "/different"}) is False
-
-    def timeout(*_args, **_kwargs):
-        raise subprocess.TimeoutExpired("launchctl", 2)
-
-    monkeypatch.setitem(globals_, "process", SimpleNamespace(run=timeout))
-    assert identity["path_matches_launchd"]({"PATH": "/private/path"}) is None
-
-
 @pytest.mark.parametrize(
     ("reply", "expected"),
     [
@@ -435,9 +306,13 @@ def test_warm_shared_backend_answers_initialize_through_the_profile_connector(tm
 
     artifact = (evidence / "mcp-warmup.json").read_text()
     record = json.loads(artifact)
-    assert set(record) == {"warmup", "returncode", "fullEnvironment", "defaultEnvironment"}
+    if os.name == "nt":
+        assert record == {"warmup": "returned", "returncode": 0, "pathStatus": "unavailable"}
+        return
+    assert set(record) == {"warmup", "returncode", "pathStatus", "defaultEnvironment"}
+    assert record["pathStatus"] == "available"
     assert record["returncode"] == 0
-    for name in ("fullEnvironment", "defaultEnvironment"):
+    for name in ("defaultEnvironment",):
         assert record[name]["initialized"] is True
         assert record[name]["status"] == "initialized"
         assert record[name]["returncode"] == 0
@@ -670,93 +545,185 @@ def test_connector_trace_prefers_recent_files_and_events(tmp_path):
     assert "private" not in artifact
 
 
-def test_unknown_path_sources_report_only_indexes(tmp_path):
-    paths = tmp_path / "private-paths"
-    paths.write_text("/private/system-one\n/private/system-two\n")
-    directory = tmp_path / "secret-directory"
-    directory.mkdir()
-    (directory / "secret-z").write_text("/private/z\n")
-    (directory / "secret-a").write_text("/private/a\n/private/second\n")
-    result = identity["unknown_path_sources"](
-        "/private/a:/usr/bin:/private/system-two:/private/missing:/private/second",
-        "/private/caller",
-        paths_file=paths,
-        paths_dir=directory,
+@pytest.mark.skipif(os.name != "posix", reason="account shell requires POSIX")
+def test_desktop_warmup_path_order_and_server_override(tmp_path, monkeypatch):
+    import pwd
+    from types import SimpleNamespace
+
+    shell = tmp_path / "account-shell"
+    shell.write_text(
+        "#!/bin/sh\ncommand printf '\\036UG-COWORK-PATH\\037%s\\000' '/first:/shared:/first'\n"
     )
-    assert result == {
-        "status": "available",
-        "matches": [
-            {"relayIndex": 0, "fileIndex": 1, "componentIndex": 0},
-            {"relayIndex": 2, "fileIndex": 0, "componentIndex": 1},
-            {"relayIndex": 4, "fileIndex": 1, "componentIndex": 1},
-        ],
-        "unmatchedCount": 1,
-    }
-    assert "private" not in json.dumps(result) and "secret" not in json.dumps(result)
-    paths.unlink()
-    partial = identity["unknown_path_sources"](
-        "/private/system-two", "", paths_file=paths, paths_dir=directory
-    )
-    assert partial["status"] == "partial" and partial["unmatchedCount"] == 1
-    assert identity["unknown_path_sources"](None, "")["status"] == "unavailable"
-
-
-@pytest.mark.skipif(os.name != "posix", reason="shell probes require POSIX")
-def test_shell_path_candidates_use_real_shell_without_exposing_paths(monkeypatch, tmp_path):
-    import threading
-
-    globals_ = identity["compare_shell_paths"].__globals__
-    monkeypatch.setitem(globals_, "configured_account_shell", lambda: "/bin/sh")
-    environment = {
-        "PATH": "/private/first:/usr/bin:/bin",
-        "HOME": str(tmp_path),
-        "SECRET": "sensitive",
-    }
-    result = identity["compare_shell_paths"](
-        environment["PATH"], environment, True, threading.Event()
-    )
-    assert result["status"] == "complete"
-    assert len(result["candidates"]) == 8
-    assert result["candidates"]["inherited_c"]["exact"] is True
-    assert result["candidates"]["default_c"]["exact"] is True
-    assert "/private/" not in json.dumps(result) and "sensitive" not in json.dumps(result)
-    mismatch = identity["compare_shell_paths"]("/different", environment, True, threading.Event())
-    assert mismatch["candidates"]["inherited_c"]["exact"] is False
-    assert (
-        identity["compare_shell_paths"](None, environment, True, threading.Event())["status"]
-        == "unavailable"
-    )
-    assert (
-        identity["compare_shell_paths"]("/x", environment, False, threading.Event())["status"]
-        == "unavailable"
-    )
-    assert globals_["_path_union"]("/a:/b:/a", "/b:/c") == "/a:/b:/c"
-    assert globals_["_path_union"]("/a::/b", "/b") is None
-
-
-@pytest.mark.skipif(os.name != "posix", reason="process-group cleanup requires POSIX")
-def test_shell_path_timeout_and_stop_kill_descendants(tmp_path):
-    import threading
-
-    shell = tmp_path / "slow-shell"
-    sentinel = tmp_path / "survived"
-    shell.write_text(f"#!/bin/sh\n(sleep 1; touch '{sentinel}') &\nwait\n")
     shell.chmod(0o700)
-    start = time.monotonic()
-    value, status = identity["shell_path"](
-        str(shell), "-c", dict(os.environ), timeout=0.15, stop=threading.Event()
+    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_shell=str(shell)))
+    environment = {"PATH": "/shared:/last", "HOME": str(tmp_path)}
+    path, status = warmup_path["desktop_warmup_path"](environment)
+    assert status == "available"
+    assert path == "/first:/shared:/last"
+    capture = tmp_path / "capture"
+    source = (
+        "import json,os,sys; from pathlib import Path; "
+        "Path(sys.argv[1]).write_text(os.environ['PATH']); sys.stdin.readline(); "
+        "print(json.dumps({'jsonrpc':'2.0','id':1,'result':{'protocolVersion':'2025-06-18',"
+        "'capabilities':{},'serverInfo':{'name':'test','version':'1'}}}),flush=True); "
+        "sys.stdin.read()"
     )
-    assert value is None and status == "timeout"
+    outcome = checker["check"](
+        {
+            "command": sys.executable,
+            "args": ["-c", source, str(capture)],
+            "env": {"PATH": "/profile-override"},
+        },
+        {**environment, "PATH": path},
+    )
+    assert outcome["initialized"] is True
+    assert capture.read_text() == "/profile-override"
+    assert "/profile-override" not in json.dumps(outcome)
+    assert "/first" not in json.dumps(outcome)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="account shell requires POSIX")
+def test_desktop_warmup_path_timeout_kills_shell_descendants(tmp_path, monkeypatch):
+    import pwd
+    from types import SimpleNamespace
+
+    shell = tmp_path / "account-shell"
+    sentinel = tmp_path / "survived"
+    shell.write_text(f"#!/bin/sh\n(/bin/sleep 1; /usr/bin/touch '{sentinel}') &\nwait\n")
+    shell.chmod(0o700)
+    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_shell=str(shell)))
+    start = time.monotonic()
+    path, status = warmup_path["desktop_warmup_path"](dict(os.environ), timeout=0.15)
+    assert (path, status) == (None, "timeout")
     assert time.monotonic() - start < 2
-    stopped = threading.Event()
-    timer = threading.Timer(0.15, stopped.set)
-    timer.start()
-    try:
-        value, status = identity["shell_path"](
-            str(shell), "-c", dict(os.environ), timeout=3, stop=stopped
-        )
-        assert value is None and status == "stopped"
-    finally:
-        timer.join()
     time.sleep(1.1)
     assert not sentinel.exists()
+    assert warmup_path["desktop_warmup_path"]({"PATH": ""}) == (None, "unavailable")
+    shell.write_text("#!/bin/sh\nprintf 'private output without marker'\n")
+    assert warmup_path["desktop_warmup_path"](dict(os.environ)) == (None, "unavailable")
+    shell.write_text("#!/bin/sh\nexit 1\n")
+    assert warmup_path["desktop_warmup_path"](dict(os.environ)) == (None, "unavailable")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="account shell requires POSIX signals")
+@pytest.mark.parametrize("stop_signal", [signal.SIGTERM, signal.SIGINT])
+def test_desktop_warmup_path_cancellation_reaps_descendants(tmp_path, stop_signal):
+    shell = tmp_path / "account-shell"
+    ready, sentinel = tmp_path / "ready", tmp_path / "survived"
+    shell.write_text(
+        f"#!/bin/sh\n/bin/touch '{ready}'\n(/bin/sleep 2; /usr/bin/touch '{sentinel}') &\nwait\n"
+    )
+    shell.chmod(0o700)
+    script = """
+import os, pwd, runpy, signal, sys
+from types import SimpleNamespace
+pwd.getpwuid = lambda uid: SimpleNamespace(pw_shell=sys.argv[2])
+def stop(signum, frame):
+    raise KeyboardInterrupt()
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+try:
+    runpy.run_path(sys.argv[1])['desktop_warmup_path'](dict(os.environ), timeout=10)
+except KeyboardInterrupt:
+    print('cancelled', flush=True)
+"""
+    child = subprocess.Popen(
+        [sys.executable, "-c", script, str(READINESS.parent / "macos/warmup-path.py"), str(shell)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists()
+        child.send_signal(stop_signal)
+        stdout, _ = child.communicate(timeout=5)
+        assert child.returncode == 0 and stdout.strip() == "cancelled"
+        time.sleep(2.1)
+        assert not sentinel.exists()
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals and process groups required")
+@pytest.mark.parametrize("subject", ["shell", "connector"])
+@pytest.mark.parametrize("stop_signal", [signal.SIGTERM, signal.SIGINT])
+def test_stop_during_spawn_reaps_started_process(tmp_path, subject, stop_signal):
+    ready, leaked = tmp_path / "ready", tmp_path / "leaked"
+    shell = tmp_path / "account-shell"
+    shell.write_text(
+        f"#!/bin/sh\n/bin/touch '{ready}'\n(/bin/sleep 1; /usr/bin/touch '{leaked}') &\nwait\n"
+    )
+    shell.chmod(0o700)
+    # Inject the stop at the OS spawn boundary; both child processes are real.
+    source = """
+import os, pwd, runpy, signal, sys, time
+from pathlib import Path
+from types import SimpleNamespace
+kind, script, shell, ready, leaked, signum = sys.argv[1:]
+module = runpy.run_path(script)
+if kind == 'shell':
+    pwd.getpwuid = lambda uid: SimpleNamespace(pw_shell=shell)
+    def stop(signum, frame):
+        raise KeyboardInterrupt()
+    signal.signal(signal.SIGTERM, stop)
+else:
+    signal.signal(signal.SIGTERM, module['stop_check'])
+original = module['process'].popen
+def stop_after_spawn(*args, **kwargs):
+    child = original(*args, **kwargs)
+    deadline = time.monotonic() + 5
+    while not Path(ready).exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    if not Path(ready).exists():
+        child.kill()
+        child.wait()
+        raise RuntimeError('child did not start')
+    os.kill(os.getpid(), int(signum))
+    return child
+module['process'].popen = stop_after_spawn
+try:
+    if kind == 'shell':
+        module['desktop_warmup_path'](dict(os.environ), timeout=5)
+    else:
+        code = ("import time; from pathlib import Path; "
+                "Path(%r).touch(); time.sleep(1); Path(%r).touch()") % (ready, leaked)
+        module['check']({'command': sys.executable, 'args': ['-c', code]}, dict(os.environ))
+except (KeyboardInterrupt, module.get('CheckStopped', KeyboardInterrupt)):
+    print('cancelled', flush=True)
+else:
+    sys.exit('cancellation lost')
+"""
+    script_path = READINESS.parent / (
+        "macos/warmup-path.py" if subject == "shell" else "mcp-connect-check.py"
+    )
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            source,
+            subject,
+            str(script_path),
+            str(shell),
+            str(ready),
+            str(leaked),
+            str(stop_signal.value),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        stdout, stderr = child.communicate(timeout=10)
+        assert child.returncode == 0, stderr
+        assert stdout.strip() == "cancelled"
+        time.sleep(1.2)
+        assert not leaked.exists(), "child outlived cancellation during process creation"
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()

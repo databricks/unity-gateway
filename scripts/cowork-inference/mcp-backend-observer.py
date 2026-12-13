@@ -4,7 +4,6 @@ import itertools
 import json
 import os
 import re
-import runpy
 import shutil
 import subprocess
 import threading
@@ -16,10 +15,9 @@ from ucode.os_compatibility import subprocess_cross_os as process
 MAX_PROCESSES = 256
 MAX_ENDPOINTS = 256
 REMOTE_LOOPBACK = re.compile(r"->(?:127\.0\.0\.1|\[::1\]):(\d+)(?:\s|$)")
-identity = runpy.run_path(str(Path(__file__).parent / "mcp-identity-diagnostics.py"))
 
 
-def connected_backends(root_pid, home, *, include_clients=False):
+def connected_backends(root_pid, home):
     lsof = shutil.which("lsof")
     ps = shutil.which("ps")
     if os.name != "posix" or not lsof or not ps or not home or type(root_pid) is not int:
@@ -86,12 +84,6 @@ def connected_backends(root_pid, home, *, include_clients=False):
             if type(pid) is int and pid > 1 and type(port) is int and port in ports:
                 backends.append({"pid": pid, "port": port})
         observation = {"status": "observed", "backends": sorted(backends, key=lambda x: x["pid"])}
-        if include_clients:
-            observation["clients"] = [
-                {"pid": pid, "backend": backend}
-                for backend in backends
-                for pid in sorted(p for p in clients_by_port[backend["port"]] if p is not None)
-            ]
         return observation
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         if type(exc).__name__ == "ProbeStopped":
@@ -130,56 +122,25 @@ def compare_backends(warmups, desktop):
 
 
 class StartupBackendSampler:
-    def __init__(
-        self,
-        root_pid,
-        home,
-        warmups,
-        *,
-        references=None,
-        warmup_cwd=None,
-        caller_path=None,
-        caller_environment=None,
-        timeout=60,
-        interval=1,
-    ):
+    def __init__(self, root_pid, home, warmups, *, timeout=60, interval=1):
         self._stop = threading.Event()
         self._lock = threading.Lock()
-        self._samples = 0
         self._result = {"status": "unavailable", "desktopPid": root_pid, "samples": 0}
 
         def sample():
             started = time.monotonic()
-            diagnostics = None
-            diagnostic_attempts = 0
-            diagnostic_client = None
+            samples = 0
             while not self._stop.is_set() and time.monotonic() - started < timeout:
-                observation = {}
                 try:
-                    observation = connected_backends(
-                        root_pid, home, include_clients=references is not None
-                    )
+                    observation = connected_backends(root_pid, home)
                     result = compare_backends(warmups, observation)
                 except Exception:
+                    observation = {}
                     result = {"status": "unavailable"}
-                clients = observation.get("clients", [])
-                client = next(
-                    (
-                        item
-                        for item in clients
-                        if result.get("status") != "matched"
-                        or item["backend"] == result.get("backend")
-                    ),
-                    None,
-                )
-                if client is not None and client != diagnostic_client:
-                    diagnostics, diagnostic_attempts, diagnostic_client = None, 0, client
-                elif client is None and result.get("status") == "matched":
-                    diagnostics, diagnostic_attempts, diagnostic_client = None, 0, None
                 with self._lock:
                     if self._stop.is_set():
                         return
-                    self._samples += 1
+                    samples += 1
                     if (
                         result.get("status") == "matched"
                         or result.get("desktopBackends")
@@ -188,87 +149,11 @@ class StartupBackendSampler:
                         self._result = {
                             **result,
                             "desktopPid": root_pid,
-                            "samples": self._samples,
+                            "samples": samples,
                             "elapsedSeconds": round(time.monotonic() - started, 3),
-                            "identityDiagnostics": diagnostics
-                            or {
-                                "status": "unavailable",
-                                "reason": "process_inspection"
-                                if diagnostic_attempts
-                                else "pending"
-                                if references is not None and client is not None
-                                else "matching_client_not_observed"
-                                if references is not None and result.get("status") == "matched"
-                                else "client_not_observed"
-                                if references is not None
-                                else "reference_unavailable",
-                            },
                         }
                     else:
-                        self._result["samples"] = self._samples
-                if references is not None and diagnostics is None and client is not None:
-                    try:
-                        diagnostic_attempts += 1
-                        actual = identity["process_environment"](client["pid"])
-                        if actual is not None:
-                            shell_matches = identity["shell_matches_account"](actual, client["pid"])
-                            diagnostics = {
-                                "status": "available",
-                                "clientPid": client["pid"],
-                                "backend": client["backend"],
-                                "elapsedSeconds": round(time.monotonic() - started, 3),
-                                "externalBearerCommand": identity["external_bearer_command"](
-                                    actual
-                                ),
-                                "cwdInIdentity": identity["cwd_in_identity"](actual),
-                                "cwdMatchesWarmup": identity["cwd_matches"](
-                                    client["pid"], warmup_cwd
-                                )
-                                if warmup_cwd is not None
-                                else None,
-                                "relayPathShape": identity["path_shape"](
-                                    actual.get("PATH"), caller_path
-                                ),
-                                "desktopStartPathMatchesRelay": identity[
-                                    "process_start_path_matches"
-                                ](root_pid, actual),
-                                "relayShellMatchesAccount": shell_matches,
-                                "unknownPathSources": identity["unknown_path_sources"](
-                                    actual.get("PATH"), caller_path
-                                ),
-                                "relayPathMatchesLaunchd": identity["path_matches_launchd"](actual),
-                                "processStartEnvironment": identity["compare_start_environments"](
-                                    actual, references
-                                ),
-                            }
-                            with self._lock:
-                                if self._stop.is_set():
-                                    return
-                                self._result["identityDiagnostics"] = dict(diagnostics)
-                            try:
-                                diagnostics["shellPathCandidates"] = identity[
-                                    "compare_shell_paths"
-                                ](
-                                    actual.get("PATH"),
-                                    caller_environment,
-                                    shell_matches is True
-                                    and identity["shell_matches_account"](actual) is True,
-                                    self._stop,
-                                )
-                            except Exception:
-                                diagnostics["shellPathCandidates"] = {
-                                    "status": "unavailable",
-                                    "candidates": {},
-                                }
-                        elif diagnostic_attempts >= 3 or result.get("status") == "matched":
-                            diagnostics = {"status": "unavailable", "reason": "process_inspection"}
-                    except Exception:
-                        diagnostics = {"status": "unavailable", "reason": "process_inspection"}
-                    with self._lock:
-                        if self._stop.is_set():
-                            return
-                        if diagnostics is not None:
-                            self._result["identityDiagnostics"] = diagnostics
+                        self._result["samples"] = samples
                 if (
                     result.get("status") in {"matched", "unavailable"}
                     or observation.get("status") == "incomplete"

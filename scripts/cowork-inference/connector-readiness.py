@@ -42,6 +42,7 @@ def warm_shared_backend(evidence, profile_path, server_name):
                 str(profile_path),
                 "--server",
                 server_name,
+                "--desktop-warmup",
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -73,6 +74,8 @@ def warm_shared_backend(evidence, profile_path, server_name):
         else:
             if not isinstance(report, dict) or report.get("status") == "unavailable":
                 record["reportParsed"] = False
+            elif report.get("pathStatus") in ("available", "unavailable", "timeout"):
+                record["pathStatus"] = report["pathStatus"]
             for environment in ("fullEnvironment", "defaultEnvironment"):
                 variant = report.get(environment) if isinstance(report, dict) else None
                 if isinstance(variant, dict) and isinstance(

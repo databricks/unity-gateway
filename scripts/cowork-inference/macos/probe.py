@@ -1017,13 +1017,14 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                         EVIDENCE, Path.home() / DESKTOP_PROFILE, tasks.FIXTURE["mcpServer"]
                     )
                     if isinstance(mcp_state, dict):
-                        mcp_state["warmBackends"] = {
-                            environment: variant["backend"]
-                            for environment in ("fullEnvironment", "defaultEnvironment")
-                            if isinstance(variant := warmup.get(environment), dict)
+                        variant = warmup.get("defaultEnvironment")
+                        mcp_state["warmBackends"] = (
+                            {"defaultEnvironment": variant["backend"]}
+                            if isinstance(variant, dict)
                             and variant.get("initialized") is True
                             and isinstance(variant.get("backend"), dict)
-                        }
+                            else {}
+                        )
                 vm_checkpoint = vm_log_checkpoint(vm_log)
                 if vm_state is not None:
                     vm_state["checkpoint"] = vm_checkpoint
@@ -1058,14 +1059,6 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                             app.pid,
                             str(Path.home()),
                             mcp_state["warmBackends"],
-                            references=tasks.profile_environment_candidates(
-                                Path.home() / DESKTOP_PROFILE,
-                                tasks.FIXTURE["mcpServer"],
-                                os.environ,
-                            ),
-                            warmup_cwd=tasks.diagnostic_current_cwd(),
-                            caller_path=os.environ.get("PATH"),
-                            caller_environment=dict(os.environ),
                         )
                     except RuntimeError:
                         mcp_state["earlyBackendReuse"] = {"status": "unavailable"}

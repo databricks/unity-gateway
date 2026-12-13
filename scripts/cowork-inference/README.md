@@ -214,17 +214,12 @@ initialize response and records only status and local backend identifiers. `mcp-
 reports a match only when a Desktop descendant connects to the same backend PID and port.
 Sampling starts at the Desktop launch and preserves a match across the shared session; separate
 early and late artifacts retain the observations. Missing socket evidence is not proof of a
-different backend. When process inspection is permitted, early evidence also compares the
-connector's process-start environment with the two warm-up inputs in memory, recording only
-allowlisted differing key names, the count of other differences, external-command and working-directory
-inclusion flags, and whether its working directory matches the warm-up. It records no environment
-values, paths or hashes. The relay PATH shape uses fixed public-directory labels, indexes into
-the probe's PATH, empty markers and an unknown count. Unknown components may also match
-zero-based file and line indexes in `/etc/paths` followed by sorted `/etc/paths.d` files;
-file names and values are omitted. Bounded account-shell probes compare four fixed shell modes
-against inherited and default-filtered caller environments, including ordered deduplicated unions
-with caller PATH. Only candidate names, statuses and equality booleans are saved. Process-start comparisons cannot detect
-later in-process changes; executable, package and source timestamps are not compared.
+different backend. The warm-up uses the account login shell's bounded `-lc` PATH followed
+by the caller PATH with duplicates removed; native Hosted and relay observations matched
+this candidate, but Desktop's construction method is not established. Profile server
+environment overrides still take precedence. If the PATH cannot be derived, warm-up is
+unavailable and Desktop launches normally. No PATH values are recorded. Only a backend
+PID and port match proves reuse for a launch.
 The warm-up remains diagnostic and
 does not replace the MCP tool assertion. After VM readiness, warm-up completion gets its separate 240-second
 allowance, capped at startup's absolute deadline plus 240 seconds. A warm-up retry still needs

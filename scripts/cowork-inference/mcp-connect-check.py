@@ -13,9 +13,12 @@ from pathlib import Path
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
-DEFAULT_KEYS = runpy.run_path(str(Path(__file__).parent / "mcp-identity-diagnostics.py"))[
-    "DEFAULT_KEYS"
-]
+DEFAULT_KEYS = (
+    ("APPDATA", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH", "PROCESSOR_ARCHITECTURE")
+    + ("SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "USERNAME", "USERPROFILE", "PROGRAMFILES")
+    if os.name == "nt"
+    else ("HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER")
+)
 INITIALIZE = {
     "jsonrpc": "2.0",
     "id": 1,
@@ -88,24 +91,27 @@ def read_initialize_response(stream, result):
 def check(server, environment, *, timeout=45):
     command = [server["command"], *server.get("args", [])]
     env = {**environment, **(server.get("env") or {})}
-    child = process.popen(
-        command,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        env=env,
-    )
-    assert child.stdin is not None and child.stdout is not None
-    result = queue.Queue(maxsize=1)
-    reader = threading.Thread(
-        target=read_initialize_response, args=(child.stdout, result), daemon=True
-    )
-    reader.start()
+    child = None
+    reader = None
     status = "eof"
     backend = {"status": "unavailable"}
     shutdown = "graceful"
     stopping = False
     try:
+        with defer_stop_signals():
+            child = process.popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=env,
+            )
+        assert child.stdin is not None and child.stdout is not None
+        result = queue.Queue(maxsize=1)
+        reader = threading.Thread(
+            target=read_initialize_response, args=(child.stdout, result), daemon=True
+        )
+        reader.start()
         try:
             child.stdin.write((json.dumps(INITIALIZE) + "\n").encode())
             child.stdin.flush()
@@ -117,36 +123,40 @@ def check(server, environment, *, timeout=45):
                 backend = backend_observer["connected_backends"](child.pid, env.get("HOME", ""))
         except (BrokenPipeError, OSError):
             status = "eof"
-    except CheckStopped:
+    except BaseException:
         stopping = True
         raise
     finally:
-        with defer_stop_signals():
-            try:
-                child.stdin.close()
-            except OSError:
-                pass
-            if stopping:
-                try:
-                    child.terminate()
-                except ProcessLookupError:
-                    pass
-            try:
-                child.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                shutdown = "terminated"
-                try:
-                    child.terminate()
-                except ProcessLookupError:
-                    pass
+        if child is not None:
+            with defer_stop_signals():
+                if child.stdin is not None:
+                    try:
+                        child.stdin.close()
+                    except OSError:
+                        pass
+                if stopping:
+                    try:
+                        child.terminate()
+                    except ProcessLookupError:
+                        pass
                 try:
                     child.wait(timeout=2)
                 except subprocess.TimeoutExpired:
-                    shutdown = "killed"
-                    child.kill()
-                    child.wait(timeout=2)
-            reader.join(timeout=1)
-            child.stdout.close()
+                    shutdown = "terminated"
+                    try:
+                        child.terminate()
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        child.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        shutdown = "killed"
+                        child.kill()
+                        child.wait(timeout=2)
+                if reader is not None and reader.ident is not None:
+                    reader.join(timeout=1)
+                if child.stdout is not None:
+                    child.stdout.close()
     if status in {"initialized", "eof"} and shutdown == "graceful" and child.returncode != 0:
         status = "nonzero_exit"
     return {
@@ -162,15 +172,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--server", required=True)
+    parser.add_argument("--desktop-warmup", action="store_true")
     args = parser.parse_args()
     try:
         profile = json.loads(args.profile.read_text(encoding="utf-8-sig"))
         server = next(s for s in profile["managedMcpServers"] if s.get("name") == args.server)
         minimal = {key: os.environ[key] for key in DEFAULT_KEYS if key in os.environ}
-        report = {
-            "fullEnvironment": check(server, dict(os.environ)),
-            "defaultEnvironment": check(server, minimal),
-        }
+        if args.desktop_warmup:
+            derive_path = runpy.run_path(str(Path(__file__).parent / "macos/warmup-path.py"))[
+                "desktop_warmup_path"
+            ]
+            path, path_status = derive_path(dict(os.environ))
+            report = {"pathStatus": path_status}
+            if path is not None:
+                minimal["PATH"] = path
+                report["defaultEnvironment"] = check(server, minimal)
+        else:
+            report = {
+                "fullEnvironment": check(server, dict(os.environ)),
+                "defaultEnvironment": check(server, minimal),
+            }
     except (OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError) as exc:
         print(json.dumps({"status": "unavailable", "errorType": type(exc).__name__}))
         return 1
