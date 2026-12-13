@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import _write_launch_price_cache
 from ucode import skills
 from ucode.constants import (
     AGENT_CLAUDE,
@@ -258,11 +259,6 @@ def test_codex_orchestrator_leaves_the_spawn_model_to_routing():
 
 def _tool(name: str, **extra) -> dict:
     return {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": name, **extra}
-
-
-# The measured per-token rates the price rules were tuned on, written to a launch-shaped
-# cache file so the orchestrator reads them the way it reads UG's live rate cache.
-from tests.conftest import _write_launch_price_cache  # noqa: E402
 
 
 def test_hook_main_fails_open_on_a_malformed_payload(monkeypatch, capsys):
@@ -1155,7 +1151,6 @@ def test_missing_pricing_context_makes_no_router_call(monkeypatch, agent, missin
         "turn_id": "turn1",
         "prompt": "fix the parser",
     }
-    root = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
     output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
     # The pricing context is a precondition of the route, not an afterthought:
     # no context, no router call, and the standing context answers the turn.

@@ -150,6 +150,8 @@ def _isolate_product_selectors(monkeypatch, request):
         "UCODE_AGENT_LABELS_DIR",
         "UCODE_CLAUDE_ORCHESTRATOR_EPOCH",
         "UCODE_CLAUDE_PTY_DEBUG",
+        "UCODE_ORCHESTRATOR_PRICE_CACHE",
+        "UCODE_ORCHESTRATOR_ROOT_MODEL",
         "UCODE_CLAUDE_V2_SOCKET",
         "UCODE_CLAUDE_WEB_SEARCH_PROVIDER",
         "UCODE_DEBUG",

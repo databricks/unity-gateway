@@ -15,7 +15,11 @@ from unittest.mock import ANY, Mock, patch
 
 import pytest
 
-from tests.conftest import assert_poll_hold_hook, metric_observations
+from tests.conftest import (
+    _write_launch_price_cache,
+    assert_poll_hold_hook,
+    metric_observations,
+)
 from ucode import (
     claude_answer_delivery,
     custom_oauth,
@@ -935,8 +939,6 @@ class TestFirstPromptHook:
         monkeypatch.setenv(
             SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "databricks-claude-opus-5-5"
         )
-        from tests.conftest import _write_launch_price_cache
-
         _write_launch_price_cache(monkeypatch)
 
     def test_held_claude_session_routes_nothing(self, tmp_path, monkeypatch, routed_claude_session):
