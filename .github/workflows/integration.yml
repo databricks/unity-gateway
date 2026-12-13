@@ -83,7 +83,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: integration-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}-${{ github.event_name }}
+  # github.workflow is the caller's name when called, so release runs don't cancel
+  # or get cancelled by direct dispatch runs.
+  group: integration-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}-${{ github.workflow }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 env:

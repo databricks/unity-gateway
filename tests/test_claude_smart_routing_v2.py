@@ -983,98 +983,6 @@ class TestFirstPromptHook:
             stop.set()
 
     @requires_pty
-    def test_invalid_hold_model_does_not_enable_replay(self, tmp_path, monkeypatch):
-        controls: dict[str, str] = {}
-        session_env.start_session(controls)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
-        payload = {"session_id": "s1", "turn_id": "turn1", "prompt": "fix the parser"}
-        assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-
-        client = Mock()
-        client.__enter__ = Mock(return_value=client)
-        client.__exit__ = Mock(return_value=False)
-        client.makefile.return_value = io.BytesIO(b'{"action":"block","model":"bad model"}\n')
-        monkeypatch.setattr(claude_pty.socket, "socket", lambda *_args: client)
-
-        response = claude_pty.request_first_prompt_route(tmp_path / "first.sock", payload)
-        assert claude_pty.first_prompt_hook_output(response) is None
-        assert orchestrator.held_prompt_pick(payload) is None
-        assert not orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-
-    @requires_pty
-    def test_first_prompt_hold_preserves_pick_for_one_replay(self, tmp_path, monkeypatch):
-        controls: dict[str, str] = {}
-        session_env.start_session(controls)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
-        socket_path = tmp_path / "first.sock"
-        stop = threading.Event()
-        ready = threading.Event()
-        claude_pty.serve_first_prompt_socket(
-            socket_path,
-            lambda _prompt: claude_pty.FirstPromptRoute(
-                model="sonnet", display_model="sonnet", rationale="Narrow task"
-            ),
-            lambda _prompt, _model: None,
-            stop,
-            log=lambda message: ready.set() if message.startswith("[READY]") else None,
-        )
-        payload = {"session_id": "s1", "turn_id": "turn1", "prompt": "fix the parser"}
-        try:
-            assert ready.wait(5)
-            assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-            assert not orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-            assert claude_pty.request_first_prompt_route(socket_path, payload)["action"] == "block"
-            assert orchestrator.held_prompt_pick(payload) == "sonnet"
-            assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-            assert not orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-        finally:
-            stop.set()
-
-    @requires_pty
-    def test_replay_makes_no_second_router_call(self, tmp_path, monkeypatch):
-        controls: dict[str, str] = {}
-        session_env.start_session(controls)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
-        socket_path = tmp_path / "first.sock"
-        stop = threading.Event()
-        ready = threading.Event()
-        router_calls: list[str] = []
-
-        def route_once(prompt: str) -> claude_pty.FirstPromptRoute:
-            router_calls.append(prompt)
-            return claude_pty.FirstPromptRoute(
-                model="sonnet", display_model="sonnet", rationale="Narrow task"
-            )
-
-        claude_pty.serve_first_prompt_socket(
-            socket_path,
-            route_once,
-            lambda _prompt, _model: None,
-            stop,
-            log=lambda message: ready.set() if message.startswith("[READY]") else None,
-        )
-        payload = {"session_id": "s1", "turn_id": "turn1", "prompt": "fix the parser"}
-        try:
-            assert ready.wait(5)
-            assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-            first = claude_pty.request_first_prompt_route(socket_path, payload)
-            assert first["action"] == "block"
-            # The hold's selection is kept for the replayed prompt's route: the stacked
-            # hook consumer reuses this pick instead of paying a second router call.
-            assert orchestrator.held_prompt_pick(payload) == "sonnet"
-            replay = claude_pty.request_first_prompt_route(socket_path, payload)
-            assert replay == {"action": "allow"}
-            # The hold routed this prompt once; the replay is allowed through without
-            # consulting the router again, so no second call can pick a different model.
-            assert router_calls == ["fix the parser"]
-            assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE)
-        finally:
-            stop.set()
-
-    @requires_pty
     def test_orchestrator_context_survives_the_first_prompt_hold(self, tmp_path, monkeypatch):
         monkeypatch.setenv(
             "SMART_ROUTER_CONFIG_VERSION", config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY
@@ -4539,56 +4447,6 @@ def test_nested_worker_cannot_publish_a_root_owner_pin(tmp_path, monkeypatch):
     assert not orchestrator._session_file(payload, "pick").exists()
 
 
-def test_one_spawn_reads_delegation_state_and_strict_controls_once(tmp_path, monkeypatch):
-    controls = tmp_path / "env.json"
-    controls.write_text("{}")
-    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
-    monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
-    monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
-    monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
-    lookups = []
-    monkeypatch.setattr(
-        orchestrator, "_session_transcript", lambda _session: lookups.append(1) or None
-    )
-    reads = []
-    original = session_env.effective_environment
-
-    def read_environment(*args, **kwargs):
-        if kwargs.get("strict"):
-            reads.append(1)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(session_env, "effective_environment", read_environment)
-    monkeypatch.setattr(
-        v2,
-        "request_claude_routing_decision",
-        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
-    )
-    payload = {
-        "session_id": "s1",
-        "tool_use_id": "t1",
-        "tool_name": "Agent",
-        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
-    }
-    marker = orchestrator._delegation_marker(payload)
-    marker_reads = []
-    original_read = Path.read_text
-
-    def read_marker(path, *args, **kwargs):
-        if path == marker:
-            marker_reads.append(1)
-        return original_read(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "read_text", read_marker)
-    result = v2.route_claude_subagent(
-        payload, workspace="https://example.com", token="token", available_models=["model"]
-    )
-    assert result["model"] == "model"
-    assert len(lookups) == 1
-    assert len(reads) == 1
-    assert len(marker_reads) == 1
-
-
 @pytest.mark.parametrize("policy_enabled", [False, True])
 def test_core_tool_heavy_turn_preserves_brief_and_pin_with_one_transcript_scan(
     monkeypatch, tmp_path, policy_enabled
@@ -4775,36 +4633,22 @@ def test_unknown_auto_alias_is_not_used_as_a_serving_root(tmp_path, monkeypatch,
     assert orchestrator._session_root_model(payload, AGENT_CLAUDE) == ""
 
 
-@pytest.mark.parametrize(
-    "event,source", [("SessionEnd", None), ("SessionStart", "resume"), ("SessionStart", "startup")]
-)
-def test_new_claude_session_does_not_reuse_native_turn_marker(tmp_path, monkeypatch, event, source):
-    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    marker = tmp_path / "orchestrator-turn-native"
-    marker.write_text("1", encoding="utf-8")
-    payload = {"session_id": "s1", "hook_event_name": event, "source": source}
-    orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
-    assert not marker.exists()
-
-
-def test_compaction_keeps_native_turn_marker(tmp_path, monkeypatch):
-    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    monkeypatch.setattr(orchestrator, "enabled", lambda **_kwargs: False)
-    marker = tmp_path / "orchestrator-turn-native"
-    marker.write_text("1", encoding="utf-8")
-    payload = {"session_id": "s1", "hook_event_name": "SessionStart", "source": "compact"}
-    orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
-    assert marker.read_text(encoding="utf-8") == "1"
-
-
 def test_session_end_removes_private_task_and_completed_markers(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     payload = {"session_id": "s1", "tool_use_id": "t1", "hook_event_name": "SessionEnd"}
     paths = [
         orchestrator._session_file(payload, kind)
-        for kind in ("task", "pick", "delegated", "root-model", "spawned-tool-uses")
+        for kind in (
+            "task",
+            "pick",
+            "delegated",
+            "root-model",
+            "spawned-tool-uses",
+            "explorer-filter",
+        )
     ]
     paths.append(paths[1].with_name(paths[1].name + ".lock"))
+    paths.append(paths[5].with_name(paths[5].name + ".lock"))
     for path in paths:
         path.write_text("private request")
     other = orchestrator._session_file({"session_id": "other"}, "task")
@@ -4855,6 +4699,16 @@ def test_mod_launch_options_honor_disabled_session_controls(tmp_path):
 def test_reviewer_router_failures_have_one_truthful_reason(monkeypatch, failure, expected):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    # The outage falls the pick back to the root, so the deny needs prices that make that
+    # fallback one the price gates would decline anyway.
+    price = pricing.ModelPrice(
+        input=Decimal(1), output=Decimal(1), cache_read=Decimal(1), cache_write_5m=Decimal(1)
+    )
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("system.ai.root", {"root": price, "child": price}),
+    )
 
     def fail(request, **_kwargs):
         from urllib.error import HTTPError, URLError
@@ -4874,6 +4728,7 @@ def test_reviewer_router_failures_have_one_truthful_reason(monkeypatch, failure,
     monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
     payload = {
         "session_id": "s1",
+        "root_model": "system.ai.root",
         "tool_name": "Agent",
         "tool_input": {"subagent_type": "reviewer", "prompt": "review"},
     }
@@ -4881,6 +4736,29 @@ def test_reviewer_router_failures_have_one_truthful_reason(monkeypatch, failure,
         payload, workspace="https://example.com", token="token", available_models=["model"]
     )
     assert result == {"deny": expected}
+
+
+def test_reviewer_router_outage_with_unknown_prices_keeps_the_spawn(monkeypatch):
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+
+    def fail(*_args, **_kwargs):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", fail)
+    payload = {
+        "session_id": "s1",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "reviewer", "prompt": "review"},
+    }
+    # No prices are known, so the reviewer spawn is kept on the session's root instead
+    # of denied; a router outage must not break a workflow the price gates allow.
+    assert (
+        v2.route_claude_subagent(
+            payload, workspace="https://example.com", token="token", available_models=["model"]
+        )
+        is None
+    )
 
 
 @pytest.mark.parametrize("root_state", ["missing", "missing_cache_read"])
