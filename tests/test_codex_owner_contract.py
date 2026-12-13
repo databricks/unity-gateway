@@ -427,3 +427,126 @@ def test_codex_lifecycle_removes_only_its_session_state(monkeypatch, tmp_path, e
     assert not own_task.exists()
     assert not own_marker.exists()
     assert other_task.exists()
+
+
+def _prompt_routing_on(monkeypatch) -> None:
+    """A V2 launch with prompt routing and the orchestrator enabled."""
+    _enable_orchestration(monkeypatch, version=config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+
+
+def _routing_launch(agent: str) -> dict:
+    models = ["databricks-claude-haiku-5-5", "databricks-claude-opus-5-5"]
+    if agent == AGENT_CODEX:
+        models = ["system.ai.glm-5-3-flash", "system.ai.gpt-6-2-sol"]
+    return {
+        "host": "https://routing-test",
+        "profile": None,
+        "use_pat": False,
+        "provider": None,
+        "models": models,
+    }
+
+
+def _routed_pick(agent: str) -> str:
+    return "databricks-claude-haiku-5-5" if agent == AGENT_CLAUDE else "system.ai.glm-5-3-flash"
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_prompt_routed_through_the_module_hook(monkeypatch, agent):
+    """The registered module hook routes a prompt with the launch's routing options."""
+    from ucode.smart_routing import codex_routing, routing, v2
+    from ucode.smart_routing import prompt_route as prompt_route_module
+
+    _prompt_routing_on(monkeypatch)
+    _priced_root(monkeypatch, agent)
+    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    calls: list[tuple[str, list[str]]] = []
+
+    def route(_workspace, _token, prompt, models, _provider=None, **_kwargs):
+        calls.append((prompt, models))
+        return routing.RoutingDecision(model=_routed_pick(agent), rationale="cheap"), None
+
+    if agent == AGENT_CLAUDE:
+        monkeypatch.setattr(v2, "request_claude_routing_decision", route)
+    else:
+        monkeypatch.setattr(codex_routing, "request_routing_decision", route)
+    launch = _routing_launch(agent)
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn1",
+        "prompt": "fix the parser",
+    }
+    output = orchestrator.hook_output(payload, agent=agent, launch=launch)
+    assert calls == [("fix the parser", launch["models"])]
+    # A duplicate hook for the same prompt event is dropped by the claim, so the
+    # turn never pays for a second router call.
+    assert orchestrator.hook_output(payload, agent=agent, launch=launch) is not None
+    assert calls == [("fix the parser", launch["models"])]
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    # Codex keeps native permission review, so its root writes the owner's full brief.
+    instruction = (
+        orchestrator.PROMPT_DELEGATE_CONTEXT[agent]
+        if agent == AGENT_CLAUDE
+        else orchestrator.PROMPT_FULL_BRIEF_CONTEXT[agent]
+    )
+    assert instruction in additional
+    pick = json.loads(orchestrator._session_file(payload, "pick").read_text("utf-8"))
+    assert pick["model"] == _routed_pick(agent)
+    assert orchestrator._delegation_marker(payload).is_file()
+    task = orchestrator._session_file(payload, "task")
+    assert task.read_text("utf-8") == "fix the parser"
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_routing_off_makes_no_router_call(monkeypatch, agent):
+    """A session without V2 prompt routing never routes its root's prompt."""
+    from ucode.smart_routing import codex_routing, v2
+
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    monkeypatch.setattr(
+        v2, "request_claude_routing_decision", lambda *_a, **_k: pytest.fail("routed")
+    )
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: pytest.fail("routed")
+    )
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn1",
+        "prompt": "fix the parser",
+    }
+    output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    assert output is not None
+    assert not orchestrator._session_file(payload, "pick").exists()
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_missing_token_makes_no_router_call_and_does_not_crash(monkeypatch, agent):
+    """Without a workspace token the prompt hook fails open to the turn's native outcome."""
+    from ucode.smart_routing import codex_routing, v2
+    from ucode.smart_routing import prompt_route as prompt_route_module
+
+    _prompt_routing_on(monkeypatch)
+    _priced_root(monkeypatch, agent)
+    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: None)
+    monkeypatch.setattr(
+        v2, "request_claude_routing_decision", lambda *_a, **_k: pytest.fail("routed")
+    )
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: pytest.fail("routed")
+    )
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn1",
+        "prompt": "fix the parser",
+    }
+    output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    assert output["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    # Claude's delivery carries the resume-epoch line first; both agents get the
+    # native instruction, never a crash and never a pinned pick.
+    assert orchestrator.NATIVE_TURN_INSTRUCTION in output["hookSpecificOutput"]["additionalContext"]
+    assert not orchestrator._session_file(payload, "pick").exists()
