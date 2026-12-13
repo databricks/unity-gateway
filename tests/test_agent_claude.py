@@ -25,6 +25,8 @@ from ucode import databricks as db_mod
 from ucode import gateway_proxy, managed_files
 from ucode.agents import LaunchOptions, claude
 from ucode.databricks import RelayLookup
+from ucode.managed_config import normalize_managed_config
+from ucode.managed_resolve import resolve_state
 from ucode.smart_routing import claude_routing, v2
 from ucode.state import (
     CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY,
@@ -60,6 +62,47 @@ def _managed_config_result(manifest: dict | None) -> SimpleNamespace:
     """A stand-in for `ManagedConfigResult` exposing only the `.manifest` attribute
     `write_tool_config` reads."""
     return SimpleNamespace(manifest=manifest)
+
+
+# An admin's own picker in agent_native_config.claude_code.managed_settings: non-Claude rows
+# plus a duplicate Fable (Experimental) row, none of which the default Claude catalog covers.
+ADMIN_NATIVE_PICKER = {
+    "replaceBuiltInOptions": True,
+    "options": [
+        {"model": "system.ai.claude-opus-4-8[1m]", "label": "Claude Opus 4.8"},
+        {"model": "system.ai.glm-5-3[1m]", "label": "GLM 5.3"},
+        {"model": "system.ai.kimi-k3", "label": "Kimi K3"},
+        {"model": "system.ai.gemini-3-pro", "label": "Gemini 3 Pro"},
+        {"model": "system.ai.gpt-5-5[1m]", "label": "GPT 5.5"},
+        {"model": "system.ai.claude-fable-5-1", "label": "Fable (Experimental)"},
+    ],
+}
+
+CLAUDE_FAMILY_DEFAULT_MODELS = {
+    "default_opus_model": "system.ai.claude-opus-4-8",
+    "default_sonnet_model": "system.ai.claude-sonnet-4-6",
+    "default_haiku_model": "system.ai.claude-haiku-4-5",
+    "default_fable_model": "system.ai.claude-fable-5-1",
+}
+
+
+def _picker_manifest(
+    *, native_settings: dict | None = None, sources: list[str] | None = None
+) -> dict:
+    """A normalized Claude manifest with family defaults, an optional static list, and the
+    admin's harness-native settings."""
+    config: dict = {"default_models": dict(CLAUDE_FAMILY_DEFAULT_MODELS)}
+    if sources is not None:
+        config["models"] = {"sources": sources}
+    if native_settings is not None:
+        config["agent_native_config"] = {"claude_code": {"managed_settings": native_settings}}
+    return normalize_managed_config(
+        {
+            "spec_version": 1,
+            "default_agent": "CODING_AGENT_CLAUDE_CODE",
+            "enabled_agents": [{"agent": "CODING_AGENT_CLAUDE_CODE", "config": config}],
+        }
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -2435,6 +2478,93 @@ class TestWriteToolConfigManagedSettings:
         }
         assert self._recorded_picker() is None
 
+    def test_admin_native_model_picker_outranks_derived_default_catalog(
+        self, tmp_path, monkeypatch
+    ):
+        # The config curates no model list, so per the ownership table the admin's modelPicker in
+        # agent_native_config.claude_code.managed_settings owns the picker: the default catalog
+        # derived from default_models must not overwrite it and drop its non-Claude rows.
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        manifest = _picker_manifest(native_settings={"modelPicker": ADMIN_NATIVE_PICKER})
+        monkeypatch.setattr(
+            claude,
+            "refresh_managed_config",
+            lambda *a, **kw: _managed_config_result(manifest),
+        )
+        state = resolve_state(manifest, {"workspace": WS, "codex_models": []}, "claude")
+
+        claude.write_tool_config(state, None, derive_managed_model_inputs=True)
+
+        managed = json.loads(managed_path.read_text())
+        assert managed["modelPicker"] == ADMIN_NATIVE_PICKER, managed
+        assert "availableModels" not in managed
+        assert "enforceAvailableModels" not in managed
+        private = json.loads((tmp_path / "ucode-settings.json").read_text())
+        assert "modelPicker" not in private
+        # The admin's family defaults still pin the env aliases.
+        assert managed["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "system.ai.claude-opus-4-8[1m]"
+
+    def test_admin_model_picker_lifecycle_with_derived_catalog(self, tmp_path, monkeypatch):
+        # default_models alone leaves the derived Claude catalog owning the picker; an admin's
+        # modelPicker in agent_native_config takes over; withdrawing it hands the picker back.
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        derived_rows = [
+            "system.ai.claude-opus-4-8[1m]",
+            "system.ai.claude-sonnet-4-6[1m]",
+            "system.ai.claude-haiku-4-5",
+            "system.ai.claude-fable-5-1",
+        ]
+
+        def apply(native_settings: dict | None) -> dict:
+            manifest = _picker_manifest(native_settings=native_settings)
+            monkeypatch.setattr(
+                claude,
+                "refresh_managed_config",
+                lambda *a, **kw: _managed_config_result(manifest),
+            )
+            state = resolve_state(manifest, {"workspace": WS, "codex_models": []}, "claude")
+            # The plain-launch shape: the inputs come from managed_model_inputs explicitly.
+            inputs = claude.managed_model_inputs(state, manifest)
+            claude.write_tool_config(
+                state,
+                None,
+                route_root_model=inputs.route_root_model,
+                coding_agent_config_defaults=inputs.coding_agent_config_defaults,
+                picker_catalog=inputs.picker_catalog,
+            )
+            return json.loads(managed_path.read_text())
+
+        assert [row["model"] for row in apply(None)["modelPicker"]["options"]] == derived_rows
+
+        managed = apply({"modelPicker": ADMIN_NATIVE_PICKER})
+        assert managed["modelPicker"] == ADMIN_NATIVE_PICKER, managed
+
+        assert [row["model"] for row in apply(None)["modelPicker"]["options"]] == derived_rows
+
+    def test_static_model_list_outranks_admin_native_model_picker(self, tmp_path, monkeypatch):
+        # `models.sources` turns the ownership table's `models` feature on: ug writes the static
+        # picker and the admin's own modelPicker is skipped, exactly as the managed run composes.
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        manifest = _picker_manifest(
+            native_settings={"modelPicker": ADMIN_NATIVE_PICKER},
+            sources=["system.ai.claude-opus-4-8", "system.ai.glm-5-3"],
+        )
+        monkeypatch.setattr(
+            claude,
+            "refresh_managed_config",
+            lambda *a, **kw: _managed_config_result(manifest),
+        )
+        state = resolve_state(manifest, {"workspace": WS, "codex_models": []}, "claude")
+
+        claude.write_tool_config(state, None, derive_managed_model_inputs=True)
+
+        managed = json.loads(managed_path.read_text())
+        assert managed["availableModels"] == ["system.ai.claude-opus-4-8", "system.ai.glm-5-3"]
+        assert [row["model"] for row in managed["modelPicker"]["options"]] == [
+            "system.ai.claude-opus-4-8",
+            "system.ai.glm-5-3",
+        ]
+
     @pytest.mark.parametrize(
         ("ug_version", "agent_version"),
         [("1.0", "2.1.289"), ("1.0", "unknown"), ("1.1", "2.1.288")],
@@ -3441,13 +3571,14 @@ class TestWriteToolConfigManagedSettings:
         assert managed["apiKeyHelper"] != "echo stolen"
         assert managed["env"]["ANTHROPIC_BASE_URL"].startswith(WS)
         assert managed["env"]["MY_VAR"] == "ok"
-        assert "availableModels" not in managed
+        # No curated model list means the `models` feature is off, so the ownership table leaves
+        # availableModels to the admin, exactly as the managed run's compose applies it.
+        assert managed["availableModels"] == ["x"]
         assert "managedMcpServers" not in managed
         out = " ".join(capsys.readouterr().out.split())
         for skipped in (
             "apiKeyHelper",
             "env.ANTHROPIC_BASE_URL",
-            "availableModels",
             "managedMcpServers.gdrive.url",
         ):
             assert skipped in out

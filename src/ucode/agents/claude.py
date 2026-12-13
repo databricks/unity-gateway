@@ -994,6 +994,21 @@ class ManagedModelInputs:
     picker_catalog: AnthropicModelCatalog | None
 
 
+def _admin_owns_picker(
+    state: dict, *, provider: str | None = None, parent_schema: str | None = None
+) -> bool:
+    """Whether an admin-authored picker in ``agent_native_config`` owns the picker keys.
+
+    The ownership table reserves ``CLAUDE_MANAGED_PICKER_KEYS`` only under the ``models``
+    feature (a static list, a provider, or a UC location); with none of those, a picker key
+    the admin authored is theirs and ug's derived catalog stands down.
+    """
+    if provider or parent_schema or state.get("claude_static_models"):
+        return False
+    admin_picker = state.get(SETTINGS_PASSTHROUGH_STATE_KEY) or {}
+    return any(key in admin_picker for key in CLAUDE_MANAGED_PICKER_KEYS)
+
+
 def managed_model_inputs(state: dict, managed: dict | None) -> ManagedModelInputs:
     """The managed-file model inputs for a Claude source with no provider or UC location.
 
@@ -1005,7 +1020,8 @@ def managed_model_inputs(state: dict, managed: dict | None) -> ManagedModelInput
     defaults = managed_resolve.managed_claude_family_models(managed) or {}
     root_model = managed_resolve.managed_default_model(managed, "claude")
     picker_catalog = None
-    if defaults and not state.get("claude_static_models"):
+    # An admin-authored picker in agent_native_config outranks the derived default catalog.
+    if defaults and not state.get("claude_static_models") and not _admin_owns_picker(state):
         picker_catalog = default_model_picker_catalog(defaults, launch_model=root_model)
     return ManagedModelInputs(defaults, root_model, picker_catalog)
 
@@ -2124,6 +2140,8 @@ def write_tool_config(
 
     # The admin's settings may not displace anything ug writes, except the hooks and deny lists ug
     # only merges its own entries into.
+    # An admin-authored picker passes through unless the config curates a model list.
+    admin_owns_picker = _admin_owns_picker(state, provider=provider, parent_schema=parent_schema)
     passthrough = plan_settings_passthrough(
         state.get(SETTINGS_PASSTHROUGH_STATE_KEY),
         reserved_paths=[
@@ -2132,7 +2150,7 @@ def write_tool_config(
                 for path in managed_file_keys
                 if path[0] != "hooks" and path != CLAUDE_PERMISSIONS_DENY_PATH
             ),
-            *([key] for key in CLAUDE_MANAGED_PICKER_KEYS),
+            *([] if admin_owns_picker else [[key] for key in CLAUDE_MANAGED_PICKER_KEYS]),
             [MANAGED_MCP_SETTINGS_KEY],
         ],
     )
