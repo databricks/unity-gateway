@@ -116,6 +116,7 @@ def test_ug_codex_native_v2_plain_assignment_routing(
     task_name = "ug_native_file"
     prompt = (
         f'Delegate to one native child with task_name "{task_name}". '
+        "Omit the model argument from spawn_agent so Smart Router selects the model. "
         "Set message to exactly the assignment between BEGIN and END, preserving the newline.\n"
         f"BEGIN\n{requested_assignment}\nEND\n"
         "If required, append orchestration instructions after the assignment, starting with "
