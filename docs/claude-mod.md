@@ -336,12 +336,11 @@ resolves it into the `UG_CLAUDE_DEFAULT_MODEL` marker, and the recipe mod copies
 marker into `CLAUDE_CODE_EXTRA_BODY`:
 
 - The workspace's managed default (`state["claude_default_model"]`), if set.
-- Otherwise the first `env.ANTHROPIC_MODEL` across Claude's settings tiers (managed, then project-local, project, user), then the first `model` across the same tiers. The managed `env.ANTHROPIC_MODEL` that ug itself last applied is skipped. `ucode-settings.json` is never read.
+- Otherwise the first `env.ANTHROPIC_MODEL` across Claude's settings tiers (managed, then project-local, project, user), then the first `model` across the same tiers. The managed `env.ANTHROPIC_MODEL` that ug itself last applied is skipped. `ucode-settings.json` is never read as a model source.
 - An Auto alias reports its target from `modelOverrides` (managed, then `ucode-settings.json`) or ug's Auto configuration. An unverifiable target reports nothing and never falls through to a lower tier.
 - `--model`, budget recommendations, and ug's own picks never feed it. An empty marker sets nothing, and the mod never removes a `default_model` the caller set.
 
-Relayed launches send it too. Every Claude request goes through Databricks AI Gateway, which
-must strip `default_model` before forwarding to the upstream provider.
+Relayed launches send it too.
 
 The baseline comes from native plugin options and survives `/clear`, `/compact`, and
 plugin reloads. Toggles affect future requests and newly spawned hooks; already running

@@ -92,7 +92,8 @@ async function apply(
 ): Promise<void> {
   if (flags === undefined) flags = await routingFlags($);
   const routed = flags !== null;
-  const defaultModel = await $.env.get('UG_CLAUDE_DEFAULT_MODEL');
+  const rawDefaultModel = await $.env.get('UG_CLAUDE_DEFAULT_MODEL');
+  const defaultModel = typeof rawDefaultModel === 'string' ? rawDefaultModel.trim() : '';
   // A ug launch carries routing flags or its default-model marker; neither means the
   // session is not ug's, and its body is left alone. The marker is inherited by a plain
   // claude subprocess of a ug session, which counts as part of that session.
@@ -102,7 +103,7 @@ async function apply(
   try {
     const parsed: unknown = current ? JSON.parse(current) : {};
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-    body = parsed;
+    body = parsed as Record<string, unknown>;
   } catch {
     return; // A caller body that is not a JSON object is left alone.
   }

@@ -117,9 +117,9 @@ test('the marker is copied into the body on every turn', async ($, on) => {
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual(expected);
 });
 
-test('an empty marker keeps an inherited default_model on a routed launch', async ($, on) => {
-  // A nested launch inherits the parent's body; ug writes nothing for an empty marker, so the
-  // caller's own field stays while the recipe is still recorded.
+test('an empty marker preserves a caller-set or inherited default_model on a routed launch', async ($, on) => {
+  // Preserving, never deleting: a nested launch inherits the parent's body, and an empty marker
+  // writes nothing, so the inherited field stays while the recipe is still recorded.
   const env = setup(on, {
     ...routed, UG_CLAUDE_DEFAULT_MODEL: '',
     CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"parent-model"}`,
@@ -127,6 +127,17 @@ test('an empty marker keeps an inherited default_model on a routed launch', asyn
   await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
     caller_field: 'keep', [DEFAULT_MODEL_FIELD]: 'parent-model', [RECIPE_FIELD]: 'stable',
+  });
+});
+
+test('a whitespace-only marker counts as empty and keeps a caller default_model', async ($, on) => {
+  const caller = `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"caller-model"}`;
+  const env = setup(on, {
+    ...routed, UG_CLAUDE_DEFAULT_MODEL: '   ', CLAUDE_CODE_EXTRA_BODY: caller,
+  });
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [DEFAULT_MODEL_FIELD]: 'caller-model', [RECIPE_FIELD]: 'stable',
   });
 });
 
