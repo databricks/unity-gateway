@@ -62,7 +62,7 @@ def test_custom_main_accounting_preserves_non_json_errors(tmp_path, body):
             "response": body.decode("utf-8", errors="replace"),
         }
     ]
-    assert evidence["usage"] == {".ucode/codex-savings/workspace/session.json": {"entries": []}}
+    assert evidence["usage"] == {str(usage.relative_to(tmp_path)): {"entries": []}}
 
 
 @pytest.mark.parametrize(

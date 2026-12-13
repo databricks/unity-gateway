@@ -3105,6 +3105,8 @@ fails before inference and retains the gateway validation result. The earlier CU
 catalog rejected its Kimi candidate before inference; it cannot validate savings until that
 catalog supports routing. Custom child billing retains component coverage, not a live pass.
 `test_cuj_evidence.py` retains its report negative controls through the shared reader.
+Its offline HTML and invalid UTF-8 cases verify that CUJ accounting diagnostics
+retain non-JSON gateway errors alongside native usage.
 
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
@@ -3118,17 +3120,18 @@ reads, missing/expired rates, and reuse of workspace prices across app-server la
 partial cache miss. Unpriced services are cached per workspace until expiry; failed fetches are not.
 Bounded refreshes reserve time for hosted prices after slow custom-service metadata and
 share one timeout across both phases; failed lookups and rate requests remain retryable.
-CUJ accounting diagnostics retain non-JSON gateway errors alongside native usage;
-HTML and invalid UTF-8 responses have offline regression coverage.
 Early child events retain their original baseline, event time and
 controls until native parentage and the hook receipt arrive. Cases cover nested model
 mismatches, unrouted children, session isolation and permanent suppression after buffer
-overflow while preserving pending session-start requests. Launch lifecycle cases include
-explicit custom `--model` and `-m` values in the asynchronous price refresh without adding
-them to the foreground catalog lookup.
+overflow while preserving pending session-start requests.
 Asynchronous footer polls retry transient read-sharing errors
 within their unchanged four-second deadline, preserve persistent permission errors, and still fail
 invalid JSON immediately. Fresh-session checks use one polled snapshot for both identity and values.
+
+`test_codex_smart_routing_v2.py` covers launch lifecycle cases with explicit custom
+`--model` and `-m` values in the asynchronous price refresh without adding them to
+the foreground catalog lookup.
+
 `test_codex_metadata.py` checks registered hook receipts, opt-in raw events,
 preserved native subscriptions, colliding server-request IDs, invalid startup requests
 and continued forwarding while accounting or its controls read stalls. Auto coverage retains
