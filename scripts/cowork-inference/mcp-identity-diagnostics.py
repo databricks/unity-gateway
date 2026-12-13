@@ -3,23 +3,14 @@
 import ctypes
 import json
 import os
-import queue
-import runpy
 import shutil
-import signal
 import struct
 import subprocess
 import sys
-import threading
-import time
 from pathlib import Path
 
 from ucode.mcp_proxy_runtime import _RUNTIME_ENV_KEYS
 from ucode.os_compatibility import subprocess_cross_os as process
-
-defer_stop_signals = runpy.run_path(str(Path(__file__).parent / "signal-cleanup.py"))[
-    "defer_stop_signals"
-]
 
 DEFAULT_KEYS = (
     ("APPDATA", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH", "PROCESSOR_ARCHITECTURE")
@@ -28,10 +19,19 @@ DEFAULT_KEYS = (
     else ("HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER")
 )
 MAX_ENV_BYTES = 1024 * 1024
-MAX_SHELL_OUTPUT_BYTES = 65536
-MAX_SHELL_PATH_BYTES = 16384
-SHELL_PATH_MARKER = b"\x1eUG-COWORK-LOGIN-PATH\x1f"
-SHELL_PATH_COMMAND = "command printf '\\036UG-COWORK-LOGIN-PATH\\037%s\\000' \"$PATH\""
+MAX_PATH_COMPONENTS = 256
+PUBLIC_PATH_COMPONENTS = {
+    "/usr/local/bin": "usr_local_bin",
+    "/usr/local/sbin": "usr_local_sbin",
+    "/usr/bin": "usr_bin",
+    "/bin": "bin",
+    "/usr/sbin": "usr_sbin",
+    "/sbin": "sbin",
+    "/opt/homebrew/bin": "homebrew_bin",
+    "/opt/homebrew/sbin": "homebrew_sbin",
+    "/opt/local/bin": "macports_bin",
+    "/opt/local/sbin": "macports_sbin",
+}
 REPORTABLE_KEYS = _RUNTIME_ENV_KEYS | {
     "DATABRICKS_AUTH_TYPE",
     "DATABRICKS_BEARER",
@@ -99,21 +99,17 @@ def process_environment(pid):
         return None
 
 
-def candidates(environment, configured, *, default_path=None, include_default=True):
-    result = {
+def candidates(environment, configured):
+    return {
         "fullEnvironment": {**environment, **configured},
+        "defaultEnvironment": {
+            **{key: environment[key] for key in DEFAULT_KEYS if key in environment},
+            **configured,
+        },
     }
-    if include_default:
-        minimal = {key: environment[key] for key in DEFAULT_KEYS if key in environment}
-        if default_path is not None:
-            minimal["PATH"] = default_path
-        result["defaultEnvironment"] = {**minimal, **configured}
-    return result
 
 
-def profile_candidates(
-    profile, server_name, environment, *, default_path=None, include_default=True
-):
+def profile_candidates(profile, server_name, environment):
     try:
         with Path(profile).open("rb") as file:
             raw = file.read(MAX_ENV_BYTES + 1)
@@ -127,9 +123,7 @@ def profile_candidates(
             for key, value in configured.items()
         ):
             return None
-        return candidates(
-            environment, configured, default_path=default_path, include_default=include_default
-        )
+        return candidates(environment, configured)
     except (OSError, ValueError, KeyError, TypeError, StopIteration, AttributeError) as exc:
         if type(exc).__name__ == "ProbeStopped":
             raise
@@ -151,77 +145,84 @@ def external_bearer_command(environment):
     return bool(environment.get("DATABRICKS_BEARER_COMMAND", "").strip())
 
 
-def configured_login_shell():
-    import pwd
-
-    return pwd.getpwuid(os.getuid()).pw_shell
-
-
-def login_shell_path(environment, *, timeout=5):
-    if os.name != "posix":
-        return None, {"status": "unavailable", "reason": "unsupported"}
+def path_shape(path, caller_path):
+    if not isinstance(path, str):
+        return {"status": "unavailable", "components": [], "unknownCount": None}
     try:
-        shell = configured_login_shell()
-        if not shell or not os.path.isabs(shell):
-            return None, {"status": "unavailable", "reason": "invalid_shell"}
-        child = process.popen(
-            [shell, "-ilc", SHELL_PATH_COMMAND],
-            env=dict(environment),
-            stdin=subprocess.DEVNULL,
+        if len(os.fsencode(path)) > MAX_ENV_BYTES or (
+            isinstance(caller_path, str) and len(os.fsencode(caller_path)) > MAX_ENV_BYTES
+        ):
+            return {"status": "unavailable", "components": [], "unknownCount": None}
+    except UnicodeError:
+        return {"status": "unavailable", "components": [], "unknownCount": None}
+    parts = path.split(os.pathsep)
+    caller = caller_path.split(os.pathsep) if isinstance(caller_path, str) else []
+    if len(parts) > MAX_PATH_COMPONENTS or len(caller) > MAX_PATH_COMPONENTS:
+        return {"status": "unavailable", "components": [], "unknownCount": None}
+    components = []
+    unknown = 0
+    for part in parts:
+        if part in PUBLIC_PATH_COMPONENTS:
+            components.append({"system": PUBLIC_PATH_COMPONENTS[part]})
+        elif not part:
+            components.append({"empty": True})
+        elif part in caller:
+            components.append({"callerIndex": caller.index(part)})
+        else:
+            components.append({"unknown": True})
+            unknown += 1
+    return {"status": "available", "components": components, "unknownCount": unknown}
+
+
+def process_start_path_matches(root_pid, actual):
+    parent = process_environment(root_pid)
+    if parent is None or "PATH" not in parent or "PATH" not in actual:
+        return None
+    return parent["PATH"] == actual["PATH"]
+
+
+def shell_matches_account(actual, pid=None):
+    if not actual.get("SHELL") or os.name != "posix":
+        return None
+    try:
+        import pwd
+
+        uid = os.getuid()
+        if pid is not None:
+            ps = shutil.which("ps")
+            if not ps:
+                return None
+            result = process.run(
+                [ps, "-p", str(pid), "-o", "uid="],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2,
+            )
+            if result.returncode or not result.stdout.strip().isdecimal():
+                return None
+            uid = int(result.stdout.strip())
+        return actual["SHELL"] == pwd.getpwuid(uid).pw_shell
+    except (ImportError, KeyError, OSError, subprocess.SubprocessError):
+        return None
+
+
+def path_matches_launchd(actual):
+    if sys.platform != "darwin" or "PATH" not in actual:
+        return None
+    try:
+        result = process.run(
+            ["/bin/launchctl", "getenv", "PATH"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            start_new_session=True,
+            text=True,
+            timeout=2,
         )
-    except (OSError, KeyError, ImportError, ValueError) as exc:
-        if type(exc).__name__ == "ProbeStopped":
-            raise
-        return None, {"status": "unavailable", "reason": "launch_failed"}
-    output_stream = child.stdout
-    assert output_stream is not None
-    outcome = queue.Queue(maxsize=1)
-
-    def read_output():
-        output = bytearray()
-        try:
-            while chunk := os.read(output_stream.fileno(), 4096):
-                output.extend(chunk)
-                if len(output) > MAX_SHELL_OUTPUT_BYTES:
-                    outcome.put(("output_limit", None))
-                    return
-            outcome.put(("read", bytes(output)))
-        except OSError:
-            outcome.put(("read_error", None))
-
-    threading.Thread(target=read_output, daemon=True).start()
-    started = time.monotonic()
-    completed = False
-    try:
-        try:
-            status, output = outcome.get(timeout=timeout)
-            if status != "read":
-                return None, {"status": "unavailable", "reason": status}
-            child.wait(timeout=max(0, timeout - (time.monotonic() - started)))
-            completed = True
-        except (queue.Empty, subprocess.TimeoutExpired):
-            return None, {"status": "unavailable", "reason": "timeout"}
-        if child.returncode:
-            return None, {"status": "unavailable", "reason": "shell_failed"}
-        if output is None or output.count(SHELL_PATH_MARKER) != 1:
-            return None, {"status": "unavailable", "reason": "invalid_output"}
-        candidate, separator, _ = output.split(SHELL_PATH_MARKER, 1)[1].partition(b"\0")
-        if not separator or not candidate or len(candidate) > MAX_SHELL_PATH_BYTES:
-            return None, {"status": "unavailable", "reason": "invalid_output"}
-        return os.fsdecode(candidate), {"status": "available", "source": "configured_login_shell"}
-    finally:
-        with defer_stop_signals():
-            if not completed:
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            if child.poll() is None:
-                child.wait(timeout=2)
-            output_stream.close()
+        if result.returncode or not result.stdout or len(result.stdout) > MAX_ENV_BYTES:
+            return None
+        return result.stdout.removesuffix("\n") == actual["PATH"]
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def cwd_in_identity(environment):
@@ -282,8 +283,5 @@ def compare_start_environments(actual, references):
             "otherDifferenceCount": len(differing - REPORTABLE_KEYS),
             "externalBearerCommand": external_bearer_command(reference),
             "cwdInIdentity": cwd_in_identity(reference),
-            "pathMatches": actual.get("PATH") == expected.get("PATH")
-            if "PATH" in actual and "PATH" in expected
-            else None,
         }
     return result

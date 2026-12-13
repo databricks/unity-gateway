@@ -1010,11 +1010,10 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                     backend_sampler = None
                 if isinstance(mcp_state, dict):
                     mcp_state.pop("earlyBackendReuse", None)
-                login_candidate = None
                 # Warm before each launch attempt so backend startup does not race the
                 # VM boot; a cold backend is what parks Desktop's connector.
                 if MCP_SERVICE:
-                    warmup, login_candidate = tasks.warm_shared_backend(
+                    warmup = tasks.warm_shared_backend(
                         EVIDENCE, Path.home() / DESKTOP_PROFILE, tasks.FIXTURE["mcpServer"]
                     )
                     if isinstance(mcp_state, dict):
@@ -1063,11 +1062,9 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                                 Path.home() / DESKTOP_PROFILE,
                                 tasks.FIXTURE["mcpServer"],
                                 os.environ,
-                                default_path=login_candidate,
-                                include_default=login_candidate is not None,
                             ),
                             warmup_cwd=tasks.diagnostic_current_cwd(),
-                            login_path=login_candidate,
+                            caller_path=os.environ.get("PATH"),
                         )
                     except RuntimeError:
                         mcp_state["earlyBackendReuse"] = {"status": "unavailable"}

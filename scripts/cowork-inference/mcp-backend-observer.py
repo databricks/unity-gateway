@@ -138,7 +138,7 @@ class StartupBackendSampler:
         *,
         references=None,
         warmup_cwd=None,
-        login_path=None,
+        caller_path=None,
         timeout=60,
         interval=1,
     ):
@@ -224,9 +224,16 @@ class StartupBackendSampler:
                                 )
                                 if warmup_cwd is not None
                                 else None,
-                                "loginShellPathMatches": actual.get("PATH") == login_path
-                                if login_path is not None and "PATH" in actual
-                                else None,
+                                "relayPathShape": identity["path_shape"](
+                                    actual.get("PATH"), caller_path
+                                ),
+                                "desktopStartPathMatchesRelay": identity[
+                                    "process_start_path_matches"
+                                ](root_pid, actual),
+                                "relayShellMatchesAccount": identity["shell_matches_account"](
+                                    actual, client["pid"]
+                                ),
+                                "relayPathMatchesLaunchd": identity["path_matches_launchd"](actual),
                                 "processStartEnvironment": identity["compare_start_environments"](
                                     actual, references
                                 ),

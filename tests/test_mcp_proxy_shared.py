@@ -471,60 +471,6 @@ def test_connector_checker_initializes_real_proxy_and_reuses_backend(clients, pe
 
 @pytest.mark.skipif(
     os.name != "posix" or not shutil.which("lsof") or not shutil.which("ps"),
-    reason="login shell and process/socket observation require POSIX tools",
-)
-def test_login_shell_candidate_warms_and_matches_real_proxy(clients, peer, tmp_path, monkeypatch):
-    checker = runpy.run_path(
-        str(Path(__file__).parents[1] / "scripts/cowork-inference/mcp-connect-check.py")
-    )
-    observer = checker["backend_observer"]
-    identity = observer["identity"]
-    monkeypatch.setitem(
-        identity["login_shell_path"].__globals__, "configured_login_shell", lambda: "/bin/sh"
-    )
-    candidate, status = identity["login_shell_path"](clients.environment)
-    assert status["status"] == "available"
-    configured = {
-        "PYTHONPATH": clients.environment["PYTHONPATH"],
-        "DATABRICKS_BEARER": "component-bearer",
-        "DATABRICKS_BEARER_COMMAND": "",
-        "UCODE_RELAYED_PROXY_DIAGNOSTICS": "1",
-        "NO_PROXY": "127.0.0.1,localhost",
-    }
-    references = identity["candidates"](clients.environment, configured, default_path=candidate)
-    assert references["defaultEnvironment"]["PATH"] == candidate
-    url, _ = peer
-    server = {
-        "command": sys.executable,
-        "args": [
-            "-c",
-            "from ucode.entrypoint import main; main()",
-            "mcp-proxy",
-            "--url",
-            url + "/mcp",
-            "--host",
-            "https://component.example",
-            "--profile",
-            "component",
-        ],
-        "env": configured,
-    }
-    warm = checker["check"](server, references["defaultEnvironment"])
-    assert warm["initialized"] is True
-    client = _Client(references["defaultEnvironment"], url + "/mcp")
-    try:
-        client.initialize()
-        desktop = observer["connected_backends"](client.process.pid, str(tmp_path))
-        match = observer["compare_backends"]({"defaultEnvironment": warm["backend"]}, desktop)
-        assert match["status"] == "matched"
-        assert match["warmEnvironment"] == "defaultEnvironment"
-        assert candidate not in json.dumps(match)
-    finally:
-        client.close()
-
-
-@pytest.mark.skipif(
-    os.name != "posix" or not shutil.which("lsof") or not shutil.which("ps"),
     reason="process/socket observation requires ps and lsof",
 )
 @pytest.mark.parametrize("block_inspection", [False, True])
@@ -607,7 +553,7 @@ sys.stdin.readline()
             "defaultEnvironment": dict(environment),
         },
         warmup_cwd=os.getcwd(),
-        login_path="/different-candidate" if block_inspection else environment["PATH"],
+        caller_path=environment["PATH"],
         timeout=15,
         interval=0.1,
     )
@@ -660,20 +606,22 @@ sys.stdin.readline()
         assert diagnostic["status"] == "available"
         assert diagnostic["externalBearerCommand"] is False
         assert diagnostic["cwdMatchesWarmup"] is True
-        assert diagnostic["loginShellPathMatches"] is (not block_inspection)
+        assert diagnostic["desktopStartPathMatchesRelay"] is True
+        assert diagnostic["relayPathShape"]["status"] == "available"
+        assert diagnostic["relayPathShape"]["unknownCount"] == 0
+        assert diagnostic["relayShellMatchesAccount"] in (True, False, None)
+        assert diagnostic["relayPathMatchesLaunchd"] in (True, False, None)
         assert diagnostic["processStartEnvironment"]["fullEnvironment"] == {
             "differentKeys": ["DATABRICKS_BEARER"],
             "otherDifferenceCount": 0,
             "externalBearerCommand": False,
             "cwdInIdentity": diagnostic["cwdInIdentity"],
-            "pathMatches": True,
         }
         assert diagnostic["processStartEnvironment"]["defaultEnvironment"] == {
             "differentKeys": [],
             "otherDifferenceCount": 0,
             "externalBearerCommand": False,
             "cwdInIdentity": diagnostic["cwdInIdentity"],
-            "pathMatches": True,
         }
         assert "component-bearer" not in json.dumps(early)
         assert os.getcwd() not in json.dumps(early)
