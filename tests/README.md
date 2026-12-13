@@ -3118,8 +3118,10 @@ absent child events, cold-resume suppression, malformed snapshots, recovery afte
 collector startup failures, footer write failures and queue overflow, delayed controls
 reads, missing/expired rates, and reuse of workspace prices across app-server launches with a
 partial cache miss. Unpriced services are cached per workspace until expiry; failed fetches are not.
-Bounded refreshes reserve time for hosted prices after slow custom-service metadata and
-share one timeout across both phases; failed lookups and rate requests remain retryable.
+Bounded refreshes share one timeout allowance across custom-service metadata and hosted
+rates; metadata that times out within its allowance leaves time for hosted prices.
+Trickling metadata and rates can outlast their socket timeouts; a separate launch bound
+keeps the app-server wait bounded. Failed lookups and rate requests remain retryable.
 Early child events retain their original baseline, event time and
 controls until native parentage and the hook receipt arrive. Cases cover nested model
 mismatches, unrouted children, session isolation and permanent suppression after buffer

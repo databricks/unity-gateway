@@ -1123,7 +1123,8 @@ def test_savings_only_app_server_does_not_block_on_unused_prices(tmp_path, monke
     assert calls == []
 
 
-def test_orchestrated_app_server_does_not_wait_for_trickling_rates(tmp_path, monkeypatch):
+@pytest.mark.parametrize("model", ["system.ai.gpt-6-luna", "team.models.worker"])
+def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, monkeypatch, model):
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
     started = threading.Event()
     stop = threading.Event()
@@ -1162,12 +1163,13 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_rates(tmp_path, mon
             {"workspace": f"http://127.0.0.1:{server.server_port}"},
             controls,
             "token",
-            ["system.ai.gpt-6-luna"],
+            [model],
             interactive=False,
             file_writes=writes,
         ) as refresh:
             elapsed = time.monotonic() - before
-            # The launch returns when the bound expires, not when the response does.
+            # Socket timeouts bound inactivity; the launch bound also covers
+            # metadata or rates responses that keep sending bytes.
             assert elapsed < 1
             assert started.wait(1)
         assert refresh is not None
@@ -1258,8 +1260,8 @@ def test_bounded_price_refresh_reserves_time_for_hosted_rates(
         cache,
         request_timeout=v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS,
     )
-    # Custom metadata and rates share the startup allowance. A failed lookup
-    # cannot consume the time needed to cache otherwise available hosted prices.
+    # When metadata times out within its allowance, hosted rates get the
+    # remaining budget. The launch join separately bounds trickling responses.
     assert now[0] <= v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
     assert read_price_cache(cache) == ({MAIN: ModelPrice(input=Decimal(1))} if priced else None)
     # Both failures remain retryable on the next app-server launch.

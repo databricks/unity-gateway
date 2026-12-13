@@ -1,7 +1,8 @@
 # Integration tests
 
-Headless inactivity-policy and savings-accounting component coverage is described
-in [the test index](../README.md). No live waiting-policy CI journey is claimed.
+Headless inactivity-policy and savings-accounting component coverage, including app-server
+launch bounds for trickling metadata and rates, is described in [the test index](../README.md).
+No live waiting-policy CI journey is claimed.
 
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
 then requires current-launch readiness before every actual test prompt. MCP tasks also

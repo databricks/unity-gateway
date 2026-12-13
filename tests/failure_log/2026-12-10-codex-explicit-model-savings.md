@@ -5,7 +5,7 @@
 
 The native custom-main journey completed routed work but had no price for its explicit
 `--model`: the launch refreshed only its saved/default model and routing candidates.
-Include the explicit model in the existing asynchronous price refresh and launch
-catalog inputs. Existing launch lifecycle cases now check custom split, equals and
+Include the explicit model in the existing asynchronous price refresh.
+Existing launch lifecycle cases now check custom split, equals and
 short model arguments. The split-argument regression failed before the source fix.
 The native journey still needs a passing run on the corrected revision.
