@@ -1,6 +1,6 @@
 import type { EngineInterface, On } from 'claude-code';
 import {
-  DEFAULT_MODEL_FIELD, DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD, envDisabled,
+  DEFAULT_MODEL_FIELD, DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD,
 } from './constants.ts';
 import { mergeExtraBody } from './extra-body.ts';
 import { isRoutingEnabled } from './routing-state.ts';
@@ -11,7 +11,8 @@ import { isRoutingEnabled } from './routing-state.ts';
 // A `/smart-router` toggle lands in the environment during its command, and this mod re-reads
 // the flags on every turn step, so the next request carries it whatever the order of the mods.
 // Only the recipe and default-model fields in the request body are managed: a ug launch —
-// routed or carrying its default-model marker — gains `default_model` from the marker, while
+// routed or carrying its default-model marker — gains `default_model` from a non-empty marker.
+// Neither field is ever removed, so a caller's own `default_model` survives an empty marker;
 // other fields and sessions ug did not launch are left untouched. The mod also tags Claude's
 // entrypoint for published configurations, which enable the recipe mod without the
 // launch-header mod.
@@ -99,7 +100,7 @@ async function apply(
   // A ug launch carries routing flags or its default-model marker; neither means the
   // session is not ug's, and its body is left alone. The marker is inherited by a plain
   // claude subprocess of a ug session, which counts as part of that session.
-  if (!routed && typeof defaultModel !== 'string') return;
+  if (!routed && !defaultModel) return;
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
   let body: Record<string, unknown>;
   try {
@@ -123,14 +124,10 @@ async function apply(
     recipe = DISABLED_RECIPE;
   }
   // The default-model field is the launch's marker, which ug resolves from the session's
-  // settings; an empty marker or the opt-out drops any inherited field.
+  // settings. An empty marker sets nothing, so a `default_model` the caller put in the body stays.
   const fields: Record<string, unknown> = {};
   if (recipe !== undefined && body[RECIPE_FIELD] !== recipe) fields[RECIPE_FIELD] = recipe;
-  if (!envDisabled(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL')) && typeof defaultModel === 'string' && defaultModel) {
-    if (body[DEFAULT_MODEL_FIELD] !== defaultModel) fields[DEFAULT_MODEL_FIELD] = defaultModel;
-  } else if (DEFAULT_MODEL_FIELD in body) {
-    fields[DEFAULT_MODEL_FIELD] = undefined; // Dropped by the JSON merge.
-  }
+  if (defaultModel && body[DEFAULT_MODEL_FIELD] !== defaultModel) fields[DEFAULT_MODEL_FIELD] = defaultModel;
   // Nothing added or removed leaves the caller's body byte-identical.
   if (Object.keys(fields).length === 0) return;
   const merged = mergeExtraBody(current, fields);

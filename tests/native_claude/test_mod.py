@@ -22,6 +22,7 @@ from session import Session, install_header_mod
 from test_credentials import _STREAM
 
 from tests.native_claude.messages_api import messages_api
+from ucode.agents import claude
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
 from ucode.constants import SMART_ROUTING_ENV_KEYS
@@ -795,29 +796,21 @@ DEFAULT_MODEL_REPLY = {
         # The configured default from ug's marker rides the body beside the recipe.
         (
             {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"},
-            {"UG_CLAUDE_DEFAULT_MODEL": "claude-sonnet-4-6"},
+            {claude.CLAUDE_DEFAULT_MODEL_ENV_VAR: "claude-sonnet-4-6"},
             "claude-sonnet-4-6",
             "task_v3",
             True,
         ),
-        # The opt-out turns the report off despite the marker; the recipe still rides the body.
-        (
-            {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"},
-            {"UG_CLAUDE_DEFAULT_MODEL": "claude-sonnet-4-6", "UG_CLAUDE_SEND_DEFAULT_MODEL": "0"},
-            None,
-            "task_v3",
-            False,
-        ),
         # No routing flags at all: the marker alone says ug launched this session.
         (
             {},
-            {"UG_CLAUDE_DEFAULT_MODEL": "claude-haiku-4-5-20251001"},
+            {claude.CLAUDE_DEFAULT_MODEL_ENV_VAR: "claude-haiku-4-5-20251001"},
             "claude-haiku-4-5-20251001",
             None,
             False,
         ),
     ],
-    ids=["marker-routed", "opt-out", "marker-only"],
+    ids=["marker-routed", "marker-only"],
 )
 def test_default_model_reaches_the_gateway_request_body(
     native_binary, tmp_path, session_env, extra_env, default_model, recipe, switch_model
@@ -825,9 +818,8 @@ def test_default_model_reaches_the_gateway_request_body(
     """The configured default from ug's marker rides the /v1/messages body the gateway receives,
     and a `/model` switch between turns does not rewrite it. Uses the savings tests'
     messages_api recorder."""
-    turns = 2 if switch_model else 1
     with (
-        messages_api([DEFAULT_MODEL_REPLY] * turns) as (api, requests),
+        messages_api(lambda _request: DEFAULT_MODEL_REPLY) as (api, requests),
         Session(
             native_binary,
             tmp_path / "wire",

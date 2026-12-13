@@ -4252,7 +4252,6 @@ class TestClaudeLaunch:
         )
 
         assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == "managed.default"
-        assert "settings_default_model" not in launch_v2.call_args.kwargs
         assert launch_v2.call_args.kwargs["launch_model"] == "caller-model"
 
     def test_settings_default_model_prefers_the_managed_state_default(self, monkeypatch, tmp_path):
@@ -6375,6 +6374,24 @@ class TestEnsureHooksModulesGate:
 
         features = json.loads(path.read_text())["cachedGrowthBookFeatures"]
         assert features["tengu_plugin_hooks_modules"] is True
+
+    def test_relayed_launch_sets_the_default_model_marker(self, tmp_path, monkeypatch):
+        """A relayed launch sends its requests through Databricks AI Gateway with the body
+        forwarded as-is, and the gateway strips `default_model` before the upstream, so the
+        relayed child gets the same marker as a plain launch."""
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        monkeypatch.setattr(claude, "CLAUDE_CODE_CONFIG_PATH", tmp_path / ".claude.json")
+        monkeypatch.setattr(claude, "_launch_relayed", lambda *args: None)
+        monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())
+        monkeypatch.setenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, "")
+
+        claude.launch(
+            {"workspace": WS, "claude_relayed": True, "claude_default_model": "managed.default"},
+            [],
+            options=LaunchOptions(),
+        )
+
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == "managed.default"
 
 
 class TestManagedUserAgent:

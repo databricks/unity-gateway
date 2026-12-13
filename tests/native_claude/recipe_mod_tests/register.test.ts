@@ -117,14 +117,35 @@ test('the marker is copied into the body on every turn', async ($, on) => {
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual(expected);
 });
 
-test('an empty marker drops an inherited default_model', async ($, on) => {
-  // A nested launch inherits the parent's body; with no configured default this session sends none.
+test('an empty marker keeps an inherited default_model on a routed launch', async ($, on) => {
+  // A nested launch inherits the parent's body; ug writes nothing for an empty marker, so the
+  // caller's own field stays while the recipe is still recorded.
   const env = setup(on, {
     ...routed, UG_CLAUDE_DEFAULT_MODEL: '',
     CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"parent-model"}`,
   });
   await $.session.start(start);
-  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [DEFAULT_MODEL_FIELD]: 'parent-model', [RECIPE_FIELD]: 'stable',
+  });
+});
+
+test('an unset marker keeps a caller default_model on an unrouted body untouched', async ($, on) => {
+  // Nothing ug manages applies: the body is byte-identical, including the caller's field.
+  const caller = `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"caller-model"}`;
+  const env = setup(on, { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', CLAUDE_CODE_EXTRA_BODY: caller });
+  await $.session.start(start);
+  expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(caller);
+});
+
+test('an unset marker keeps a caller default_model on a routed launch', async ($, on) => {
+  const env = setup(on, {
+    ...routed, CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"caller-model"}`,
+  });
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [DEFAULT_MODEL_FIELD]: 'caller-model', [RECIPE_FIELD]: 'stable',
+  });
 });
 
 test('a launch with no model leaves the caller body alone', async ($, on) => {
@@ -139,17 +160,6 @@ test('a launch with no model leaves the caller body alone', async ($, on) => {
     await $.session.start(start);
     expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(value);
   }
-});
-
-test('an opted-out launch drops an inherited default_model', async ($, on) => {
-  // `UG_CLAUDE_SEND_DEFAULT_MODEL=0` turns the report off for this launch even with a marker,
-  // so the field is never ours to forward.
-  const env = setup(on, {
-    ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '0', UG_CLAUDE_DEFAULT_MODEL: 'system.ai.claude-opus-5-5',
-    CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"parent-model"}`,
-  });
-  await $.session.start(start);
-  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
 });
 
 // Cowork sessions freeze the recipe per main turn and per child; the child state lives in

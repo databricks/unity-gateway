@@ -1,6 +1,6 @@
 export const RECIPE_FIELD = 'smart_router_recipe_name';
 // Root request field carrying the session's configured default model, which a ug launch
-// sends when one resolves; `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts a launch out.
+// sends when one resolves.
 export const DEFAULT_MODEL_FIELD = 'default_model';
 export const DISABLED_RECIPE = 'DISABLED';
 // Matches `routing.ROUTER_NAME` in Python: the recipe when a launch carried none of its own.
@@ -23,16 +23,9 @@ export const OMNI_LAUNCH_MODE = 'omni';
 export const SMART_ROUTING_KEY = 'ENABLE_SMART_ROUTING_V2';
 export const SUBAGENT_ONLY_KEY = 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY';
 export const TRUE_ENV_VALUES: readonly string[] = ['1', 'true', 'yes', 'on'];
-export const FALSE_ENV_VALUES: readonly string[] = ['0', 'false', 'no', 'off'];
 
 export function envBool(value: string | undefined): boolean {
   return TRUE_ENV_VALUES.includes((value ?? '').trim().toLowerCase());
-}
-
-// The default-model report is on by default, so only an explicit false value turns it off;
-// unset and any other value leave it on.
-export function envDisabled(value: string | undefined): boolean {
-  return FALSE_ENV_VALUES.includes((value ?? '').trim().toLowerCase());
 }
 
 export const MODEL_SET_PREFIX = '<local-command-stdout>Set model to ';
