@@ -4,6 +4,9 @@ The macOS Cowork harness submits a setup-only warm-up task to request VM startup
 then requires current-launch readiness before every actual test prompt. MCP tasks also
 wait for a current-launch `web_search` connection before preparing or opening the test task.
 The warm-up reply must finish before the first test starts; it does not count as test coverage.
+Connector component tests check a real MCP initialize response before stdin closes and
+match a subsequent relay's backend using process/socket metadata. Native Desktop backend
+reuse still requires a macOS CI run; missing metadata does not establish reuse.
 Recognized native startup failures permit five launch attempts within a 1,500-second budget;
 functional failures are never retried. Component coverage checks recovery, exhaustion,
 cleanup failures, stale readiness, MCP gate ordering and onboarding appearing after a

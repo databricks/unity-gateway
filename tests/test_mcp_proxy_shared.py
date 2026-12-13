@@ -14,6 +14,7 @@ import os
 import queue
 import runpy
 import shlex
+import shutil
 import signal
 import socket
 import struct
@@ -25,6 +26,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any, cast
 
 import anyio
 import pytest
@@ -335,6 +337,7 @@ def clients(tmp_path):
         started.append(client)
         return client
 
+    cast(Any, start).environment = env
     yield start
     # Signal every relay before waiting, so their exits overlap; on Windows each takes about 2 s.
     for client in started:
@@ -401,6 +404,62 @@ def _endpoints(tmp_path):
         json.loads(path.read_text())
         for path in (tmp_path / ".ucode" / "mcp-proxy").glob("*/endpoint.json")
     ]
+
+
+def test_connector_checker_initializes_real_proxy_and_reuses_backend(clients, peer, tmp_path):
+    checker = runpy.run_path(
+        str(Path(__file__).parents[1] / "scripts/cowork-inference/mcp-connect-check.py")
+    )
+    url, _ = peer
+    environment = {
+        **clients.environment,
+        "UCODE_RELAYED_PROXY_DIAGNOSTICS": "1",
+        "UG_HEADERS": "",
+        "DATABRICKS_BEARER": "component-bearer",
+        "DATABRICKS_BEARER_COMMAND": "",
+    }
+    server = {
+        "command": sys.executable,
+        "args": [
+            "-c",
+            "from ucode.entrypoint import main; main()",
+            "mcp-proxy",
+            "--url",
+            url + "/mcp",
+            "--host",
+            "https://component.example",
+            "--profile",
+            "component",
+        ],
+    }
+
+    result = checker["check"](server, environment)
+    assert result["initialized"] is True
+    assert "component-bearer" not in json.dumps(result)
+    (warmed,) = _endpoints(tmp_path)
+
+    client = clients(url + "/mcp")
+    client.initialize()
+    assert client.call("same-backend")["value"] == "same-backend"
+    (reused,) = _endpoints(tmp_path)
+    assert reused["pid"] == warmed["pid"]
+    if os.name == "posix" and shutil.which("lsof") and shutil.which("ps"):
+        observer = checker["backend_observer"]
+        desktop = observer["connected_backends"](client.process.pid, str(tmp_path))
+        comparison = observer["compare_backends"]({"fullEnvironment": result["backend"]}, desktop)
+        assert comparison == {
+            "status": "matched",
+            "warmEnvironment": "fullEnvironment",
+            "backend": {"pid": warmed["pid"], "port": warmed["port"]},
+        }
+        other = clients(url + "/mcp", diagnostics=False)
+        other.initialize()
+        other_observation = observer["connected_backends"](other.process.pid, str(tmp_path))
+        assert observer["compare_backends"](
+            {"fullEnvironment": result["backend"]}, other_observation
+        ) == {"status": "not_observed"}
+        assert observer["compare_backends"]({}, other_observation) == {"status": "unavailable"}
+        assert "component-bearer" not in json.dumps(other_observation)
 
 
 def _wait_for_diagnostic_events(path, ready, deadline):

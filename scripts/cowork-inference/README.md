@@ -209,7 +209,11 @@ first test task, and its reply does not satisfy any functional assertion.
 MCP checks wait for a new `web_search` connection from the current Desktop launch and
 recheck VM health after connector readiness, before preparing or opening the functional MCP
 task. Every launch, including one started by another check, saves its connector log checkpoint
-before Desktop starts. After VM readiness, warm-up completion gets its separate 240-second
+before Desktop starts. The connector warm-up keeps stdin open for a bounded, validated MCP
+initialize response and records only status and local backend identifiers. `mcp-backend-reuse.json`
+reports a match only when a live Desktop descendant connects to the same backend PID and port;
+unavailable process/socket evidence is not proof of reuse. The warm-up remains diagnostic and
+does not replace the MCP tool assertion. After VM readiness, warm-up completion gets its separate 240-second
 allowance, capped at startup's absolute deadline plus 240 seconds. A warm-up retry still needs
 remaining startup time; functional work starts only after warm-up completes and is never
 replayed. The probe-wide alarm continues to bound the full journey.

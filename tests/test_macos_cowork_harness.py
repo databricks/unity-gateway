@@ -223,13 +223,17 @@ def test_mcp_preflight_passes_connector_diagnostics_to_the_child():
         "command": sys.executable,
         "args": [
             "-c",
-            "import json,os; print(json.dumps({'id':1,'result':os.getenv('UCODE_RELAYED_PROXY_DIAGNOSTICS')}))",
+            "import json,os,sys; sys.stdin.readline(); "
+            "assert os.getenv('UCODE_RELAYED_PROXY_DIAGNOSTICS') == '1'; "
+            "print(json.dumps({'jsonrpc':'2.0','id':1,'result':{"
+            "'protocolVersion':'2025-06-18','capabilities':{},"
+            "'serverInfo':{'name':'test','version':'1'}}}), flush=True)",
         ],
         "env": {"UCODE_RELAYED_PROXY_DIAGNOSTICS": "1"},
     }
     result = check(server, {"PATH": os.environ.get("PATH", "")})
     assert result["initialized"]
-    assert json.loads(result["stdout"])["result"] == "1"
+    assert result["returncode"] == 0
 
 
 @pytest.mark.parametrize("invalid", ["WebSearch", ["Read", 42]])
@@ -4980,6 +4984,7 @@ def test_mcp_task_waits_for_vm_and_connector_before_preparing_or_opening_task(
 
     class App:
         stopped = False
+        pid = 12345
 
         def poll(self):
             return 0 if self.stopped else None
@@ -5035,6 +5040,9 @@ def test_mcp_task_waits_for_vm_and_connector_before_preparing_or_opening_task(
     monkeypatch.setattr(harness.probe, "ui", lambda *_args, **_kwargs: "[]")
     monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=lambda *_a, **_k: None))
     monkeypatch.setattr(tasks, "wait_for_connector", connector_gate)
+    backend = {"pid": 23456, "port": 45678}
+    observation = {"status": "observed", "backends": [backend]}
+    monkeypatch.setattr(tasks, "connected_backends", lambda pid, home: observation)
     monkeypatch.setattr(tasks, "prepare_task", prepare_task)
     monkeypatch.setattr(tasks, "new_task", new_task)
     monkeypatch.setattr(tasks, "run_task", run_task)
@@ -5044,7 +5052,7 @@ def test_mcp_task_waits_for_vm_and_connector_before_preparing_or_opening_task(
         private,
         "mcp",
         shared_app=[app],
-        mcp_state={"checkpoint": (0, "")},
+        mcp_state={"checkpoint": (0, ""), "warmBackends": {"fullEnvironment": observation}},
         vm_state={"checkpoint": checkpoint},
     )
 
@@ -5054,6 +5062,15 @@ def test_mcp_task_waits_for_vm_and_connector_before_preparing_or_opening_task(
     assert result == (0 if should_submit else 1)
     assert events.index("startup-before-task-1") < events.index("connector-ready")
     if should_submit:
+        assert report["mcpBackendReuse"] == {
+            "status": "matched",
+            "warmEnvironment": "fullEnvironment",
+            "backend": backend,
+        }
+        assert (
+            json.loads((harness.probe.EVIDENCE / "mcp/mcp-backend-reuse.json").read_text())
+            == report["mcpBackendReuse"]
+        )
         assert events.index("connector-ready") < events.index("startup-after-connector")
         assert events.index("startup-after-connector") < events.index("task-prepared")
         assert events.index("connector-ready") < events.index("task-prepared")

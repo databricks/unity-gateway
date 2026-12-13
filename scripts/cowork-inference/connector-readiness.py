@@ -31,7 +31,7 @@ def warm_shared_backend(evidence, profile_path, server_name):
     """Warm the shared backend before each Desktop launch attempt; failures are
     evidence-only (see tests/failure_log/2026-12-12-cowork-mcp-connector-cold-start.md)."""
     try:
-        check = process.run(
+        child = process.popen(
             [
                 sys.executable,
                 str(Path(__file__).parent / "mcp-connect-check.py"),
@@ -40,19 +40,35 @@ def warm_shared_backend(evidence, profile_path, server_name):
                 "--server",
                 server_name,
             ],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             stdin=subprocess.DEVNULL,
-            timeout=150,
         )
-        # Only allowlisted status is persisted: the checker report carries raw MCP
-        # responses, connector stderr and argv.
-        record = {"warmup": "returned", "returncode": check.returncode}
         try:
-            report = json.loads(check.stdout or "")
+            stdout, _ = child.communicate(timeout=150)
+        except BaseException:
+            try:
+                child.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                child.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                try:
+                    child.kill()
+                except ProcessLookupError:
+                    pass
+                child.wait(timeout=3)
+            raise
+        record = {"warmup": "returned", "returncode": child.returncode}
+        try:
+            report = json.loads(stdout or "")
         except ValueError:
             record["reportParsed"] = False
         else:
+            if not isinstance(report, dict) or report.get("status") == "unavailable":
+                record["reportParsed"] = False
             for environment in ("fullEnvironment", "defaultEnvironment"):
                 variant = report.get(environment) if isinstance(report, dict) else None
                 if isinstance(variant, dict) and isinstance(
@@ -61,6 +77,9 @@ def warm_shared_backend(evidence, profile_path, server_name):
                     record[environment] = {
                         "initialized": bool(variant.get("initialized")),
                         "returncode": variant["returncode"],
+                        "status": variant.get("status"),
+                        "shutdown": variant.get("shutdown"),
+                        "backend": variant.get("backend"),
                     }
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         if type(exc).__name__ == "ProbeStopped":
@@ -74,6 +93,7 @@ def warm_shared_backend(evidence, profile_path, server_name):
         if type(exc).__name__ == "ProbeStopped":
             raise
         # Evidence-only: a broken evidence dir must not fail the Desktop launch.
+    return record
 
 
 def wait_for_connector(log, offset, prefix_hash, deadline):

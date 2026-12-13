@@ -16,6 +16,7 @@ diagnostics = runpy.run_path(str(DIAGNOSTICS))
 capture_connector_trace = diagnostics["capture_connector_trace"]
 READINESS = DIAGNOSTICS.parents[1] / "connector-readiness.py"
 warm_shared_backend = runpy.run_path(str(READINESS))["warm_shared_backend"]
+checker = runpy.run_path(str(READINESS.parent / "mcp-connect-check.py"))
 
 
 def test_connector_failure_artifact_keeps_correlated_metadata_without_payloads(tmp_path):
@@ -173,12 +174,64 @@ def test_connector_timeout_is_a_distinct_runtime_error(tmp_path):
         readiness["wait_for_connector"](log, 0, "", time.monotonic() - 1)
 
 
+@pytest.mark.parametrize(
+    ("reply", "expected", "returncode"),
+    [
+        ('{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"secret"}}', "rpc_error", 0),
+        ('{"jsonrpc":"2.0","id":2,"result":{}}', "eof", 0),
+        ("not json", "invalid_response", 0),
+        ('{"jsonrpc":"2.0","id":1,"result":{}}', "invalid_response", 0),
+    ],
+)
+def test_connector_checker_rejects_invalid_responses(reply, expected, returncode):
+    source = "import sys; sys.stdin.readline(); " + f"print({reply!r}, flush=True)"
+    if expected != "eof":
+        source += "; sys.stdin.read()"
+    result = checker["check"]({"command": sys.executable, "args": ["-c", source]}, dict(os.environ))
+    assert result["status"] == expected
+    assert result["returncode"] == returncode
+    assert result["initialized"] is False
+    assert "secret" not in json.dumps(result)
+
+
+def test_connector_checker_reports_nonzero_exit_and_timeout():
+    failed = checker["check"](
+        {"command": sys.executable, "args": ["-c", "import sys; sys.exit(7)"]},
+        dict(os.environ),
+    )
+    assert failed["status"] == "nonzero_exit"
+    assert failed["returncode"] == 7
+    timed_out = checker["check"](
+        {"command": sys.executable, "args": ["-c", "import time; time.sleep(30)"]},
+        dict(os.environ),
+        timeout=0.1,
+    )
+    assert timed_out["status"] == "timeout"
+    assert timed_out["initialized"] is False
+    assert timed_out["shutdown"] in {"terminated", "killed"}
+
+
+def test_connector_checker_rejects_unbounded_response():
+    result = checker["check"](
+        {
+            "command": sys.executable,
+            "args": ["-c", "import sys; sys.stdout.write('x' * 300000); sys.stdout.flush()"],
+        },
+        dict(os.environ),
+    )
+    assert result["status"] == "response_too_large"
+    assert result["initialized"] is False
+
+
 def test_warm_shared_backend_answers_initialize_through_the_profile_connector(tmp_path):
     responder = tmp_path / "responder.py"
     responder.write_text(
-        "import sys\n"
+        "import json, sys\n"
         "sys.stdin.readline()\n"
-        'sys.stdout.write(\'{"id": 1, "result": {"serverInfo": {}}}\')\n'
+        'sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": 1, "result": '
+        '{"protocolVersion": "2025-06-18", "capabilities": {}, '
+        '"serverInfo": {"name": "test", "version": "1"}}}) + "\\n")\n'
+        "sys.stdout.flush()\n"
         "sys.stdin.read()  # A healthy server drains stdin until the client closes it.\n"
     )
     profile = tmp_path / "profile.json"
@@ -200,8 +253,11 @@ def test_warm_shared_backend_answers_initialize_through_the_profile_connector(tm
     record = json.loads(artifact)
     assert set(record) == {"warmup", "returncode", "fullEnvironment", "defaultEnvironment"}
     assert record["returncode"] == 0
-    assert record["fullEnvironment"] == {"initialized": True, "returncode": 0}
-    assert record["defaultEnvironment"] == {"initialized": True, "returncode": 0}
+    for name in ("fullEnvironment", "defaultEnvironment"):
+        assert record[name]["initialized"] is True
+        assert record[name]["status"] == "initialized"
+        assert record[name]["returncode"] == 0
+        assert record[name]["shutdown"] == "graceful"
     # Only allowlisted status is persisted, never raw connector output or argv.
     assert str(responder) not in artifact
 
@@ -252,9 +308,9 @@ def stop(*_args):
 signal.signal(signal.SIGTERM, stop)
 profile = Path(sys.argv[2])
 killer = (
-    "import os, signal, sys, time; "
+    "import os, signal, sys, time; from pathlib import Path; "
     "os.kill(int(sys.argv[1]), signal.SIGTERM); "
-    "time.sleep(5)"
+    "time.sleep(1); Path(sys.argv[2]).write_text('leaked')"
 )
 profile.write_text(
     json.dumps(
@@ -263,7 +319,7 @@ profile.write_text(
                 {
                     "name": "web_search",
                     "command": sys.executable,
-                    "args": ["-c", killer, str(os.getpid())],
+                    "args": ["-c", killer, str(os.getpid()), str(profile.parent / 'leaked')],
                 }
             ]
         }
@@ -292,6 +348,8 @@ else:
     )
     assert result.stdout.strip() == "stop propagated"
     assert not (evidence / "mcp-warmup.json").exists()
+    time.sleep(1.2)
+    assert not (tmp_path / "leaked").exists()
 
 
 def test_capture_failure_is_reported_without_raising(tmp_path):

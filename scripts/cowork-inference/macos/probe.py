@@ -1007,9 +1007,17 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                 # Warm before each launch attempt so backend startup does not race the
                 # VM boot; a cold backend is what parks Desktop's connector.
                 if MCP_SERVICE:
-                    tasks.warm_shared_backend(
+                    warmup = tasks.warm_shared_backend(
                         EVIDENCE, Path.home() / DESKTOP_PROFILE, tasks.FIXTURE["mcpServer"]
                     )
+                    if isinstance(mcp_state, dict):
+                        mcp_state["warmBackends"] = {
+                            environment: variant["backend"]
+                            for environment in ("fullEnvironment", "defaultEnvironment")
+                            if isinstance(variant := warmup.get(environment), dict)
+                            and variant.get("initialized") is True
+                            and isinstance(variant.get("backend"), dict)
+                        }
                 vm_checkpoint = vm_log_checkpoint(vm_log)
                 if vm_state is not None:
                     vm_state["checkpoint"] = vm_checkpoint
@@ -1128,6 +1136,12 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                     Path.home() / ".ucode/mcp-proxy", EVIDENCE, started_ms, report
                 )
                 raise
+            reuse = tasks.compare_backends(
+                mcp_state.get("warmBackends", {}) if isinstance(mcp_state, dict) else {},
+                tasks.connected_backends(getattr(app, "pid", None), str(Path.home())),
+            )
+            report["mcpBackendReuse"] = reuse
+            save("mcp-backend-reuse.json", json.dumps(reuse))
             wait_for_vm_startup(
                 vm_log, vm_checkpoint, app, report, "startup-after-connector", timeout=0
             )
