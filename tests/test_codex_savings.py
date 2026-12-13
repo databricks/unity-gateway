@@ -234,11 +234,16 @@ def test_dotted_native_gpt_child_cache_writes_preserve_savings(events, model):
 
 
 @pytest.mark.parametrize("gpt_target", ["gpt-6-1-sol", "gpt-6.1-sol"])
+@pytest.mark.parametrize(
+    ("main", "child"),
+    [
+        ("ai_devtools_prod.default.gpt-6-1-sol", "ai_devtools_prod.default.glm-5-3"),
+        ("proj-1.2.3-4", "proj-1-2.3.4"),
+    ],
+)
 def test_custom_services_price_completed_native_usage_after_background_refresh(
-    events, monkeypatch, gpt_target
+    events, monkeypatch, gpt_target, main, child
 ):
-    main = "ai_devtools_prod.default.gpt-6-1-sol"
-    child = "ai_devtools_prod.default.glm-5-3"
     targets = {main: gpt_target, child: "glm-5-3"}
     requested = []
 
@@ -980,12 +985,16 @@ def test_child_usage_before_spawn_receipt_keeps_its_original_baseline(
     assert [row["at"] for row in report["usage"]["requests"]] == [received_at]
 
 
-@pytest.mark.parametrize("enabled", [False, None])
-def test_deferred_child_usage_preserves_disabled_or_unknown_controls(events, enabled):
+@pytest.mark.parametrize(
+    ("enabled", "error"), [(False, False), (None, False), (False, True), (None, True), (True, True)]
+)
+def test_deferred_child_usage_preserves_controls(events, enabled, error):
     events.spawn()
     events.child_turn()
     before = events.display()["savings"]
     events.child_turn("later", "later-turn", enabled=enabled)
+    if error:
+        events.emit("error", {"threadId": "later"}, enabled)
     events.receipt("later", call="later-call")
     assert events.display()["savings"] == (before if enabled is False else None)
 

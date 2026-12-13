@@ -31,7 +31,8 @@ from ucode.os_compatibility.file_lock_cross_os import (
     release_file_lock,
 )
 
-_PRICE_CACHE_VERSION = 2
+# Older caches can contain colliding keys for numeric UC namespaces.
+_PRICE_CACHE_VERSION = 3
 # Launches refresh rates; failed refreshes may use each model's last rates for one day.
 _PRICE_CACHE_MAX_AGE_SECONDS = 24 * 60 * 60
 _MILLION = Decimal(1_000_000)
@@ -44,7 +45,10 @@ _PROVIDER_SUFFIX_RE = re.compile(r"(?:-20\d{6})?(?:-v\d+(?::\d+)?)?$")
 # Other served models are reported by a deployment id that drifts from the model service name:
 # `glm-5.3-flash` for `system.ai.glm-5-3-flash`, `glm-5-3-colo-on-sp-v1` for `system.ai.glm-5-3`.
 _DEPLOYMENT_SUFFIX_RE = re.compile(r"-colo-on-[a-z0-9]+(?:-v\d+(?::\d+)?)?$")
-_DEPLOYMENT_VERSION_RE = re.compile(r"[\w-]+-\d+(?:\.\d+){2}(?:-[\w-]+)?$")
+# Only known native version spellings override a possible UC namespace.
+_DEPLOYMENT_VERSION_RE = re.compile(
+    r"(?:databricks-)?(?:gpt|claude-(?:opus|sonnet|haiku))-\d+(?:\.\d+){2}(?:-[\w-]+)?$"
+)
 
 
 def model_key(model: str) -> str:

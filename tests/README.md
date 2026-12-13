@@ -3123,7 +3123,8 @@ rates; metadata that times out within its allowance leaves time for hosted price
 Trickling metadata and rates can outlast their socket timeouts; a separate launch bound
 keeps the app-server wait bounded. Failed lookups and rate requests remain retryable.
 Early child events retain their original baseline, event time and
-controls until native parentage and the hook receipt arrive. Cases cover nested model
+controls until native parentage and the hook receipt arrive, including errors while
+routing is enabled, disabled or unknown. Cases cover nested model
 mismatches, unrouted children, session isolation and permanent suppression after buffer
 overflow while preserving pending session-start requests.
 Asynchronous footer polls retry transient read-sharing errors
@@ -3155,9 +3156,10 @@ If the rates API fails, confirmed changed or unpriceable billing still removes t
 custom price; unchanged verified billing preserves its original expiry.
 Dotted hosted destination IDs are sent unchanged to endpoint-rates; the failed-lookup
 retention cases also verify fallback telemetry for failed and timed-out lookups.
-Served IDs with numeric dotted versions match their hosted prices while custom
-namespaces, including numeric schemas, remain distinct. Verified non-GPT billing
-does not price unknown cache-write TTLs, and an external destination with a
+Native GPT and Claude IDs with numeric dotted versions match their hosted prices while
+custom namespaces, including numeric schemas and names, retain distinct prices and costs.
+Older caches with ambiguous numeric keys are discarded before refreshing prices.
+Verified non-GPT billing does not price unknown cache-write TTLs, and an external destination with a
 hosted-looking name remains unpriced.
 CUJ7 adds a native routed task and `$smart-router usage` with a custom main-model baseline
 and hosted children. Its current live result must be checked separately from component tests.

@@ -61,6 +61,8 @@ class TestModelKey:
             ("glm-5.3-flash", "system.ai.glm-5-3-flash"),
             ("gpt-5.1.2-codex", "system.ai.gpt-5-1-2-codex"),
             ("claude-sonnet-4.5.3", "system.ai.claude-sonnet-4-5-3"),
+            ("databricks-gpt-5.1.2-codex", "system.ai.gpt-5-1-2-codex"),
+            ("databricks-claude-sonnet-4.5.3", "system.ai.claude-sonnet-4-5-3"),
             ("glm-5-3-colo-on-sp-v1", "system.ai.glm-5-3"),
             ("kimi-k3-colo-on-sp-v1", "system.ai.kimi-k3"),
         ],
@@ -153,6 +155,8 @@ class TestPriceCache:
                 input=Decimal(2), billing_model="system.ai.gpt-6-sol"
             ),
             "team.123.codegen": ModelPrice(input=Decimal(3), billing_model="system.ai.gpt-6-sol"),
+            "proj-1.2.3": ModelPrice(input=Decimal(4), billing_model="system.ai.gpt-6-luna"),
+            "ml-2.0.5-coder": ModelPrice(input=Decimal(5), billing_model="system.ai.gpt-6-sol"),
         }
         pricing.write_price_cache(path, prices)
         assert pricing.read_price_cache(path) == prices
@@ -197,12 +201,12 @@ class TestPriceCache:
         [
             "not json",
             json.dumps({"version": 999, "models": {"claude-opus-4-8": {"input": "5"}}}),
-            json.dumps({"version": 2, "models": {}}),
-            json.dumps({"version": 2, "models": []}),
-            json.dumps({"version": 2, "models": {"claude-opus-4-8": {"fetched_at": 100.0}}}),
+            json.dumps({"version": 3, "models": {}}),
+            json.dumps({"version": 3, "models": []}),
+            json.dumps({"version": 3, "models": {"claude-opus-4-8": {"fetched_at": 100.0}}}),
             json.dumps(
                 {
-                    "version": 2,
+                    "version": 3,
                     "models": {"claude-opus-4-8": {"input": "invalid", "fetched_at": 100.0}},
                 }
             ),
@@ -241,6 +245,29 @@ class TestPriceCache:
             )
         )
         assert pricing.read_price_cache(path) is None
+
+    def test_discards_legacy_cache_with_ambiguous_model_keys(self, tmp_path):
+        path = tmp_path / "prices.json"
+        # Version 2 collapsed proj-1.2.3-4 and proj-1-2.3.4 to the same key.
+        path.write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "models": {
+                        "proj-1-2-3-4": {
+                            "input": "5",
+                            "billing_model": "system.ai.gpt-6-sol",
+                            "fetched_at": 100.0,
+                        }
+                    },
+                }
+            )
+        )
+        assert pricing.read_price_cache(path, now=100.0) is None
+        assert pricing.read_price_cache_keys(path, now=100.0) == set()
+        prices = {"proj-1.2.3-4": OPUS}
+        pricing.write_price_cache(path, prices, now=100.0)
+        assert pricing.read_price_cache(path, now=100.0) == prices
 
     def test_missing_cache_reads_as_absent(self, tmp_path):
         assert pricing.read_price_cache(tmp_path / "missing.json") is None
