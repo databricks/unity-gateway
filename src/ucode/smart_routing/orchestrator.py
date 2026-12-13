@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -1006,6 +1007,120 @@ def _session_file(payload: dict, kind: str) -> Path | None:
     return controls.parent / f"orchestrator-{kind}-{digest}"
 
 
+COMPACT_WORKFLOW = """Workflow (compact):
+- Give each child the goal, context, constraints, and acceptance criteria. A child executes
+  its assignment directly and never delegates again.
+- Do not duplicate a child's work. Wait for its result, review it, then answer.
+- Read the full workflow file named above only for a situation these rules do not cover."""
+
+
+def _session_digest(payload: dict) -> str | None:
+    session = payload.get("session_id")
+    if not isinstance(session, str) or not session:
+        return None
+    return hashlib.sha256(session.encode("utf-8")).hexdigest()[:32]
+
+
+def reset_turn(payload: dict) -> None:
+    """Clear the previous turn's path, pinned pick, and owner count.
+
+    Earlier prompts' claim files and held-prompt state go too; the current prompt's stay
+    until the next prompt's reset, because a duplicate hook for this event may still
+    arrive and a held first prompt's replay reuses its recorded pick.
+    """
+    for kind in ("delegated", "pick", "task"):
+        path = _session_file(payload, kind)
+        if path is None:
+            continue
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            # Best-effort cleanup: an unusable path never blocks the new turn's route.
+            pass
+    try:
+        directory = session_env_path().parent
+    except RuntimeError:
+        return
+    suffix = _session_digest(payload)
+    if suffix is None:
+        return
+    keeps: set[str] = set()
+    digest = _prompt_claim_digest(payload)
+    if digest is not None:
+        keeps = {
+            f"orchestrator-prompt-routed-{digest[:16]}-{suffix}",
+            f"orchestrator-prompt-held-{digest[:16]}-{suffix}",
+            f"orchestrator-prompt-held-pick-{digest[:16]}-{suffix}",
+        }
+    try:
+        # The held family covers the replay marker and the recorded pick; both are
+        # single-use, so only the current prompt's copies are worth keeping.
+        for family in ("orchestrator-prompt-routed", "orchestrator-prompt-held"):
+            for state in directory.glob(f"{family}-*-{suffix}"):
+                if state.name not in keeps:
+                    state.unlink(missing_ok=True)
+    except OSError:
+        return
+
+
+def _turn_marker(payload: dict, agent: str) -> Path | None:
+    """This conversation's native-turn marker, session-keyed like every other turn file."""
+    return _session_file(payload, "turn-native")
+
+
+def _write_turn_path(payload: dict, *, agent: str, native: bool) -> None:
+    """Record this conversation's path; Claude retains its mod-visible launch marker."""
+    marker = _turn_marker(payload, agent)
+    if marker is None:
+        return
+    try:
+        if native:
+            _write_private_text(marker, "1")
+        else:
+            marker.unlink(missing_ok=True)
+    except OSError:
+        return
+
+
+def _prompt_event_identity(payload: dict) -> str | None:
+    """The prompt event's turn identity shared by every hook invocation for that event."""
+    for key in ("turn_id", "prompt_id"):
+        value = payload.get(key)
+        if isinstance(value, (str, int)) and str(value):
+            return f"{key}:{value}"
+    transcript = payload.get("transcript_path")
+    if isinstance(transcript, str) and transcript:
+        try:
+            return f"transcript:{Path(transcript).stat().st_size}"
+        except OSError:
+            return None
+    return None
+
+
+def _prompt_claim_digest(payload: dict) -> str | None:
+    """The routing claim's identity: session, prompt, and the event's turn identity."""
+    session = payload.get("session_id")
+    prompt = payload.get("prompt")
+    if not isinstance(session, str) or not session or not isinstance(prompt, str):
+        return None
+    turn = _prompt_event_identity(payload)
+    if turn is None:
+        return None
+    return hashlib.sha256(f"{session}\0{turn}\0{prompt}".encode()).hexdigest()[:32]
+
+
+def _prompt_route_claimed(payload: dict) -> bool:
+    """Whether a route hook already claimed this prompt event's routing call.
+
+    The standing prompt hook consults this before clearing earlier delegate state:
+    once a route hook has run for this prompt, its pick and delegated marker are the
+    current turn's fresh publication, not the previous turn's leftovers.
+    """
+    digest = _prompt_claim_digest(payload)
+    claim = _session_file(payload, f"prompt-routed-{digest[:16]}") if digest else None
+    return claim is not None and claim.is_file()
+
+
 def _codex_task_file(payload: dict) -> Path | None:
     turn = payload.get("turn_id")
     if isinstance(turn, str) and turn.strip():
@@ -1090,19 +1205,19 @@ def _write_private_text(path: Path, text: str) -> None:
             _remove_state_file(temporary)
 
 
-def _remember_user_task(payload: dict, *, agent: str) -> None:
+def _remember_user_task(payload: dict, *, agent: str) -> bool:
     """Keep the user prompt being answered for this turn's child briefs.
 
-    With the orchestrator off the remembered prompt is cleared, so no later brief carries it.
+    With the orchestrator off the remembered prompt is cleared, so no later brief carries
+    it. Reports whether this turn's task is remembered: a publication failure reports
+    False, so a route never promises an attach with nothing to attach.
     """
     if synthetic_prompt(payload):
-        # A completion notice continues the turn; the user's request stays the task, even
-        # with the orchestrator off. Checked first so a prompt reads the spawn history
-        # at most once.
-        return
-    path = _session_file(payload, "task")
+        # A completion notice continues the turn, even with the orchestrator off.
+        return True
+    path = _codex_task_file(payload) if agent == AGENT_CODEX else _session_file(payload, "task")
     if path is None:
-        return
+        return False
     prompt = payload.get("prompt")
     if not _orchestrating(agent) or not isinstance(prompt, str) or not prompt.strip():
         _remove_state_file(path)
@@ -1118,7 +1233,8 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
         _write_private_text(path, prompt)
     except OSError as error:
         _log_state_failure("task write", error)
-        return
+        return False
+    return True
 
 
 # Claude Code delivers a background agent's completion as a UserPromptSubmit event: a complete
@@ -2728,6 +2844,79 @@ def _first_prompt_decision_matches(state: object, prompt: str) -> bool:
         and isinstance(state.get("rationale"), str)
         and isinstance(state.get("route_options"), list)
     )
+
+
+def prompt_route_claim(payload: dict, *, agent: str) -> bool:
+    """Claim this prompt event's routing call; False when a duplicate hook already made it.
+
+    Duplicate hook registrations fire for the same prompt event, so the claim is keyed on the
+    session, the prompt, and that event's turn identity (the hook's turn id, else the transcript's
+    size when the prompt arrives). A prompt submitted again is a new event: it routes again and
+    starts a fresh turn. Without any turn identity every invocation routes.
+    """
+    digest = _prompt_claim_digest(payload)
+    claim = _session_file(payload, f"prompt-routed-{digest[:16]}") if digest else None
+    if digest is not None and claim is not None:
+        try:
+            with claim.open("x", encoding="utf-8") as handle:
+                handle.write(str(os.getpid()))
+        except FileExistsError:
+            held = _session_file(payload, f"prompt-held-{digest[:16]}")
+            if held is None:
+                return False
+            try:
+                held.unlink()  # the held prompt's replay: exactly one hook claims it
+            except OSError:
+                return False
+        except OSError:
+            pass
+    if agent == AGENT_CLAUDE:
+        _write_turn_path(payload, agent=agent, native=False)
+    return True
+
+
+def record_held_prompt_pick(payload: dict, model: str) -> None:
+    """Keep the first-prompt hold's selection for the replayed prompt's route.
+
+    The hold already routed this prompt once; the replayed event reuses that
+    selection instead of paying for a second router call.
+    """
+    digest = _prompt_claim_digest(payload)
+    path = _session_file(payload, f"prompt-held-pick-{digest[:16]}") if digest else None
+    if path is None:
+        return
+    try:
+        _write_private_text(path, model)
+    except OSError:
+        return
+
+
+def allow_prompt_route_replay(payload: dict) -> None:
+    """Let the replay of a held first prompt claim its routing call once more.
+
+    Claude discards a blocked prompt without writing it to the transcript, so the replay
+    carries the held event's turn identity and would otherwise read as a duplicate.
+    """
+    digest = _prompt_claim_digest(payload)
+    marker = _session_file(payload, f"prompt-held-{digest[:16]}") if digest else None
+    if marker is None:
+        return
+    try:
+        marker.touch()
+    except OSError:
+        return
+
+
+def held_prompt_pick(payload: dict) -> str | None:
+    """The first-prompt hold's selection for this prompt, if it is the replay."""
+    digest = _prompt_claim_digest(payload)
+    path = _session_file(payload, f"prompt-held-pick-{digest[:16]}") if digest else None
+    if path is None or not path.is_file():
+        return None
+    try:
+        return path.read_text(encoding="utf-8").strip() or None
+    except (OSError, UnicodeError):
+        return None
 
 
 def take_codex_first_prompt_decision(payload: dict) -> dict | None:
