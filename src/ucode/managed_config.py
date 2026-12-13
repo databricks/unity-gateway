@@ -225,7 +225,7 @@ class AgentConfig:
         native_config = {
             variant: value
             for variant in AGENT_NATIVE_CONFIG_VARIANTS
-            if (value := _as_dict(native.get(variant)))
+            if (value := _normalize_struct_numbers(_as_dict(native.get(variant))))
         }
         return cls(
             http_headers=headers or None,
@@ -233,7 +233,8 @@ class AgentConfig:
             smart_routing_enabled=smart_routing.get("enabled") is True,
             otel_tracing_enabled=_enabled_flag(config_dict.get("tracing")),
             vscode_integration_enabled=_enabled_flag(config_dict.get("vscode_integration")),
-            settings=_as_dict(config_dict.get("agent_native_settings")) or None,
+            settings=_normalize_struct_numbers(_as_dict(config_dict.get("agent_native_settings")))
+            or None,
             native_config=native_config or None,
         )
 
@@ -541,6 +542,30 @@ def _enabled_flag(message: object) -> bool | None:
     tri-state value."""
     value = _as_dict(message).get("enabled")
     return value if isinstance(value, bool) else None
+
+
+# IEEE-754 doubles represent integers up to 2**53 without rounding; larger floats stay floats so
+# imprecise magnitudes (and values past TOML's signed 64-bit integer range) are never coerced.
+_MAX_EXACT_FLOAT_INT = 1 << 53
+
+
+def _normalize_struct_numbers(value: object) -> object:
+    """Integral floats in a harness-native settings value become ints, recursively.
+
+    The gateway hands ``agent_native_settings`` and ``agent_native_config`` through protobuf's
+    ``google.protobuf.Struct``, which serializes every JSON number as an IEEE-754 double, so an
+    admin's ``524288`` arrives as ``524288.0``. The agent files these feed distinguish the two:
+    Codex's Rust parser rejects a float where a usize is expected, and Claude's managed JSON
+    should not carry a spurious ``.0`` either. Non-integral floats, floats past ``2**53`` (outside
+    exact IEEE-754 integer precision), and NaN/Infinity stay floats; bools and strings are untouched.
+    """
+    if isinstance(value, float) and value.is_integer() and abs(value) <= _MAX_EXACT_FLOAT_INT:
+        return int(value)
+    if isinstance(value, dict):
+        return {key: _normalize_struct_numbers(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize_struct_numbers(item) for item in value]
+    return value
 
 
 def _resolve_agent_tool(key: object) -> str | None:
