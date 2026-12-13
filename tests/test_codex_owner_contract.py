@@ -407,3 +407,23 @@ def test_registers_exactly_the_shipped_roles(monkeypatch, tmp_path):
             path.read_bytes()
             == (orchestrator.skill_directory() / "agents" / path.name).read_bytes()
         )
+
+
+@pytest.mark.parametrize("event,source", [("SessionStart", "startup"), ("SessionEnd", None)])
+def test_codex_lifecycle_removes_only_its_session_state(monkeypatch, tmp_path, event, source):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    own = {"session_id": "old", "hook_event_name": event, "source": source}
+    other = {"session_id": "other"}
+    own_task = orchestrator._session_file(own, "task-turn")
+    other_task = orchestrator._session_file(other, "task-turn")
+    own_marker = orchestrator._session_file(own, "turn-native")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    settings = {}
+    orchestrator.sync_hooks(settings, agent="codex")
+    assert "startup" in settings["hooks"]["SessionStart"][0]["matcher"].split("|")
+    for path in (own_task, other_task, own_marker):
+        path.write_text("private")
+    orchestrator.hook_output(own, agent="codex")
+    assert not own_task.exists()
+    assert not own_marker.exists()
+    assert other_task.exists()
