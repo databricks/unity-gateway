@@ -20,6 +20,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlparse
 
 from rich.markup import escape
 
@@ -260,6 +261,17 @@ def _is_ug_otel_headers_helper(value: object) -> bool:
     return isinstance(value, str) and re.search(r"\botel-headers\s+--host\b", value) is not None
 
 
+def _is_ug_otel_traces_endpoint(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    parsed = urlparse(value)
+    return (
+        parsed.scheme in ("http", "https")
+        and bool(parsed.netloc)
+        and parsed.path.rstrip("/") == "/ai-gateway/otel/v1/traces"
+    )
+
+
 def _settings_path_value(settings: dict, path: Sequence[str]) -> object:
     node: object = settings
     for key in path:
@@ -270,17 +282,19 @@ def _settings_path_value(settings: dict, path: Sequence[str]) -> object:
 
 
 def _presumed_ug_trace_leaves(settings: dict, workspace: str) -> list:
-    """Trace leaves in ``settings`` that only ug writes, for a manifest that never recorded them.
-
-    Withdrawing ug's token-injecting helper matters most: left behind, it would pair with whatever
-    collector an admin configures and send it the developer's token."""
+    """Trace leaves in ``settings`` that only ug writes, for a manifest that never recorded them."""
     env = settings.get("env")
     env = env if isinstance(env, dict) else {}
-    leaves: list = [
-        [["env", key], value]
-        for key, value in _otel_trace_env(workspace).items()
-        if env.get(key) == value
-    ]
+    leaves: list = []
+    endpoint = env.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+    # Only presume the generic OTEL env keys belong to ug when the endpoint is a ug gateway URL.
+    if _is_ug_otel_traces_endpoint(endpoint):
+        leaves.append([["env", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"], endpoint])
+        leaves.extend(
+            [["env", key], value]
+            for key, value in _otel_trace_env(workspace).items()
+            if key != "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" and env.get(key) == value
+        )
     if _is_ug_otel_headers_helper(settings.get("otelHeadersHelper")):
         leaves.append([["otelHeadersHelper"], settings["otelHeadersHelper"]])
     return leaves
