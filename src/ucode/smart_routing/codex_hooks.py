@@ -104,7 +104,7 @@ def route_args(state: dict, models: list[str]) -> list[str]:
         args += ["--profile", profile]
     if state.get("use_pat"):
         args.append("--use-pat")
-    provider = state.get("_codex_launch_provider")
+    provider = state.get("_launch_provider") or state.get("_codex_launch_provider")
     if isinstance(provider, str) and provider:
         args += ["--provider", provider]
     for model in models:

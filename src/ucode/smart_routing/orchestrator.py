@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -23,12 +24,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ucode import claude_answer_delivery, claude_transcript, skills
+from ucode import claude_answer_delivery, claude_transcript, skills, tls
 from ucode.config_io import atomic_write_json
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
     CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
+    ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
@@ -45,6 +47,7 @@ from ucode.smart_routing.session_env import (
     effective_environment,
     session_env_path,
 )
+from ucode.workspace import pin
 
 if TYPE_CHECKING:
     from ucode.smart_routing.routing import RoutingDecision
@@ -161,6 +164,63 @@ VERBATIM_BRIEF_NOTE = "Parent note:"
 REVIEW_ROLE_GUIDANCE = """Review spawns: when the task is a code review (it asks you to review a
 pull request, diff, or change for defects), spawn the owner as the reviewer role: Codex
 spawn_agent with agent_type "reviewer"; Claude subagent_type ug-smart-router:reviewer."""
+COMPACT_WORKFLOW = """Workflow (compact):
+- Give each child the goal, context, constraints, and acceptance criteria. A child executes
+  its assignment directly and never delegates again.
+- Do not duplicate a child's work. Wait for its result, review it, then answer.
+- Read the full workflow file named above only for a situation these rules do not cover."""
+# One prompt-time routing decision picks the session's path before the root runs.
+PROMPT_ROUTE_MIN_SHARE = Decimal("0.5")
+# The attach instruction is Claude-only: Codex keeps native permission review when
+# routing is skipped, so its root always writes the owner's full brief itself.
+PROMPT_DELEGATE_CONTEXT = {
+    "claude": (
+        "Smart Router: delegate this whole task now. Your first action is one Agent call with "
+        "subagent_type ug-smart-router:reviewer for a code review, otherwise "
+        'ug-smart-router:worker, and prompt "Do the task." Smart Router attaches the task '
+        "verbatim and has already picked the owner's model. Do not read files first. When it "
+        "returns, confirm any required output file exists, then relay the owner's result to the "
+        "user faithfully and in full."
+    ),
+}
+# Server review never runs a rewritten brief unreviewed and telemetry opt-outs keep UG from
+# editing a spawn at all; under either, nothing attaches the request, so the delegation
+# instruction instead points the root at the full request preserved in its own prompt.
+# For Codex this is also the only instruction: its spawns never get an attached brief.
+PROMPT_FULL_BRIEF_CONTEXT = {
+    "claude": (
+        "Smart Router: delegate this whole task now. Your first action is one Agent call with "
+        "subagent_type ug-smart-router:reviewer for a code review, otherwise "
+        "ug-smart-router:worker. Smart Router has already picked the owner's model, and this "
+        "launch never edits a spawned brief, so write the owner's prompt yourself in full, "
+        "starting from the user's request preserved in your own prompt. Do not read files "
+        "first. When it returns, confirm any required output file exists, then relay the "
+        "owner's result to the user faithfully and in full."
+    ),
+    "codex": (
+        "Smart Router: delegate this whole task now. Your first action is one spawn_agent call "
+        'with agent_type "reviewer" for a code review, otherwise "worker". Smart Router has '
+        "already picked the owner's model, and this launch never edits a spawned brief, so "
+        "write the owner's message yourself in full, starting from the user's request "
+        "preserved in your own prompt. Do not read files first. When it returns, confirm any "
+        "required output file exists, then relay the owner's result to the user faithfully "
+        "and in full."
+    ),
+}
+# A native prompt verdict supersedes the standing delegation guidance for its turn only;
+# the standing owner contract stays so later turns brief owners as before.
+NATIVE_TURN_INSTRUCTION = (
+    "Smart Router routed this whole task to you directly for this turn: do all of the work "
+    "yourself in this session, and do not spawn or delegate any part of it. A later turn "
+    "routes again, so this supersedes the standing delegation workflow for this turn only."
+)
+# A delegating Codex turn gives the whole task to one owner. Extra owners on one turn ran
+# slower at the same pass rate; a follow-up owner stays available when the first one falls short.
+CODEX_ONE_OWNER_NOTE = (
+    " Give the whole task to this one owner; do not split it across several owners. Spawn another "
+    "owner only if this one fails or leaves the task incomplete, if the user asks for parallel "
+    "agents, or if the request itself calls for an independent check or non-overlapping output."
+)
 SELECTIVE_DECLINE_REASON = (
     "Smart Router picked a model that is not cheaper than this session for this task, so handle "
     "this task yourself: do the whole task directly here and do not delegate it again."
@@ -274,7 +334,44 @@ def record_caller_plugin_roots(controls: Path, native_args: list[str]) -> None:
         pass
 
 
-def sync_hooks(doc: dict, *, agent: str) -> None:
+def _prompt_route_hook(argv: list[str], launch: dict | None, *, agent: str) -> dict:
+    """The UserPromptSubmit hook entry: the module hook with the launch's routing options.
+
+    The prompt route shares this hook's timeout with its token fetch and router call, so
+    only this registration carries the routing options and the raised timeout; the
+    lifecycle registrations keep the plain 5 s entry. The options mirror the arguments
+    the CLI's own routing hooks carry (workspace, auth profile, provider, models).
+    """
+    from ucode.smart_routing import codex_hooks, prompt_route
+
+    route_argv = [*argv]
+    source = launch or {}
+    host = str(source.get("host") or "")
+    if host:
+        # The CLI routing hooks' own options builder, so this argv cannot drift from
+        # the hooks it replaces: selector args, auth profile, provider, models.
+        route_argv += codex_hooks.route_args(
+            {
+                "workspace": host,
+                "profile": source.get("profile"),
+                "use_pat": bool(source.get("use_pat")),
+                # The neutral launch key, so no agent's hook rides another agent's
+                # state key; route_args keeps the Codex key as its legacy spelling.
+                "_launch_provider": source.get("provider"),
+            },
+            list(source.get("models") or []),
+        )
+    hook = {
+        "type": "command",
+        "command": shlex.join(route_argv),
+        "timeout": int(prompt_route.PROMPT_HOOK_TIMEOUT_S),
+    }
+    if agent == AGENT_CODEX:
+        hook["command_windows"] = subprocess.list2cmdline(route_argv)
+    return hook
+
+
+def sync_hooks(doc: dict, *, agent: str, launch: dict | None = None) -> None:
     argv = [sys.executable, "-m", HOOK_MODULE, "--agent", agent]
     hook = {
         "type": "command",
@@ -288,7 +385,7 @@ def sync_hooks(doc: dict, *, agent: str) -> None:
         # Claude also cleans mod-route state with orchestration off.
         groups["SessionEnd"] = [{"hooks": [hook]}]
     if feature_enabled(agent=agent):
-        groups["UserPromptSubmit"] = [{"hooks": [hook]}]
+        groups["UserPromptSubmit"] = [{"hooks": [_prompt_route_hook(argv, launch, agent=agent)]}]
         groups["SessionStart"] = [
             {
                 "matcher": "compact|resume" if agent == AGENT_CLAUDE else "startup|resume|compact",
@@ -928,15 +1025,21 @@ def _log_state_failure(operation: str, error: Exception) -> None:
     )
 
 
-def _session_file(payload: dict, kind: str) -> Path | None:
+def _session_digest(payload: dict) -> str | None:
     session = payload.get("session_id")
     if not isinstance(session, str) or not session:
+        return None
+    return hashlib.sha256(session.encode("utf-8")).hexdigest()[:32]
+
+
+def _session_file(payload: dict, kind: str) -> Path | None:
+    digest = _session_digest(payload)
+    if digest is None:
         return None
     try:
         controls = session_env_path()
     except RuntimeError:
         return None
-    digest = hashlib.sha256(session.encode("utf-8")).hexdigest()[:32]
     return controls.parent / f"orchestrator-{kind}-{digest}"
 
 
@@ -995,32 +1098,37 @@ def _write_private_text(path: Path, text: str) -> None:
             _remove_state_file(temporary)
 
 
-def _remember_user_task(payload: dict, *, agent: str) -> None:
+def _remember_user_task(payload: dict, *, agent: str) -> bool:
     """Keep the user prompt being answered for this turn's child briefs.
 
-    With the orchestrator off the remembered prompt is cleared, so no later brief carries it.
+    With the orchestrator off the remembered prompt is cleared, so no later brief carries
+    it. Reports whether this turn's task is remembered: a publication failure reports
+    False, so a route never promises an attach with nothing to attach.
     """
     if synthetic_prompt(payload):
-        # A completion notice continues the turn; the user's request stays the task, even
-        # with the orchestrator off. Checked first so a prompt reads the spawn history
-        # at most once.
-        return
+        # A completion notice continues the turn, even with the orchestrator off.
+        return True
     path = _session_file(payload, "task")
     if path is None:
-        return
+        return False
     prompt = payload.get("prompt")
     if not _orchestrating(agent) or not isinstance(prompt, str) or not prompt.strip():
         _remove_state_file(path)
-        return
-    for kind in ("delegated", "pick"):
-        previous = _session_file(payload, kind)
-        if previous is not None:
-            _remove_state_file(previous)
+        return False
+    if _prompt_claim_digest(payload) is None or not _prompt_route_claimed(payload):
+        # A claimed route belongs to this turn and must survive the standing hook. A
+        # prompt without any turn identity cannot carry a claim, so its previous
+        # markers are always cleared: a stale pick must never pin a later spawn.
+        for kind in ("delegated", "pick"):
+            previous = _session_file(payload, kind)
+            if previous is not None:
+                _remove_state_file(previous)
     try:
         _write_private_text(path, prompt)
     except OSError as error:
         _log_state_failure("task write", error)
-        return
+        return False
+    return True
 
 
 # Claude Code delivers a background agent's completion as a UserPromptSubmit event: a complete
@@ -1110,6 +1218,479 @@ def _answer_delivery_context() -> str:
     if marker.is_file():
         return claude_answer_delivery.AVAILABLE_CONTEXT
     return claude_answer_delivery.UNAVAILABLE_CONTEXT
+
+
+def _prompt_event_identity(payload: dict) -> str | None:
+    """The prompt event's turn identity shared by every hook invocation for that event."""
+    for key in ("turn_id", "prompt_id"):
+        value = payload.get(key)
+        if isinstance(value, (str, int)) and str(value):
+            return f"{key}:{value}"
+    transcript = payload.get("transcript_path")
+    if isinstance(transcript, str) and transcript:
+        try:
+            return f"transcript:{Path(transcript).stat().st_size}"
+        except OSError:
+            return None
+    return None
+
+
+def _prompt_claim_digest(payload: dict) -> str | None:
+    """The routing claim's identity: session, prompt, and the event's turn identity."""
+    session = payload.get("session_id")
+    prompt = payload.get("prompt")
+    if not isinstance(session, str) or not session or not isinstance(prompt, str):
+        return None
+    turn = _prompt_event_identity(payload)
+    if turn is None:
+        return None
+    return hashlib.sha256(
+        f"{session}\0{turn}\0{prompt}".encode("utf-8", "surrogatepass")
+    ).hexdigest()[:32]
+
+
+def _prompt_route_claimed(payload: dict) -> bool:
+    """Whether a route hook already claimed this prompt event's routing call.
+
+    The standing prompt hook consults this before clearing earlier delegate state:
+    once a route hook has run for this prompt, its pick and delegated marker are the
+    current turn's fresh publication, not the previous turn's leftovers.
+    """
+    digest = _prompt_claim_digest(payload)
+    claim = _session_file(payload, f"prompt-routed-{digest[:16]}") if digest else None
+    return claim is not None and claim.is_file()
+
+
+def prompt_route_claim(payload: dict) -> bool:
+    """Claim this prompt event's routing call; False when a duplicate hook already made it.
+
+    Duplicate hook registrations fire for the same prompt event, so the claim is keyed on the
+    session, the prompt, and that event's turn identity (the hook's turn id, else the transcript's
+    size when the prompt arrives). A prompt submitted again is a new event: it routes again and
+    starts a fresh turn. Without any turn identity every invocation routes.
+    """
+    digest = _prompt_claim_digest(payload)
+    claim = _session_file(payload, f"prompt-routed-{digest[:16]}") if digest else None
+    if digest is not None and claim is not None:
+        try:
+            with claim.open("x", encoding="utf-8") as handle:
+                handle.write(str(os.getpid()))
+        except FileExistsError:
+            # A duplicate hook for this event already made the call.
+            return False
+        except OSError as error:
+            # A claim that cannot be written cannot dedupe this event: fail closed,
+            # so duplicate hooks never each pay their own router call.
+            logging.getLogger(__name__).debug(
+                "Smart Router prompt-route claim write failed (%s)", type(error).__name__
+            )
+            return False
+    return True
+
+
+def reset_turn(payload: dict) -> None:
+    """Clear the previous turn's path, pinned pick, and owner count.
+
+    Earlier prompts' claim files and held-prompt state go too; the current prompt's stay
+    until the next prompt's reset, because a duplicate hook for this event may still
+    arrive and a held first prompt's replay reuses its recorded pick.
+    """
+    for kind in ("delegated", "pick", "task"):
+        path = _session_file(payload, kind)
+        if path is None:
+            continue
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            # Best-effort cleanup: an unusable path never blocks the new turn's route.
+            pass
+    try:
+        directory = session_env_path().parent
+    except RuntimeError:
+        return
+    suffix = _session_digest(payload)
+    if suffix is None:
+        return
+    keeps: set[str] = set()
+    digest = _prompt_claim_digest(payload)
+    if digest is not None:
+        keeps = {f"orchestrator-prompt-routed-{digest[:16]}-{suffix}"}
+    try:
+        # The current prompt's claim survives its own reset: a duplicate hook for
+        # this event may still arrive and must see the claim that already routed it.
+        for state in directory.glob(f"orchestrator-prompt-routed-*-{suffix}"):
+            if state.name not in keeps:
+                state.unlink(missing_ok=True)
+    except OSError:
+        return
+
+
+@contextmanager
+def _route_lock(path: Path) -> Iterator[None]:
+    """Serialise a state file's updates so two hooks for one session never interleave."""
+    from ucode.os_compatibility.file_lock_cross_os import (
+        acquire_exclusive_file_lock,
+        release_file_lock,
+    )
+
+    with open(path.with_name(path.name + ".lock"), "a", encoding="utf-8") as handle:
+        acquire_exclusive_file_lock(handle)
+        try:
+            yield
+        finally:
+            release_file_lock(handle)
+
+
+def record_codex_first_prompt_decision(
+    session_id: str | None, prompt: str, decision: RoutingDecision | None
+) -> None:
+    """Publish the interposer's first decision without retaining the prompt text.
+
+    The interposer is the launch's first-prompt router for a terminal Codex session, so
+    its selection — including a failed one — is that conversation's handoff: the prompt
+    hook reuses it instead of selecting the same prompt a second time.
+    """
+    if not _orchestrating(AGENT_CODEX):
+        return
+    path = _session_file({"session_id": session_id}, "first-prompt-decision")
+    if path is None:
+        return
+    state = {
+        # surrogatepass: a best-effort handoff must not raise on a lone surrogate.
+        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8", "surrogatepass")).hexdigest(),
+        "model": decision.model if decision else None,
+        "rationale": decision.rationale if decision else "",
+        "route_options": list(decision.route_options) if decision else [],
+        "reasoning_effort": decision.reasoning_effort if decision else None,
+    }
+    with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
+        _write_private_text(path, json.dumps(state))
+
+
+def _first_prompt_decision_matches(state: object, prompt: str) -> bool:
+    return (
+        isinstance(state, dict)
+        and state.get("prompt_sha256")
+        == hashlib.sha256(prompt.encode("utf-8", "surrogatepass")).hexdigest()
+        and (state.get("model") is None or isinstance(state.get("model"), str))
+        and isinstance(state.get("rationale"), str)
+        and isinstance(state.get("route_options"), list)
+        and (
+            state.get("reasoning_effort") is None or isinstance(state.get("reasoning_effort"), str)
+        )
+    )
+
+
+def take_codex_first_prompt_decision(payload: dict) -> dict | None:
+    """Consume the interposer's decision for the same prompt."""
+    prompt = payload.get("prompt")
+    if not isinstance(prompt, str):
+        return None
+    session_scoped = _session_file(payload, "first-prompt-decision")
+    if session_scoped is None:
+        return None
+    with suppress(OSError, RuntimeError, UnicodeError, ValueError), _route_lock(session_scoped):
+        try:
+            state = json.loads(session_scoped.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            state = None
+        if state is not None:
+            # One conversation's slot holds one prompt's decision; a stale record is
+            # dropped so the next first prompt starts clean.
+            session_scoped.unlink()
+            if _first_prompt_decision_matches(state, prompt):
+                return state
+    return None
+
+
+def _mark_session(payload: dict, flag: str) -> bool:
+    """Record a session flag; False when the marker could not be published."""
+    marker = _delegation_marker(payload)
+    if marker is None:
+        return False
+    try:
+        state = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
+        state = state if isinstance(state, dict) else {}
+        state[flag] = True
+        atomic_write_json(marker, state, create_parent=False)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return True
+
+
+def prompt_route_active(agent: str) -> bool:
+    """Whether this session's prompts get the prompt-time routing decision.
+
+    V2 routing owns the root's prompt, so only a V2 session with the orchestrator on
+    makes the prompt-time router call. Everywhere else (subagent-only sessions, the
+    orchestrator off at launch or in the session controls) the prompt hook makes no
+    router call, and the orchestrator's standing context covers the prompt instead.
+    """
+    from ucode.smart_routing.config import first_prompt_routing_enabled
+
+    try:
+        environment = effective_environment(agent=agent)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        return False
+    if environment.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) != "1":
+        return False
+    return first_prompt_routing_enabled(environment, agent=agent)
+
+
+def _record_codex_prompt_root(payload: dict, agent: str) -> None:
+    model = payload.get("model")
+    if agent == AGENT_CODEX and not payload.get("agent_id") and isinstance(model, str):
+        record_session_root_model(payload, model, agent=agent)
+
+
+def _native_turn_output() -> dict:
+    """The hook output telling the root this turn runs as plain native work."""
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": NATIVE_TURN_INSTRUCTION,
+        }
+    }
+
+
+# The flags the Claude mod's spawn-rewrite gate reads (register.ts's reviewableSpawn);
+# the owner-contract test compares this set with the mod's so neither side drifts alone.
+BRIEF_ATTACHMENT_FLAGS = (
+    "CLAUDE_CODE_AUTO_MODE_SERVER",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "DISABLE_TELEMETRY",
+    "DO_NOT_TRACK",
+)
+
+
+def brief_attachment_available(*, agent: str) -> bool:
+    """Whether the spawn path can attach the verbatim request to the owner's brief.
+
+    Claude uses its mod's review and telemetry gates. Codex keeps native permission
+    review when routing is skipped, so the root writes the full brief itself.
+    """
+    if agent != AGENT_CLAUDE:
+        return False
+    flags = {flag: os.environ.get(flag) for flag in BRIEF_ATTACHMENT_FLAGS}
+    if (
+        flags["CLAUDE_CODE_AUTO_MODE_SERVER"] == "1"
+        or os.environ.get(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR) == "1"
+    ):
+        return False
+    if flags["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] or flags["DISABLE_TELEMETRY"]:
+        return False
+    return (flags["DO_NOT_TRACK"] or "").strip().lower() not in ("1", "true", "yes", "on")
+
+
+def _compact_workflow_context() -> str:
+    """The compact workflow with its file pointer, for deliveries that must fit Claude's cap."""
+    try:
+        directory = skill_directory()
+        entrypoint = skills.skill_entrypoint(directory, AGENT_CLAUDE)
+        pointer = (
+            f"Skill directory: {directory}. Full workflow file: {entrypoint.name} in that "
+            "directory."
+        )
+    except (OSError, ValueError):
+        return COMPACT_WORKFLOW
+    return f"{pointer}\n\n{COMPACT_WORKFLOW}"
+
+
+# The prompt-time route acts on this prompt's own decision. The prompt hook makes the
+# routes:select call (reusing the first-prompt hold's recorded pick on its replay), records
+# the decision synchronously here, and returns any turn instruction as this event's
+# additionalContext; the spawn route hook reads the pinned pick instead of re-routing.
+def prompt_route_output(
+    payload: dict,
+    model: str | None,
+    rationale: str,
+    *,
+    agent: str,
+    route_options=(),
+    reasoning_effort: str | None = None,
+):
+    """Act on this prompt's routing decision for the turn it answers.
+
+    A pick at or above half the root's rate (or no pick) runs the turn as plain native: the
+    root gets one short instruction to do the work itself this turn. A cheaper pick is
+    pinned for the turn's owner spawn and the root gets one short delegation instruction.
+    Each new prompt starts from a clean turn state, so an earlier turn's path, pin, or
+    owner count never carries over. The session's orchestrator setting is never written
+    here; a user who turns the orchestrator off gets no routing at all.
+
+    The caller guarantees the payload is the user's own prompt event — a child's
+    brief, a completion notice, and a turn the user's installed skill or the caller's
+    own agents direct never reach here — and has already reset the previous turn's
+    state, so a router that fails leaves a clean turn behind.
+    """
+    if not feature_enabled(agent=agent):
+        return None
+    if not _orchestrating(agent):
+        return None
+    task_recorded = _remember_user_task(payload, agent=agent) if agent == AGENT_CLAUDE else True
+    _record_codex_prompt_root(payload, agent)
+    root, prices = _orchestrator_context(payload, agent)
+    root_cost = _blended(prices, root) if root else None
+    child = _blended(prices, model) if root_cost is not None and model else None
+    if child is None or root_cost is None or child >= root_cost * PROMPT_ROUTE_MIN_SHARE:
+        return _native_turn_output()
+    # The turn's context carries the workflow with its bound owner contract, so
+    # the root can put the contract in every child brief without waiting for a compaction.
+    if agent == AGENT_CLAUDE:
+        # Claude's delegate context never uses the full standing text (its cap is already
+        # filled), so only the skill's readability is checked instead of building and
+        # discarding the whole context; the compact workflow carries the turn.
+        try:
+            skills.skill_entrypoint(skill_directory(), agent).read_text(encoding="utf-8")
+        except (OSError, UnicodeError, ValueError):
+            # An unreadable or corrupt skill never activates a half-trusted workflow;
+            # the instruction supersedes any delegation guidance the root already has.
+            return _native_turn_output()
+        workflow = _compact_workflow_context()
+        delivery = _answer_delivery_context()
+    else:
+        workflow = active_context(agent)
+        if workflow is None:
+            # An unreadable or corrupt skill never activates a half-trusted workflow;
+            # the instruction supersedes any delegation guidance the root already has.
+            return _native_turn_output()
+        delivery = ""
+        task_recorded = _remember_user_task(payload, agent=agent)
+    path = _session_file(payload, "pick")
+    if path is None:
+        # No session identity to pin for, so the turn cannot carry a pinned owner:
+        # it runs native like every other keystone failure, with the instruction that
+        # supersedes the standing delegation guidance for the turn.
+        return _native_turn_output()
+    try:
+        _write_private_text(
+            path,
+            json.dumps(
+                {
+                    "model": model,
+                    "rationale": rationale,
+                    "route_options": list(route_options),
+                    "reasoning_effort": reasoning_effort
+                    if isinstance(reasoning_effort, str) and reasoning_effort
+                    else None,
+                }
+            ),
+        )
+    except OSError:
+        # The pinned pick is the delegate turn's keystone: without it the turn runs native.
+        reset_turn(payload)
+        return _native_turn_output()
+    if not task_recorded or not _mark_session(payload, "delegate"):
+        # The delegate instruction promises an attach and a pin; a task or marker write
+        # that failed to publish leaves both inert, so the turn runs native with no
+        # leftover delegate state.
+        reset_turn(payload)
+        return _native_turn_output()
+    instruction = (
+        PROMPT_DELEGATE_CONTEXT[agent]
+        if agent == AGENT_CLAUDE and brief_attachment_available(agent=agent)
+        else PROMPT_FULL_BRIEF_CONTEXT[agent]
+    )
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": "\n\n".join(
+                part
+                for part in (
+                    instruction + (CODEX_ONE_OWNER_NOTE if agent == AGENT_CODEX else ""),
+                    workflow,
+                    delivery,
+                )
+                if part
+            ),
+        }
+    }
+
+
+def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> dict | None:
+    """The prompt-time route's hook output for this event, or None when this prompt does not route.
+
+    The synchronous path of the CLI wiring piece: a completion notice keeps the
+    current turn, held Claude sessions (their launch routes the first prompt through
+    the PTY hold) route nothing here, sessions without V2 prompt routing never call
+    the router, the claim drops duplicate hooks for one event, the reset clears the
+    last turn's publication before any step that can fail and again when one breaks,
+    and a turn the user's installed skill or the caller's own agents direct makes no
+    router call at all.
+    """
+    if launch is None:
+        return None
+    if agent == AGENT_CLAUDE:
+        from ucode.smart_routing.claude_hooks import FIRST_PROMPT_SOCKET_ENV
+
+        if os.environ.get(FIRST_PROMPT_SOCKET_ENV, "").strip():
+            # This launch routes its first prompt through the PTY hold; coordinating
+            # per-prompt routing with that hold is its own slice, so the module hook
+            # stays off held sessions entirely and the standing output stands.
+            return None
+    if synthetic_prompt(payload):
+        return None
+    if not prompt_route_active(agent):
+        # Sessions without V2 prompt routing (subagent-only, or the orchestrator off)
+        # never route the root's prompt, so they make no router call here; the
+        # orchestrator hook supplies the standing context instead.
+        return None
+    try:
+        if not prompt_route_claim(payload):
+            # A duplicate hook for a prompt that is already being routed.
+            return None
+        # Reset the last turn's publication before any step that can fail: the checks
+        # below, the router call, or the publication itself, whatever breaks leaves
+        # this turn clean, and a stale pick or delegated marker never pins its spawns.
+        reset_turn(payload)
+        if agent == AGENT_CLAUDE and (
+            installed_skill_active(payload)
+            or _prompt_invokes_installed_skill(payload)
+            or caller_agents_active(payload)
+            or _prompt_targets_caller_agent(payload)
+        ):
+            # The user's installed skill or the caller's own agents direct this turn:
+            # no router call at all, and the standing hook delivers their context.
+            return None
+        if agent == AGENT_CODEX:
+            handoff = take_codex_first_prompt_decision(payload)
+            if handoff is not None:
+                # The interposer already routed this first prompt between the TUI and
+                # the app-server; its selection is the turn's decision, so no second
+                # call.
+                return prompt_route_output(
+                    payload,
+                    handoff["model"],
+                    handoff["rationale"],
+                    agent=agent,
+                    route_options=handoff["route_options"],
+                    reasoning_effort=handoff.get("reasoning_effort"),
+                )
+        from ucode.smart_routing import prompt_route
+
+        decision = prompt_route.prompt_route_decision(
+            payload,
+            agent,
+            launch.get("host"),
+            launch.get("profile"),
+            bool(launch.get("use_pat")),
+            launch.get("models") or [],
+            launch.get("provider"),
+            started_at=launch.get("started_at"),
+        )
+        return prompt_route_output(
+            payload,
+            decision.model if decision else None,
+            decision.rationale if decision else "",
+            agent=agent,
+            route_options=decision.route_options if decision else (),
+            reasoning_effort=decision.reasoning_effort if decision else None,
+        )
+    except Exception:
+        # Whatever broke after the routing gate — the claim, a check, the router call,
+        # or the publication — this turn is left clean.
+        reset_turn(payload)
+        raise
 
 
 def _orchestrating(agent: str) -> bool:
@@ -1766,7 +2347,7 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     return SELECTIVE_DECLINE_REASON
 
 
-def hook_output(payload: object, *, agent: str) -> dict | None:
+def hook_output(payload: object, *, agent: str, launch: dict | None = None) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
     event = payload.get("hook_event_name")
@@ -1779,6 +2360,12 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             marker = _session_file(payload, "turn-native")
             if marker is not None:
                 _remove_state_file(marker)
+            # Codex fires no SessionEnd, so this start is the only sweeper for the
+            # previous process generation's routing claims of this session, and for
+            # the lock the first-prompt decision's consume leaves behind.
+            for claim in task.parent.glob(f"orchestrator-prompt-routed-*-{suffix}"):
+                _remove_state_file(claim)
+            _remove_state_file(task.parent / f"orchestrator-first-prompt-decision-{suffix}.lock")
         return None
     if event == "SessionEnd":
         task = _session_file(payload, "task")
@@ -1803,10 +2390,30 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
                     _remove_state_file(path)
                     if kind in ("pick", "spawned-tool-uses", "explorer-filter"):
                         _remove_state_file(path.with_name(path.name + ".lock"))
-            for marker in task.parent.glob(f"orchestrator-mod-route-*-{suffix}"):
-                _remove_state_file(marker)
+            for family in ("orchestrator-mod-route", "orchestrator-prompt-routed"):
+                for marker in task.parent.glob(f"{family}-*-{suffix}"):
+                    _remove_state_file(marker)
         return None
     if event == "UserPromptSubmit":
+        try:
+            routed = routed_prompt_output(payload, agent=agent, launch=launch)
+        except Exception as error:  # noqa: BLE001 - a broken route must still answer the turn
+            # The turn's previous state is already reset, so the root gets the native
+            # instruction instead of neither an instruction nor the standing context.
+            _log_state_failure("prompt route", error)
+            routed = _native_turn_output()
+        if routed is not None:
+            # The routed turn instruction replaces the standing context for this event:
+            # it carries the turn's workflow (compact on Claude) and supersedes the
+            # standing delegation guidance for this turn only.
+            if agent == AGENT_CLAUDE:
+                note = _claude_resume_note(payload)
+                if note:
+                    # A resumed session's epoch must still mark this delivery, so a
+                    # rewind's stale context is never acknowledged as current.
+                    inner = routed["hookSpecificOutput"]
+                    inner["additionalContext"] = f"{note}{inner['additionalContext']}"
+            return routed
         if agent == AGENT_CLAUDE:
             _remember_user_task(payload, agent=agent)
     elif not (
@@ -1942,10 +2549,26 @@ def record_session_root_model(payload: dict, model: str, *, agent: str) -> bool:
 
 
 def main() -> None:
+    # The registered timeout covers this process from its launch, so the routing
+    # budget is measured from here, before any other work spends it.
+    started_at = time.monotonic()
+    # This ``python -m`` module makes routes:select requests, so the trust store applies
+    # to the whole process before any of them (AGENTS.md).
+    tls.apply()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent", choices=(AGENT_CLAUDE, AGENT_CODEX), required=True)
     parser.add_argument("--record-root-model", dest="record_root_model")
+    parser.add_argument("--host")
+    parser.add_argument("--workspace-id")
+    parser.add_argument("--profile")
+    parser.add_argument("--use-pat", action="store_true")
+    parser.add_argument("--provider")
+    parser.add_argument("--model", action="append")
     args = parser.parse_args()
+    if args.host and args.workspace_id:
+        # Activate the launch's workspace before any state load can move the selection,
+        # the same way the CLI's own hooks pin theirs.
+        pin(args.host, args.workspace_id)
     try:
         payload = json.load(sys.stdin)
     except (OSError, UnicodeError, ValueError):
@@ -1956,8 +2579,18 @@ def main() -> None:
         ):
             raise SystemExit(1)
         return
+    launch = None
+    if args.host:
+        launch = {
+            "host": args.host,
+            "profile": args.profile,
+            "use_pat": args.use_pat,
+            "provider": args.provider,
+            "models": args.model or [],
+            "started_at": started_at,
+        }
     try:
-        output = hook_output(payload, agent=args.agent)
+        output = hook_output(payload, agent=args.agent, launch=launch)
     except Exception as error:  # noqa: BLE001 - a broken hook must never block the agent
         _log_state_failure("hook", error)
         return

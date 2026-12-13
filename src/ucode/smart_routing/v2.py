@@ -58,7 +58,7 @@ from ucode.constants import (
     TRUE_ENV_VALUES,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
 )
-from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token
+from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token, state_cli_profile
 from ucode.databricks import (
     AnthropicModelCatalog,
     build_auth_token_argv,
@@ -876,6 +876,7 @@ def request_claude_routing_decision(
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
     accept_subagent_effort: bool = False,
+    timeout: float = CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
 ) -> tuple[routing.RoutingDecision | None, str | None]:
     route_options = _claude_route_options(model_ids)
     if not route_options:
@@ -897,7 +898,7 @@ def request_claude_routing_decision(
         **({"accept_reasoning_effort": True} if effort_enabled else {}),
         router_name=routing.configured_router_name(),
         provider=provider,
-        timeout=CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
+        timeout=timeout,
         attribution_headers=attribution_headers,
         policy_version=policy_version,
         latest_user_instruction=latest_user_instruction,
@@ -1551,7 +1552,19 @@ def launch_claude(
     sync_smart_routing_hooks(settings, routing_state, enabled=True)
     if route_first_prompt:
         sync_first_prompt_hook(settings, hook_executable)
-    orchestrator.sync_hooks(settings, agent="claude")
+    orchestrator.sync_hooks(
+        settings,
+        agent="claude",
+        launch={
+            "host": workspace,
+            # The CLI profile the saved state authenticates with, so the hook's
+            # token path resolves the machine's credentials, not the default profile.
+            "profile": state_cli_profile(state),
+            "use_pat": bool(state.get("use_pat")),
+            "provider": state.get("_claude_launch_provider"),
+            "models": model_ids,
+        },
+    )
     model_setting = _ClaudeModelSettingGuard(user_settings_path)
 
     def route_prompt(prompt: str) -> claude_pty.FirstPromptRoute:
@@ -1782,7 +1795,17 @@ def _v2_hooks(state: dict, available_models: list[str]) -> dict:
             "PreToolUse": merge_pre_tool_use_hooks([], state, available_models=available_models),
         }
     }
-    orchestrator.sync_hooks(doc, agent="codex")
+    orchestrator.sync_hooks(
+        doc,
+        agent="codex",
+        launch={
+            "host": str(state.get("workspace") or ""),
+            "profile": state_cli_profile(state),
+            "use_pat": bool(state.get("use_pat")),
+            "provider": state.get("_codex_launch_provider"),
+            "models": available_models,
+        },
+    )
     return doc["hooks"]
 
 
