@@ -12,6 +12,7 @@ import io
 import json
 import os
 import queue
+import runpy
 import shlex
 import signal
 import socket
@@ -678,6 +679,7 @@ def test_diagnostic_readiness_waits_for_both_concurrent_requests(tmp_path):
 
 
 def test_backend_logs_session_scoped_transport_events_without_secrets(clients, peer, tmp_path):
+    started_ms = int(time.time() * 1000) - 1
     good = clients(peer[0] + "/mcp")
     good.initialize()
     assert good.call("sensitive-query")["value"] == "sensitive-query"
@@ -703,6 +705,16 @@ def test_backend_logs_session_scoped_transport_events_without_secrets(clients, p
     backend_text = (endpoint.parent / "backend.log").read_text(encoding="utf-8")
     assert "component-bearer" not in text + backend_text
     assert "sensitive-query" not in text + backend_text
+    diagnostics = runpy.run_path(
+        str(Path(__file__).parents[1] / "scripts/cowork-inference/macos/diagnostics.py")
+    )
+    diagnostics["capture_connector_trace"](tmp_path / ".ucode/mcp-proxy", tmp_path, started_ms)
+    artifact = (tmp_path / "connector-trace.json").read_text()
+    captured = json.loads(artifact)["events"]
+    assert any(event.get("phase", "").endswith("connect_tcp.failed") for event in captured)
+    assert any(event["event"] == "session_end" for event in captured)
+    assert "component-bearer" not in artifact
+    assert "sensitive-query" not in artifact
 
 
 def test_backend_fetches_external_bearer_for_each_request(clients, peer, bearer_helper):

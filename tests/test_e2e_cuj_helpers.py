@@ -27,7 +27,6 @@ from tests.e2e_cuj.helpers.evidence import (
     assert_inference_evidence,
     assert_models,
     claude_file_task,
-    completed_codex_usage_reports,
     served_inference_request,
     task_inference_request,
 )
@@ -47,61 +46,6 @@ from tests.e2e_cuj.test_cuj3_models import _catalog_display_names
 
 def _client(headers):
     return SimpleNamespace(config=SimpleNamespace(authenticate=lambda: headers))
-
-
-@pytest.mark.parametrize(
-    ("displayed", "matches"),
-    [
-        pytest.param(" Model  Cost\n demo   $0.10", True, id="trimmed-trailing-padding"),
-        pytest.param(" Model  Cost\n demo   $0.11", False, id="changed-amount"),
-        pytest.param(" Model  Cost\ndemo   $0.10", False, id="changed-indentation"),
-        pytest.param(" Model  Cost demo   $0.10", False, id="removed-line-break"),
-    ],
-)
-def test_codex_usage_evidence_ignores_only_trailing_table_padding(tmp_path, displayed, matches):
-    report = " Model  Cost   \n demo   $0.10  "
-    records = [
-        {
-            "type": "event_msg",
-            "payload": {
-                "type": "item_completed",
-                "turn_id": "usage-turn",
-                "item": {
-                    "type": "DynamicToolCall",
-                    "tool": "ug_smart_router",
-                    "arguments": {"action": "usage"},
-                    "status": "completed",
-                    "success": True,
-                    "content_items": [
-                        {"type": "inputText", "text": json.dumps({"report": report})}
-                    ],
-                },
-            },
-        }
-    ]
-    path = tmp_path / ".codex" / "sessions" / "usage.jsonl"
-    path.parent.mkdir(parents=True)
-    path.write_text(json.dumps(records[0]) + "\n")
-    session = SimpleNamespace(home=tmp_path)
-    assert completed_codex_usage_reports(session, {}) == []
-
-    records.append(
-        {
-            "type": "event_msg",
-            "payload": {
-                "type": "task_complete",
-                "turn_id": "usage-turn",
-                "last_agent_message": f"```text\n{displayed}\n```",
-            },
-        }
-    )
-    path.write_text("".join(json.dumps(record) + "\n" for record in records))
-    if matches:
-        assert completed_codex_usage_reports(session, {}) == [report]
-        assert completed_codex_usage_reports(session, {"usage.jsonl": len(records)}) == []
-    else:
-        with pytest.raises(AssertionError):
-            completed_codex_usage_reports(session, {})
 
 
 def test_bearer_returns_the_token_from_the_authorization_header():

@@ -12,7 +12,7 @@ from pathlib import Path
 from time import monotonic
 
 from ucode.codex_config import ModelVisibility
-from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS
+from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
 from ucode.databricks import (
     bare_model_name,
     custom_model_services,
@@ -40,7 +40,6 @@ _HOSTED_MODALITIES = {
     "glm-5-3-flash": ["text", "image"],
     "kimi-k3": ["text", "image"],
     "deepseek-v4-1-flash": ["text", "image"],
-    "deepseek-v4-1-flash-1017": ["text", "image"],
 }
 _HOSTED_CAPABILITIES = {
     key: (modalities, list(CODEX_HOSTED_MODEL_EFFORTS[key]))
@@ -114,7 +113,7 @@ def _fallback_metadata(
             default_reasoning_level="medium",
             supported_reasoning_levels=_reasoning_levels(_GPT_FALLBACK_EFFORTS),
         )
-    capabilities = _HOSTED_CAPABILITIES.get(key)
+    capabilities = match_codex_hosted_model(model_id, _HOSTED_CAPABILITIES)
     if capabilities:
         modalities, efforts = capabilities
         model.update(

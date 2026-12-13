@@ -21,7 +21,7 @@ import re
 import tempfile
 import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -92,7 +92,7 @@ class ModelPrice:
     billing_model: str | None = None
 
 
-_RATE_FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
+_RATE_FIELDS = tuple(field.name for field in fields(ModelPrice) if field.name != "billing_model")
 
 
 class TokenUsage(NamedTuple):
@@ -262,13 +262,15 @@ def write_price_cache(
     prices: Mapping[str, ModelPrice],
     *,
     refreshed_models: Iterable[str] = (),
+    invalidated_models: Iterable[str] = (),
     now: float | None = None,
     create_parent: bool = True,
 ) -> None:
     """Replace successfully refreshed models while preserving other models' fresh rates.
 
-    Models requested but absent from ``prices`` are no longer priceable. Their old rates must
-    be removed, including when the refresh returned no USD rates at all.
+    Models requested but absent from ``prices`` are recorded as unpriced until the same
+    expiry as priced models. They remain absent from the prices returned to consumers.
+    Invalidated models are removed without caching a negative result, allowing a retry.
     """
     if create_parent:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -277,15 +279,20 @@ def write_price_cache(
         try:
             fetched_at = time.time() if now is None else now
             merged = _read_price_entries(path, now=fetched_at)
-            for model in refreshed_models:
+            for model in invalidated_models:
                 merged.pop(model_key(model), None)
+            for model in refreshed_models:
+                merged[model_key(model)] = (None, fetched_at)
             merged.update(
                 {model_key(model): (price, fetched_at) for model, price in prices.items()}
             )
             payload = {
                 "version": _PRICE_CACHE_VERSION,
                 "models": {
-                    model: {**_dump_price(price), "fetched_at": timestamp}
+                    model: {
+                        **(_dump_price(price) if price is not None else {"unpriced": True}),
+                        "fetched_at": timestamp,
+                    }
                     for model, (price, timestamp) in merged.items()
                 },
             }
@@ -303,7 +310,7 @@ def write_price_cache(
             release_file_lock(lock)
 
 
-def _read_price_entries(path: Path, *, now: float) -> dict[str, tuple[ModelPrice, float]]:
+def _read_price_entries(path: Path, *, now: float) -> dict[str, tuple[ModelPrice | None, float]]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -324,10 +331,18 @@ def _read_price_entries(path: Path, *, now: float) -> dict[str, tuple[ModelPrice
             or not 0 <= now - fetched_at < _PRICE_CACHE_MAX_AGE_SECONDS
         ):
             continue
-        price = load_price(raw)
-        if price is not None and (price.input is not None or price.output is not None):
-            entries[key] = (price, fetched_at)
+        if raw.get("unpriced") is True:
+            entries[key] = (None, fetched_at)
+        else:
+            price = load_price(raw)
+            if price is not None and (price.input is not None or price.output is not None):
+                entries[key] = (price, fetched_at)
     return entries
+
+
+def read_price_cache_keys(path: Path, *, now: float | None = None) -> set[str]:
+    """Return fresh priced and explicitly unpriced model keys."""
+    return set(_read_price_entries(path, now=time.time() if now is None else now))
 
 
 def read_price_cache_with_expiry(
@@ -338,6 +353,7 @@ def read_price_cache_with_expiry(
     return {
         key: (price, fetched_at + _PRICE_CACHE_MAX_AGE_SECONDS)
         for key, (price, fetched_at) in entries.items()
+        if price is not None
     } or None
 
 

@@ -1849,6 +1849,8 @@ Those component model-forwarding cases use a supported Codex version independent
 of the test runner's installed binaries.
 `../test_smart_router.py` checks orchestrator hook activation in fresh Python
 processes for both agents; this covers hook startup without live inference.
+Its reviewer-outage component cases keep the spawn during unavailable price refreshes
+and decline the fallback after root pricing is known; these are not live outage tests.
 The classifier reuses UG's model/config syntax; other native options with separate
 values retain their prior unrouted behavior rather than guessing their arity.
 Component tests also keep forwarded help/version and split/equals remote attachments
@@ -3129,46 +3131,13 @@ Untimed rows cannot crowd out new responses; malformed zero-token history rows
 mark the history incomplete without changing valid session totals.
 Native component startup checks cover resolved aliases and empty initial request history;
 they do not make live model calls.
-Codex savings accounting and footer component coverage includes
-custom-service prices resolved from a single hosted billing model across primary, error
-fallback and budget fallback destinations,
-late price arrival after GPT/GLM usage, and rejection of external or mixed billing.
-Component checks also cover lookup failures retaining verified prices without extending
-their expiry and reporting fallback telemetry, while unverified prices and confirmed
-unpriceable destinations are removed.
-Rates-outage cases retain only unchanged verified billing and invalidate custom prices
-after authoritative metadata reports a changed or unpriceable destination.
-Component launch cases include an explicit custom `--model` or `-m` in price refreshes.
-Early child-event cases preserve the original baseline and controls, reject nested
-model mismatches, isolate sessions and hide estimates after missing events or buffer
-overflow. These checks use native event fixtures, not live model calls.
-CUJ7's isolated routing and usage journey selects its existing custom GPT main model
-and routes hosted children, retaining a native color capture when it passes. It uses
-the unmanaged workspace's normal catalog, Codex 0.171.0 pin and existing time limits.
-The earlier CUJ3 catalog rejected Kimi before inference and could not exercise pricing.
-Live custom-main savings remain unverified until CUJ7 passes; custom-child billing
-has component coverage only. Workspace configuration and the routing recipe stay unchanged.
-The journey saves service routing metadata, actual price responses and isolated usage/price
-snapshots before routing and report assertions, including an unavailable-estimate failure.
-The raw gateway selection must be hosted and match the receipt; native Codex aliases
-and the report's normalized names must identify the same model.
-Report evidence compares the completed answer with the tool result line by line,
-allowing only invisible trailing padding to differ. Values and visible layout remain exact.
-The journey records startup validation and fails on
-an unsupported list before submitting a model task. Further component coverage includes
-stalled-accounting/controls forwarding, native raw-event subscriptions, colliding
-server-request IDs, invalid startup requests, exact response usage, hosted GPT base
-cache-write pricing (including dotted native aliases), Auto display rewriting with real
-billing models and delayed accounting, registered hook
-receipts, nested v2 and legacy spawns, absent child events, idle main-model switches,
-suppression after collector startup failures, recovery after footer write failures and
-queue overflow, non-GPT price aliases and dotted `system.ai` service names,
-delayed controls reads, failed saves during idle refresh, cold-resume suppression and warnings
-during validation updates. A real routed child, completed file task, correlated usage
-and native color recording are required for live savings evidence; the ordinary
-routing journeys alone do not establish it. See the
-[footer guide](../../docs/codex-smart-router-statusline.md#savings-estimate).
-Component collector cleanup joins the worker before fixture-owned accounting closes.
+Codex accounting, cache retry, pending session starts during overflow, and report
+validation are covered in the [detailed test index](../README.md#smart-routing-savings).
+These component tests use controlled native events. CUJ7 separately requires a
+completed native task with a custom main model, hosted children, correlated gateway
+responses and a readable usage report; see the [CUJ guide](../e2e_cuj/README.md).
+Custom-child billing remains component-only. A passing current-revision native run
+and its color recording are required for live savings evidence.
 `$smart-router usage` currently has component coverage, including the native tool
 request and response through the interposer, completed-turn pricing that excludes
 the requesting command, request-history limits and unchanged routing controls.
@@ -3285,3 +3254,14 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+Desktop startup/cleanup follow-up component coverage checks delayed sidebar transitions under
+startup deadlines, separate warm-up completion time, snapshot polling before relaunch,
+bounded setup-only relaunch without replaying functional work, fail-closed UI retries with
+rotated/unreadable/oversized evidence, legitimate missing-log recovery, and correlated
+failed-check quarantine handling at finalization. Missing shutdown markers after healthy stops,
+passed-check crashes and cleanup/evidence
+failures remain fatal. PAT tests cover safe phase diagnostics, the parent timeout budget, and
+DNS-only creation retries; quarantine/workflow contracts distinguish unavailable lists from
+valid empty lists and bound independent cleanup steps. These Linux component checks do not
+establish native macOS recovery or identify the observed PAT timeout's network cause.

@@ -331,6 +331,15 @@ omitting the flag keeps the saved choice). An explicit `ug configure` then also 
 restores it only if that deny list wasn't edited since. ug never writes the deny to the managed file.
 Relayed launches are unaffected.
 
+### Default-model reporting for Claude Code
+
+A `ug claude` launch sends `default_model` to the gateway, routed or not. It requires the managed
+recipe mod, which bare or `--global` `ug configure` (or a managed run) installs; `--user` and
+`UG_SKIP_OS_SETTINGS=1` runs install no machine-wide files. The field is the session's configured
+default model — the workspace's managed default, else what Claude's own settings files set — absent
+when none resolves, and a `--model` never feeds it. Relayed launches send it too. The resolution
+rules live in [docs/claude-mod.md](docs/claude-mod.md).
+
 ### TLS certificates behind an inspection proxy
 
 `ug`'s own HTTPS requests verify servers against the operating system's trust store (Keychain on
@@ -836,9 +845,16 @@ Existing subagents keep running with their original attribution; new children,
 including descendants spawned by an old child, get the latest state through the
 spawn hook. Repeating the current state leaves session controls unchanged.
 
-Backend attribution uses JSON in `x-codex-turn-metadata`. Every routed launch adds
-`smart_router_recipe_name`; main turns add `smart_router_state` (`on` or `off`),
-except under a routed `ug codex app-server`, which has no interposer.
+Backend attribution uses JSON in `x-codex-turn-metadata`. A `ug codex` launch adds
+`default_model` — the default model set in Codex's settings: the workspace's published
+default, or the `model` key in Codex's config files (managed config, then ug's profile
+file, then the user's `~/.codex/config.toml`). It is fixed at launch as a static `-c`
+entry (a native `/model` switch never rewrites it), and it is absent when no settings
+model exists — a caller's `-m`/`--model`, a `-c model=` override, a `-p` profile and ug's
+own pins never feed it.
+Every routed launch also adds `smart_router_recipe_name`.
+Main turns add `smart_router_state` (`on` or `off`), except under a routed
+`ug codex app-server`, which has no interposer.
 The hook stamps child task names with `__sr_on` or `__sr_off`, which Codex places in
 `agent_name`. Parse only the final path segment: `/root/old__sr_on/new__sr_off`
 means off for that grandchild. A child's marker takes precedence over main state.
@@ -939,19 +955,23 @@ that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. Its revision
 `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` adds routed
 reasoning effort. Codex applies a supported level to its spawned agent. This preset
-hides subagent details, so it does not show the effort on a routing card. Claude
-records the routed level in the decision log but does not apply it.
-An effort set on the call or the spawn still wins over the router's.
+hides subagent details, so it does not show the effort on a routing card. Claude's
+legacy hook records the routed level without applying it. For versioned Claude model IDs,
+the native mod replaces an existing native effort only when the routed model matches the
+resolved parent model and the routed level is `low`, `medium`, or `high`. A routed `xhigh`
+or `max`, an unset native effort, or a different or non-Claude model leaves native effort
+unchanged. An effort explicitly set on the call wins over the router's; unlike the Claude
+mod, Codex also preserves an effort already set on its spawn.
 Launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0 ug codex`
 or `ug claude`.
 
 Where a level applies:
 
-- The router can propose only `high` or `max`; any other value leaves the default effort.
+- The router currently proposes only `high` or `max`; other values leave native effort unchanged.
 - Codex spawns send the level only for hosted models listed in the catalog.
-- Claude records `high` as the routed decision. It drops `max` to the model default,
-  because the launch cannot verify Claude's supported levels.
+- Claude's legacy hook records `high` without applying it. The native mod may apply
+  `high` under the conditions above; a routed `max` leaves native effort unchanged.
 - Cowork never applies the routed effort.
 
 A preset owns the flag at launch, so opting back out means launching the preset

@@ -155,7 +155,7 @@ def test_cuj4_savings_matches_the_selection_in_the_native_footer_not_quoted_pros
 def test_cuj4_codex_usage_requires_a_fresh_root_result_and_its_completed_answer(tmp_path):
     session = SimpleNamespace(home=tmp_path)
     path = tmp_path / ".codex/sessions/root.jsonl"
-    report = "Smart Routing usage\nNo completed requests yet."
+    report = " Model  Cost   \n demo   $0.10  "
     result = {
         "type": "event_msg",
         "payload": {
@@ -191,6 +191,18 @@ def test_cuj4_codex_usage_requires_a_fresh_root_result_and_its_completed_answer(
     write_rows(path, [result, answer])
     with pytest.raises(AssertionError):
         completed_codex_usage_reports(session, {})
+    for displayed in (
+        " Model  Cost\n demo   $0.11",
+        " Model  Cost\ndemo   $0.10",
+        " Model  Cost demo   $0.10",
+    ):
+        answer["payload"]["last_agent_message"] = f"```text\n{displayed}\n```"
+        write_rows(path, [result, answer])
+        with pytest.raises(AssertionError):
+            completed_codex_usage_reports(session, {})
+    answer["payload"]["last_agent_message"] = "```text\n Model  Cost\n demo   $0.10\n```"
+    write_rows(path, [result, answer])
+    assert completed_codex_usage_reports(session, {}) == [report]
     write_rows(
         path,
         [{"type": "session_meta", "payload": {"source": {"subagent": {}}}}, result, answer],

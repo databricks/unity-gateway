@@ -28,14 +28,10 @@ The Smart Routing usage case in `test_cuj7_model_discovery.py` selects the exist
 hosted routing catalog, then invokes `$smart-router usage`. It requires completed native
 parent/child turns, paired gateway responses and a priced report, retaining the native
 color capture. It does not change workspace configuration or create model services.
-It retains service routing metadata, price responses and isolated usage/price snapshots
-before checking routing and again before checking the report, including when the estimate
-is unavailable. Hosted gateway selections must match the routing receipt exactly; native
-Codex aliases and the report's normalized model names must identify those same models.
-The case records startup validation before inference and rejects unsupported routing
-candidates. An earlier custom-child catalog attempt failed this prerequisite in run
-`48402670420`; it does not establish live custom-child savings coverage. Custom-child
-billing remains covered by component tests.
+The case uses the existing Codex 0.171.0 lane and unmanaged workspace. Its startup
+validation rejects unsupported routing candidates before inference. See the
+[detailed savings coverage](../README.md#smart-routing-savings) for accounting
+artifacts, report validation and the remaining custom-child billing gap.
 Picker cases dismiss the menu without changing selection, then complete a task on the default.
 Separate cases cover bare `ug`, `ug claude`, and `ug codex` TUI first tasks and Claude print/Codex
 exec defaults. Each additional compatible model gets its own headless task case.
