@@ -805,6 +805,32 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         mock_set.assert_called_once_with("https://eng-ml-inference.staging.cloud.databricks.com")
 
+    def test_workspace_flag_no_save_preserves_current_workspace(self):
+        """--workspace with --no-save launches against that workspace without persisting it."""
+        patches = _patch_launch("claude")
+        with (
+            patches[0],
+            patches[1],
+            patches[2],
+            patches[3],
+            patches[4],
+            patches[5],
+            patches[6],
+            patches[7],
+            patch("ucode.cli.set_current_workspace") as mock_set,
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "claude",
+                    "--workspace",
+                    "https://eng-ml-inference.staging.cloud.databricks.com/",
+                    "--no-save",
+                ],
+            )
+        assert result.exit_code == 0, result.output
+        mock_set.assert_not_called()
+
     def test_no_workspace_flag_leaves_current_workspace(self):
         """Without --workspace, launch never reassigns the current workspace."""
         patches = _patch_launch("claude")
