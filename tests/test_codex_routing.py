@@ -8,8 +8,17 @@ import urllib.error
 from decimal import Decimal
 
 import pytest
+from typer.testing import CliRunner
 
-from ucode.smart_routing import codex_routing, orchestrator, pricing, session_log
+from ucode import cli
+from ucode.smart_routing import (
+    codex_interposer,
+    codex_routing,
+    orchestrator,
+    pricing,
+    session_env,
+    session_log,
+)
 from ucode.smart_routing.codex_hooks import routing_models
 
 WS = "https://example.databricks.com"
@@ -600,6 +609,41 @@ def test_audited_decision_is_appended_to_session_log(tmp_path, monkeypatch):
     assert record["harness"] == "codex"
     assert record["selected_model"] == "system.ai.gpt-5-6-sol"
     assert isinstance(record["routing_ms"], int)
+
+
+def test_real_hook_preserves_named_reviewer_denial_without_recording_spawn(tmp_path, monkeypatch):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    codex_interposer.codex_savings.config_path(controls).write_text("{}")
+    (tmp_path / "savings-spawns").mkdir()
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args: "existing-token")
+    denial = {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "review natively",
+        }
+    }
+    monkeypatch.setattr(
+        "ucode.smart_routing.codex_routing.route_pre_tool_use", lambda *_a, **_kw: denial
+    )
+    result = CliRunner().invoke(
+        cli.app,
+        ["codex-router-hook", "route-subagent", "--host", "https://example.com"],
+        input=json.dumps(
+            {
+                "tool_name": "spawn_agent",
+                "session_id": "root",
+                "tool_use_id": "review-1",
+                "tool_input": {"task_name": "reviewer", "message": "Review this change"},
+            }
+        ),
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == denial
+    assert not list((tmp_path / "savings-spawns").glob("*.json"))
 
 
 @pytest.mark.parametrize("existing_decision", [False, True])
