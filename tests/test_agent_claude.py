@@ -4673,6 +4673,53 @@ class TestClaudeLaunch:
 
         assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
 
+    def test_nested_launch_clears_an_inherited_body_default_model(self, monkeypatch):
+        """A nested `ug claude` with no default of its own strips the parent ug session's
+        inherited `default_model` — only when it matches the parent's marker — leaving every
+        other body field, or a body with nothing else, alone."""
+        monkeypatch.setattr(claude, "settings_default_model", lambda _state: None)
+        monkeypatch.setenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, "parent.model")
+        monkeypatch.setenv(
+            "CLAUDE_CODE_EXTRA_BODY",
+            '{"default_model":"parent.model","caller_field":"keep"}',
+        )
+
+        claude._set_default_model_marker({})
+
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
+        assert json.loads(os.environ["CLAUDE_CODE_EXTRA_BODY"]) == {"caller_field": "keep"}
+
+        # A body carrying only the stale default is dropped entirely.
+        monkeypatch.setenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, "parent.model")
+        monkeypatch.setenv("CLAUDE_CODE_EXTRA_BODY", '{"default_model":"parent.model"}')
+        claude._set_default_model_marker({})
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
+        assert "CLAUDE_CODE_EXTRA_BODY" not in os.environ
+
+        # A caller's own `default_model` that matches nothing ug wrote stays.
+        monkeypatch.setenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, "parent.model")
+        monkeypatch.setenv("CLAUDE_CODE_EXTRA_BODY", '{"default_model":"caller.model"}')
+        claude._set_default_model_marker({})
+        assert json.loads(os.environ["CLAUDE_CODE_EXTRA_BODY"]) == {"default_model": "caller.model"}
+
+    def test_standalone_launch_preserves_a_caller_default_model(self, monkeypatch):
+        """A standalone `ug claude` never touches a caller-set `default_model`: with no
+        prior marker there is nothing to clear."""
+        monkeypatch.setattr(claude, "settings_default_model", lambda _state: None)
+        monkeypatch.delenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, raising=False)
+        monkeypatch.setenv(
+            "CLAUDE_CODE_EXTRA_BODY",
+            '{"default_model":"caller.model","caller_field":"keep"}',
+        )
+
+        claude._set_default_model_marker({})
+
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
+        assert json.loads(os.environ["CLAUDE_CODE_EXTRA_BODY"]) == {
+            "default_model": "caller.model",
+            "caller_field": "keep",
+        }
+
     @pytest.mark.parametrize(
         ("state", "files", "expected"),
         [
@@ -4720,6 +4767,24 @@ class TestClaudeLaunch:
                 },
                 "local.model",
                 id="project-local-outranks-project-and-user",
+            ),
+            pytest.param(
+                {},
+                {
+                    "managed-settings.json": {"env": {"ANTHROPIC_MODEL": "base.model"}},
+                    "managed-settings.d/10-a.json": {"env": {"ANTHROPIC_MODEL": "dropin.model"}},
+                },
+                "dropin.model",
+                id="managed-drop-in-outranks-base-managed-file",
+            ),
+            pytest.param(
+                {},
+                {
+                    "managed-settings.d/10-a.json": {"env": {"ANTHROPIC_MODEL": "early.model"}},
+                    "managed-settings.d/20-z.json": {"env": {"ANTHROPIC_MODEL": "late.model"}},
+                },
+                "late.model",
+                id="later-sorted-managed-drop-in-outranks-earlier-one",
             ),
         ],
     )

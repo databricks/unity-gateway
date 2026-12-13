@@ -168,6 +168,9 @@ CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
 # The session's configured default model, empty when none resolves: the recipe mod reads it
 # to tell a ug launch from a foreign one and to report `default_model` for it.
 CLAUDE_DEFAULT_MODEL_ENV_VAR = "UG_CLAUDE_DEFAULT_MODEL"
+# The request-body field the recipe mod reports the marker as; keep in sync with the
+# recipe mod's DEFAULT_MODEL_FIELD.
+CLAUDE_DEFAULT_MODEL_BODY_FIELD = "default_model"
 CLAUDE_CONFIG_DIR = Path.home() / ".claude"
 CLAUDE_SETTINGS_PATH = CLAUDE_CONFIG_DIR / "ucode-settings.json"
 CLAUDE_CODE_CONFIG_PATH = Path.home() / ".claude.json"
@@ -3134,22 +3137,28 @@ def _denies_web_search_or_unreadable(path: Path) -> bool:
 
 
 def native_settings_paths() -> tuple[Path, ...]:
-    """Native settings that can affect a Claude launch, in Claude's own precedence order:
-    the managed file and its drop-ins, then project-local and project settings (nearest
-    directory first), then the user file."""
+    """Native settings that can affect a Claude launch, in Claude's own precedence order
+    (highest first): the managed tier — its ``managed-settings.d`` drop-ins in reverse
+    filename order over the base file, so ``20-z.json`` beats ``10-a.json`` which beats
+    ``managed-settings.json`` — then project-local and project settings (nearest directory
+    first), then the user file."""
     managed_path = _managed_settings_path()
     config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     directories = [Path.cwd(), *Path.cwd().parents]
     return (
         *(
             [
-                managed_path,
-                # Claude Code loads regular-file or symlink drop-ins named *.json, not dotfiles.
+                # Claude Code loads regular-file or symlink drop-ins named *.json, not dotfiles,
+                # and merges them over the base file in filename order, last wins.
                 *sorted(
-                    f
-                    for f in managed_path.with_name("managed-settings.d").glob("*.json")
-                    if not f.name.startswith(".") and (f.is_file() or f.is_symlink())
+                    (
+                        f
+                        for f in managed_path.with_name("managed-settings.d").glob("*.json")
+                        if not f.name.startswith(".") and (f.is_file() or f.is_symlink())
+                    ),
+                    reverse=True,
                 ),
+                managed_path,
             ]
             if managed_path
             else []
@@ -3214,22 +3223,13 @@ def _compose_v2_settings(
     return settings, remaining
 
 
-def settings_default_model(state: dict) -> str | None:
-    """The default model a Claude session is configured with: the workspace's managed
-    default, else the first one Claude's own settings files set."""
+def _resolve_auto_alias_target(model: str, managed: dict) -> str | None:
+    """An Auto alias's concrete target model: the managed or ucode settings'
+    ``modelOverrides`` first, then the alias's own verifiable digest. ``None`` when no
+    override names a concrete target and the digest target is unavailable for the managed
+    file — never a lower tier's model."""
     from ucode.agents.claude_auto import auto_model_target, is_auto_model, model_available
 
-    model = state.get("claude_default_model")
-    if not (isinstance(model, str) and model):
-        model = _settings_default_model_from_files()
-    if not (isinstance(model, str) and model):
-        return None
-    if not is_auto_model(model):
-        return model
-    # An Auto alias stands for its target model; one that cannot be verified reports
-    # nothing, never a lower tier's model.
-    managed_path = _managed_settings_path()
-    managed = read_json_safe(managed_path) if managed_path is not None else {}
     for source in (managed, read_json_safe(CLAUDE_SETTINGS_PATH)):
         overrides = source.get("modelOverrides")
         if isinstance(overrides, dict):
@@ -3242,11 +3242,30 @@ def settings_default_model(state: dict) -> str | None:
     return None
 
 
+def settings_default_model(state: dict) -> str | None:
+    """The default model a Claude session is configured with: the workspace's managed
+    default, else the first one Claude's own settings files set."""
+    from ucode.agents.claude_auto import is_auto_model
+
+    model = state.get("claude_default_model")
+    if not (isinstance(model, str) and model):
+        model = _settings_default_model_from_files()
+    if not (isinstance(model, str) and model):
+        return None
+    if not is_auto_model(model):
+        return model
+    # An Auto alias stands for its target model; one that cannot be verified reports
+    # nothing, never a lower tier's model.
+    managed_path = _managed_settings_path()
+    managed = read_json_safe(managed_path) if managed_path is not None else {}
+    return _resolve_auto_alias_target(model, managed)
+
+
 def _settings_default_model_from_files() -> str | None:
     """The default Claude's settings files set, in precedence order: the first
-    ``env.ANTHROPIC_MODEL`` in any tier (the managed file and its drop-ins, then project-local,
-    project, and user), and only if none sets one, the first ``model``. ug's own files and
-    picks never feed this."""
+    ``env.ANTHROPIC_MODEL`` in any tier (the managed tier — drop-ins over the base file —
+    then project-local, project, and user), and only if none sets one, the first
+    ``model``. ug's own files and picks never feed this."""
     managed_path = _managed_settings_path()
     # A managed env.ANTHROPIC_MODEL ug itself last applied is its launch pick, not a
     # configured default, so the administrator's own — or a lower tier — wins instead.
@@ -3274,11 +3293,31 @@ def _settings_default_model_from_files() -> str | None:
 
 
 def _set_default_model_marker(state: dict) -> None:
-    """Set the marker whose value the recipe mod reports as ``default_model``."""
+    """Set the marker whose value the recipe mod reports as ``default_model``.
+
+    A nested ``ug claude`` with no configured default of its own clears the parent ug
+    session's inherited ``default_model`` from the body (only when it matches the parent's
+    marker), so one workspace's default is never attributed to another. A caller's own
+    ``default_model`` and any other body fields stay untouched.
+    """
+    prev_marker = (os.environ.get(CLAUDE_DEFAULT_MODEL_ENV_VAR) or "").strip()
     try:
-        os.environ[CLAUDE_DEFAULT_MODEL_ENV_VAR] = settings_default_model(state) or ""
+        new_model = settings_default_model(state) or ""
     except Exception:  # noqa: BLE001 - a reporting marker must never block a launch.
-        os.environ[CLAUDE_DEFAULT_MODEL_ENV_VAR] = ""
+        new_model = ""
+    if not new_model and prev_marker:
+        raw_body = os.environ.get("CLAUDE_CODE_EXTRA_BODY")
+        try:
+            body = json.loads(raw_body) if raw_body else None
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and body.get(CLAUDE_DEFAULT_MODEL_BODY_FIELD) == prev_marker:
+            body.pop(CLAUDE_DEFAULT_MODEL_BODY_FIELD, None)
+            if body:
+                os.environ["CLAUDE_CODE_EXTRA_BODY"] = json.dumps(body, separators=(",", ":"))
+            else:
+                os.environ.pop("CLAUDE_CODE_EXTRA_BODY", None)
+    os.environ[CLAUDE_DEFAULT_MODEL_ENV_VAR] = new_model
 
 
 def _launch_model_args(tool_args: list[str], launch_model: str | None) -> list[str]:
@@ -3783,12 +3822,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     managed_model = managed_model if isinstance(managed_model, str) else None
     auto_mode = auto_mode_enabled() and options.launch_smart_routing
     if not auto_mode:
-        from ucode.agents.claude_auto import (
-            AUTO_CUSTOM_MODEL_ENV_KEYS,
-            auto_model_target,
-            is_auto_model,
-            model_available,
-        )
+        from ucode.agents.claude_auto import AUTO_CUSTOM_MODEL_ENV_KEYS, is_auto_model
 
         saved = read_json_safe(CLAUDE_USER_SETTINGS_PATH).get("model")
         if (
@@ -3796,19 +3830,9 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
             and is_auto_model(saved)
             and not managed_env.get("ANTHROPIC_MODEL")
         ):
-            for source in (managed, read_json_safe(CLAUDE_SETTINGS_PATH)):
-                overrides = source.get("modelOverrides")
-                target = (
-                    overrides.get(saved, overrides.get(saved + "[1m]"))
-                    if isinstance(overrides, dict)
-                    else None
-                )
-                if isinstance(target, str) and not is_auto_model(target):
-                    session_model = session_model or target
-                    break
-            if not session_model and (target := auto_model_target(saved)):
-                if model_available(target, managed):
-                    session_model = target
+            target = _resolve_auto_alias_target(saved, managed)
+            if target:
+                session_model = session_model or target
         if is_auto_model(os.environ.get("ANTHROPIC_CUSTOM_MODEL_OPTION", "")):
             for key in AUTO_CUSTOM_MODEL_ENV_KEYS:
                 os.environ.pop(key, None)

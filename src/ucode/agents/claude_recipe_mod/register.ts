@@ -91,13 +91,12 @@ async function apply(
   recordDisabledRecipe = false,
 ): Promise<void> {
   if (flags === undefined) flags = await routingFlags($);
-  const routed = flags !== null;
   const rawDefaultModel = await $.env.get('UG_CLAUDE_DEFAULT_MODEL');
   const defaultModel = typeof rawDefaultModel === 'string' ? rawDefaultModel.trim() : '';
   // A ug launch carries routing flags or its default-model marker; neither means the
   // session is not ug's, and its body is left alone. The marker is inherited by a plain
   // claude subprocess of a ug session, which counts as part of that session.
-  if (!routed && !defaultModel) return;
+  if (flags === null && !defaultModel) return;
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
   let body: Record<string, unknown>;
   try {
@@ -108,16 +107,17 @@ async function apply(
     return; // A caller body that is not a JSON object is left alone.
   }
   // The recipe: a routed session carries one, a disabled session only rewrites one already
-  // there, and a body ug never routed gains none.
+  // there, and a body ug never routed gains none. `flags !== null` is checked directly so
+  // strict TypeScript narrows `flags` past its reassignment above.
   let recipe: string | undefined;
-  if (routed && isRoutingEnabled(flags)) {
+  if (flags !== null && isRoutingEnabled(flags)) {
     const configured = await $.env.get('SMART_ROUTER_NAME');
     recipe = typeof configured === 'string' && configured.trim() ? configured : DEFAULT_RECIPE;
-  } else if (routed && recordDisabledRecipe) {
+  } else if (flags !== null && recordDisabledRecipe) {
     // Explicit task controls record off even when a settings reload dropped the recipe field;
     // a session carrying only the marker never routed, so nothing is recorded for it.
     recipe = DISABLED_RECIPE;
-  } else if (routed && RECIPE_FIELD in body) {
+  } else if (flags !== null && RECIPE_FIELD in body) {
     recipe = DISABLED_RECIPE;
   }
   // An empty marker sets nothing, so a caller's `default_model` stays.

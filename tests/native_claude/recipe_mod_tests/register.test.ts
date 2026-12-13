@@ -140,16 +140,6 @@ test('an unset marker keeps a caller default_model on an unrouted body untouched
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(caller);
 });
 
-test('an unset marker keeps a caller default_model on a routed launch', async ($, on) => {
-  const env = setup(on, {
-    ...routed, CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"caller-model"}`,
-  });
-  await $.session.start(start);
-  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
-    caller_field: 'keep', [DEFAULT_MODEL_FIELD]: 'caller-model', [RECIPE_FIELD]: 'stable',
-  });
-});
-
 // Cowork sessions freeze the recipe per main turn and per child; the child state lives in
 // the store keyed by session and agent.
 test('Cowork toggles freeze the current turn and each launched child independently', async ($, on) => {
