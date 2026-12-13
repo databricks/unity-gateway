@@ -1512,13 +1512,13 @@ def prompt_route_output(
     """Act on this prompt's routing decision for the turn it answers.
 
     A pick at or above half the root's rate runs the turn as plain native: the root
-    gets one short instruction to do the work itself this turn. A route that fails —
-    no pick, or a root without rates — answers with the standing context instead. A
-    cheaper pick is
-    pinned for the turn's owner spawn and the root gets one short delegation instruction.
-    Each new prompt starts from a clean turn state, so an earlier turn's path, pin, or
-    owner count never carries over. The session's orchestrator setting is never written
-    here; a user who turns the orchestrator off gets no routing at all.
+    gets one short instruction to do the work itself this turn. A cheaper pick is
+    pinned for the turn's owner spawn and the root gets one short delegation
+    instruction. A route that fails — no pick, an unpriced root, or a pick without
+    rates — answers with the standing context instead. Each new prompt starts from a
+    clean turn state, so an earlier turn's path, pin, or owner count never carries
+    over. The session's orchestrator setting is never written here; a user who turns
+    the orchestrator off gets no routing at all.
 
     The caller guarantees the payload is the user's own prompt event — a child's
     brief, a completion notice, and a turn the user's installed skill or the caller's
@@ -1533,12 +1533,12 @@ def prompt_route_output(
     # The caller gated on this exact context; re-reading it could disagree.
     root_cost = _blended(prices, root) if root else None
     child = _blended(prices, model) if root_cost is not None and model else None
-    if model is None or root_cost is None:
-        # The router picked nothing, or the root itself is unpriced — a failed token,
-        # a network error, an empty menu, missing rates: not a verdict. The standing
-        # delegation context answers the turn.
+    if model is None or root_cost is None or child is None:
+        # The router picked nothing, the root is unpriced, or the price cache does
+        # not carry the pick — a failed token, a network error, an empty or stale
+        # menu: not a verdict. The standing delegation context answers the turn.
         return None
-    if child is None or child >= root_cost * PROMPT_ROUTE_MIN_SHARE:
+    if child >= root_cost * PROMPT_ROUTE_MIN_SHARE:
         return _native_turn_output()
     # The turn's context carries the workflow with its bound owner contract, so
     # the root can put the contract in every child brief without waiting for a compaction.

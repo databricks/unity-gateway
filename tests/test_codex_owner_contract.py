@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import _write_launch_price_cache
+from tests.conftest import _MEASURED_PRICES, _write_launch_price_cache
 from ucode import skills
 from ucode.constants import (
     AGENT_CLAUDE,
@@ -907,10 +907,13 @@ def test_raising_router_leaves_a_clean_turn(monkeypatch, agent, capsys):
     _assert_standing(output, payload, agent=agent)
     for kind in ("delegated", "pick"):
         assert not orchestrator._session_file(payload, kind).exists()
-    # The seeded task never carries over either: Claude's standing flow rewrites it,
-    # Codex's clears it, and neither leaves the stale text behind.
+    # The seeded task never carries over: Claude's standing flow rewrites it with
+    # this prompt, Codex's clears it entirely.
     task = orchestrator._session_file(payload, "task")
-    assert (task.read_text("utf-8") if task.exists() else "") != "stale"
+    if agent == AGENT_CLAUDE:
+        assert task.read_text("utf-8") == "fix the parser"
+    else:
+        assert not task.exists()
     # The same failure through main(): the standing context is emitted, never silence.
     later = {**payload, "turn_id": "turn2", "prompt": "fix the parser again"}
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(later)))
@@ -1202,6 +1205,15 @@ def test_codex_prompt_model_records_the_root_before_the_gate(monkeypatch):
         orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX]
         in output["hookSpecificOutput"]["additionalContext"]
     )
+    # The record survives a turn the gate leaves to the standing context: drop the
+    # price cache and the next prompt answers standing, root record intact.
+    monkeypatch.delenv("UCODE_ORCHESTRATOR_PRICE_CACHE", raising=False)
+    later = {**payload, "turn_id": "turn2", "prompt": "fix the parser again"}
+    standing = orchestrator.hook_output(
+        later, agent=AGENT_CODEX, launch=_routing_launch(AGENT_CODEX)
+    )
+    _assert_standing(standing, later, agent=AGENT_CODEX)
+    assert orchestrator._session_root_model(later, AGENT_CODEX) == "system.ai.gpt-6-2-astra"
 
 
 def test_handoff_without_pricing_context_answers_standing(monkeypatch):
@@ -1244,8 +1256,8 @@ def test_expensive_pick_runs_the_turn_native(monkeypatch, agent):
     _prompt_routing_on(monkeypatch)
     _priced_root(monkeypatch, agent)
     monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
-    # A pick priced at the root's own rate: never cheaper than half of it.
-    pick = "databricks-claude-sonnet-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
+    # The root's own model as the pick: never cheaper than half of itself.
+    pick = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
 
     def route(_workspace, _token, _prompt, _models, _provider=None, **_kwargs):
         return routing.RoutingDecision(model=pick), None
@@ -1264,3 +1276,42 @@ def test_expensive_pick_runs_the_turn_native(monkeypatch, agent):
     assert orchestrator.NATIVE_TURN_INSTRUCTION in output["hookSpecificOutput"]["additionalContext"]
     assert not orchestrator._session_file(payload, "pick").exists()
     assert not orchestrator._delegation_marker(payload).exists()
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_unpriced_pick_answers_standing(monkeypatch, agent):
+    """A pick the price cache does not carry is not a verdict: the turn answers standing."""
+    from ucode.smart_routing import codex_routing, pricing, routing, v2
+    from ucode.smart_routing import prompt_route as prompt_route_module
+
+    _prompt_routing_on(monkeypatch)
+    # A priced root, but a cache that lacks the pick entirely — a stale menu.
+    root = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, root)
+    cache = session_env.session_env_path().parent / "stale-model-prices.json"
+    priced = {
+        key: price
+        for key, raw in _MEASURED_PRICES.items()
+        if key != ("claude-haiku-5-5" if agent == AGENT_CLAUDE else "glm-5-3-flash")
+        and (price := pricing.load_price(raw)) is not None
+    }
+    pricing.write_price_cache(cache, priced)
+    monkeypatch.setenv("UCODE_ORCHESTRATOR_PRICE_CACHE", str(cache))
+    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+
+    def route(_workspace, _token, _prompt, _models, _provider=None, **_kwargs):
+        return routing.RoutingDecision(model=_routed_pick(agent)), None
+
+    if agent == AGENT_CLAUDE:
+        monkeypatch.setattr(v2, "request_claude_routing_decision", route)
+    else:
+        monkeypatch.setattr(codex_routing, "request_routing_decision", route)
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn1",
+        "prompt": "fix the parser",
+    }
+    output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    _assert_standing(output, payload, agent=agent)
+    assert not orchestrator._session_file(payload, "pick").exists()
