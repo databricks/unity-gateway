@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import http.client
 import os
 import plistlib
+import re
+import socket
+import socketserver
+import threading
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 from subprocess import CalledProcessError
 from unittest.mock import Mock
 
@@ -12,6 +19,7 @@ import pytest
 from ucode import login_service, managed_files
 
 _SERVICE_PATH = login_service.service_path
+_PROBE = login_service.probe
 _RUN = login_service._run
 SERVICE = login_service.LoginService(label="com.databricks.ug-test", unit="ug-test.service")
 ARGV = ["/opt/ug/bin/ug", "copilot-app-relay"]
@@ -187,3 +195,245 @@ def test_never_replaces_or_removes_a_service_file_ug_did_not_write(tmp_path, mon
 def test_systemd_escapes_arguments():
     text = login_service._unit_text(["/opt/u g/ug", "--x", "100%$HOME"], {})
     assert 'ExecStart="/opt/u g/ug" "--x" "100%%$$HOME"' in text
+
+
+def test_only_the_login_service_installs_services():
+    root = Path(login_service.__file__).parent
+    manager = re.compile(r"\b(launchctl|systemctl|schtasks)\b|LaunchAgents|\[Install\]")
+    offenders = [
+        str(path.relative_to(root))
+        for path in root.rglob("*")
+        if path.is_file()
+        and path.suffix in (".py", ".sh", ".ps1", ".mjs", ".ts")
+        and path.name != "login_service.py"
+        and manager.search(path.read_text(encoding="utf-8", errors="replace"))
+    ]
+    # Every always-on background process is a listener of ug's one login service.
+    assert offenders == []
+
+
+class _Echo(BaseHTTPRequestHandler):
+    """A listener's handler: answers its name and the path it saw."""
+
+    name = "echo"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        return
+
+    def do_GET(self):
+        body = f"{self.name} {self.path}".encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def _unbound(name: str, port: int) -> socketserver.BaseServer:
+    handler = type(f"{name}Handler", (_Echo,), {"name": name})
+    server = socketserver.TCPServer(("127.0.0.1", port), handler, bind_and_activate=False)
+    server.socket.close()
+    return server
+
+
+@pytest.fixture
+def host(monkeypatch):
+    monkeypatch.setattr(
+        login_service, "_start_route", lambda entry, port: _unbound(entry.name, port)
+    )
+    with socket.socket() as probe_socket:
+        probe_socket.bind(("127.0.0.1", 0))
+        port = probe_socket.getsockname()[1]
+    entries = [
+        login_service.Listener("alpha", "/alpha/", "ucode.x:a", strip_prefix=True),
+        login_service.Listener("beta", "/s3cret/", "ucode.x:b"),
+    ]
+    server = login_service.start(entries, port, "k3y")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield port
+    server.shutdown()
+    server.server_close()
+
+
+def _get(conn: http.client.HTTPConnection, path: str) -> tuple[int, str]:
+    conn.request("GET", path)
+    response = conn.getresponse()
+    return response.status, response.read().decode()
+
+
+def test_routes_each_connection_by_its_first_path(host):
+    alpha = http.client.HTTPConnection("127.0.0.1", host, timeout=5)
+    assert _get(alpha, "/alpha/v1/traces") == (200, "alpha /v1/traces")
+    assert _get(alpha, "/alpha/v1/traces?x=1") == (200, "alpha /v1/traces?x=1")
+    beta = http.client.HTTPConnection("127.0.0.1", host, timeout=5)
+    assert _get(beta, "/s3cret/responses") == (200, "beta /s3cret/responses")
+    for conn in (alpha, beta):
+        conn.close()
+
+
+def test_another_listeners_request_on_the_same_connection_is_misdirected(host):
+    conn = http.client.HTTPConnection("127.0.0.1", host, timeout=5)
+    assert _get(conn, "/alpha/x")[0] == 200
+    assert _get(conn, "/s3cret/x")[0] == 421
+    conn.close()
+    retry = http.client.HTTPConnection("127.0.0.1", host, timeout=5)
+    assert _get(retry, "/s3cret/x") == (200, "beta /s3cret/x")
+    retry.close()
+
+
+def test_unknown_paths_get_404(host):
+    conn = http.client.HTTPConnection("127.0.0.1", host, timeout=5)
+    assert _get(conn, "/nobody/here")[0] == 404
+    conn.close()
+
+
+def test_health_proves_the_service_and_lists_its_listeners(host, monkeypatch):
+    monkeypatch.setattr(login_service, "probe", _PROBE)
+    login_service._save({"port": host, "key": "k3y", "listeners": {}})
+    assert login_service.probe() == ("ours", frozenset({"alpha", "beta"}))
+    login_service._save({"port": host, "key": "another-key", "listeners": {}})
+    assert login_service.probe()[0] == "other"
+    versions = iter(["0.9.0", "1.0.0"])
+    monkeypatch.setattr(login_service, "_ug_version", lambda: next(versions))
+    login_service._save({"port": host, "key": "k3y", "listeners": {}})
+    assert login_service.probe()[0] == "stale"
+
+
+def test_probe_sees_nothing_listening(monkeypatch):
+    monkeypatch.setattr(login_service, "probe", _PROBE)
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+    login_service._save({"port": port, "key": "k", "listeners": {}})
+    assert login_service.probe() == ("down", frozenset())
+
+
+@pytest.fixture
+def units(monkeypatch):
+    calls: list[tuple] = []
+    monkeypatch.setattr(login_service, "ug_argv", lambda sub: ["/opt/ug/bin/ug", *sub])
+    monkeypatch.setattr(
+        login_service,
+        "ensure",
+        lambda service, argv, restart=False: calls.append(("ensure", service.unit, restart)),
+    )
+    monkeypatch.setattr(
+        login_service, "remove", lambda service: calls.append(("remove", service.unit)) or True
+    )
+    monkeypatch.setattr(
+        login_service, "installed", lambda service: service is login_service.SERVICE
+    )
+    monkeypatch.delenv(login_service.PORT_ENV, raising=False)
+    return calls
+
+
+def test_enable_picks_a_port_once_and_runs_one_service(units):
+    port = login_service.enable(login_service.Listener("alpha", "/alpha/", "ucode.x:a"))
+    assert port in login_service.PORT_RANGE
+    assert port not in login_service._services_ports()
+    assert login_service.enable(login_service.Listener("beta", "/beta/", "ucode.x:b")) == port
+    assert sorted(login_service.listeners()) == ["alpha", "beta"]
+    assert login_service.url("/beta/v1") == f"http://127.0.0.1:{port}/beta/v1"
+    if os.name != "nt":
+        assert login_service.config_path().stat().st_mode & 0o777 == 0o600
+    assert {call[1] for call in units if call[0] == "ensure"} == {"ug-login.service"}
+    # The service earlier ug versions installed for Codex alone goes.
+    assert ("remove", "ug-codex-otel.service") in units
+
+
+def test_an_unchanged_listener_starts_a_stopped_service_without_a_restart(units, monkeypatch):
+    entry = login_service.Listener("alpha", "/alpha/", "ucode.x:a")
+    login_service.enable(entry)
+    monkeypatch.setattr(login_service, "probe", lambda **_: ("ours", frozenset({"alpha"})))
+    units.clear()
+    login_service.enable(entry)
+    assert units[0] == ("ensure", "ug-login.service", False)
+
+
+def test_the_port_setting_wins(units, monkeypatch):
+    monkeypatch.setenv(login_service.PORT_ENV, "24680")
+    assert login_service.enable(login_service.Listener("alpha", "/alpha/", "ucode.x:a")) == 24680
+    monkeypatch.setenv(login_service.PORT_ENV, "80")
+    with pytest.raises(RuntimeError, match=login_service.PORT_ENV):
+        login_service.enable(login_service.Listener("alpha", "/alpha/", "ucode.x:a"))
+
+
+@pytest.mark.parametrize(
+    ("prefix", "entrypoint", "message"),
+    [
+        ("/alpha/x/", "ucode.x:a", "overlapping"),
+        ("/al/", "ucode.x:a", None),
+        ("/ug-login/x/", "ucode.x:a", "/ug-login/"),
+        ("nope", "ucode.x:a", "prefix"),
+        ("/gamma/", "os:system", "entry point"),
+    ],
+)
+def test_listener_paths_never_overlap(units, prefix, entrypoint, message):
+    login_service.enable(login_service.Listener("alpha", "/alpha/", "ucode.x:a"))
+    gamma = login_service.Listener("gamma", prefix, entrypoint)
+    if message is None:
+        login_service.enable(gamma)
+        return
+    with pytest.raises(RuntimeError, match=message):
+        login_service.enable(gamma)
+
+
+def test_a_port_held_by_another_program_is_refused(units, monkeypatch):
+    monkeypatch.setattr(login_service, "probe", lambda **_: ("other", frozenset()))
+    with pytest.raises(RuntimeError, match="Another program holds"):
+        login_service.enable(login_service.Listener("alpha", "/alpha/", "ucode.x:a"))
+
+
+def test_disable_stops_the_service_with_its_last_listener(units):
+    login_service.enable(login_service.Listener("alpha", "/alpha/", "ucode.x:a"))
+    login_service.enable(login_service.Listener("beta", "/beta/", "ucode.x:b"))
+    units.clear()
+    assert login_service.disable("alpha")
+    assert units == [("ensure", "ug-login.service", True)]
+    assert login_service.disable("beta")
+    assert units[-1] == ("remove", "ug-login.service")
+    assert not login_service.config_path().exists()
+    assert not login_service.disable("beta")
+
+
+def test_move_to_restarts_on_the_new_port(units):
+    login_service.enable(login_service.Listener("alpha", "/alpha/", "ucode.x:a"))
+    units.clear()
+    login_service.move_to(24680)
+    assert login_service.port() == 24680
+    assert units == [("ensure", "ug-login.service", True)]
+
+
+def test_describe_names_each_listener(units, monkeypatch):
+    login_service.enable(login_service.Listener("alpha", "/alpha/", "ucode.x:a"))
+    login_service.enable(login_service.Listener("beta", "/beta/", "ucode.x:b"))
+    monkeypatch.setattr(login_service, "probe", lambda **_: ("ours", frozenset({"alpha"})))
+    rows = dict(login_service.describe())
+    assert rows["alpha"].startswith("running on 127.0.0.1:")
+    assert rows["beta"].startswith("not running")
+    monkeypatch.setattr(login_service, "probe", lambda **_: ("other", frozenset()))
+    assert "another program" in dict(login_service.describe())["alpha"]
+
+
+def test_a_broken_listener_does_not_stop_the_others(monkeypatch):
+    def start_route(entry, port):
+        if entry.name == "broken":
+            raise RuntimeError("no settings")
+        return _unbound(entry.name, port)
+
+    monkeypatch.setattr(login_service, "_start_route", start_route)
+    lines = []
+    server = login_service.start(
+        [
+            login_service.Listener("broken", "/broken/", "ucode.x:a"),
+            login_service.Listener("alpha", "/alpha/", "ucode.x:b"),
+        ],
+        0,
+        "k",
+        log=lines.append,
+    )
+    try:
+        assert sorted(server.routes) == ["alpha"]
+        assert "broken" in lines[0]
+    finally:
+        server.server_close()

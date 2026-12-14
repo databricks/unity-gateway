@@ -1,20 +1,47 @@
-"""A per-user ug helper that the OS starts at login and restarts when it fails: a systemd user unit
-on Linux, a LaunchAgent on macOS and a Task Scheduler logon task on Windows. The service file
-carries a marker, so ug only ever replaces or removes one it wrote."""
+"""ug's one per-user login service: every always-on loopback listener ug needs, on one port.
+
+The OS starts ``ug login-service`` at login and restarts it when it fails: a systemd user unit on
+Linux, a LaunchAgent on macOS and a Task Scheduler logon task on Windows. A feature never installs
+a service of its own: it registers a :class:`Listener` with :func:`enable` (a path prefix and an
+entry point that builds the listener's request server) and removes it with :func:`disable`. The
+service runs while any listener is registered.
+
+All listeners share one loopback port, chosen once outside every OS's ephemeral port range and
+saved. Each connection goes to the listener whose prefix its first request path starts with, and
+a later request on the same connection for another listener gets 421, so the client retries it on
+a new connection. Prefixes never overlap. Each listener keeps its own checks; the service adds
+only ``/ug-login/health``, which proves to ug's own commands that the port is held by this user's
+service and lists the listeners it runs.
+
+The service files carry a marker, so ug only ever replaces or removes one it wrote.
+"""
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import importlib
+import json
 import os
 import plistlib
+import random
+import secrets
+import socket
+import socketserver
 import sys
+import threading
 import time
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, field
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from subprocess import CalledProcessError, list2cmdline
+from typing import Any, Literal, cast
+from urllib.parse import parse_qs
 from xml.sax.saxutils import escape
 
 from ucode import config_io
-from ucode.config_io import write_text_file
+from ucode.config_io import atomic_write_json, write_text_file
 from ucode.custom_oauth import CUSTOM_OAUTH_CLI_ENV_VAR
 from ucode.managed_files import OS, current_os
 from ucode.os_compatibility import subprocess_cross_os
@@ -271,3 +298,482 @@ def remove(service: LoginService) -> bool:
     path.unlink(missing_ok=True)
     _run(["systemctl", "--user", "daemon-reload"], check=False)
     return True
+
+
+SERVICE = LoginService(label="com.databricks.ug-login", unit="ug-login.service")
+# Services earlier ug versions installed for one feature each; enable() removes them.
+LEGACY_SERVICES = (
+    LoginService(label="com.databricks.ug-codex-otel", unit="ug-codex-otel.service"),
+)
+PORT_ENV = "UG_LOGIN_SERVICE_PORT"
+# Below every OS's ephemeral range (Linux 32768-60999, macOS and Windows 49152-65535).
+PORT_RANGE = range(20000, 32768)
+_RESERVED_PREFIX = "/ug-login/"
+_HEALTH_PATH = "/ug-login/health"
+_PEEK_LIMIT = 8192
+_PEEK_TIMEOUT_S = 10.0
+
+ProbeResult = Literal["ours", "stale", "other", "down"]
+
+
+@dataclass(frozen=True)
+class Listener:
+    """One always-on loopback listener in ug's login service.
+
+    ``entrypoint`` (``"ucode.<module>:<function>"``) is called as ``function(args, port)`` in the
+    service and returns an unbound request server (``socketserver.BaseServer``) whose handler
+    serves the listener's requests. With ``strip_prefix``, the handler sees paths without the
+    prefix."""
+
+    name: str
+    prefix: str
+    entrypoint: str
+    args: dict[str, Any] = field(default_factory=dict)
+    strip_prefix: bool = False
+
+
+def config_path() -> Path:
+    return config_io.APP_DIR / "login-service.json"
+
+
+def _load() -> dict[str, Any]:
+    try:
+        data = json.loads(config_path().read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save(config: dict[str, Any]) -> None:
+    path = config_path()
+    atomic_write_json(path, config)
+    if os.name != "nt":
+        path.chmod(0o600)
+
+
+def _listener(data: object) -> Listener | None:
+    try:
+        return Listener(**data) if isinstance(data, dict) else None
+    except TypeError:
+        return None
+
+
+def listeners() -> dict[str, Listener]:
+    """The listeners registered with the login service, by name."""
+    raw = _load().get("listeners")
+    found = {}
+    for name, data in (raw if isinstance(raw, dict) else {}).items():
+        if (entry := _listener(data)) is not None and entry.name == name:
+            found[name] = entry
+    return found
+
+
+def listener(name: str) -> Listener | None:
+    return listeners().get(name)
+
+
+def port() -> int | None:
+    """The login service's port, once one is chosen."""
+    value = _load().get("port")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def url(path: str) -> str:
+    """The URL of ``path`` on the login service's port; raises RuntimeError before one is chosen."""
+    chosen = port()
+    if chosen is None:
+        raise RuntimeError("ug's login service has no port yet.")
+    return f"http://127.0.0.1:{chosen}{path}"
+
+
+def _services_ports() -> set[int]:
+    """Ports the OS's services file names, which other programs may expect to use."""
+    if current_os() is OS.WINDOWS:
+        from ucode.os_compatibility.system_cross_os import windows_system32_dir
+
+        path = windows_system32_dir() / "drivers" / "etc" / "services"
+    else:
+        path = Path("/etc/services")
+    ports = set()
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ports
+    for line in lines:
+        fields = line.split("#", 1)[0].split()
+        if len(fields) >= 2 and "/" in fields[1]:
+            number = fields[1].split("/", 1)[0]
+            if number.isdigit():
+                ports.add(int(number))
+    return ports
+
+
+def _bindable(candidate: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("127.0.0.1", candidate))
+        except OSError:
+            return False
+    return True
+
+
+def _configured_port() -> int | None:
+    value = os.environ.get(PORT_ENV, "").strip()
+    if not value:
+        return None
+    if not value.isdigit() or not 1024 <= int(value) <= 65535:
+        raise RuntimeError(f"{PORT_ENV} must be a port from 1024 to 65535, not {value!r}.")
+    return int(value)
+
+
+def _choose_port(saved: int | None) -> int:
+    if (configured := _configured_port()) is not None:
+        return configured
+    if saved is not None:
+        return saved
+    taken = _services_ports()
+    candidates = [candidate for candidate in PORT_RANGE if candidate not in taken]
+    random.shuffle(candidates)
+    for candidate in candidates[:200]:
+        if _bindable(candidate):
+            return candidate
+    raise RuntimeError(f"No free port for ug's login service. Set {PORT_ENV} to a free port.")
+
+
+def _overlaps(prefix: str, other: str) -> bool:
+    return prefix.startswith(other) or other.startswith(prefix)
+
+
+def _check(entry: Listener, others: Iterable[Listener]) -> None:
+    if not (entry.prefix.startswith("/") and entry.prefix.endswith("/") and len(entry.prefix) > 2):
+        raise ValueError(f"Listener {entry.name} needs a path prefix like /name/.")
+    if _overlaps(entry.prefix, _RESERVED_PREFIX):
+        raise ValueError(f"Listener {entry.name} can't serve below {_RESERVED_PREFIX}.")
+    if not entry.entrypoint.startswith("ucode.") or entry.entrypoint.count(":") != 1:
+        raise ValueError(f"Listener {entry.name} needs a ucode entry point.")
+    for other in others:
+        if other.name != entry.name and _overlaps(entry.prefix, other.prefix):
+            raise ValueError(
+                f"Listeners {entry.name} and {other.name} serve overlapping paths "
+                f"({entry.prefix}, {other.prefix})."
+            )
+
+
+def _service_argv() -> list[str]:
+    return ug_argv(["login-service"])
+
+
+def _remove_legacy() -> None:
+    for legacy in LEGACY_SERVICES:
+        remove(legacy)
+
+
+def enable(entry: Listener) -> int:
+    """Register ``entry`` (replacing a listener of the same name) and make sure the service runs
+    it. Returns the service's port. Raises RuntimeError when the service can't be set up."""
+    config = _load()
+    current = dict(config.get("listeners") or {})
+    others = [found for data in current.values() if (found := _listener(data)) is not None]
+    try:
+        _check(entry, others)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from None
+    chosen = _choose_port(port())
+    env = {name: value for name, value in service_env().items() if name != "PATH"}
+    updated = {
+        **config,
+        "port": chosen,
+        "key": config.get("key") or secrets.token_urlsafe(32),
+        "env": env,
+        "listeners": {**current, entry.name: asdict(entry)},
+    }
+    changed = updated != config
+    if changed:
+        _save(updated)
+    state, served = probe()
+    if state == "other":
+        raise RuntimeError(
+            f"Another program holds 127.0.0.1:{chosen}, the port of ug's login service. Stop it, "
+            f"or set {PORT_ENV} to a free port."
+        )
+    ensure(
+        SERVICE, _service_argv(), restart=changed or state == "stale" or entry.name not in served
+    )
+    _remove_legacy()
+    return chosen
+
+
+def move_to(chosen: int) -> None:
+    """Serve every listener on ``chosen`` from now on, e.g. back on the port a URL still names."""
+    config = _load()
+    if not config.get("listeners") or config.get("port") == chosen:
+        return
+    _save({**config, "port": chosen})
+    ensure(SERVICE, _service_argv(), restart=True)
+
+
+def disable(name: str) -> bool:
+    """Remove listener ``name``; the service stops once no listener is left. Returns whether it
+    was registered."""
+    config = _load()
+    current = dict(config.get("listeners") or {})
+    if name not in current:
+        return False
+    del current[name]
+    if not current:
+        remove(SERVICE)
+        config_path().unlink(missing_ok=True)
+        return True
+    _save({**config, "listeners": current})
+    if installed(SERVICE):
+        ensure(SERVICE, _service_argv(), restart=True)
+    return True
+
+
+def _answer(key: str, nonce: str) -> str:
+    return hmac.new(key.encode(), nonce.encode(), hashlib.sha256).hexdigest()
+
+
+def _ug_version() -> str:
+    from ucode.telemetry import ug_version
+
+    return ug_version()
+
+
+def probe(*, timeout: float = 2.0) -> tuple[ProbeResult, frozenset[str]]:
+    """Whether this user's login service holds its port ("stale": from another ug version), and
+    the listeners it serves."""
+    import httpx
+
+    config = _load()
+    chosen, key = port(), config.get("key")
+    if chosen is None or not isinstance(key, str):
+        return "down", frozenset()
+    nonce = secrets.token_hex(16)
+    try:
+        with httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False) as client:
+            response = client.get(
+                f"http://127.0.0.1:{chosen}{_HEALTH_PATH}", params={"nonce": nonce}
+            )
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        # Windows retries a refused connection until the connect timeout.
+        return "down", frozenset()
+    except httpx.HTTPError:
+        return "other", frozenset()
+    try:
+        payload = response.json()
+    except ValueError:
+        return "other", frozenset()
+    answer = payload.get("answer") if isinstance(payload, dict) else None
+    if response.status_code != 200 or not isinstance(answer, str):
+        return "other", frozenset()
+    if not hmac.compare_digest(answer, _answer(key, nonce)):
+        return "other", frozenset()
+    served = payload.get("listeners")
+    names = (
+        frozenset(n for n in served if isinstance(n, str))
+        if isinstance(served, list)
+        else frozenset()
+    )
+    return ("ours" if payload.get("version") == _ug_version() else "stale"), names
+
+
+def wait_until_up(name: str, *, timeout: float = 8.0) -> ProbeResult:
+    """Probe until the service answers and serves ``name``, or ``timeout`` passes; the last
+    result ("down" while it doesn't serve ``name`` yet)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        state, served = probe()
+        if state == "other" or (state != "down" and name in served):
+            return state
+        if time.monotonic() >= deadline:
+            return "down" if state != "other" else state
+        time.sleep(0.25)
+
+
+def ensure_running(name: str) -> ProbeResult:
+    """Start the service if ``name`` is registered but the service doesn't answer, then wait for
+    it. Returns the last probe result."""
+    state, served = probe()
+    if state == "other" or (state == "ours" and name in served):
+        return state
+    if listener(name) is None:
+        return "down"
+    try:
+        ensure(SERVICE, _service_argv(), restart=state != "down")
+    except (OSError, RuntimeError, ValueError):
+        return "down"
+    return wait_until_up(name)
+
+
+def describe() -> list[tuple[str, str]]:
+    """Each registered listener and whether the service serves it, for ``ug status``."""
+    registered = listeners()
+    if not registered:
+        return []
+    state, served = probe()
+    where = f"127.0.0.1:{port()}"
+    rows = []
+    for name in sorted(registered):
+        if state == "other":
+            rows.append((name, f"not served: another program holds {where}"))
+        elif state == "down" or name not in served:
+            rows.append((name, f"not running ({where})"))
+        else:
+            rows.append(
+                (name, f"running on {where}" + (", from an earlier ug" if state == "stale" else ""))
+            )
+    return rows
+
+
+class _Route:
+    def __init__(self, entry: Listener, server: socketserver.BaseServer) -> None:
+        self.entry = entry
+        self.server = server
+        handler = cast("type[BaseHTTPRequestHandler]", server.RequestHandlerClass)
+        server.RequestHandlerClass = _routed(handler, entry)
+
+
+def _routed(handler: type[BaseHTTPRequestHandler], entry: Listener) -> type[BaseHTTPRequestHandler]:
+    def parse_request(self: BaseHTTPRequestHandler) -> bool:
+        if not handler.parse_request(self):
+            return False
+        if not self.path.startswith(entry.prefix):
+            # Another listener's request on this connection: the client retries it on a new one.
+            self.close_connection = True
+            self.send_error(421, "Misdirected request")
+            return False
+        if entry.strip_prefix:
+            self.path = self.path[len(entry.prefix) - 1 :]
+        return True
+
+    return type(f"Routed{handler.__name__}", (handler,), {"parse_request": parse_request})
+
+
+class _HealthHandler(BaseHTTPRequestHandler):
+    server: _Host
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+    def do_GET(self) -> None:
+        port_ = self.server.server_address[1]
+        if (
+            self.path.partition("?")[0] != _HEALTH_PATH
+            or self.headers.get_all("Host") != [f"127.0.0.1:{port_}"]
+            or self.headers.get("Origin") is not None
+        ):
+            self.send_error(404)
+            return
+        nonce = parse_qs(self.path.partition("?")[2]).get("nonce", [""])[0]
+        body = json.dumps(
+            {
+                "answer": _answer(self.server.key, nonce),
+                "version": _ug_version(),
+                "listeners": sorted(self.server.routes),
+            }
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class _NotFoundHandler(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+    def handle_one_request(self) -> None:
+        self.raw_requestline = self.rfile.readline(65537)
+        if not self.raw_requestline or not self.parse_request():
+            self.close_connection = True
+            return
+        self.close_connection = True
+        self.send_error(404, "Not served by ug's login service")
+
+
+def _peek_path(request: socket.socket) -> str | None:
+    """The path of the connection's first request, read without consuming it."""
+    request.settimeout(_PEEK_TIMEOUT_S)
+    deadline = time.monotonic() + _PEEK_TIMEOUT_S
+    try:
+        while True:
+            data = request.recv(_PEEK_LIMIT, socket.MSG_PEEK)
+            if not data:
+                return None
+            if b"\r\n" in data or len(data) >= _PEEK_LIMIT:
+                break
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.005)
+    except OSError:
+        return None
+    finally:
+        try:
+            request.settimeout(None)
+        except OSError:
+            pass
+    parts = data.split(b"\r\n", 1)[0].decode("latin-1").split(" ")
+    return parts[1].partition("?")[0] if len(parts) == 3 else None
+
+
+class _Host(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    # Windows lets a second process share a port bound with SO_REUSEADDR.
+    allow_reuse_address = os.name != "nt"
+
+    def __init__(self, address: tuple[str, int], routes: dict[str, _Route], key: str) -> None:
+        super().__init__(address, _NotFoundHandler)
+        self.routes = routes
+        self.key = key
+        self.server_port = self.server_address[1]
+
+    def finish_request(self, request: Any, client_address: Any) -> None:
+        path = _peek_path(request)
+        if path is None:
+            return
+        if path == _HEALTH_PATH:
+            _HealthHandler(request, client_address, self)
+            return
+        for route in self.routes.values():
+            if path.startswith(route.entry.prefix):
+                route.server.finish_request(request, client_address)
+                return
+        _NotFoundHandler(request, client_address, self)
+
+
+def _start_route(entry: Listener, chosen: int) -> socketserver.BaseServer:
+    module_name, _, function_name = entry.entrypoint.partition(":")
+    function = getattr(importlib.import_module(module_name), function_name)
+    return function(dict(entry.args), chosen)
+
+
+def start(
+    entries: Iterable[Listener], chosen: int, key: str, *, log: Callable[[str], None] = print
+) -> _Host:
+    """Bind ``chosen`` and serve ``entries`` on it; a listener that fails to start is logged and
+    skipped, so the others still run. Raises OSError when the port is taken."""
+    routes: dict[str, _Route] = {}
+    for entry in entries:
+        try:
+            routes[entry.name] = _Route(entry, _start_route(entry, chosen))
+        except Exception as exc:  # noqa: BLE001 - one broken listener must not stop the others
+            log(f"ug's login service couldn't start {entry.name}: {type(exc).__name__}: {exc}")
+    return _Host(("127.0.0.1", chosen), routes, key)
+
+
+def serve() -> None:
+    """Run every registered listener until the service manager stops this process."""
+    config = _load()
+    chosen, key = port(), config.get("key")
+    registered = listeners()
+    if chosen is None or not isinstance(key, str) or not registered:
+        raise RuntimeError("ug's login service has nothing to run. Run `ug configure` again.")
+    env = config.get("env")
+    if isinstance(env, dict):
+        os.environ.update({str(name): str(value) for name, value in env.items()})
+    host = start(registered.values(), chosen, key, log=lambda line: print(line, file=sys.stderr))
+    threading.current_thread().name = "ug-login-service"
+    # The service manager stops this with SIGTERM, which exits without cleanup, and nothing needs it.
+    host.serve_forever()

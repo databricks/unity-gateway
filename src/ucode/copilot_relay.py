@@ -739,6 +739,7 @@ def start_copilot_relay_proxy(
     on_refresh_failure: Callable[[BaseException], None] = log_token_refresh_failure,
     port: int = 0,
     handler_type: type[_CopilotRelayHandler] | None = None,
+    bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start the seat relay for one Copilot session; Copilot's ``COPILOT_API_URL`` is
     ``http://127.0.0.1:<server.server_address[1]>/<session_secret>``, and its OTLP endpoint is that
@@ -750,7 +751,8 @@ def start_copilot_relay_proxy(
     Copilot API host that ``copilot_host(authorization)`` finds for the caller (a
     :class:`CopilotHostResolver` by default), at ``direct_base_url(host)``.
     ``on_direct_request(method, path)`` sees each direct call's method and path, never its headers
-    or body. ``port`` 0 binds an OS-assigned port; any other port fails when it is taken."""
+    or body. ``port`` 0 binds an OS-assigned port; any other port fails when it is taken. Without
+    ``bind``, ug's login service serves it on its shared ``port``."""
     return _start_proxy(
         workspace,
         token_provider,
@@ -774,4 +776,5 @@ def start_copilot_relay_proxy(
             "on_direct_request": staticmethod(on_direct_request),
         },
         on_refresh_failure=on_refresh_failure,
+        bind=bind,
     )

@@ -309,6 +309,25 @@ def _check_anthropic_env_collision() -> Check | None:
     )
 
 
+def _check_login_service() -> list[Check]:
+    """One line per listener in ug's login service."""
+    from ucode import login_service
+
+    return [
+        Check(
+            f"Login service: {name}",
+            "ok" if row.startswith("running") and "earlier ug" not in row else "warn",
+            row
+            + (
+                ""
+                if row.startswith("running")
+                else "; run `ug configure` for the agent that uses it"
+            ),
+        )
+        for name, row in login_service.describe()
+    ]
+
+
 def _check_ug() -> Check:
     """Report the installed build. Explicit updates are available via `ug upgrade`."""
     version = ug_version()
@@ -329,6 +348,7 @@ def _gather_checks() -> list[Check]:
         _check_copilot_app(),
     ]
     checks.extend(c for c in optional if c is not None)
+    checks.extend(_check_login_service())
     checks.extend(_check_agent_clis())
     checks.append(_check_ug())
     return checks

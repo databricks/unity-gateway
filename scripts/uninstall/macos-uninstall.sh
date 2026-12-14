@@ -116,7 +116,8 @@ user_has_ug_state() {
   for check_path in "$home/.ucode" "$home/.claude/ucode-settings.json" "$home/.claude.json.ug.lock" \
     "$home/.codex/ucode.config.toml" "$home/.copilot/ucode.env" \
     "$home/.copilot/ucode-mcp-config.json" "$home/.copilot/ug-providers-"*.json \
-    "$home/.gemini/ucode.env" "$home/Library/LaunchAgents/com.databricks.ug-codex-otel.plist"; do
+    "$home/.gemini/ucode.env" "$home/Library/LaunchAgents/com.databricks.ug-login.plist" \
+    "$home/Library/LaunchAgents/com.databricks.ug-codex-otel.plist"; do
     if [ -e "$check_path" ] || [ -L "$check_path" ]; then return 0; fi
   done
   return 1
@@ -477,9 +478,11 @@ main() {
   local remove_user_ucode retained_user_state=0
   for ((i=0; i<valid_count; i++)); do
     user=${valid_users[$i]} home=${homes[$i]} uid=${uids[$i]}
-    if launchctl print "gui/$uid/com.databricks.ug-codex-otel" >/dev/null 2>&1; then
-      run launchctl bootout "gui/$uid/com.databricks.ug-codex-otel" || fail "Could not unload Codex service for $user."
-    fi
+    for label in com.databricks.ug-login com.databricks.ug-codex-otel; do
+      if launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
+        run launchctl bootout "gui/$uid/$label" || fail "Could not unload $label for $user."
+      fi
+    done
     remove_user_ucode=0
     if [ -e "$home/.ucode/managed-backups/manifest.json" ] && [ "${user_revert_ok[$i]}" -eq 0 ]; then
       fail "User $user has machine-file backups in $home/.ucode/managed-backups; run 'ug revert' interactively as $user before uninstalling."
@@ -498,10 +501,12 @@ main() {
       remove_ucode=$1
       purge_all=$2
       skip_flag=$3
-      # The OTel LaunchAgent plist holds no recovery backups; remove it on revert, purge, or skip.
+      # The ug LaunchAgent plists hold no recovery backups; remove them on revert, purge, or skip.
       if [ "$remove_ucode" = 1 ] || [ "$skip_flag" = 1 ]; then
-        plist="$HOME/Library/LaunchAgents/com.databricks.ug-codex-otel.plist"
-        [ ! -e "$plist" ] && [ ! -L "$plist" ] || rm -rf -- "$plist"
+        for plist in "$HOME/Library/LaunchAgents/com.databricks.ug-login.plist" \
+          "$HOME/Library/LaunchAgents/com.databricks.ug-codex-otel.plist"; do
+          [ ! -e "$plist" ] && [ ! -L "$plist" ] || rm -rf -- "$plist"
+        done
       fi
       if [ "$remove_ucode" = 1 ]; then
         for path in "$HOME/.ucode" "$HOME/.claude/ucode-settings.json" "$HOME/.claude.json.ug.lock" \

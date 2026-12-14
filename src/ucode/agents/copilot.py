@@ -97,7 +97,7 @@ from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 from ucode.state import is_tool_managed, load_state, mark_tool_managed, save_state
 from ucode.string_utils import model_picker_label
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
-from ucode.ui import print_warning
+from ucode.ui import print_err, print_warning
 from ucode.workspace import SELECTOR_HEADER_NAMES
 
 from .args import LaunchOptions, explicit_model_arg_value
@@ -1547,8 +1547,12 @@ def _launch_seat_relay(
             f"calls past Unity Gateway, around {provider_service}. Remove it to use the relay."
         )
     from ucode import copilot_relay
+    from ucode.agents.desktop.copilot_app_inference import check_launch
 
     workspace = state["workspace"]
+    if refusal := check_launch(workspace, provider_service):
+        print_err(refusal)
+        raise SystemExit(1)
     tool_args, session_id = session_args(tool_args)
     if launch_model and not explicit_model_arg_value(tool_args):
         tool_args = ["--model", launch_model, *tool_args]
@@ -1622,8 +1626,12 @@ def run_seat_runtime(
     VS Code starts this in place of the runtime and talks to it over stdio, so nothing may be
     written to stdout. Its OTLP settings are VS Code's, so they're kept."""
     from ucode import copilot_relay
+    from ucode.agents.desktop.copilot_app_inference import check_launch
 
     sign_in_hint = "Run `ug configure --agents copilot`, then restart VS Code."
+    if refusal := check_launch(state["workspace"], provider_service):
+        sys.stderr.write(f"[ucode] {refusal}\n")
+        return 1
     try:
         # The relay mints its first Databricks token here; a lapsed login or a missing CLI must
         # end in a hint in VS Code's log, not a traceback.

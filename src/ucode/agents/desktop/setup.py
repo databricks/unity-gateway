@@ -825,9 +825,10 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
                 f"routing its GitHub Copilot models through {provider} (managed copilotInferenceUrl)",
             )
             print_note(
-                "GitHub Copilot's managed copilotInferenceUrl is machine-wide: every GitHub Copilot "
-                "client on this machine now sends its built-in model turns to ug's relay, which "
-                "serves only you. Start a chat in the app and pick a GitHub Copilot model."
+                "GitHub Copilot's managed copilotInferenceUrl is machine-wide: the GitHub Copilot "
+                "app, Copilot CLI and VS Code on this machine now send their built-in model turns "
+                f"to ug's relay for {provider}, for every user of this machine (the relay serves "
+                "only you). Start a chat in the app and pick a GitHub Copilot model."
             )
             return
         print_kv("GitHub Copilot app", "installed ug's plugin, but the app can't use it yet")
@@ -932,6 +933,11 @@ def revert_copilot_app() -> str:
     relay = copilot_app_inference.remove()
     if relay.startswith("failed"):
         return relay
+    if relay == "removed":
+        print_note(
+            "Removed GitHub Copilot's managed copilotInferenceUrl: the GitHub Copilot app, Copilot "
+            "CLI and VS Code on this machine send their built-in model turns to GitHub again."
+        )
     result = _revert_copilot_app_plugin()
     removed = legacy_removed or relay == "removed"
     return "removed" if removed and result == "not set up" else result

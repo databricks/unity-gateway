@@ -498,8 +498,12 @@ def test_sandboxed_dry_run_and_purge_vscode_order(sandbox: dict[str, Path], tmp_
     non_ug_codex.write_text('helper = "/usr/local/bin/ugrep"\nadmin_only = true\n')
     launch_dir = alice_home / "Library/LaunchAgents"
     launch_dir.mkdir(parents=True)
-    launch_plist = launch_dir / "com.databricks.ug-codex-otel.plist"
-    launch_plist.write_text("<plist/>")
+    launch_plists = [
+        launch_dir / f"{label}.plist"
+        for label in ("com.databricks.ug-login", "com.databricks.ug-codex-otel")
+    ]
+    for launch_plist in launch_plists:
+        launch_plist.write_text("<plist/>")
     (root / "usr/local/bin").mkdir(parents=True)
     ug_bin = root / "usr/local/bin/ug"
     _executable(ug_bin, "exit 0\n")
@@ -563,7 +567,7 @@ main --purge-agent-settings --skip-revert --user alice
     assert not managed_claude.exists()
     assert not generated_codex.exists()
     assert non_ug_codex.exists()
-    assert not launch_plist.exists()
+    assert not any(launch_plist.exists() for launch_plist in launch_plists)
     assert not ext_dir.exists()
     assert not ug_bin.exists()
     assert foreign_ucode.exists()
@@ -916,7 +920,7 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
     macos_src = SCRIPT.read_text()
     win_src = (repo_root / "scripts/uninstall/windows-uninstall.ps1").read_text()
 
-    from ucode import config_io, managed_files, mcp, skills
+    from ucode import config_io, login_service, managed_files, mcp, skills
     from ucode.agents import TOOL_SPECS
     from ucode.agents import codex as codex_agent
     from ucode.agents import cursor as cursor_agent
@@ -987,8 +991,11 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
     assert _posix_path(managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH) in macos_src
     assert str(managed_files._POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH) in macos_src
     assert str(managed_files._POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH) in macos_src
-    assert codex_agent.CODEX_OTEL_SERVICE_LABEL in macos_src
-    assert codex_agent.CODEX_OTEL_SERVICE_LABEL in win_src
+    # ug's login service and the per-feature services earlier versions installed.
+    for service in (login_service.SERVICE, *login_service.LEGACY_SERVICES):
+        assert f"Library/LaunchAgents/{service.label}.plist" in macos_src
+        assert f" {service.label}" in macos_src
+        assert f"'{service.label}'" in win_src
     assert codex_agent.MANAGED_MODEL_CATALOG_NAME in macos_src
 
     for win_path in (

@@ -1137,15 +1137,17 @@ entries.
 
 With workspace tracing enabled, run `ug configure --agents codex` on the machine
 where Codex desktop's app server runs, then restart the app server once. This points
-Codex's trace exporter in `~/.codex/config.toml` at the existing CLI OTEL proxy, run
-as a per-user service that starts at login; `ug codex` sessions keep their own proxy.
-An exporter you already set is left alone. Disabling tracing or `ug revert` removes both.
+Codex's trace exporter in `~/.codex/config.toml` at the existing CLI OTEL proxy, served
+by ug's per-user login service that starts at login; `ug codex` sessions keep their own proxy.
+An exporter you already set is left alone. Disabling tracing or `ug revert` removes both. The
+service runs once for every ug feature that needs it, on one loopback port, and stops when the
+last one is removed; ug moves a `ug-codex-otel` service from an earlier version onto it.
 
 | OS | Service | Diagnostics |
 |----|---------|-------------|
-| Linux | systemd user service `ug-codex-otel.service` | `journalctl --user -u ug-codex-otel.service` |
-| macOS | LaunchAgent `com.databricks.ug-codex-otel` | `launchctl print gui/$(id -u)/com.databricks.ug-codex-otel` |
-| Windows | Scheduled task `com.databricks.ug-codex-otel` | `schtasks /Query /TN com.databricks.ug-codex-otel /V /FO LIST` |
+| Linux | systemd user service `ug-login.service` | `journalctl --user -u ug-login.service` |
+| macOS | LaunchAgent `com.databricks.ug-login` | `launchctl print gui/$(id -u)/com.databricks.ug-login` |
+| Windows | Scheduled task `com.databricks.ug-login` | `schtasks /Query /TN com.databricks.ug-login /V /FO LIST` |
 
 ## Development
 

@@ -882,9 +882,8 @@ elseif ($DryRun) {
 }
 $elevatedRevertOk = (-not $SkipRevert) -and (-not $fallback)
 
-$task = 'com.databricks.ug-codex-otel'
-if ($DryRun) { Write-Output "[dry run] End and delete scheduled task $task" }
-else {
+foreach ($task in @('com.databricks.ug-login', 'com.databricks.ug-codex-otel')) {
+  if ($DryRun) { Write-Output "[dry run] End and delete scheduled task $task"; continue }
   $schtasksExe = Join-Path $env:SystemRoot 'System32\schtasks.exe'
   $previousAction = $ErrorActionPreference
   try {

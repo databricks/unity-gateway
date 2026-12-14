@@ -299,7 +299,6 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     import ucode.agents as agents_mod
     import ucode.codex_config as codex_config_mod
     import ucode.config_io as config_io_mod
-    import ucode.copilot_app_relay as copilot_app_relay_mod
     import ucode.databricks as databricks_mod
     import ucode.login_service as login_service_mod
     import ucode.managed_config as managed_config_mod
@@ -335,7 +334,6 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.setattr(config_io_mod, "_dry_run", False)
     monkeypatch.setattr(claude_mod, "_explicit_configure", False)
     monkeypatch.setattr(codex_mod, "_explicit_configure", False)
-    monkeypatch.setattr(codex_mod, "_otel_service_path", lambda: state_dir / "otel.service")
     monkeypatch.setattr(desktop_mod, "APP_DIR", state_dir)
     # Nor install a login service, write GitHub Copilot's managed settings or probe a real relay.
     monkeypatch.setattr(
@@ -351,7 +349,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
         "copilot_managed_settings_path",
         lambda: tmp_path / "etc" / "github-copilot" / "managed-settings.json",
     )
-    monkeypatch.setattr(copilot_app_relay_mod, "probe", lambda config, **_kwargs: "down")
+    monkeypatch.setattr(login_service_mod, "probe", lambda **_kwargs: ("down", frozenset()))
     # Bound from APP_DIR at import; creating a log also prunes old ones in that directory.
     monkeypatch.setattr(session_log_mod, "LOG_DIR", state_dir / "smart-router" / "sessions")
     monkeypatch.setattr(cowork_mod, "_code_config_root", lambda: tmp_path / ".claude")
