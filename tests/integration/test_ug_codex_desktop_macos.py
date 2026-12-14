@@ -147,6 +147,37 @@ def assert_desktop_v1_parent(session) -> None:
     )
 
 
+def expand_agent_activity(app: MacApp) -> None:
+    deadline = time.monotonic() + 120
+    while True:
+        labels = [
+            value
+            for row in app.read_tree()
+            if row[0] == "AXButton"
+            for value in row[1:]
+            if isinstance(value, str)
+        ]
+        label = next(
+            (
+                value
+                for value in labels
+                if value == "Created an agent"
+                or value.startswith("Worked for")
+                or value in {"Resumed an agent", "Messaged an agent", "Closed an agent"}
+            ),
+            None,
+        )
+        if label:
+            app.click("AXButton", label)
+            return
+        if time.monotonic() >= deadline:
+            app.session.record(
+                f"{app.name}-tree.json", {"waiting_for": "agent activity", "tree": app.read_tree()}
+            )
+            raise AssertionError("The desktop app never showed agent activity")
+        time.sleep(2)
+
+
 def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace):
     """Scenario: configure managed Codex, then route and preserve native Desktop children.
 
@@ -214,7 +245,7 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         routed_task = FileTask(session)
         decisions_before = routing_decisions(session)
         run_desktop_child_task(app, session, routed_task, desktop_child_prompt(routed_task))
-        app.click("AXButton", "Created an agent")
+        expand_agent_activity(app)
         visible_model = selected_desktop_model(app)
         decisions_after = routing_decisions(session)
         new_decisions = decisions_after[len(decisions_before) :]

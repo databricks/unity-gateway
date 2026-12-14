@@ -3,6 +3,7 @@
 - kind: test bug
 - PR: #2231
 
-The routed child completed, but Desktop kept its created-agent details collapsed. The journey
-waited for the selected-model preview without expanding the `Created an agent` card. It now clicks
-that visible card before reading the routed assignment preview.
+The routed child completed, but Desktop kept its agent details collapsed. The journey first waited
+without expanding any card, then waited only for `Created an agent`; a later run rendered the same
+activity as a dynamic `Worked for …` card. It now expands whichever visible agent-activity card
+Desktop renders before reading the routed assignment preview.
