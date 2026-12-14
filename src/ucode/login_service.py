@@ -9,9 +9,11 @@ service runs while any listener is registered.
 All listeners share one loopback port, chosen once outside every OS's ephemeral port range and
 saved. Each connection goes to the listener whose prefix its first request path starts with, and
 a later request on the same connection for another listener gets 421, so the client retries it on
-a new connection. Prefixes never overlap. Each listener keeps its own checks; the service adds
-only ``/ug-login/health``, which proves to ug's own commands that the port is held by this user's
-service and lists the listeners it runs.
+a new connection. Prefixes never overlap. Before any listener sees a request, the service checks
+that it is addressed to ``127.0.0.1:<port>``, carries no browser ``Origin``, and comes from a
+process of the user the service runs as (another local user, or a lookup that fails, gets a 400
+that says so). It adds only ``/ug-login/health``, which proves to ug's own commands that the port
+is held by this user's service and lists the listeners it runs.
 
 The service files carry a marker, so ug only ever replaces or removes one it wrote.
 """
@@ -280,6 +282,8 @@ def ensure(
         _run(["systemctl", "--user", "restart" if restart else "start", service.unit])
         return
     _write_private(path, text)
+    # A unit outside the user manager's search path (another XDG_CONFIG_HOME) needs linking in.
+    _run(["systemctl", "--user", "link", str(path)], check=False)
     _run(["systemctl", "--user", "daemon-reload"])
     _run(["systemctl", "--user", "enable", service.unit])
     _run(["systemctl", "--user", "restart", service.unit])
@@ -319,6 +323,12 @@ PORT_RANGE = range(20000, 32768)
 _RESERVED_PREFIX = "/ug-login/"
 _HEALTH_PATH = "/ug-login/health"
 _PEEK_LIMIT = 8192
+_OTHER_USER_MESSAGE = (
+    "This port is Unity Gateway's login service for another user of this machine, and it serves "
+    "only that user. If GitHub Copilot sends you here, ask your administrator to remove "
+    "copilotInferenceUrl from GitHub Copilot's managed settings, or use this machine with that "
+    "user's account."
+)
 _PEEK_TIMEOUT_S = 10.0
 
 ProbeResult = Literal["ours", "stale", "other", "down"]
@@ -341,6 +351,13 @@ class Listener:
     # The workspace the listener selects: one process holds one selection per host.
     host: str | None = None
     workspace_id: str | None = None
+    # Paths outside the prefix that the listener also serves, matched exactly and never stripped.
+    exact_paths: list[str] = field(default_factory=list)
+    # How `ug status` and `ug doctor` name it.
+    display: str = ""
+
+    def serves(self, path: str) -> bool:
+        return path.startswith(self.prefix) or path in self.exact_paths
 
 
 def config_path() -> Path:
@@ -462,8 +479,17 @@ def _check(entry: Listener, others: Iterable[Listener]) -> None:
         raise ValueError(f"Listener {entry.name} can't serve below {_RESERVED_PREFIX}.")
     if not entry.entrypoint.startswith("ucode.") or entry.entrypoint.count(":") != 1:
         raise ValueError(f"Listener {entry.name} needs a ucode entry point.")
+    for path in entry.exact_paths:
+        if not path.startswith("/") or path.startswith(_RESERVED_PREFIX) or path == _HEALTH_PATH:
+            raise ValueError(f"Listener {entry.name} can't serve the path {path}.")
     for other in others:
-        if other.name != entry.name and _overlaps(entry.prefix, other.prefix):
+        if other.name == entry.name:
+            continue
+        if (
+            _overlaps(entry.prefix, other.prefix)
+            or any(other.serves(path) for path in entry.exact_paths)
+            or any(entry.serves(path) for path in other.exact_paths)
+        ):
             raise ValueError(
                 f"Listeners {entry.name} and {other.name} serve overlapping paths "
                 f"({entry.prefix}, {other.prefix})."
@@ -474,11 +500,16 @@ def _service_argv() -> list[str]:
     return ug_argv(["login-service"])
 
 
-def enable(entry: Listener) -> int:
-    """Register ``entry`` (replacing a listener of the same name) and make sure the service runs
-    it. Returns the service's port. Raises RuntimeError when the service can't be set up."""
+def enable(entry: Listener, *, replaces: Iterable[str] = ()) -> int:
+    """Register ``entry`` (replacing a listener of the same name, and the listeners named in
+    ``replaces``, e.g. its earlier names) and make sure the service runs it. Returns the service's
+    port. Raises RuntimeError when the service can't be set up."""
     config = _load()
-    current = dict(config.get("listeners") or {})
+    current = {
+        name: data
+        for name, data in (config.get("listeners") or {}).items()
+        if name not in set(replaces)
+    }
     others = [found for data in current.values() if (found := _listener(data)) is not None]
     try:
         _check(entry, others)
@@ -671,13 +702,17 @@ def describe() -> list[tuple[str, str]]:
     where = f"127.0.0.1:{port()}"
     rows = []
     for name in sorted(registered):
+        label = registered[name].display or name
         if state == "other":
-            rows.append((name, f"not served: another program holds {where}"))
+            rows.append((label, f"not served: another program holds {where}"))
         elif state == "down" or name not in served:
-            rows.append((name, f"not running ({where})"))
+            rows.append((label, f"not running ({where})"))
         else:
             rows.append(
-                (name, f"running on {where}" + (", from an earlier ug" if state == "stale" else ""))
+                (
+                    label,
+                    f"running on {where}" + (", from an earlier ug" if state == "stale" else ""),
+                )
             )
     return rows
 
@@ -690,10 +725,25 @@ class _Route:
         server.RequestHandlerClass = _routed(handler, entry)
 
 
+def _addressed_to_us(request: BaseHTTPRequestHandler) -> bool:
+    port = cast("tuple[str, int]", request.server.server_address)[1]
+    return (
+        request.headers.get_all("Host") == [f"127.0.0.1:{port}"]
+        and request.headers.get("Origin") is None
+    )
+
+
 def _routed(handler: type[BaseHTTPRequestHandler], entry: Listener) -> type[BaseHTTPRequestHandler]:
     def parse_request(self: BaseHTTPRequestHandler) -> bool:
         if not handler.parse_request(self):
             return False
+        if not _addressed_to_us(self):
+            # A browser page or a DNS-rebinding host name, never a local Copilot or Codex client.
+            self.close_connection = True
+            self.send_error(403, "Not served by Unity Gateway's login service")
+            return False
+        if self.path.partition("?")[0] in entry.exact_paths:
+            return True
         if not self.path.startswith(entry.prefix):
             # Another listener's request on this connection: the client retries it on a new one.
             self.close_connection = True
@@ -722,6 +772,9 @@ class _HealthHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         nonce = parse_qs(self.path.partition("?")[2]).get("nonce", [""])[0]
+        if not nonce:
+            self.send_error(400)
+            return
         body = json.dumps(
             {
                 "answer": _answer(self.server.key, nonce),
@@ -779,13 +832,27 @@ class _Host(socketserver.ThreadingTCPServer):
     # Windows lets a second process share a port bound with SO_REUSEADDR.
     allow_reuse_address = os.name != "nt"
 
-    def __init__(self, address: tuple[str, int], routes: dict[str, _Route], key: str) -> None:
+    def __init__(
+        self,
+        address: tuple[str, int],
+        routes: dict[str, _Route],
+        key: str,
+        caller_allowed: Callable[[int, int], bool] | None = None,
+    ) -> None:
         super().__init__(address, _NotFoundHandler)
         self.routes = routes
         self.key = key
         self.server_port = self.server_address[1]
+        if caller_allowed is None:
+            from ucode.os_compatibility.loopback_peer_cross_os import same_user
+
+            caller_allowed = same_user
+        self.caller_allowed = caller_allowed
 
     def finish_request(self, request: Any, client_address: Any) -> None:
+        if not self.caller_allowed(client_address[1], self.server_port):
+            _refuse(request, 400, _OTHER_USER_MESSAGE)
+            return
         path = _peek_path(request)
         if path is None:
             return
@@ -793,10 +860,27 @@ class _Host(socketserver.ThreadingTCPServer):
             _HealthHandler(request, client_address, self)
             return
         for route in self.routes.values():
-            if path.startswith(route.entry.prefix):
+            if route.entry.serves(path):
                 route.server.finish_request(request, client_address)
                 return
         _NotFoundHandler(request, client_address, self)
+
+
+def _refuse(request: socket.socket, status: int, message: str) -> None:
+    """Answer the connection's first request with an error readable as an OpenAI or Anthropic one,
+    then close it."""
+    body = json.dumps(
+        {"type": "error", "error": {"type": "invalid_request_error", "message": message}}
+    )
+    head = (
+        f"HTTP/1.1 {status} Bad Request\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {len(body.encode())}\r\nConnection: close\r\n\r\n"
+    )
+    try:
+        request.settimeout(_PEEK_TIMEOUT_S)
+        request.sendall(head.encode() + body.encode())
+    except OSError:
+        pass
 
 
 def _start_route(entry: Listener, chosen: int) -> socketserver.BaseServer:
@@ -806,12 +890,17 @@ def _start_route(entry: Listener, chosen: int) -> socketserver.BaseServer:
 
 
 def start(
-    entries: Iterable[Listener], chosen: int, key: str, *, log: Callable[[str], None] = print
+    entries: Iterable[Listener],
+    chosen: int,
+    key: str,
+    *,
+    log: Callable[[str], None] = print,
+    caller_allowed: Callable[[int, int], bool] | None = None,
 ) -> _Host:
     """Bind ``chosen`` and serve ``entries`` on it; a listener that fails to start is logged and
     skipped, so the others still run. Raises OSError when the port is taken."""
     # Bind first: with the port taken, no listener starts its token refreshers.
-    host = _Host(("127.0.0.1", chosen), {}, key)
+    host = _Host(("127.0.0.1", chosen), {}, key, caller_allowed)
     for entry in entries:
         try:
             host.routes[entry.name] = _Route(entry, _start_route(entry, chosen))

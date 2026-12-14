@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import json
 import os
 import plistlib
 import re
@@ -68,6 +69,7 @@ def test_systemd_unit_lifecycle(tmp_path, monkeypatch):
     assert not path.exists()
     assert not login_service.remove(SERVICE)
     assert commands == [
+        ["link", str(path)],
         ["daemon-reload"],
         ["enable", "ug-test.service"],
         ["restart", "ug-test.service"],
@@ -236,6 +238,9 @@ def _unbound(name: str, port: int) -> socketserver.BaseServer:
     return server
 
 
+callers: list[bool] = []
+
+
 @pytest.fixture
 def host(monkeypatch):
     monkeypatch.setattr(
@@ -246,9 +251,11 @@ def host(monkeypatch):
         port = probe_socket.getsockname()[1]
     entries = [
         login_service.Listener("alpha", "/alpha/", "ucode.x:a", strip_prefix=True),
-        login_service.Listener("beta", "/s3cret/", "ucode.x:b"),
+        login_service.Listener("beta", "/s3cret/", "ucode.x:b", exact_paths=["/mcp/readonly"]),
     ]
-    server = login_service.start(entries, port, "k3y")
+    callers.clear()
+    callers.append(True)
+    server = login_service.start(entries, port, "k3y", caller_allowed=lambda peer, p: callers[-1])
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield port
     server.shutdown()
@@ -501,3 +508,57 @@ def test_a_pat_listener_reads_its_own_pat_without_exporting_it(monkeypatch):
     token = login_service.listener_token({"use_pat": True, "profile": "a"}, oauth)
     assert token(False) == "pat-a"
     assert "DATABRICKS_BEARER" not in os.environ
+
+
+def test_an_exact_path_reaches_its_listener_unstripped(host):
+    conn = http.client.HTTPConnection("127.0.0.1", host, timeout=5)
+    assert _get(conn, "/mcp/readonly") == (200, "beta /mcp/readonly")
+    conn.close()
+
+
+def test_another_os_user_is_turned_away_before_any_listener(host):
+    callers.append(False)
+    conn = http.client.HTTPConnection("127.0.0.1", host, timeout=5)
+    conn.request("GET", "/alpha/x")
+    response = conn.getresponse()
+    body = json.loads(response.read())
+    conn.close()
+    assert response.status == 400
+    assert "another user of this machine" in body["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{"Host": "localhost"}, {"Host": "evil.example"}, {"Origin": "https://evil.example"}],
+)
+def test_requests_from_browsers_or_other_hosts_are_refused(host, headers):
+    conn = http.client.HTTPConnection("127.0.0.1", host, timeout=5)
+    conn.request("GET", "/alpha/x", headers={"Host": f"127.0.0.1:{host}", **headers})
+    assert conn.getresponse().status == 403
+    conn.close()
+
+
+def test_exact_paths_never_overlap_another_listener(units):
+    login_service.enable(login_service.Listener("alpha", "/alpha/", "ucode.x:a"))
+    with pytest.raises(RuntimeError, match="overlapping"):
+        login_service.enable(
+            login_service.Listener("beta", "/beta/", "ucode.x:b", exact_paths=["/alpha/x"])
+        )
+    with pytest.raises(RuntimeError, match="can't serve"):
+        login_service.enable(
+            login_service.Listener("beta", "/beta/", "ucode.x:b", exact_paths=["/ug-login/health"])
+        )
+
+
+def test_enable_replaces_a_listeners_earlier_name(units):
+    login_service.enable(login_service.Listener("old", "/same/", "ucode.x:a"))
+    login_service.enable(login_service.Listener("new", "/same/", "ucode.x:a"), replaces=["old"])
+    assert list(login_service.listeners()) == ["new"]
+
+
+def test_describe_uses_each_listeners_display_name(units, monkeypatch):
+    login_service.enable(
+        login_service.Listener("alpha", "/alpha/", "ucode.x:a", display="Alpha relay")
+    )
+    monkeypatch.setattr(login_service, "probe", lambda **_: ("ours", frozenset({"alpha"})))
+    assert [row[0] for row in login_service.describe()] == ["Alpha relay"]

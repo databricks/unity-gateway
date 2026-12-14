@@ -946,7 +946,7 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
     assert "GitHubCopilot\\managed-settings.json" in win_src
     for src in (macos_src, win_src):
         assert "copilotInferenceUrl" in src and login_service.config_path().name in src
-        assert '"copilot-app-relay"' in src or "'copilot-app-relay'" in src
+        assert '"copilot-seat-relay"' in src or "'copilot-seat-relay'" in src
 
     # Every agent registered in TOOL_SPECS whose config_path lives outside ~/.ucode must appear
     # in both uninstall scripts so adding a new agent harness cannot silently drift.
@@ -1027,9 +1027,8 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
 def test_strip_ug_copilot_inference_url_removes_only_ugs_own_url(tmp_path: Path) -> None:
     home = tmp_path / "home"
     (home / ".ucode").mkdir(parents=True)
-    (home / ".ucode" / "login-service.json").write_text(
-        '{"port": 24680, "listeners": {"copilot-app-relay": {"args": {"secret": "s3cret"}}}}'
-    )
+    config = home / ".ucode" / "login-service.json"
+    config.write_text('{"port": 24680, "listeners": {"copilot-seat-relay": {"args": {}}}}')
     settings = tmp_path / "managed-settings.json"
 
     def strip(dry: int = 0) -> subprocess.CompletedProcess[str]:
@@ -1038,13 +1037,17 @@ def test_strip_ug_copilot_inference_url_removes_only_ugs_own_url(tmp_path: Path)
             f"strip_ug_copilot_inference_url {shlex.quote(str(home))}; echo failures=$failures"
         )
 
-    ours = '{"copilotInferenceUrl": "http://127.0.0.1:24680/s3cret", "model": "auto"}'
+    ours = '{"copilotInferenceUrl": "http://127.0.0.1:24680/copilot-seat-relay", "model": "auto"}'
     settings.write_text(ours)
     dry = strip(dry=1)
     assert "[dry run]" in dry.stdout and settings.read_text() == ours
     assert "failures=0" in strip().stdout
     assert json.loads(settings.read_text()) == {"model": "auto"}
 
+    # An earlier relay's URL, below the path secret it saved.
+    config.write_text(
+        '{"port": 24680, "listeners": {"copilot-app-relay": {"args": {"secret": "s3cret"}}}}'
+    )
     settings.write_text('{"copilotInferenceUrl": "http://127.0.0.1:24680/s3cret"}')
     strip()
     assert not settings.exists()

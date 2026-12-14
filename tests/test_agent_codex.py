@@ -49,6 +49,7 @@ def _otel_listener(host, workspace_id=None):
         strip_prefix=True,
         host=host,
         workspace_id=workspace_id,
+        display="Codex app tracing",
     )
 
 
@@ -61,6 +62,7 @@ def _relay_listener(host, workspace_id=None, *, model_service):
         strip_prefix=True,
         host=host,
         workspace_id=workspace_id,
+        display="Codex app relay",
     )
 
 

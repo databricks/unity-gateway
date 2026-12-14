@@ -281,10 +281,10 @@ class TestHelperArgv:
         argv = vscode.seat_relay_command({"workspace": SHARED, "profile": "p"}, "svc")
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
-    def test_copilot_app_relay(self, selected):
-        from ucode import copilot_app_relay
+    def test_copilot_seat_relay(self, selected):
+        from ucode import copilot_seat_relay
 
-        config = copilot_app_relay.new_config(
+        config = copilot_seat_relay.new_config(
             SHARED, "p", "svc", state={"workspace_id": WSID, "profile": "p"}
         )
         assert config.listener().args["state"]["workspace_id"] == WSID

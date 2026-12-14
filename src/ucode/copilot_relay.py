@@ -1,19 +1,23 @@
 """Loopback relay for GitHub Copilot signed in with the developer's own Copilot seat.
 
-Copilot sends every Copilot API call to ``COPILOT_API_URL``, which ug sets to
-``http://127.0.0.1:<port>/<session secret>``. Inference, the model catalog and Fusion's model
+ug's login service runs one of these for every Copilot client on the machine
+(:mod:`ucode.copilot_seat_relay`), at ``http://127.0.0.1:<port>/copilot-seat-relay``: Copilot CLI
+and VS Code send every Copilot API call there (``COPILOT_API_URL``), and the GitHub Copilot app its
+inference (the managed ``copilotInferenceUrl``). Inference, the model catalog and Fusion's model
 choice go to the workspace's AI Gateway: the caller's GitHub token stays in ``Authorization`` and a
 Databricks token rides the swap header, with the Model Provider Service and the caller's Copilot
 API host. Every other Copilot API call goes straight to that Copilot API host with the caller's
-own headers. Copilot's OTLP export posts below the same secret: traces go to the gateway's OTel
+own headers. Copilot's OTLP export posts below the same base path: traces go to the gateway's OTel
 route with a Databricks token in ``Authorization``, and metrics, which the gateway doesn't take,
 get an empty success. Responses are relayed as they arrive, except that a gateway 403 becomes a 400
 carrying the gateway's message, because Copilot hides 401 and 403 bodies but shows 400 bodies.
 
 Security invariants:
-  - Binds 127.0.0.1 and serves only requests addressed to it, from no browser origin, whose first
-    path segment is the session secret. GitHub MCP, which Copilot sends without the base path, is
-    the one exception and only ever goes direct.
+  - The login service passes it only connections addressed to ``127.0.0.1:<port>``, from no
+    browser origin, by processes of the user it runs as. The relay checks the address and origin
+    again, and serves only paths below its base path segment (``session_secret``, a fixed name,
+    not a secret: the managed settings file that names it is readable by every local user). GitHub
+    MCP, which Copilot sends without the base path, is the one exception and only ever goes direct.
   - A Databricks token is added only on the exact gateway routes and the OTel trace route. A
     direct call carries no Databricks header and goes only to a GitHub Copilot API host, without
     following redirects.

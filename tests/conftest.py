@@ -314,9 +314,9 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     from ucode.agents import vscode as vscode_mod
     from ucode.agents.desktop import claude as desktop_mod
     from ucode.agents.desktop import copilot_app as copilot_app_mod
-    from ucode.agents.desktop import copilot_app_inference as copilot_app_inference_mod
     from ucode.agents.desktop import copilot_app_plugin as copilot_app_plugin_mod
     from ucode.agents.desktop import copilot_app_tracing as copilot_app_tracing_mod
+    from ucode.agents.desktop import copilot_inference_url as copilot_inference_url_mod
     from ucode.agents.desktop import cowork as cowork_mod
     from ucode.agents.desktop import mdm as mdm_mod
     from ucode.agents.desktop import setup as desktop_setup_mod
@@ -345,7 +345,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
         lambda argv, **_kwargs: pytest.fail(f"test ran a service manager: {argv}"),
     )
     monkeypatch.setattr(
-        copilot_app_inference_mod,
+        copilot_inference_url_mod,
         "copilot_managed_settings_path",
         lambda: tmp_path / "etc" / "github-copilot" / "managed-settings.json",
     )

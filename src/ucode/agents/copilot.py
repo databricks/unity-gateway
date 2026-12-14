@@ -1470,39 +1470,6 @@ def seat_relay_env(
     return env
 
 
-def start_seat_relay(
-    state: dict,
-    provider_service: str,
-    *,
-    headers: dict[str, str],
-    sign_in_hint: str,
-    request_headers_adder: Callable[[Any, bytes | None], dict[str, str]] | None = None,
-) -> tuple[Any, Any, Any, str]:
-    """Start the seat relay for one session; returns ``(server, cache, client, api_url)``."""
-    from ucode import copilot_relay
-
-    secret = secrets.token_urlsafe(32)
-    server, cache, client = copilot_relay.start_copilot_relay_proxy(
-        state["workspace"],
-        _token_provider(state),
-        session_secret=secret,
-        provider_service=provider_service,
-        sign_in_hint=sign_in_hint,
-        added_headers=headers,
-        request_headers_adder=request_headers_adder,
-        on_refresh_failure=_log_proxy_failure,
-    )
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server, cache, client, f"http://{LOOPBACK_HOST}:{server.server_address[1]}/{secret}"
-
-
-def _stop_seat_relay(server: Any, cache: Any, client: Any) -> None:
-    cache.stop()
-    server.shutdown()
-    server.server_close()
-    client.close()
-
-
 def _copilot_settings_path() -> Path:
     copilot_home = os.environ.get("COPILOT_HOME")
     return (Path(copilot_home) if copilot_home else COPILOT_CONFIG_DIR) / "settings.json"
@@ -1546,35 +1513,23 @@ def _launch_seat_relay(
             f"Copilot's `copilotUrl` setting ({url}) in {_copilot_settings_path()} may send its "
             f"calls past Unity Gateway, around {provider_service}. Remove it to use the relay."
         )
-    from ucode import copilot_relay
-    from ucode.agents.desktop.copilot_app_inference import check_launch
+    from ucode import copilot_relay, copilot_seat_relay
 
-    workspace = state["workspace"]
-    if refusal := check_launch(workspace, provider_service):
-        print_err(refusal)
+    relay, refusal = copilot_seat_relay.launch_url()
+    if refusal or relay is None:
+        print_err(refusal or "ug's GitHub Copilot seat relay isn't set up.")
         raise SystemExit(1)
-    tool_args, session_id = session_args(tool_args)
+    tool_args, _session_id = session_args(tool_args)
     if launch_model and not explicit_model_arg_value(tool_args):
         tool_args = ["--model", launch_model, *tool_args]
-    server, cache, client, api_url = start_seat_relay(
-        state,
-        provider_service,
-        headers=with_session_id(proxy_headers(state), session_id),
-        sign_in_hint=f"Run `databricks auth login --host {workspace}`, then restart `ug copilot`.",
-        request_headers_adder=subagent_headers(session_id),
+    env = seat_relay_env(
+        relay,
+        mcp_host=copilot_relay.cached_copilot_api_host(),
+        tracing=bool(state.get("copilot_otel_tracing")),
     )
-    try:
-        env = seat_relay_env(
-            api_url,
-            mcp_host=copilot_relay.cached_copilot_api_host(),
-            tracing=bool(state.get("copilot_otel_tracing")),
-        )
-        metrics.agent_handoff()
-        proc = subprocess_cross_os.popen([SPEC["binary"], *MCP_LAUNCH_ARGS, *tool_args], env=env)
-        returncode = _wait_for_exit(proc)
-    finally:
-        _stop_seat_relay(server, cache, client)
-    raise SystemExit(returncode)
+    metrics.agent_handoff()
+    proc = subprocess_cross_os.popen([SPEC["binary"], *MCP_LAUNCH_ARGS, *tool_args], env=env)
+    raise SystemExit(_wait_for_exit(proc))
 
 
 # Set by ug's Windows wrapper for VS Code: the process VS Code started and terminates.
@@ -1625,27 +1580,11 @@ def run_seat_runtime(
 
     VS Code starts this in place of the runtime and talks to it over stdio, so nothing may be
     written to stdout. Its OTLP settings are VS Code's, so they're kept."""
-    from ucode import copilot_relay
-    from ucode.agents.desktop.copilot_app_inference import check_launch
+    from ucode import copilot_relay, copilot_seat_relay
 
-    sign_in_hint = "Run `ug configure --agents copilot`, then restart VS Code."
-    if refusal := check_launch(state["workspace"], provider_service):
+    api_url, refusal = copilot_seat_relay.launch_url()
+    if refusal or api_url is None:
         sys.stderr.write(f"[ucode] {refusal}\n")
-        return 1
-    try:
-        # The relay mints its first Databricks token here; a lapsed login or a missing CLI must
-        # end in a hint in VS Code's log, not a traceback.
-        server, cache, client, api_url = start_seat_relay(
-            state,
-            provider_service,
-            headers=proxy_headers(state, user_agent=False),
-            sign_in_hint=sign_in_hint,
-            request_headers_adder=seat_runtime_headers(managed_http_headers(state)),
-        )
-    except (RuntimeError, OSError) as exc:
-        sys.stderr.write(
-            f"[ucode] Couldn't start the seat relay for VS Code's Copilot: {exc}. {sign_in_hint}\n"
-        )
         return 1
     try:
         env = seat_relay_env(
@@ -1668,8 +1607,6 @@ def run_seat_runtime(
             "`ug configure --agents copilot`.\n"
         )
         return 1
-    finally:
-        _stop_seat_relay(server, cache, client)
 
 
 def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:

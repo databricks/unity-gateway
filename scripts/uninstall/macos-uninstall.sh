@@ -180,7 +180,7 @@ policy_file_has_ug_ref() {
 
 # GitHub Copilot's device managed settings, where `ug configure` points copilotInferenceUrl at the
 # user's login service. Every Copilot client on the device sends its built-in model turns there, so the
-# key must go before the service does. Only the exact URL ug wrote (the user's port and path secret) is
+# key must go before the service does. Only a URL ug wrote for the user's seat relay (on the user's port) is
 # removed; other keys stay.
 copilot_managed_settings='/Library/Application Support/GitHubCopilot/managed-settings.json'
 strip_ug_copilot_inference_url() {
@@ -202,11 +202,19 @@ settings_path, config_path = sys.argv[1], sys.argv[2]
 try:
     settings = json.load(open(settings_path, encoding="utf-8"))
     config = json.load(open(config_path, encoding="utf-8"))
-    secret = config["listeners"]["copilot-app-relay"]["args"]["secret"]
+    listeners = config["listeners"]
     port = int(config["port"])
 except Exception:
     sys.exit(0)
-if not isinstance(settings, dict) or settings.get("copilotInferenceUrl") != f"http://127.0.0.1:{port}/{secret}":
+urls = set()
+if "copilot-seat-relay" in listeners:
+    urls.add(f"http://127.0.0.1:{port}/copilot-seat-relay")
+for name in ("copilot-seat-relay", "copilot-app-relay"):
+    args = (listeners.get(name) or {}).get("args") or {}
+    for key in ("legacy_secret", "secret"):
+        if isinstance(args.get(key), str):
+            urls.add(f"http://127.0.0.1:{port}/{args[key]}")
+if not isinstance(settings, dict) or settings.get("copilotInferenceUrl") not in urls:
     sys.exit(0)
 del settings["copilotInferenceUrl"]
 if not settings:

@@ -884,7 +884,7 @@ $elevatedRevertOk = (-not $SkipRevert) -and (-not $fallback)
 
 # GitHub Copilot's device managed settings, where `ug configure` points copilotInferenceUrl at the user's
 # login service. Every Copilot client on the device sends its built-in model turns there, so the key must
-# go before the service does. Only the exact URL ug wrote (the user's port and path secret) is removed.
+# go before the service does. Only a URL ug wrote for the user's seat relay (on the user's port) is removed.
 function Remove-UgCopilotInferenceUrl([string]$ProfilePath) {
   if (-not $ProfilePath -or -not $ProgramFilesDir) { return }
   $copilotManagedSettings = Join-Path $ProgramFilesDir 'GitHubCopilot\managed-settings.json'
@@ -894,10 +894,17 @@ function Remove-UgCopilotInferenceUrl([string]$ProfilePath) {
   try {
     $settings = Get-Content -LiteralPath $copilotManagedSettings -Raw | ConvertFrom-Json
     $service = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
-    $secret = $service.listeners.'copilot-app-relay'.args.secret
-    $expected = "http://127.0.0.1:$([int]$service.port)/$secret"
+    $port = [int]$service.port
+    $expected = @()
+    if ($service.listeners.'copilot-seat-relay') { $expected += "http://127.0.0.1:$port/copilot-seat-relay" }
+    foreach ($name in @('copilot-seat-relay', 'copilot-app-relay')) {
+      $relayArgs = $service.listeners.$name.args
+      foreach ($key in @('legacy_secret', 'secret')) {
+        if ($relayArgs -and $relayArgs.$key) { $expected += "http://127.0.0.1:$port/$($relayArgs.$key)" }
+      }
+    }
   } catch { return }
-  if (-not $secret -or $settings.copilotInferenceUrl -ne $expected) { return }
+  if (-not $expected -or $expected -notcontains $settings.copilotInferenceUrl) { return }
   if ($DryRun) { Write-Output "[dry run] Remove ug's copilotInferenceUrl from $copilotManagedSettings"; return }
   try {
     $settings.PSObject.Properties.Remove('copilotInferenceUrl')

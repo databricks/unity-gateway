@@ -29,9 +29,9 @@ from ucode.agents.copilot import (
 )
 from ucode.agents.desktop import (
     copilot_app,
-    copilot_app_inference,
     copilot_app_plugin,
     copilot_app_tracing,
+    copilot_inference_url,
 )
 from ucode.agents.desktop.claude import (
     can_initialize_claude_desktop_directory,
@@ -785,7 +785,9 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
     inference_problem = None
     if inference:
         assert provider is not None
-        inference_problem = copilot_app_inference.configure(state, provider)
+        inference_problem = (
+            _copilot_seat_relay_problem(provider) or copilot_inference_url.configure()
+        )
         if inference_problem is None:
             plugin_config = replace(plugin_config, seat_relay=None)
     else:
@@ -876,9 +878,21 @@ def _copilot_app_uses_inference_url(
     """Whether the app's GitHub Copilot models go through ``provider`` by the managed
     ``copilotInferenceUrl``. Once set up, it stays: with no redirect to refuse, the runtime's record
     no longer says it refuses one."""
-    return _copilot_app_refuses_redirect(runtime) or bool(
-        provider and copilot_app_inference.set_up_for(provider)
-    )
+    return _copilot_app_refuses_redirect(runtime) or bool(provider and _seat_relay_serves(provider))
+
+
+def _seat_relay_serves(provider: str) -> bool:
+    from ucode import copilot_seat_relay
+
+    config = copilot_seat_relay.load_config()
+    return config is not None and config.provider_service == provider
+
+
+def _copilot_seat_relay_problem(provider: str) -> str | None:
+    """Why ug's seat relay doesn't serve ``provider``; `ug configure` set it up just before."""
+    if _seat_relay_serves(provider):
+        return None
+    return "ug's GitHub Copilot seat relay isn't set up for it"
 
 
 def _copilot_app_refuses_redirect(runtime: copilot_app_plugin.RuntimeState | None) -> bool:
@@ -892,12 +906,13 @@ def _copilot_app_refuses_redirect(runtime: copilot_app_plugin.RuntimeState | Non
 
 
 def _remove_copilot_app_inference() -> None:
-    if not copilot_app_inference.set_up():
+    if copilot_inference_url.managed_url() is None:
         return
-    result = copilot_app_inference.remove()
+    result = copilot_inference_url.remove()
     if result.startswith("failed"):
         print_warning(
-            f"Could not remove ug's GitHub Copilot app relay: {result.removeprefix('failed: ')}"
+            "Could not remove GitHub Copilot's managed copilotInferenceUrl: "
+            f"{result.removeprefix('failed: ')}"
         )
 
 
@@ -929,8 +944,10 @@ def revert_copilot_app() -> str:
         return COPILOT_APP_DRY_RUN
     # First, so a settings file ug created is empty once the plugin's keys go too.
     legacy_removed = remove_legacy_copilot_app_tracing()
-    # Before the plugin, so the app's built-in turns never point at a relay that's gone.
-    relay = copilot_app_inference.remove()
+    from ucode import copilot_seat_relay
+
+    # The URL before the relay, so no Copilot client ever points at a relay that's gone.
+    relay = copilot_inference_url.remove()
     if relay.startswith("failed"):
         return relay
     if relay == "removed":
@@ -938,8 +955,12 @@ def revert_copilot_app() -> str:
             "Removed GitHub Copilot's managed copilotInferenceUrl: the GitHub Copilot app, Copilot "
             "CLI and VS Code on this machine send their built-in model turns to GitHub again."
         )
+    try:
+        relay_removed = copilot_seat_relay.remove()
+    except (OSError, RuntimeError) as exc:
+        return f"failed: ug couldn't stop its GitHub Copilot seat relay: {exc}"
     result = _revert_copilot_app_plugin()
-    removed = legacy_removed or relay == "removed"
+    removed = legacy_removed or relay == "removed" or relay_removed
     return "removed" if removed and result == "not set up" else result
 
 
@@ -1118,7 +1139,7 @@ def copilot_app_status(
     try:
         if provider and _uses_seat_relay(state, provider):
             if _copilot_app_uses_inference_url(runtime, provider):
-                inference = copilot_app_inference.status(provider)
+                inference = copilot_inference_url.status()
                 registration = (
                     f"through {provider} (copilotInferenceUrl)"
                     if inference.active

@@ -939,6 +939,7 @@ def _otel_listener(host: str, workspace_id: str | None) -> login_service.Listene
         strip_prefix=True,
         host=host,
         workspace_id=workspace_id,
+        display="Codex app tracing",
     )
 
 
@@ -953,6 +954,7 @@ def _relay_listener(
         strip_prefix=True,
         host=host,
         workspace_id=workspace_id,
+        display="Codex app relay",
     )
 
 
