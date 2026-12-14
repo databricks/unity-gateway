@@ -20,6 +20,10 @@ def _desktop_row_text(row: list[str]) -> str:
     return "\n".join(str(value) for value in row[1:] if value is not None)
 
 
+def _wrapped_terminal_text(text: str) -> str:
+    return "".join(text.split())
+
+
 def wait_for_desktop_text(app, predicate, description: str, timeout: float = 120):
     """Wait for predicate over any visible macOS Desktop accessibility row."""
     deadline = time.monotonic() + timeout
@@ -102,13 +106,15 @@ def approve_only_desktop_routing_hook(session, codex_binary: Path) -> None:
         )
         tui.choose("Lifecycle hooks", "PreToolUse")
         tui.wait_for(
-            lambda text: "--desktop-routing-v1" in text,
+            lambda text: "--desktop-routing-v1" in _wrapped_terminal_text(text),
             "the UG Desktop routing handler",
             timeout=120,
         )
         tui.send("t", "trust only the UG Desktop routing handler")
         tui.wait_for(
-            lambda text: "Trusted" in text and "--desktop-routing-v1" in text,
+            lambda text: (
+                "Trusted" in text and "--desktop-routing-v1" in _wrapped_terminal_text(text)
+            ),
             "per-handler trust confirmation",
             timeout=30,
         )
