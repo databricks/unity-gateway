@@ -28,7 +28,9 @@ from typing import Any
 from ucode import metrics
 from ucode.constants import (
     CODEX_HOSTED_MODEL_EFFORTS,
+    GPT_FALLBACK_EFFORTS,
     MODEL_PROVIDER_SERVICE_HEADER,
+    PRE_REASONING_GPT_PREFIXES,
     ROUTER_POLICIES_VERSION_ENV_VAR,
     match_codex_hosted_model,
 )
@@ -49,19 +51,119 @@ REQUEST_TIMEOUT_S = 30.0
 # spawn or turn on its own effort.
 ROUTER_EFFORT_LEVELS = ("high", "max")
 ROUTER_EFFORT_NONE_VALUE = "provider_default"
+# Every effort level the gate ranks for clamping; the mod validates the forwarded
+# level against the same ladder.
+CLAUDE_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+_EFFORT_RANK = {level: rank for rank, level in enumerate(CLAUDE_EFFORT_LEVELS)}
 
 
-def codex_effort_level(effort: str | None, model: str) -> str | None:
-    """Map a routed effort level onto the levels the selected Codex model accepts.
+def nearest_effort(effort: str, supported: tuple[str, ...]) -> str | None:
+    """The reported level closest to the router's: the highest at or below it, else
+    the lowest above it. None when the model reports no level this mapping knows."""
+    if effort in supported:
+        return effort
+    rank = _EFFORT_RANK.get(effort)
+    ranked = sorted((_EFFORT_RANK[level], level) for level in supported if level in _EFFORT_RANK)
+    if rank is None or not ranked:
+        return None
+    at_or_below = [level for level_rank, level in ranked if level_rank <= rank]
+    return at_or_below[-1] if at_or_below else ranked[0][1]
 
-    The spawn hook has no model list, so it can verify only the catalog's hosted
-    levels. A model the catalog does not list gets no effort and keeps its own
-    default.
+
+def routed_effort_level(effort: str | None, model: str, *, read_catalog: bool = True) -> str | None:
+    """The routed level the selected model takes, or None when it accepts none.
+
+    The model's levels come from its catalog entry (skipped for ``read_catalog``
+    false — the Claude route must not read Codex's catalog, which lists claude
+    models with none), else the hosted-model table, else family defaults: gateway
+    GPT models take ``low``, ``medium`` and ``high``, and a claude model on the
+    Claude route any level Claude's Agent input accepts. Any other model gets
+    none: a custom UC service or Foundry name establishes no model, even when it
+    fronts Claude. A level the model lacks clamps to the nearest one by rank.
     """
     if effort is None:
         return None
-    hosted = match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS) or ()
-    return effort if effort in hosted else None
+    return nearest_effort(effort, _model_effort_levels(model, read_catalog=read_catalog))
+
+
+def _model_effort_levels(model: str, *, read_catalog: bool) -> tuple[str, ...]:
+    """Levels the model accepts, from its catalog entry, the hosted table, or family."""
+    # Claude Code names routed models by their gateway alias with a context suffix.
+    model = unwrap_anthropic_gateway_model(model).removesuffix("[1m]")
+    if read_catalog:
+        levels = codex_catalog_efforts(model)
+        if levels is not None:
+            return levels
+    levels = match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS)
+    if levels is not None:
+        return levels
+    key = codex_model_key(model)
+    # Gateway GPT models take Codex's three fallback levels, so a routed `xhigh` or
+    # `max` clamps to `high`. A claude model on the Claude route instead passes any
+    # level Claude's Agent input accepts unchanged — Claude owns model-specific
+    # effort capabilities and defaults (AGENTS.md), so Claude Code caps the child —
+    # and the Codex route keeps giving an unlisted claude model no effort.
+    if key.startswith("gpt-") and not key.startswith(PRE_REASONING_GPT_PREFIXES):
+        return GPT_FALLBACK_EFFORTS
+    if key.startswith("claude-") and not read_catalog:
+        return CLAUDE_EFFORT_LEVELS
+    return ()
+
+
+def session_catalog_path(session_env_file: str | Path) -> Path:
+    """The `.models.json` model catalog a launch leaves beside its session env file."""
+    return Path(session_env_file).with_suffix(".models.json")
+
+
+def codex_catalog_efforts(model: str) -> tuple[str, ...] | None:
+    """Reasoning levels the session-side then configured Codex catalog lists for
+    ``model``; None when neither lists it, ``()`` for a listed entry with no levels."""
+    # Imported here, not at module scope: session_env imports this module first.
+    from ucode.codex_config import custom_catalog_path
+    from ucode.smart_routing.session_env import SESSION_ENV_VAR
+
+    candidates: list[Path] = []
+    session = os.environ.get(SESSION_ENV_VAR, "").strip()
+    if session:
+        candidates.append(session_catalog_path(session))
+    configured = custom_catalog_path()
+    if configured is not None:
+        candidates.append(configured)
+    for path in candidates:
+        try:
+            catalog = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        entries = catalog.get("models") if isinstance(catalog, dict) else None
+        if not isinstance(entries, list):
+            continue
+        key = codex_model_key(model)
+        entry = next(
+            (
+                candidate
+                for candidate in entries
+                if isinstance(candidate, dict)
+                and isinstance(candidate.get("slug"), str)
+                and (candidate["slug"] == model or codex_model_key(candidate["slug"]) == key)
+            ),
+            None,
+        )
+        if entry is None:
+            continue
+        levels = entry.get("supported_reasoning_levels")
+        if not isinstance(levels, list):
+            # A malformed entry resolves nothing here; a further catalog may list the model.
+            continue
+        efforts = tuple(
+            level["effort"]
+            for level in levels
+            if isinstance(level, dict)
+            and isinstance(level.get("effort"), str)
+            and level["effort"]
+            and level["effort"] != "none"
+        )
+        return efforts
+    return None
 
 
 def codex_model_key(model: str) -> str:
@@ -903,7 +1005,7 @@ def route_spawn_tool(
             route,
             decision=replace(
                 route.decision,
-                reasoning_effort=codex_effort_level(
+                reasoning_effort=routed_effort_level(
                     route.decision.reasoning_effort, route.routed_model
                 ),
             ),

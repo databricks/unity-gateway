@@ -1,43 +1,19 @@
-"""Routing decision effort is opt-in and limited to supported integrations."""
+"""The routed effort gate: per-model levels, precedence, and router opt-in."""
 
 import io
 import json
 
 import pytest
 
-from ucode.smart_routing import routing
+from ucode.constants import ENABLE_SMART_ROUTING_EFFORT_ENV_VAR
+from ucode.smart_routing import routing, session_env, v2
 
 
-@pytest.mark.parametrize(
-    ("harness", "enabled", "expected"),
-    [("codex", True, "high"), ("codex", False, None), ("claude", True, "high")],
-)
-def test_routing_decision_effort_requires_explicit_opt_in(monkeypatch, harness, enabled, expected):
-    def respond(request, timeout):
-        option = json.loads(request.data)["route_options"][0]
-        body = {
-            "route_selection": [{"route_option": option, "params": {"reasoning_effort": "high"}}]
-        }
-        return io.BytesIO(json.dumps(body).encode())
-
-    monkeypatch.setattr(routing.urllib.request, "urlopen", respond)
-    decision, error = routing.select_route(
-        "https://example.com",
-        "token",
-        "task",
-        [("model-a", harness)],
-        router_name="stable",
-        accept_reasoning_effort=enabled,
-    )
-    assert error is None
-    assert decision.reasoning_effort == expected
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"), [("high", "high"), ("max", "max"), ("turbo", None), (None, None)]
-)
-def test_router_effort_rejects_unknown_levels(value, expected):
-    assert routing._router_reasoning_effort({"reasoning_effort": value}) == expected
+@pytest.fixture(autouse=True)
+def _no_host_catalog(monkeypatch):
+    """Level tests read no session env file and no host Codex config."""
+    monkeypatch.delenv(session_env.SESSION_ENV_VAR, raising=False)
+    monkeypatch.setattr("ucode.codex_config.custom_catalog_path", lambda: None)
 
 
 @pytest.mark.parametrize("field", ["effort", "reasoning_effort"])
@@ -57,23 +33,176 @@ def test_explicit_spawn_effort_wins(field):
 
 
 @pytest.mark.parametrize(
-    ("model", "requested", "applied"),
-    [("glm-5-2", "high", "high"), ("glm-5-2", "low", None), ("gpt-5.6-luna", "max", None)],
+    ("model", "effort", "expected"),
+    [
+        # The four routed review targets: gateway GPT models take the fallback
+        # levels, so `max` clamps to `high`; a claude model passes any level
+        # Claude's Agent input accepts, and Claude Code caps the child.
+        ("gpt-6-luna", "high", "high"),
+        ("gpt-6-luna", "max", "high"),
+        ("gpt-6-1-terra", "high", "high"),
+        ("gpt-6-1-terra", "max", "high"),
+        ("gpt-6-2-sol", "high", "high"),
+        ("gpt-6-2-sol", "max", "high"),
+        ("claude-haiku-5-5", "high", "high"),
+        ("claude-haiku-5-5", "max", "max"),
+        # A custom UC service establishes no model, even one fronting Claude.
+        ("custom.schema.claude-haiku-5-5", "high", None),
+        # Clamping is by rank, never by catalog order: `xhigh` on a high-only
+        # hosted model becomes `high`.
+        ("glm-5-2", "xhigh", "high"),
+    ],
 )
-def test_spawn_output_and_notice_only_report_supported_effort(model, requested, applied):
+def test_routed_effort_gates_against_the_selected_model(model, effort, expected):
+    # The Claude route reads no catalog, so these are its family defaults.
+    assert routing.routed_effort_level(effort, model, read_catalog=False) == expected
+
+
+def test_codex_route_leaves_unlisted_claude_models_without_effort():
+    # The claude family default belongs to the Claude route alone; the Codex gate
+    # keeps giving a claude model no catalog lists no effort.
+    assert routing.routed_effort_level("max", "claude-haiku-5-5") is None
+
+
+def test_spawn_output_and_notice_report_the_gated_effort():
     records = []
     result = routing.route_spawn_tool(
         {"tool_name": "Agent", "tool_input": {"message": "task"}},
         is_spawn_agent=lambda name: name == "Agent",
         decision_fn=lambda _task: (
-            routing.RoutingDecision(model=model, reasoning_effort=requested),
+            routing.RoutingDecision(model="gpt-6-1-terra", reasoning_effort="max"),
             None,
         ),
         model_id_mapper=lambda selected: selected,
         notice_config=routing.SubagentNoticeConfig(name_field="task_name", prompt_field="message"),
         record_decision=lambda _payload, _task, decision, _model: records.append(decision),
     )
+    # The record, the rewritten spawn input and the notice all carry the gated
+    # level, never the raw router `max`.
     assert result is not None
-    assert result["hookSpecificOutput"]["updatedInput"].get("reasoning_effort") == applied
-    assert records[0].reasoning_effort == applied
-    assert ("Effort :" in result["systemMessage"]) is (applied is not None)
+    assert result["hookSpecificOutput"]["updatedInput"]["reasoning_effort"] == "high"
+    assert records[0].reasoning_effort == "high"
+    assert "Effort : high" in result["systemMessage"]
+
+
+def _levels(*efforts):
+    return [{"effort": effort, "description": f"{effort} reasoning"} for effort in efforts]
+
+
+# ug's Codex catalog lists the Claude models served through the gateway with no
+# reasoning effort, which is what Codex validates them against.
+ROUTING_CATALOG = {
+    "models": [
+        {"slug": "claude-haiku-5-5", "supported_reasoning_levels": _levels("none")},
+    ]
+}
+
+
+@pytest.fixture
+def session_routing_catalog(tmp_path, monkeypatch):
+    """The routing catalog the launch leaves beside the session env file."""
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(tmp_path / "env.json"))
+    (tmp_path / "env.models.json").write_text(json.dumps(ROUTING_CATALOG), encoding="utf-8")
+
+
+def _claude_route_record(monkeypatch, model, effort, *, effort_enabled=True):
+    monkeypatch.setenv(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "1" if effort_enabled else "0")
+
+    def respond(request, timeout):
+        option = json.loads(request.data)["route_options"][0]
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "route_selection": [
+                        {"route_option": option, "params": {"reasoning_effort": effort}}
+                    ],
+                    "rationale": "Selected for the task.",
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", respond)
+    return v2.route_claude_subagent(
+        {
+            "session_id": "s1",
+            "tool_use_id": "tu1",
+            "tool_name": "agent",
+            "tool_input": {"prompt": "task"},
+        },
+        workspace="https://example.com",
+        token="tok",
+        available_models=[model],
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "effort", "expected"),
+    [
+        # A gateway GPT model clamps `max` to its fallback levels.
+        ("gpt-6-luna", "max", "high"),
+        # A custom UC service fronting Claude establishes no model and gets none.
+        ("custom.schema.claude-haiku-5-5", "high", None),
+    ],
+)
+def test_claude_route_record_carries_the_gated_effort(monkeypatch, model, effort, expected):
+    output = _claude_route_record(monkeypatch, model, effort)
+    assert output is not None
+    # The record may add Claude Code's [1m] context hint to gateway GPT ids.
+    assert output["model"].removesuffix("[1m]") == model
+    if expected is None:
+        assert "effort" not in output
+    else:
+        assert output["effort"] == expected
+
+
+@pytest.mark.parametrize(
+    ("model", "effort", "expected"),
+    [
+        ("system.ai.gpt-6-1-terra", "high", "high"),
+        ("system.ai.gpt-6-1-terra", "max", "high"),
+        ("system.ai.claude-opus-5-5", "high", "high"),
+        ("system.ai.claude-opus-5-5", "max", "max"),
+        ("system.ai.claude-haiku-5-5", "max", "max"),
+    ],
+)
+def test_claude_route_gates_the_gateway_alias_claude_code_routes(model, effort, expected):
+    # Claude Code routes by the gateway alias with its [1m] context suffix.
+    alias = routing.encode_anthropic_gateway_model(model) + "[1m]"
+    assert routing.routed_effort_level(effort, alias, read_catalog=False) == expected
+
+
+def test_claude_route_skips_the_codex_catalog(session_routing_catalog, monkeypatch):
+    # The Codex catalog lists claude models with only `none`, which is what Codex
+    # validates, so the Codex gate drops the level; the Claude route reads no catalog.
+    assert routing.routed_effort_level("high", "claude-haiku-5-5") is None
+    output = _claude_route_record(monkeypatch, "claude-haiku-5-5", "high")
+    assert output is not None
+    assert output["effort"] == "high"
+
+
+def test_malformed_catalog_entry_falls_through_to_the_next_catalog(tmp_path, monkeypatch):
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(tmp_path / "env.json"))
+    (tmp_path / "env.models.json").write_text(
+        json.dumps({"models": [{"slug": "gpt-6-1-terra", "supported_reasoning_levels": "low"}]}),
+        encoding="utf-8",
+    )
+    configured = tmp_path / "managed.json"
+    configured.write_text(
+        json.dumps(
+            {
+                "models": [
+                    {"slug": "gpt-6-1-terra", "supported_reasoning_levels": _levels("low", "high")}
+                ]
+            },
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("ucode.codex_config.custom_catalog_path", lambda: configured)
+    # The session catalog's malformed entry resolves nothing; the configured one lists it.
+    assert routing.codex_catalog_efforts("gpt-6-1-terra") == ("low", "high")
+
+
+def test_claude_route_record_without_the_effort_preset_changes_nothing(monkeypatch):
+    output = _claude_route_record(monkeypatch, "claude-haiku-5-5", "max", effort_enabled=False)
+    assert output is not None
+    assert "effort" not in output

@@ -369,12 +369,6 @@ def _wait_for_app_server(port: int, timeout: float) -> bool:
     return False
 
 
-def _claude_effort(effort: str | None) -> str | None:
-    """Claude's `max` needs the routed model's own level list, which the launch never
-    carries, so it falls back to the model's default; other levels pass through."""
-    return None if effort == "max" else effort
-
-
 def _switch_message(model: str, reason: str, effort: str | None = None) -> str:
     return routing.format_switch_message(model, reason, effort)
 
@@ -1158,17 +1152,11 @@ def _route_claude_subagent(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
         return complete(None)
-    route = replace(
-        route,
-        decision=replace(
-            route.decision, reasoning_effort=_claude_effort(route.decision.reasoning_effort)
-        ),
-    )
     decline = orchestrator.selective_decline(payload, route.routed_model, agent=AGENT_CLAUDE)
     if not decline:
         candidate = replace(
             route.decision,
-            reasoning_effort=_claude_effort(
+            reasoning_effort=(
                 selected_decision.reasoning_effort
                 if selected_decision is not None
                 else route.decision.reasoning_effort
@@ -1188,11 +1176,23 @@ def _route_claude_subagent(
             )
             pinned = replace(
                 pinned,
-                reasoning_effort=None
-                if explicit_effort
-                else _claude_effort(pinned.reasoning_effort),
+                reasoning_effort=None if explicit_effort else pinned.reasoning_effort,
             )
             route = replace(route, decision=pinned, routed_model=pinned.model)
+    if route.decision.reasoning_effort is not None:
+        # The record the mod reads, the decision record and the session log all carry
+        # the gated level, so every surface names the effort the child actually gets.
+        # The Claude route reads no Codex catalog: that catalog describes what Codex
+        # validates, and it lists claude models with none.
+        route = replace(
+            route,
+            decision=replace(
+                route.decision,
+                reasoning_effort=routing.routed_effort_level(
+                    route.decision.reasoning_effort, route.routed_model, read_catalog=False
+                ),
+            ),
+        )
     if audit_decision:
         audit_task = (
             routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
@@ -2006,7 +2006,7 @@ def launch_codex(
             binary,
             catalog_path,
             list(dict.fromkeys([*available_models, start_model])),
-            session_env_path.with_suffix(".models.json"),
+            routing.session_catalog_path(session_env_path),
             workspace=workspace,
             get_token=lambda: token,
         )

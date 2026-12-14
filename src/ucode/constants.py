@@ -71,6 +71,11 @@ CODEX_HOSTED_MODEL_EFFORTS = {
     "deepseek-v4-1-flash": ("low", "high", "xhigh", "max"),
 }
 
+# Fallback reasoning efforts for gateway GPT models no catalog lists natively;
+# pre-reasoning GPT-3/GPT-4 models accept none (see agents/codex_catalog.py).
+GPT_FALLBACK_EFFORTS = ("low", "medium", "high")
+PRE_REASONING_GPT_PREFIXES = ("gpt-3", "gpt-4")
+
 _NON_VERSION_DOT_RE = re.compile(r"(?<!\d)\.|\.(?!\d)")
 
 
