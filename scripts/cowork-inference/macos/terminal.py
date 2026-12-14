@@ -15,7 +15,9 @@ from guest_boot import GuestBootObserver
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
-PROBE_TIMEOUT_SECONDS = 900
+VM_STARTUP_TIMEOUT_SECONDS = 1500
+VM_WARMUP_TIMEOUT_SECONDS = 240
+PROBE_TIMEOUT_SECONDS = 900 + VM_STARTUP_TIMEOUT_SECONDS + VM_WARMUP_TIMEOUT_SECONDS
 PROBE_CLEANUP_SECONDS = 90
 REQUIRED_PROBE_ENVIRONMENT = (
     "UCODE_TEST_WORKSPACE",
@@ -31,6 +33,7 @@ OPTIONAL_PROBE_ENVIRONMENT = (
     "UG_COWORK_RELAY",
     "UG_COWORK_MCP",
     "UG_COWORK_ROUTING_BOOTSTRAP",
+    "UG_COWORK_REUSE_DESKTOP",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "GITHUB_RUN_ID",
     "GITHUB_RUN_ATTEMPT",
@@ -263,6 +266,7 @@ def run_terminal(capability="inference"):
         stages = {
             "UG gateway profile configured",
             "Gateway onboarding accepted",
+            "Cowork VM warm-up requested",
             "Cowork task screen ready",
             "Cowork model selected",
             "Start task requested",

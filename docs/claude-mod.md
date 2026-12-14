@@ -4,8 +4,42 @@ UG's Claude launcher loads `hooks/register.ts` through the existing launch-scope
 `ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
 newer is required.
 
+Orchestrated headless launches (`claude -p`/`isaac -p` with the orchestrator enabled) wait
+for background helpers by default on Claude Code 2.1.325 or newer, using a five-minute
+per-helper inactivity window. Set `UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS` to `0` to opt out
+or to another number of milliseconds to tune; five minutes is a starting point, not a
+measured default. The wait applies to the existing launch-scoped mod, including after
+routing is turned off in the session. Interactive sessions and launches with an explicit
+`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` keep their existing wait behavior, including zero.
+
+The mod tracks child output and tool activity locally, extending the finite native
+wait limit while work progresses. Quiet Bash calls keep their explicit timeout
+plus ten seconds for delivery; other quiet operations use the inactivity window.
+A child waiting on descendants is covered by their activity. Each running branch
+keeps its own deadline, so a stalled branch does not stop a healthy sibling.
+
+On inactivity, the mod requests one inspection in the parent conversation, limited
+to two model steps and 60 seconds within the caller's permissions and budget.
+Completion notifications still deliver results. The inspection can be the final
+answer if no later completion arrives; it does not prove that quiet work succeeded.
+No periodic model checks are added. A failed observation or abort stops supervision
+and blocks further inspection steps, leaving the last finite native limit in place.
+
+The native wait limit never falls below its ten-minute default. Clear, resume and
+exit restore the original setting unless another writer changed it. Keep the
+caller's normal cost and execution limits.
+
+When the session still ends with helpers running — after an opt-out, a host that
+cannot observe the session, or the wait limit — the answer-delivery wrapper prints
+`incomplete: N helper(s) still running: <agent ids>` to stderr and exits 1 instead
+of reporting success. This applies to orchestrated print launches whose output the
+wrapper buffers, including ones that opted out of the wait; launches reading
+`--input-format stream-json` keep the native live passthrough with its own exit
+status, and plain headless launches without the orchestrator do not run the
+wrapper at all.
+
 Managed routing and `--enable-smart-routing` default to
-`subagent_orch_savings_v0_blind_subagent_model`, with savings on and Auto off.
+`subagent_orch_savings_v1_blind_subagent_model`, with savings on and Auto off.
 Select `subagent_auto_savings_v0` explicitly for Auto with savings. `subagent_auto_v0` enables Auto without savings. The older
 `subagent_auto_v0_claude_only` version remains supported for Claude.
 The launcher derives its internal Auto flag and supplies the picker only for these Auto versions.
@@ -18,7 +52,12 @@ each `/smart-router on|off`, and hides once the next prompt's turn completes. Th
 input with the permission mode) carries `smart router ON` or `smart router OFF`, or
 `smart router ERROR (/smart-router logs for details)` once the startup check turns routing off
 until the next `/smart-router on|off`, followed by
-` · N subagents running` while Claude's native agent list has running agents (singular for one).
+` · N subagents running: <name> <model> <elapsed>, ...` while Claude's native agent list has
+running agents (singular for one). Names are the routing mod's animals; elapsed time counts from
+when the row first saw the helper and rounds down to 5 s steps, then minutes, then hours. Entries
+past a 90-character budget collapse to `+N more`. With
+`ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI=0` the model is left out. The model is the launched one from
+the spawn receipt. Helpers with no routing record list by their description and show no model.
 A failed startup check (any failure except HTTP 404) shows the same OFF band and ERROR hint, with the
 trailer `⚠ Smart Router couldn't validate this session's model list`. `/smart-router logs` lists it as
 `Failed to validate smart routing. Press enter for details.`, and its detail gives the reason.
@@ -39,8 +78,11 @@ The same entry point routes Agent/Task calls in a native `tool.call` hook. It pi
 call as JSON to `ug claude-router-hook route-subagent-mod`, whose argument list arrives in
 the `routeCommand` plugin option, and continues with the original input. The matching
 `agent.spawn` hook applies the selected model, preserving the agent's type, prompt,
-name and permissions. The routing response contains only `model` and `rationale`;
-the model retains Claude's `[1m]` context hint for eligible GPT models.
+name and permissions. The routing response carries `model` and `rationale`, and may add
+an `effort`, a `requires_exact_launch` flag and an orchestrator brief as `prompt`; the model
+retains Claude's `[1m]` context hint for eligible GPT models. A brief is used only when it
+ends with the parent's exact assignment and fits the size cap; otherwise the spawn keeps
+its own prompt.
 New native launches offer task roles without generated model-specific agent types.
 Smart Router chooses the execution model independently of the requested role or name.
 
@@ -48,9 +90,13 @@ Claude may review an Agent call server-side before a mod sees its streamed respo
 Claude's local auto-mode fallback check is on — the default, with
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY` and `DO_NOT_TRACK` unset —
 a native `turn.step` hook holds a reply that contains Agent calls until the router has
-answered for each one, then replaces only that `description` with
+answered for each one, then replaces that `description` with
 `<animal> · <model> · <task>` before the call is recorded, so the collapsed parallel-agent
-header and the task list show the routed label. The rewrite voids the server-side verdict,
+header and the task list show the routed label. When the router also returned a brief, the
+same rewrite replaces the `prompt` only if Claude's permission check returns `ask` for both
+the original and the rewritten call, so the local review still covers the exact prompt the
+child receives. If either check returns `allow` or `deny`, or fails, the brief is omitted and the
+original prompt is kept. The rewrite voids the server-side verdict,
 so the local fallback check re-approves the rewritten call; that is one extra local
 auto-mode check per routed launch. When the fallback check is off — any of those variables
 set, with Claude's own read: any non-empty value for the first two, 1/true/yes/on for
@@ -74,8 +120,8 @@ Known gap: Anthropic can turn the fallback check off server-side (the
 `tengu_bright_dragonfly` flag) with no environment variable, and the mod cannot detect that;
 those sessions still take the rewrite path and would see auto mode block the rewritten call.
 A host that reports no launch model is logged and its labels are not saved. Session-scoped
-display files keep the receipts across resume. Native task descriptions, full prompts, agent
-addresses and permissions are unchanged.
+display files keep the receipts across resume. Native task descriptions, agent addresses and
+permissions are unchanged, and prompts change only through the reviewed brief rewrite above.
 In subagent-only mode, the native tool description explains that a requested model
 outside the built-in choices does not prevent a general-purpose launch; the router
 selects an available execution model.
@@ -172,6 +218,26 @@ While an installed skill is directing the session, the routing hooks record it b
 session controls, and `tool.describe` keeps the routing guidance without the orchestrator advice.
 In orchestrated sessions a spawn of a `ug-smart-router:<role>` agent is refused while that skill is active, with the reason "an installed skill is directing this session; use its own agents or general-purpose", and the spawn does not run. Routing-only sessions keep their routed spawns.
 
+When the session's transcript shows a spawn of an agent type the caller defined (a plugin,
+project or user agent such as `~/.claude/agents/<name>.md`, not `ug-smart-router:` roles and
+not Claude Code's built-ins), the same hooks deliver a short step-aside instead of the
+workflow:
+"The caller's own agent types direct this session; follow their delegation protocol." A
+submitted prompt that names a plugin-qualified type (`plugin:agent`) gets its own
+turn-scoped notice for that turn; a bare project or user agent name in a prompt is not
+matched. The mention is deliberately turn-only — a question or a pasted log names agent
+types too, so only a recorded spawn settles the step-aside for the session — and the
+notice says so. A plugin the launch loads through `--plugin-dir` lives outside Claude's
+plugin cache, so the launch records those roots beside the session controls and the
+lookups read them. The spawn signal is recorded in the same sidecar as the
+installed-skill one, spawns of `ug-smart-router:` agents are not refused for it,
+and subagent routing stays on. Unlike an installed-skill session, the Agent tool
+description keeps the orchestrator's delegation advice for such sessions: a caller-agent
+session has no competing built-in delegation rules to suppress, and the notice's
+precedence rule covers that advice. The orchestrator context also labels itself as Unity
+Gateway guidance, not the user's words, and defers to delegation instructions from the
+user, CLAUDE.md, a skill, a plugin agent or the prompt.
+
 In eligible Smart Router Orchestrator launches, `tool.describe` replaces the native
 Agent/Task delegation advice with the orchestrator's instructions. It changes only the
 description, preserving the native input schema and execution. The host's `Usage notes`
@@ -264,6 +330,17 @@ A failed write attempts to restore prior values and reports failure; the native 
 
 The launch and explicit toggles replace any existing `smart_router_recipe_name` body field.
 The gateway must support body-recipe parsing.
+
+A ug-launched session gets a root `default_model` in its request body, routed or not. `ug`
+resolves it into the `UG_CLAUDE_DEFAULT_MODEL` marker, and the recipe mod copies a non-empty
+marker into `CLAUDE_CODE_EXTRA_BODY`:
+
+- The workspace's managed default (`state["claude_default_model"]`), if set.
+- Otherwise the first `env.ANTHROPIC_MODEL` across Claude's settings tiers (managed tier — `managed-settings.d` drop-ins over the base `managed-settings.json` — then project-local, project, user), then the first `model` across the same tiers. The managed `env.ANTHROPIC_MODEL` that ug itself last applied is skipped. `ucode-settings.json` is never read as a model source. Shell-exported `ANTHROPIC_MODEL` is not read either: only settings files are, as with `--model`.
+- An Auto alias reports its target from `modelOverrides` (managed, then `ucode-settings.json`) or ug's Auto configuration. An unverifiable target reports nothing and never falls through to a lower tier.
+- `--model`, budget recommendations, and ug's own picks never feed it. A non-empty marker replaces any existing `default_model` in the body. An empty marker sets nothing and keeps the caller's `default_model`; the mod never removes one. A nested `ug claude` with no default of its own, however, clears the parent ug session's inherited `default_model` at launch (only when it matches the parent's marker), so one workspace's default is never attributed to another; caller-set fields stay untouched.
+
+Relayed launches send it too.
 
 The baseline comes from native plugin options and survives `/clear`, `/compact`, and
 plugin reloads. Toggles affect future requests and newly spawned hooks; already running
@@ -415,12 +492,14 @@ audit; that event can omit its model. Existing records are not backfilled.
 
 Select `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model` for
 Claude savings with blinded subagent routing and orchestration. Select
+`subagent_orch_savings_v1_blind_subagent_model` for the same with the router policy layer
+(the default). Select
 `subagent_auto_savings_v0_claude_only` for Auto with savings; Codex stays unrouted.
 `subagent_auto_savings_v0` enables Auto and savings for both Claude and Codex.
 Other presets leave savings off.
 Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing flags
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
-`--enable-smart-routing` and managed routing default to `subagent_orch_savings_v0_blind_subagent_model`
+`--enable-smart-routing` and managed routing default to `subagent_orch_savings_v1_blind_subagent_model`
 unless another known version is selected.
 Savings amounts appear on demand. `/smart-router usage` opens a UG pane with actual and baseline
 estimated gateway costs and a request log. Each completed response shows its completion

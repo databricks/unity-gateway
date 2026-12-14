@@ -1,5 +1,10 @@
 """Shared UCode constants."""
 
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+
 TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 
 LOCALHOST = "localhost"
@@ -21,11 +26,16 @@ ENABLE_SMART_ROUTING_ENV_VAR = "ENABLE_SMART_ROUTING_V2"
 ENABLE_SUBAGENT_ROUTING_ENV_VAR = "ENABLE_SMART_ROUTING_SUBAGENT_ONLY"
 ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR = "ENABLE_SMART_ROUTING_SAVINGS"
 ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR = "ENABLE_SMART_ROUTER_ORCHESTRATOR"
+CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR = "UCODE_CLAUDE_ORCHESTRATOR_EPOCH"
 ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR = "ENABLE_SMART_ROUTER_AUTO_MODE"
 ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR = "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI"
+ENABLE_SMART_ROUTING_EFFORT_ENV_VAR = "ENABLE_SMART_ROUTING_EFFORT"
 # Internal routing policy layer for routes:select, set only by the
 # SMART_ROUTER_CONFIG_VERSION preset resolver — never a user-facing knob.
 ROUTER_POLICIES_VERSION_ENV_VAR = "ROUTER_POLICIES_VERSION"
+# Root model and price cache that the orchestrator compares routed children against.
+SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR = "UCODE_ORCHESTRATOR_ROOT_MODEL"
+SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR = "UCODE_ORCHESTRATOR_PRICE_CACHE"
 SMART_ROUTER_CONFIG_VERSION_ENV_VAR = "SMART_ROUTER_CONFIG_VERSION"
 ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR = "ISAAC_SMART_ROUTER_FEEDBACK"
 SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING_ENV_VAR = (
@@ -40,10 +50,46 @@ SMART_ROUTING_ENV_KEYS = (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ROUTER_POLICIES_VERSION_ENV_VAR,
 )
+# The orchestrator's root model and price cache stay out of SMART_ROUTING_ENV_KEYS:
+# they are launch-scoped values the launcher derives per session (never presets, and
+# never inherited by a child agent's launch, which derives its own), so each launch
+# captures and restores them itself instead of the preset machinery zeroing them.
 
 MODEL_PROVIDER_SERVICE_HEADER = "Databricks-Model-Provider-Service"
+
+# Reasoning efforts hosted models accept, keyed by canonical family prefix
+# (see match_codex_hosted_model and agents/codex_catalog.py). Suffixed variants
+# inherit their longest matching family key; models outside it keep Codex's native GPT levels.
+CODEX_HOSTED_MODEL_EFFORTS = {
+    "glm-5-2": ("high", "max"),
+    "glm-5-3": ("low", "high", "max"),
+    "glm-5-3-flash": ("low", "high", "max"),
+    "kimi-k3": ("low", "high", "max"),
+    "deepseek-v4-1-flash": ("low", "high", "xhigh", "max"),
+}
+
+_NON_VERSION_DOT_RE = re.compile(r"(?<!\d)\.|\.(?!\d)")
+
+
+def match_codex_hosted_model[T](model: str, table: Mapping[str, T]) -> T | None:
+    """Resolve a hosted Codex model slug by exact key or longest hyphen-bounded prefix."""
+    stripped = model.removeprefix("system.ai.").removeprefix("databricks-")
+    if "/" in stripped or _NON_VERSION_DOT_RE.search(stripped):
+        return None
+    key = stripped.replace(".", "-")
+    if key in table:
+        return table[key]
+    best_prefix = ""
+    best_value: T | None = None
+    for prefix, value in table.items():
+        if key.startswith(f"{prefix}-") and len(prefix) > len(best_prefix):
+            best_prefix = prefix
+            best_value = value
+    return best_value
+
 
 # Unity Gateway API types, as a model service lists them in `supported_api_types` and a Model
 # Provider Service target in `native_api_types`.
@@ -68,6 +114,9 @@ AI_GATEWAY_REQUEST_TAGS_ENV_VAR = "AI_GATEWAY_REQUEST_TAGS"
 UG_HEADERS_ENV_VAR = "UG_HEADERS"
 # Launch-scoped opt-in to the Unity Gateway's server-side Anthropic web search for Claude Code.
 UG_CLAUDE_SERVER_SIDE_WEB_SEARCH_ENV_VAR = "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH"
+# Inactivity window (ms) the orchestrated headless Claude mod waits per background helper.
+# The launcher sets a default for print-mode orchestrated launches; "0" opts out.
+UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR = "UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS"
 # Opt-in to pulling workspace coding agent configs marked opt_in_only=true.
 UG_FORCE_AGENT_CONFIG_ENV_VAR = "UG_FORCE_AGENT_CONFIG"
 # Saved by `ug configure --enable-server-side-web-search`; absent means off.

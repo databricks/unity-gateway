@@ -328,13 +328,16 @@ time.sleep(30)
         "completed",
         "completed_empty_history",
         "completed_latest",
+        "completed_latest_lowercase",
         "running_latest",
+        "mixed_latest_lowercase",
         "mixed_latest",
         "scheduled_latest",
         "partial_latest",
         "empty_latest",
         "transcript_latest",
         "detail",
+        "detail_lowercase",
         "routed_detail",
         "resumed",
         "running",
@@ -419,14 +422,23 @@ def test_claude_waits_for_background_task_completion_before_exit(tmp_path, view)
     views["empty_latest"] = (
         "Background\n\nCompleted\n\n↑/↓ to navigate · Enter to view · Esc to close"
     )
+    # 2.1.341 lowercases the footer key names; running rows must still keep the wait open.
+    for name in ("completed_latest", "mixed_latest", "detail"):
+        views[f"{name}_lowercase"] = (
+            views[name]
+            .replace("Enter to view · Esc", "enter to view · esc")
+            .replace("Esc/Enter/Space", "esc/enter/space")
+        )
     views["resumed"] = views["mixed"]
     complete = view in (
         "empty",
         "completed",
         "completed_empty_history",
         "completed_latest",
+        "completed_latest_lowercase",
         "nonempty_history",
         "detail",
+        "detail_lowercase",
         "routed_detail",
         "resumed",
     )

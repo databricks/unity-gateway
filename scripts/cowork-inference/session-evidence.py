@@ -160,6 +160,84 @@ def matches_task_prompt(records, task):
     )
 
 
+def task_work_complete(records, task):
+    prompt_index = next(
+        (
+            index
+            for index, record in enumerate(records)
+            if isinstance(record, dict)
+            and isinstance(message := record.get("message"), dict)
+            and message.get("role") == "user"
+            and task["prompt"] in content_text(message.get("content", []))
+        ),
+        None,
+    )
+    if prompt_index is None:
+        return False
+    finished_turns = [
+        index
+        for index, record in enumerate(records[prompt_index + 1 :], prompt_index + 1)
+        if isinstance(record, dict)
+        and isinstance(message := record.get("message"), dict)
+        and message.get("role") == "assistant"
+        and message.get("model") != SYNTHETIC_MODEL
+        and message.get("stop_reason") == "end_turn"
+        and content_text(message.get("content")).strip()
+    ]
+    if not finished_turns:
+        return False
+
+    finished_turn = finished_turns[-1]
+    task_records = records[prompt_index:]
+    last_activity = prompt_index
+    calls = {}
+    results = set()
+    receipts = {}
+    for index, record in enumerate(task_records, prompt_index):
+        message = record.get("message") if isinstance(record, dict) else None
+        if isinstance(message, dict) and message.get("role") in {"assistant", "user"}:
+            last_activity = index
+        if isinstance(record, dict) and (
+            "toolUseResult" in record
+            or record.get("subtype") == "local_command"
+            or "local_command_run" in record
+            or "commandRun" in record
+        ):
+            last_activity = index
+        blocks = content_blocks(message.get("content") if isinstance(message, dict) else None)
+        for block in blocks:
+            if block.get("type") == "tool_result":
+                tool_use_id = block.get("tool_use_id")
+                if not isinstance(tool_use_id, str) or not tool_use_id:
+                    return False
+                results.add(tool_use_id)
+                receipt = record.get("toolUseResult")
+                if isinstance(receipt, dict):
+                    receipts[tool_use_id] = receipt
+            if block.get("type") == "tool_use":
+                tool_use_id = block.get("id")
+                if not isinstance(tool_use_id, str) or not tool_use_id:
+                    return False
+                if (
+                    block.get("name") not in {"Agent", "Task"}
+                    and isinstance(block.get("input"), dict)
+                    and block["input"].get("run_in_background") is True
+                ):
+                    return False
+                calls[tool_use_id] = block
+    if last_activity != finished_turn:
+        return False
+    if calls.keys() - results:
+        return False
+    if results - calls.keys():
+        return False
+    return all(
+        calls[tool_use_id].get("name") not in {"Agent", "Task"}
+        or receipts.get(tool_use_id, {}).get("status") == "completed"
+        for tool_use_id in calls
+    )
+
+
 def model_keyword(model):
     if not isinstance(model, str):
         return ""
@@ -557,7 +635,11 @@ def inspect_sessions(root, task):
         else:
             result = evaluate(records, task)
         if result["status"] != "pending":
-            return {**result, "transcript": str(path)}
+            return {
+                **result,
+                "workComplete": task_work_complete(records, task),
+                "transcript": str(path),
+            }
         if "transcript" not in pending and matches_task_prompt(records, task):
             pending = {**result, "transcript": str(path)}
     return pending

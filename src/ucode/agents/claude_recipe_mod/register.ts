@@ -1,5 +1,7 @@
 import type { EngineInterface, On } from 'claude-code';
-import { DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD } from './constants.ts';
+import {
+  DEFAULT_MODEL_FIELD, DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD,
+} from './constants.ts';
 import { mergeExtraBody } from './extra-body.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 
@@ -8,8 +10,43 @@ import { isRoutingEnabled } from './routing-state.ts';
 // beside ug-headers as the organization's mod and lists it with it in the managed prepend tier.
 // A `/smart-router` toggle lands in the environment during its command, and this mod re-reads
 // the flags on every turn step, so the next request carries it whatever the order of the mods.
-// Only the recipe field is managed: every other request field is preserved, and a session ug did
-// not route is left untouched.
+// Only the recipe and `default_model` body fields are managed, and neither is ever removed.
+// The mod also tags Claude's entrypoint for published configurations.
+
+// Preserve Claude's entrypoint for gateway interaction-mode parsing.
+export function withEntrypoint(headers: string | undefined, interactive: boolean | undefined, runningVersion?: string): string | undefined {
+  if (headers === undefined || typeof interactive !== 'boolean') return undefined;
+  const lines = headers.split(/\r?\n/);
+  const index = lines.findIndex((line) => /^user-agent\s*:/i.test(line));
+  if (index < 0) return undefined;
+  const value = lines[index].slice(lines[index].indexOf(':') + 1).trim();
+  const configuredVersion = /^ucode\/\S+ claude\/(unknown|\d[A-Za-z0-9._+-]*)(?=\s|$)/.exec(value)?.[1];
+  if (!configuredVersion) return undefined;
+  const owned = /(?:^|\s)claude-code\/\S+ \(external, (?:cli|sdk-cli)\)(?=\s|$)/.exec(value);
+  const remaining = owned ? value.slice(0, owned.index) + value.slice(owned.index + owned[0].length) : value;
+  if (/(?:^|\s)claude-(?:cli|code)\//i.test(remaining)) return undefined;
+  const validVersion = /^\d[A-Za-z0-9._+-]*$/;
+  const version = [runningVersion, configuredVersion].find((v) => v !== undefined && validVersion.test(v));
+  if (!version) return undefined;
+  const token = `claude-code/${version} (external, ${interactive ? 'cli' : 'sdk-cli'})`;
+  const insertAt = /\s+\([^()]*;[^()]*\)$/.exec(value)?.index ?? value.length;
+  const tagged = owned
+    ? `${value.slice(0, owned.index)} ${token}${value.slice(owned.index + owned[0].length)}`
+    : `${value.slice(0, insertAt)} ${token}${value.slice(insertAt)}`;
+  if (tagged === value) return undefined;
+  lines[index] = `User-Agent: ${tagged}`;
+  return lines.join(headers.includes('\r\n') ? '\r\n' : '\n');
+}
+
+async function applyEntrypoint($: EngineInterface, interactive: boolean | undefined, version: string | undefined): Promise<void> {
+  try {
+    const headers = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
+    const tagged = withEntrypoint(headers, interactive, version);
+    if (tagged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', tagged);
+  } catch {
+    // Attribution is best-effort; never block the recipe or the turn.
+  }
+}
 
 async function routingFlags($: EngineInterface): Promise<Record<string, unknown> | null> {
   // Claude's capability scanner requires literal environment-variable names.
@@ -48,35 +85,48 @@ async function childStateKey($: EngineInterface, agentId: string): Promise<strin
   return `cowork:${await $.session.id()}:${agentId}`;
 }
 
-async function apply($: EngineInterface, flags?: Record<string, unknown> | null, recordDisabledRecipe = false): Promise<void> {
+async function apply(
+  $: EngineInterface,
+  flags?: Record<string, unknown> | null,
+  recordDisabledRecipe = false,
+): Promise<void> {
   if (flags === undefined) flags = await routingFlags($);
-  if (flags === null) return;
+  const rawDefaultModel = await $.env.get('UG_CLAUDE_DEFAULT_MODEL');
+  const defaultModel = typeof rawDefaultModel === 'string' ? rawDefaultModel.trim() : '';
+  // A ug launch carries routing flags or its default-model marker; neither means the
+  // session is not ug's, and its body is left alone. The marker is inherited by a plain
+  // claude subprocess of a ug session, which counts as part of that session.
+  if (flags === null && !defaultModel) return;
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
-  let recipe: string;
-  if (isRoutingEnabled(flags)) {
-    const configured = await $.env.get('SMART_ROUTER_NAME');
-    recipe = typeof configured === 'string' && configured.trim() ? configured : DEFAULT_RECIPE;
-  } else if (recordDisabledRecipe) {
-    // Explicit task controls record off even when a settings reload dropped the recipe field.
-    recipe = DISABLED_RECIPE;
-  } else {
-    // Only replace a recipe that is already there: a session that never routed keeps its body.
-    try {
-      const body = JSON.parse(current ?? '{}');
-      if (!body || typeof body !== 'object' || Array.isArray(body) || !(RECIPE_FIELD in body)) {
-        return;
-      }
-    } catch {
-      return;
-    }
-    recipe = DISABLED_RECIPE;
-  }
-  let merged: string;
+  let body: Record<string, unknown>;
   try {
-    merged = mergeExtraBody(current, {[RECIPE_FIELD]: recipe});
+    const parsed: unknown = current ? JSON.parse(current) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    body = parsed as Record<string, unknown>;
   } catch {
     return; // A caller body that is not a JSON object is left alone.
   }
+  // The recipe: a routed session carries one, a disabled session only rewrites one already
+  // there, and a body ug never routed gains none. `flags !== null` is checked directly so
+  // strict TypeScript narrows `flags` past its reassignment above.
+  let recipe: string | undefined;
+  if (flags !== null && isRoutingEnabled(flags)) {
+    const configured = await $.env.get('SMART_ROUTER_NAME');
+    recipe = typeof configured === 'string' && configured.trim() ? configured : DEFAULT_RECIPE;
+  } else if (flags !== null && recordDisabledRecipe) {
+    // Explicit task controls record off even when a settings reload dropped the recipe field;
+    // a session carrying only the marker never routed, so nothing is recorded for it.
+    recipe = DISABLED_RECIPE;
+  } else if (flags !== null && RECIPE_FIELD in body) {
+    recipe = DISABLED_RECIPE;
+  }
+  // An empty marker sets nothing, so a caller's `default_model` stays.
+  const fields: Record<string, unknown> = {};
+  if (recipe !== undefined && body[RECIPE_FIELD] !== recipe) fields[RECIPE_FIELD] = recipe;
+  if (defaultModel && body[DEFAULT_MODEL_FIELD] !== defaultModel) fields[DEFAULT_MODEL_FIELD] = defaultModel;
+  // Nothing added or removed leaves the caller's body byte-identical.
+  if (Object.keys(fields).length === 0) return;
+  const merged = mergeExtraBody(current, fields);
   if (merged !== current) await $.env.set('CLAUDE_CODE_EXTRA_BODY', merged);
 }
 
@@ -85,6 +135,8 @@ export function register(on: On): void {
   const children = new Map<string, Record<string, unknown>>();
   let currentMainTurn: string | undefined;
   let coworkInitialized = false;
+  let interactive: boolean | undefined;
+  let runningVersion: string | undefined;
   on('env.set', {name: 'SMART_ROUTER_NAME'}, async ($, e, next) => {
     const result = await next(e);
     // Cowork can load its module after session.start and after the policy's first turn.step.
@@ -110,12 +162,20 @@ export function register(on: On): void {
   });
 
   on('session.start', async ($, e, next) => {
+    interactive = typeof e.isInteractive === 'boolean' ? e.isInteractive : undefined;
+    try {
+      runningVersion = (await $.session.version()).version;
+    } catch {
+      runningVersion = undefined;
+    }
+    await applyEntrypoint($, interactive, runningVersion);
     await apply($);
     return next(e);
   });
   // Claude rebuilds its client per request and a settings reload resets the variable, so add the
   // recipe again before each one.
   on('turn.step', async function* ($, e, next) {
+    await applyEntrypoint($, interactive, runningVersion);
     if (!e.agentId) currentMainTurn = e.turnId;
     if (await isCowork($)) {
       coworkInitialized = true;

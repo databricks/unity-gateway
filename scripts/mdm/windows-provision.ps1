@@ -7,7 +7,7 @@ param(
   [string]$ClientSecret = $env:DATABRICKS_CLIENT_SECRET,
   [string]$Principal = $env:UG_PRINCIPAL,
   [string]$Group = $env:UG_GROUPS,
-  [string]$UgRef = '4504ca99115801f033149dc92d936ed80a2246f9',
+  [string]$UgRef = 'main',
   [switch]$Uninstall
 )
 

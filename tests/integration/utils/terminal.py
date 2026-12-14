@@ -112,7 +112,8 @@ def codex_command_approval_pending(screen: str, expected_command: str | tuple[st
 def _claude_background_task_menu(text):
     return re.search(
         r"(?ms)^[ \t]*Background[ \t]*\n(.*?)"
-        r"^[ \t]*↑/↓ to (?:select|navigate) · Enter to view · Esc to close[ \t]*\s*\Z",
+        # 2.1.341 lowercases the key names in both footers.
+        r"^[ \t]*↑/↓ to (?:select|navigate) · [Ee]nter to view · [Ee]sc to close[ \t]*\s*\Z",
         text,
     )
 
@@ -121,7 +122,7 @@ def _claude_background_task_detail(text):
     # With a single task, /tasks opens that task's detail panel instead of the list.
     return re.search(
         r"(?ms)^[ \t]*[^\s\n][^\n]* › [^\n]+\n[ \t]*(\S[^\n]*?)[ \t]*\n.*"
-        r"^[ \t]*← to go back · Esc/Enter/Space to close.*\Z",
+        r"^[ \t]*← to go back · [Ee]sc/[Ee]nter/[Ss]pace to close.*\Z",
         text,
     )
 

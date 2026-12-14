@@ -140,6 +140,51 @@ for (const [show, auto] of [['0', false], ['1', true], ['1', false]] as const) {
   });
 }
 
+for (const show of ['1', '0'] as const) {
+  test(`the hint row names a routed helper, and its model only when the display flag is 1 (${show})`, {
+    options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: show, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' },
+  }, async ($, on) => {
+    const tails: string[] = [];
+    on('session.id', () => ({ value: 'session-1' }));
+    on('env.get', ($, e) => ({ value: e.name === 'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI' ? show
+      : e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
+    on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.glm-5-3-flash', rationale: 'r',
+    }) } }));
+    on('tool.call', () => ({ result: 'ok' }));
+    // The launch receipt names a different model than the selection: the row reports
+    // what actually runs, not the selection the router made.
+    on('agent.spawn', () => ({ agentId: 'child-1', model: 'claude-sonnet-5' }));
+    on('fs.write', () => ({ value: undefined }));
+    on('clock.now', () => ({ value: 10_000 }));
+    on('clock.every', () => ({ value: { cancel: () => {} } }));
+    on('agent.list', () => ({ value: [
+      { id: 'child-1', description: 'x', type: 'Explore', status: 'running' },
+      { id: 'plain', description: 'Explore \u001b[31mdocs\nnow', type: 'Explore', status: 'running' },
+      { id: 'blank', description: '', type: 'Explore', status: 'running' },
+    ] }));
+    on('ui.render', { component: 'PromptHint' }, ($, e) => {
+      tails.push(e.props.tail);
+      return $.ui.resolve(e).Text({ children: ['hint'] });
+    });
+    await $.tool.call({ tool: 'Agent', tool_use_id: 'hint-call', ...originalInput });
+    await $.agent.spawn({
+      tool_use_id: 'hint-call', prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel: 'parent', provider: { plugin: 'engine', tier: 'core' },
+      background: false, fork: false, name: 'hint-call', permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace',
+    });
+    await $.ui.mount({ ...panel, component: 'PromptHint', props: { tail: '' } });
+    const tail = String(tails.at(-1));
+    // The unrouted helper lists by its description with no model in either mode; the
+    // description is stripped to one line and a blank one falls back to a bare label.
+    // The routed helper names the launched model, never the selected one.
+    expect(tail).toMatch(show === '1'
+      ? /3 subagents running: [A-Z][a-z]+(?: 2)? claude-sonnet-5 0s, Explore docs now 0s, helper 0s$/
+      : /3 subagents running: [A-Z][a-z]+(?: 2)? 0s, Explore docs now 0s, helper 0s$/);
+    expect(tail).not.toContain('glm-5-3-flash');
+  });
+}
+
 test('selected model displays the model name without a gateway alias', async ($, on) => {
   const models = [
     ['anthropic-aigw-77df06ea-system.ai.glm-5-3-flash', 'glm-5-3-flash'],
@@ -1483,4 +1528,243 @@ test('a consumer that stops reading closes the reply stream beneath', async ($, 
   await stream.next();
   await stream.return(undefined);
   expect(closed).toBe(true);
+});
+
+test('the routed effort rides the spawn unless the caller already set one', async ($, on) => {
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['Native content'] }));
+  const spawns: any[] = [];
+  const receipts: any[] = [];
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_AGENT_LABELS_DIR' ? '/labels' : undefined }));
+  let routedEffort: string | undefined = 'high';
+  on('session.id', () => ({ value: 'session-effort' }));
+  on('process.run', async () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+    ...(routedEffort ? { effort: routedEffort } : {}),
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { model: 'claude-sonnet-5', agentId: `child-${e.tool_use_id}` }; });
+  on('fs.write', ($, e) => { receipts.push(e); return { value: undefined }; });
+  on('ui.log', () => ({ value: undefined }));
+  const spawnEvent = (tool_use_id: string, effort?: string) => ({
+    tool_use_id, prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' as const }, background: false, fork: false,
+    name: 'caller-address', permissionMode: 'default' as const,
+    parentAgentId: 'main', cwd: '/workspace', ...(effort ? { effort } : {}),
+  });
+  // The router sent an effort: the spawn carries it alongside the routed model.
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'effort-call', ...originalInput });
+  await $.agent.spawn(spawnEvent('effort-call', 'medium'));
+  expect(spawns[0].model).toBe('system.ai.claude-sonnet-5');
+  expect(spawns[0].effort).toBe('high');
+  expect(receipts.some(r => r.path === '/labels/session-effort/effort-effort-call.json' && JSON.parse(r.text).effort === 'high' && JSON.parse(r.text).routed === true)).toBe(true);
+  // The router sent none: the spawn event is untouched, exactly as before.
+  routedEffort = undefined;
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'no-effort-call', ...originalInput });
+  await $.agent.spawn(spawnEvent('no-effort-call'));
+  expect('effort' in spawns[1]).toBe(false);
+  // An inherited spawn effort yields to the routed choice and its receipt.
+  routedEffort = 'high';
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'explicit-call', ...originalInput });
+  await $.agent.spawn(spawnEvent('explicit-call', 'low'));
+  expect(spawns[2].effort).toBe('high');
+  expect(receipts.some(r => r.path === '/labels/session-effort/effort-explicit-call.json' && JSON.parse(r.text).effort === 'high' && JSON.parse(r.text).routed === true)).toBe(true);
+  // The receipt lives in the mod's runtime; the card shows what it recorded.
+  const card = await $.ui.mount(row('explicit-call'));
+  const cardTree = JSON.stringify(await card.drawn());
+  expect(cardTree).toContain('Effort:');
+  expect(cardTree).toContain('high');
+  await card.unmount();
+});
+
+test('a non-Claude routed model keeps its native effort unchanged', async ($, on) => {
+  const spawns: any[] = [];
+  on('session.id', () => ({ value: 'non-claude-effort' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.gpt-6-1', rationale: 'Task', effort: 'high',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { model: e.model, agentId: 'child' }; });
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  for (const [id, effort] of [['non-claude-unset', undefined], ['non-claude-parent', 'low']] as const) {
+    await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
+    await $.agent.spawn({
+      tool_use_id: id, prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel: 'system.ai.gpt-6-1',
+      provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+      permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', ...(effort ? { effort } : {}),
+    });
+  }
+  expect('effort' in spawns[0]).toBe(false);
+  expect(spawns[1].effort).toBe('low');
+});
+
+test('parent effort does not override a routed effort', async ($, on) => {
+  let spawned: any;
+  on('session.id', () => ({ value: 'parent-effort' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'high',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawned = e; return { model: 'claude-sonnet-5', agentId: 'child' }; });
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'parent-effort', ...originalInput });
+  await $.agent.spawn({
+    tool_use_id: 'parent-effort', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+  });
+  expect(spawned.effort).toBe('high');
+});
+
+test('routed effort only replaces a native level for the same model', async ($, on) => {
+  const spawns: any[] = [];
+  let proposed = 'high';
+  on('session.id', () => ({ value: 'native-capability' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: proposed,
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { model: e.model, agentId: 'child' }; });
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  const spawn = async (id: string, parentModel: string, effort?: string) => {
+    await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
+    await $.agent.spawn({
+      tool_use_id: id, prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel,
+      provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+      permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', ...(effort ? { effort } : {}),
+    });
+  };
+  await spawn('same-model', 'system.ai.claude-sonnet-5', 'low');
+  await spawn('no-native-effort', 'system.ai.claude-sonnet-5');
+  await spawn('different-model', 'system.ai.claude-opus-5', 'low');
+  proposed = 'xhigh';
+  await spawn('xhigh', 'system.ai.claude-sonnet-5', 'low');
+  proposed = 'max';
+  await spawn('max', 'system.ai.claude-sonnet-5', 'low');
+  expect(spawns[0].effort).toBe('high');
+  expect('effort' in spawns[1]).toBe(false);
+  expect(spawns[2].effort).toBe('low');
+  expect(spawns[3].effort).toBe('low');
+  expect(spawns[4].effort).toBe('low');
+});
+
+test('missing or invalid parent model preserves effort and allows the spawn', async ($, on) => {
+  const spawns: any[] = [];
+  on('session.id', () => ({ value: 'invalid-parent' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'high',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { model: e.model, agentId: 'child' }; });
+  on('ui.log', () => ({ value: undefined }));
+  for (const [id, parentModel] of [['missing-parent', undefined], ['invalid-parent', 42]] as const) {
+    await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
+    await $.agent.spawn({
+      tool_use_id: id, prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel,
+      provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+      permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+    } as any);
+  }
+  expect(spawns.length).toBe(2);
+  expect(spawns[0].effort).toBe('low');
+  expect(spawns[1].effort).toBe('low');
+});
+
+test('explicit reasoning_effort prevents a routed override', async ($, on) => {
+  let spawned: any;
+  on('session.id', () => ({ value: 'explicit-effort' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'high',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawned = e; return { model: 'claude-sonnet-5', agentId: 'child' }; });
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'explicit-reasoning', ...originalInput, reasoning_effort: 'low' });
+  await $.agent.spawn({
+    tool_use_id: 'explicit-reasoning', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+  });
+  expect(spawned.effort).toBe('low');
+});
+
+test('effort is shown only after a successful spawn', async ($, on) => {
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['Native content'] }));
+  on('session.id', () => ({ value: 'effort-pending' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'high',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', () => ({ deny: 'Denied' }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'denied-effort', ...originalInput });
+  const ui = await $.ui.mount(row('denied-effort'));
+  expect(JSON.stringify(await ui.drawn())).not.toContain('Effort:');
+  await $.agent.spawn({
+    tool_use_id: 'denied-effort', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+  });
+  expect(JSON.stringify(await ui.drawn())).not.toContain('Effort:');
+  await ui.unmount();
+});
+
+test('unknown router effort never reaches the spawn', async ($, on) => {
+  let spawned: any;
+  on('session.id', () => ({ value: 'unknown-effort' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'turbo',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawned = e; return { model: 'claude-sonnet-5', agentId: 'child' }; });
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'unknown-effort', ...originalInput });
+  await $.agent.spawn({
+    tool_use_id: 'unknown-effort', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+  });
+  expect(spawned.effort).toBe('low');
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'unknown-effort-unset', ...originalInput });
+  await $.agent.spawn({
+    tool_use_id: 'unknown-effort-unset', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace',
+  });
+  expect('effort' in spawned).toBe(false);
+});
+
+test('the spawn receipt belongs to the session that made the decision', async ($, on) => {
+  let sessionId = 'session-one';
+  const writes: any[] = [];
+  on('session.id', () => ({ value: sessionId }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_AGENT_LABELS_DIR' ? '/labels' : undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'high',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5', agentId: 'child' }));
+  on('fs.write', ($, e) => { writes.push(e); return { value: undefined }; });
+  on('ui.log', () => ({ value: undefined }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'call-session', ...originalInput });
+  sessionId = 'session-two';
+  await $.agent.spawn({
+    tool_use_id: 'call-session', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+  });
+  expect(writes.some(w => w.path === '/labels/session-one/effort-call-session.json' && JSON.parse(w.text).session_id === 'session-one')).toBe(true);
 });

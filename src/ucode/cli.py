@@ -643,6 +643,24 @@ GATEWAY_VERIFICATION_STATE_KEY = "gateway_verified"
 GATEWAY_VERIFICATION_TTL_SECONDS = 7 * 24 * 60 * 60
 
 
+def _select_web_search_model(models: list[str], workspace: str, token: str) -> str | None:
+    if not models:
+        models, _ = discover_codex_models(workspace, token)
+    return claude_agent.select_web_search_model(models)
+
+
+def _fetch_and_save_web_search_model(state: dict) -> None:
+    with spinner("Fetching available models..."):
+        workspace = state["workspace"]
+        token = get_databricks_token(workspace, state_cli_profile(state))
+        _, models, _, _, _ = discover_model_services(workspace, token)
+        web_search_model = _select_web_search_model(models, workspace, token)
+    if not web_search_model:
+        return
+    state["web_search_model"] = web_search_model
+    save_state(state)
+
+
 def configure_shared_state(
     workspace: str,
     profile: str | None = None,
@@ -656,6 +674,7 @@ def configure_shared_state(
     clear_custom_oauth: bool = False,
     claude_server_side_web_search: bool | None = None,
     allow_cached_gateway_verification: bool = False,
+    require_web_search_model: bool = True,
 ) -> dict:
     """Log into Databricks, verify Unity Gateway, fetch model lists, persist state.
 
@@ -678,7 +697,9 @@ def configure_shared_state(
     If allow_cached_gateway_verification is True (warm launches that skip model discovery),
     a successful Unity Gateway probe recorded within ``GATEWAY_VERIFICATION_TTL_SECONDS`` by
     the same ug version for the same workspace, profile and auth configuration skips the probe
-    and the web-search model lookup when one is already saved. Auth validation still runs.
+    and the web-search model lookup when one is already saved or this launch skips that lookup.
+    Auth validation still runs. When a web-search lookup is needed, a missing saved model still
+    forces the live probe.
     Only CLI and custom OAuth launches use the cache: PAT and external-bearer launches always
     probe live, because their auth validation never calls the workspace.
     """
@@ -859,6 +880,7 @@ def configure_shared_state(
         or "copilot" in tools
         or "pi" in tools
     )
+    search_model_required = want_claude and (not skip_model_discovery or require_web_search_model)
     cacheable_auth = auth_mode in ("cli", "custom_oauth")
     verification = state.get(GATEWAY_VERIFICATION_STATE_KEY)
     if not isinstance(verification, dict):
@@ -874,7 +896,7 @@ def configure_shared_state(
         and (verification.get("profile"), verification.get("auth"), verification.get("version"))
         == (profile, auth_mode, ug_version())
         and verification.get("custom_oauth") == oauth_verification
-        and not (want_claude and not state.get("web_search_model"))
+        and not (search_model_required and not state.get("web_search_model"))
     )
 
     def clear_saved_gateway_verification() -> None:
@@ -892,7 +914,7 @@ def configure_shared_state(
             token = get_databricks_token(workspace, profile)
         # The listing is independent of the probe, so overlap the two round trips. The probe still
         # gates the launch; its failure abandons the listing rather than waiting for it.
-        needs_web_search_model = want_claude and not gateway_verified
+        needs_web_search_model = search_model_required and not gateway_verified
         needs_model_listing = not skip_model_discovery or needs_web_search_model
         model_services_discovery = (
             _start_in_background(discover_model_services, workspace, token)
@@ -964,9 +986,7 @@ def configure_shared_state(
             with spinner("Fetching available models..."):
                 assert model_services_discovery is not None
                 _, ws_models, _, _, _ = model_services_discovery.result()
-                if not ws_models:
-                    ws_models, _ = discover_codex_models(workspace, token)
-            web_search_model = claude_agent.select_web_search_model(ws_models)
+            web_search_model = _select_web_search_model(ws_models, workspace, token)
     else:
         # UC-first, best-effort: one UC model-services call yields all families
         # as `system.ai.<model-name>` ids, bucketed by name. If a family comes
@@ -5158,19 +5178,24 @@ def _launch_tool(
                 state, state_cli_profile(state), **picker_catalog_scope
             )
 
+        skip_model_discovery = _skip_model_discovery(
+            managed,
+            tool,
+            provider=provider,
+            managed_parent_schema=managed_parent_schema,
+            family_defaults=family_defaults,
+        )
+        server_side_search = tool == AGENT_CLAUDE and claude_agent.use_server_side_web_search(
+            state, warn=False
+        )
         state = configure_shared_state(
             state["workspace"],
             profile=state.get("profile"),
             tools=[tool],
-            skip_model_discovery=_skip_model_discovery(
-                managed,
-                tool,
-                provider=provider,
-                managed_parent_schema=managed_parent_schema,
-                family_defaults=family_defaults,
-            ),
+            skip_model_discovery=skip_model_discovery,
             skip_preflight=skip_preflight,
             allow_cached_gateway_verification=not needs_auto_configure,
+            require_web_search_model=not server_side_search,
             **configure_kwargs,
         )
         # An admin-published managed config wins over the developer's own settings. Layered on after
@@ -5285,6 +5310,15 @@ def _launch_tool(
             # A static model list (no provider) can still name a model service that routes to a
             # subscription relay; that launch must swap credentials like a relayed provider.
             relayed = claude_agent.static_models_need_subscription_relay(state)
+        if (
+            tool == AGENT_CLAUDE
+            and relayed
+            and server_side_search
+            and skip_model_discovery
+            and not skip_preflight
+            and not state.get("web_search_model")
+        ):
+            _fetch_and_save_web_search_model(state)
         # Managed defaults choose models without limiting the selected source's catalog.
         should_fetch_claude_picker_catalog = (
             tool == "claude"

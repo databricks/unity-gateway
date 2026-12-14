@@ -1,0 +1,203 @@
+name: Release
+
+# CI-gate and tag a release. Publishing to PyPI happens in the central
+# databricks/secure-public-registry-releases-eng pipeline, which checks out this
+# repository at the tag this workflow creates and builds/uploads from there.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, e.g. 0.2.2'
+        required: true
+        type: string
+
+permissions: {}
+
+# One release at a time, and never cancel an in-flight one mid-tag.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release inputs
+    # The GitHub API is IP-allowlisted; hosted runners get HTTP 403.
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check the dispatch source, version and tag
+        run: |
+          test "$GITHUB_REF" = refs/heads/main || {
+            echo "::error::Releases must be dispatched from main, not $GITHUB_REF."
+            exit 1
+          }
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]; then
+            echo "::error::Version '$VERSION' is not a release or pre-release (e.g. 0.2.2, 0.2.2rc1)."
+            exit 1
+          fi
+          # Fail closed: only HTTP 404 proves the tag is free; a permissions error,
+          # rate limit or outage must abort the release, not silently allow it.
+          if api_error=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" 2>&1 >/dev/null); then
+            echo "::error::Tag v$VERSION already exists."
+            exit 1
+          fi
+          if ! grep -q "HTTP 404" <<<"$api_error"; then
+            echo "::error::Could not check whether tag v$VERSION exists: $api_error"
+            exit 1
+          fi
+          echo "Releasing $VERSION from $GITHUB_SHA."
+
+  # The full CI gate, including the required `test` and `e2e` rollup checks. Called
+  # workflows cannot exceed this job's permissions: security-gate needs actions:read.
+  ci:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
+    permissions:
+      contents: read
+      actions: read
+
+  # Pre-tag proof that the tag will build the way the central pipeline builds it:
+  # same constraints, same uv-dynamic-versioning flow, same smoke tests.
+  build:
+    name: Build distributions
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # uv-dynamic-versioning derives the version from the newest reachable tag, so an
+      # off-tag build would yield a local version like `0.2.2+12.g<sha>`, which PyPI
+      # rejects. The tag stays local to this job; github-release creates the real one
+      # only after the CI-gated build succeeds.
+      - name: Tag the tested commit locally for versioning
+        env:
+          VERSION: ${{ inputs.version }}
+        run: git tag "v$VERSION" "$GITHUB_SHA"
+      - uses: ./.github/actions/setup-test-tools
+        with:
+          # Same uv setup as CI (composite pins setup-uv v8.1.0, uv 0.13.5);
+          # caching off so the release build neither consumes nor poisons caches.
+          uv: 'true'
+          uv-version: '0.13.5'
+          uv-enable-cache: 'false'
+      - name: Build the wheel and sdist
+        # The constraints file hash-pins the build environment (hatchling,
+        # uv-dynamic-versioning and their closure); see its header to regenerate.
+        # The central pipeline must run the identical command.
+        run: uv build --no-sources --build-constraint build-constraints.txt --require-hashes --out-dir dist
+      - name: Check the built distributions
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          test -f "dist/unity_gateway-$VERSION-py3-none-any.whl" || { ls -la dist; exit 1; }
+          test -f "dist/unity_gateway-$VERSION.tar.gz" || { ls -la dist; exit 1; }
+          # uv writes a .gitignore into the out-dir; count only the distributions.
+          test "$(find dist -maxdepth 1 -type f -name 'unity_gateway-*' | wc -l)" = 2
+          # Same gate the central pipeline's build must satisfy. twine 7.0.0 is the
+          # first release that accepts Metadata-Version 2.5 (6.2.0 rejects it).
+          uvx twine@7.0.0 check --strict dist/unity_gateway-*
+      # Smoke test each distribution in isolation: `ug --version` runs the real
+      # entry point and reads the installed dist-info, and `ug --help` imports the
+      # CLI, so a wheel or sdist that builds but installs broken fails here, not
+      # on PyPI.
+      - name: Smoke test the wheel
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          dist="dist/unity_gateway-$VERSION-py3-none-any.whl"
+          test "$(uv run --isolated --no-project --with "$dist" -- ug --version)" = "$VERSION"
+          # Assignment form: a failing ug --help aborts the step under set -e.
+          help_output=$(uv run --isolated --no-project --with "$dist" -- ug --help)
+          test -n "$help_output"
+      - name: Smoke test the sdist
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          # Rebuild the wheel from the sdist under the same hash-pinned constraints:
+          # `uv run --with <sdist>` would rebuild the sdist with unpinned build deps
+          # (uv run cannot receive build constraints), and PyPI builds the wheel from
+          # the sdist too.
+          sdist="dist/unity_gateway-$VERSION.tar.gz"
+          uv build --wheel --no-sources --build-constraint build-constraints.txt \
+            --require-hashes --out-dir "$RUNNER_TEMP/sdist-wheel" "$sdist"
+          dist="$RUNNER_TEMP/sdist-wheel/unity_gateway-$VERSION-py3-none-any.whl"
+          test "$(uv run --isolated --no-project --with "$dist" -- ug --version)" = "$VERSION"
+          # Assignment form: a failing ug --help aborts the step under set -e.
+          help_output=$(uv run --isolated --no-project --with "$dist" -- ug --help)
+          test -n "$help_output"
+
+  # Tagging happens last, after the CI gate and the proof build pass, and the tag is
+  # created explicitly at the tested commit: `gh release create` would silently reuse
+  # an existing tag (ignoring --target), so a tag pushed mid-CI would release a
+  # different commit. The step is idempotent, so re-running failed jobs never
+  # re-tags or double-releases. No dist assets are attached: the PyPI artifacts
+  # come from the central pipeline's build of this tag, and attaching locally
+  # built ones would put two different artifacts on one version.
+  github-release:
+    name: GitHub release
+    needs: build
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the GitHub release and tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          # Safe to re-run: an existing tag is only tolerated when it points at the
+          # tested commit (annotated tags are dereferenced first); a different SHA
+          # and every lookup error other than HTTP 404 fail the job.
+          if tag_json=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" 2>&1); then
+            tag_type=$(printf '%s' "$tag_json" | jq -r .object.type)
+            tag_sha=$(printf '%s' "$tag_json" | jq -r .object.sha)
+            if [ "$tag_type" = tag ]; then
+              tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" --jq .object.sha) || {
+                echo "::error::Could not dereference annotated tag v$VERSION."
+                exit 1
+              }
+            fi
+            if [ "$tag_sha" != "$GITHUB_SHA" ]; then
+              echo "::error::Tag v$VERSION exists at $tag_sha, not the tested commit $GITHUB_SHA."
+              exit 1
+            fi
+            echo "Tag v$VERSION already points at $GITHUB_SHA; skipping creation."
+          elif grep -q "HTTP 404" <<<"$tag_json"; then
+            # Lightweight tag at the tested commit; any error — including HTTP 422
+            # "Reference already exists" — fails the job instead of tagging elsewhere.
+            if ! api_error=$(gh api "repos/$GITHUB_REPOSITORY/git/refs" \
+                  -f ref="refs/tags/v$VERSION" -f sha="$GITHUB_SHA" 2>&1); then
+              echo "::error::Could not create tag v$VERSION at $GITHUB_SHA: $api_error"
+              exit 1
+            fi
+          else
+            echo "::error::Could not look up tag v$VERSION: $tag_json"
+            exit 1
+          fi
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists; nothing to do."
+          else
+            # --verify-tag makes gh fail rather than create a tag itself.
+            args=(--verify-tag --repo "$GITHUB_REPOSITORY" --title "v$VERSION" --generate-notes)
+            # Mark a|b|rc versions as pre-releases so they never show as the latest.
+            if [[ "$VERSION" =~ (a|b|rc)[0-9]+$ ]]; then
+              args+=(--prerelease)
+            fi
+            gh release create "v$VERSION" "${args[@]}"
+          fi

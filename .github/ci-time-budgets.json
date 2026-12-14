@@ -672,23 +672,23 @@
     "cowork-inference-macos": {
       "Cowork desktop tasks · macOS · Anthropic relay MPS": {
         "setup": 785,
-        "run": 995,
-        "total": 1780
+        "run": 2735,
+        "total": 3520
       },
       "Cowork desktop tasks · macOS · Databricks Hosted": {
         "setup": 775,
-        "run": 2250,
-        "total": 3025
+        "run": 3990,
+        "total": 4765
       },
       "Cowork desktop tasks · macOS · Databricks Hosted GPT": {
         "setup": 320,
-        "run": 480,
-        "total": 800
+        "run": 2220,
+        "total": 2540
       },
       "Cowork desktop tasks · macOS · Databricks Hosted OSS": {
         "setup": 340,
-        "run": 600,
-        "total": 940
+        "run": 2340,
+        "total": 2680
       }
     },
     "cowork-inference-staging": {
@@ -968,6 +968,18 @@
         "total": 50
       }
     }
+  },
+  "_cowork_vm_readiness_allowance": {
+    "reason": "Explicit VM readiness and warm-up are new work beyond the historical task budgets. Run 48465301713 job 148876698408 completed functional checks in 577.712s but exceeded the old 480s GPT limit. Run 48465298412 job 148876727090 exhausted the old 600s startup window during its second launch after a cold image download. Historical calibration statistics below remain unchanged.",
+    "startup_seconds": 1500,
+    "warmup_seconds": 240,
+    "launches_per_source": {
+      "Anthropic relay MPS": 1,
+      "Databricks Hosted": 1,
+      "Databricks Hosted GPT": 1,
+      "Databricks Hosted OSS": 1
+    },
+    "calculation": "Add (startup_seconds + warmup_seconds) * launches_per_source to each existing macOS run and total limit; keep setup limits and all over-budget failures."
   },
   "_unit_calibration": {
     "run_ids": [

@@ -2,7 +2,7 @@ name: Fork integration
 
 # Only org members can run it, on any PR; outside contributors ask a member,
 # who reviews the changes first.
-# `/integration-test [sha]` pins the current head, or requires the named reviewed commit.
+# `/integration-test <sha>` requires the full SHA of the reviewed head commit.
 # The shared Security Scan must pass for that commit before CI secrets are supplied.
 # Workflow definitions always come from the default branch.
 on:
@@ -39,6 +39,7 @@ jobs:
           PR_NUMBER: ${{ github.event.issue.number }}
           COMMENT_ID: ${{ github.event.comment.id }}
           COMMENT_BODY: ${{ github.event.comment.body }}
+          COMMENT_CREATED_AT: ${{ github.event.comment.created_at }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -47,17 +48,27 @@ jobs:
             echo "::error::$1"
             exit 1
           }
-          [[ "$COMMENT_BODY" =~ ^/integration-test([[:space:]]+([0-9a-f]{7,40}))?[[:space:]]*$ ]] \
-            || refuse "use \`/integration-test\`, or \`/integration-test <sha>\` with the head commit you reviewed."
-          requested="${BASH_REMATCH[2]}"
+          [[ "$COMMENT_BODY" =~ ^/integration-test[[:space:]]+([0-9a-f]{40})[[:space:]]*$ ]] \
+            || refuse "use \`/integration-test <sha>\` with the full 40-character SHA of the head commit you reviewed."
+          requested="${BASH_REMATCH[1]}"
           # gh's built-in --jq; the protected runner image does not guarantee a jq binary.
           read -r sha head_repo < <(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
             --jq '[.head.sha, (.head.repo.full_name // "")] | @tsv') || true
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || refuse "could not read the PR head commit."
           [ -n "$head_repo" ] || refuse "the fork repository no longer exists."
           # Naming the commit binds the run to what was reviewed, not to a later push.
-          [[ -z "$requested" || "$sha" == "$requested"* ]] \
+          [[ "$sha" == "$requested" ]] \
             || refuse "the PR head is now ${sha:0:7}, not $requested. Review the new commits and comment again."
+          if [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then
+            pushed_at=$(gh api "repos/$head_repo" --jq '.pushed_at // ""') \
+              || refuse "could not read the fork repository's last push time."
+            timestamp_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+            [[ "$pushed_at" =~ $timestamp_pattern && "$COMMENT_CREATED_AT" =~ $timestamp_pattern ]] \
+              || refuse "could not verify the fork push time against the comment creation time."
+            # Repository push time includes pushes to other branches in the fork.
+            [[ "$pushed_at" < "$COMMENT_CREATED_AT" ]] \
+              || refuse "the fork repository was pushed at or after this comment. Review the head and comment again."
+          fi
           gh api -X POST "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions" \
             -f content=eyes >/dev/null
           gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state=pending \
@@ -88,7 +99,7 @@ jobs:
           COMMENTER: ${{ github.event.comment.user.login }}
         run: |
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body \
-            "Sorry @$COMMENTER, only Databricks org members can run integration tests. A maintainer can run \`/integration-test\` after reviewing the changes."
+            "Sorry @$COMMENTER, only Databricks org members can run integration tests. A maintainer can run \`/integration-test <sha>\` with the full 40-character head SHA after reviewing the changes."
 
   security-gate:
     name: Security Gate
@@ -110,7 +121,20 @@ jobs:
     uses: ./.github/workflows/integration.yml
     with:
       ref: ${{ needs.authorize.outputs.sha }}
-    secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
+    secrets:
+      UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+      DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      CODEX_OAUTH_TOKEN: ${{ secrets.CODEX_OAUTH_TOKEN }}
+      COPILOT_SEAT_GITHUB_TOKEN: ${{ secrets.COPILOT_SEAT_GITHUB_TOKEN }}
+      UG_ANTHROPIC_MPS_CLIENT_SECRET: ${{ secrets.UG_ANTHROPIC_MPS_CLIENT_SECRET }}
+      E2E_ADMIN_WORKSPACE: ${{ secrets.E2E_ADMIN_WORKSPACE }}
+      E2E_ADMIN_SP_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
+      E2E_ADMIN_SP_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
+      UG_CUJ_SP_CLIENT_ID: ${{ secrets.UG_CUJ_SP_CLIENT_ID }}
+      UG_CUJ_SP_CLIENT_SECRET: ${{ secrets.UG_CUJ_SP_CLIENT_SECRET }}
+      UG_BUDGET_CUJ_SP_CLIENT_ID: ${{ secrets.UG_BUDGET_CUJ_SP_CLIENT_ID }}
+      UG_BUDGET_CUJ_SP_CLIENT_SECRET: ${{ secrets.UG_BUDGET_CUJ_SP_CLIENT_SECRET }}
 
   report:
     name: Report fork integration

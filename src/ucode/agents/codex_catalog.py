@@ -12,6 +12,7 @@ from pathlib import Path
 from time import monotonic
 
 from ucode.codex_config import ModelVisibility
+from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
 from ucode.databricks import (
     bare_model_name,
     custom_model_services,
@@ -31,14 +32,20 @@ _DEFAULT_CONTEXT_WINDOW = 200_000
 
 # Known hosted-model capabilities, following universe#2591694. These are not
 # universal non-GPT defaults: an arbitrary UC service need not support images,
-# a million-token context, or the same reasoning efforts.
+# a million-token context, or the same reasoning efforts. The reasoning efforts
+# come from CODEX_HOSTED_MODEL_EFFORTS, which routing also resolves against.
+_HOSTED_MODALITIES = {
+    "glm-5-2": ["text"],
+    "glm-5-3": ["text"],
+    "glm-5-3-flash": ["text", "image"],
+    "kimi-k3": ["text", "image"],
+    "deepseek-v4-1-flash": ["text", "image"],
+}
 _HOSTED_CAPABILITIES = {
-    "glm-5-2": (["text"], ["high", "max"], "max"),
-    "glm-5-3": (["text"], ["low", "high", "max"], "max"),
-    "glm-5-3-flash": (["text", "image"], ["low", "high", "max"], "max"),
-    "kimi-k3": (["text", "image"], ["low", "high", "max"], "max"),
-    "deepseek-v4-1-flash": (["text", "image"], ["low", "high", "xhigh", "max"], "max"),
-    "deepseek-v4-1-flash-1017": (["text", "image"], ["low", "high", "xhigh", "max"], "max"),
+    key: (modalities, list(CODEX_HOSTED_MODEL_EFFORTS[key]))
+    for key, modalities in _HOSTED_MODALITIES.items()
+}
+_GEMINI_CAPABILITIES = {
     "gemini-4-argon": (["text", "image"], ["low", "medium", "high", "xhigh"], "medium"),
     "gemini-4-carbon": (["text", "image"], ["low", "medium", "high", "xhigh"], "medium"),
     "gemini-4-hydrogen": (["text", "image"], ["none"], "none"),
@@ -112,9 +119,13 @@ def _fallback_metadata(
             default_reasoning_level="medium",
             supported_reasoning_levels=_reasoning_levels(_GPT_FALLBACK_EFFORTS),
         )
-    capabilities = _HOSTED_CAPABILITIES.get(key)
+    capabilities = match_codex_hosted_model(model_id, _HOSTED_CAPABILITIES)
+    gemini_capabilities = _GEMINI_CAPABILITIES.get(key)
     if capabilities:
-        modalities, efforts, default = capabilities
+        modalities, efforts = capabilities
+        gemini_capabilities = (modalities, efforts, efforts[-1])
+    if gemini_capabilities:
+        modalities, efforts, default = gemini_capabilities
         model.update(
             input_modalities=list(modalities),
             context_window=1048576,

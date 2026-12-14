@@ -67,6 +67,50 @@ function engine(on: On) {
   return { clock, env, files, state, hint };
 }
 
+test('orchestrator generation lives in the native process across same-launch resume', {
+  options: { ...ROUTED, ENABLE_SMART_ROUTER_ORCHESTRATOR: '1' },
+}, async ($, on) => {
+  const env: Record<string, string | undefined> = { ...ROUTED, ENABLE_SMART_ROUTER_ORCHESTRATOR: '1' };
+  on('env.get', ($, e) => ({ value: env[e.name] }));
+  on('env.set', ($, e) => { env[e.name] = e.value; return { value: undefined }; });
+  on('session.id', () => ({ value: 'session-one' }));
+  on('fs.exists', () => ({ value: false }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('session.start', () => ({ cwd: '/resolved-work' }));
+  on('session.end', () => ({ sessionId: 'session-one' }));
+  await $.session.start(start);
+  const first = env.UCODE_CLAUDE_ORCHESTRATOR_EPOCH;
+  expect(typeof first).toBe('string');
+  await $.session.end({ reason: 'resume' });
+  const resumed = env.UCODE_CLAUDE_ORCHESTRATOR_EPOCH;
+  expect(typeof resumed).toBe('string');
+  expect(resumed).not.toBe(first);
+});
+
+test('an unavailable orchestrator generation does not prevent session lifecycle', {
+  options: { ...ROUTED, ENABLE_SMART_ROUTER_ORCHESTRATOR: '1' },
+}, async ($, on) => {
+  const env: Record<string, string | undefined> = { ...ROUTED, ENABLE_SMART_ROUTER_ORCHESTRATOR: '1' };
+  const writes: string[] = [];
+  on('env.get', ($, e) => ({ value: env[e.name] }));
+  on('env.set', ($, e) => {
+    if (e.name === 'UCODE_CLAUDE_ORCHESTRATOR_EPOCH') throw new Error('unavailable');
+    writes.push(e.name);
+    env[e.name] = e.value;
+    return { value: undefined };
+  });
+  on('session.id', () => ({ value: 'session-one' }));
+  on('fs.exists', () => ({ value: false }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('session.start', () => ({ cwd: '/resolved-work' }));
+  let ended = false;
+  on('session.end', () => { ended = true; return { sessionId: 'session-one' }; });
+  await $.session.start(start);
+  expect(writes).toContain('ENABLE_SMART_ROUTING_SUBAGENT_ONLY');
+  await $.session.end({ reason: 'resume' });
+  expect(ended).toBe(true);
+});
+
 const cases = [
   { name: 'supported', result: { routing_disabled: false }, routed: true, warning: undefined },
   { name: 'unsupported', result: { routing_disabled: true }, routed: false, warning: UNSUPPORTED_MODEL_LIST_WARNING },

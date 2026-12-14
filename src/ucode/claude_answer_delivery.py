@@ -326,6 +326,47 @@ def _resolve_selection(selection: Any, events: list[dict], session_id: str) -> t
     }
 
 
+def unfinished_helpers(events: list[dict]) -> list[str]:
+    """Direct leader-spawned helpers with no terminal notification or result before exit."""
+    session_id = next(
+        (
+            event["session_id"]
+            for event in reversed(events)
+            if event.get("type") == "result" and isinstance(event.get("session_id"), str)
+        ),
+        None,
+    )
+    if session_id is None:
+        return []
+    running: set[str] = set()
+    for event in events:
+        if event.get("session_id") != session_id:
+            continue
+        if event.get("type") == "system":
+            if (
+                event.get("subtype") == "task_started"
+                and isinstance(event.get("task_id"), str)
+                and type(event.get("spawn_depth")) is int
+                and event["spawn_depth"] == 1
+                and event.get("task_type") == "local_agent"
+                and event.get("owned_by_subagent") is not True
+            ):
+                running.add(event["task_id"])
+            elif event.get("subtype") == "task_notification" and isinstance(
+                event.get("task_id"), str
+            ):
+                running.discard(event["task_id"])
+        elif event.get("type") == "user":
+            result = event.get("tool_use_result")
+            if (
+                isinstance(result, dict)
+                and isinstance(result.get("agentId"), str)
+                and result.get("status") != "async_launched"
+            ):
+                running.discard(result["agentId"])
+    return sorted(running)
+
+
 def has_streaming_input(arguments: list[str]) -> bool:
     """Stream-json input needs native control responses before stdin reaches EOF."""
     input_format = "text"
@@ -583,6 +624,14 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
             if receipt.get("status") == "rejected":
                 metrics.failure(metrics.CLAUDE_ANSWER_DELIVERY_OPERATION, receipt["reason"])
         atomic_write_json(session_path.parent / "claude-answer-delivery-receipts.json", receipts)
+        unfinished = unfinished_helpers(events)
+        if unfinished:
+            # Helpers the native wait could not cover: exit 0 must not read as complete work.
+            print(
+                f"incomplete: {len(unfinished)} helper(s) still running: {', '.join(unfinished)}",
+                file=sys.stderr,
+                flush=True,
+            )
         results = [event for event in events if event.get("type") == "result"]
         if output_format == "stream-json":
             if emitted:
@@ -610,7 +659,7 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
                 )
             else:
                 print(result.get("result", ""), file=sys.__stdout__, flush=True)
-        return _exit_status(proc.returncode) or (1 if failed else 0)
+        return _exit_status(proc.returncode) or (1 if (failed or unfinished) else 0)
     finally:
         if buffered:
             marker.unlink(missing_ok=True)

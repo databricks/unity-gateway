@@ -22,8 +22,10 @@ from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 session_evidence = runpy.run_path(str(Path(__file__).parents[1] / "session-evidence.py"))
 inspect_sessions = session_evidence["inspect_sessions"]
 connector_readiness = runpy.run_path(str(Path(__file__).parents[1] / "connector-readiness.py"))
+ConnectorTimeout = connector_readiness["ConnectorTimeout"]
 wait_for_connector = connector_readiness["wait_for_connector"]
 log_checkpoint = connector_readiness["log_checkpoint"]
+warm_shared_backend = connector_readiness["warm_shared_backend"]
 FIXTURE = json.loads((Path(__file__).parents[1] / "task-fixture.json").read_text())
 PLUGIN_ID = FIXTURE["pluginId"]
 # Desktop may ask before a connector tool's first use; the prompt label is not pinned.
@@ -167,6 +169,7 @@ def prepare_task(capability, desktop):
             task.update(
                 folder=str(folder),
                 expectedFile=str(path),
+                prompt=task["prompt"].replace("{file}", str(path)),
             )
         else:
             enabled = capability == "routing-on"
@@ -297,6 +300,11 @@ end run"""
     )
     if result.returncode:
         raise RuntimeError(f"Native keyboard input failed: {result.stderr.strip()}")
+
+
+def submit_followup(desktop):
+    desktop.wait_for("Send message", enabled=True, role="AXButton")
+    keyboard(desktop, "return")
 
 
 def open_task_page(desktop, task_page):
@@ -513,6 +521,7 @@ def run_task(desktop, task, report, deadline=None):
 
 
 def _run_task(desktop, task, report, deadline, record):
+    report["taskFinished"] = False
     if task["capability"] == "file" and not task.get("followup"):
         select_folder(desktop, task)
         report["folderSelected"] = True
@@ -530,7 +539,7 @@ def _run_task(desktop, task, report, deadline, record):
     if deadline is not None and time.monotonic() >= deadline:
         raise RuntimeError("Cowork task deadline expired before submission")
     if task.get("followup"):
-        pointer_click(desktop, "AXButton", "Send message")
+        submit_followup(desktop)
     else:
         desktop.ui("click", "Start task")
     report["submitted"] = True
@@ -590,6 +599,7 @@ def _run_task(desktop, task, report, deadline, record):
         if result["status"] == "pending":
             time.sleep(3)
             continue
+        report["taskFinished"] = result.get("workComplete") is True
         record("observed", result.get("transcript"))
         desktop.save(
             "session.jsonl",
@@ -640,7 +650,7 @@ def _run_session_command(desktop, transcript, action, expected, name, task_page,
     vm_restarts = getattr(desktop, "vm_restarts", lambda: 0)
     restart_count = vm_restarts()
     record("send-start")
-    pointer_click(desktop, "AXButton", "Send message")
+    submit_followup(desktop)
     deadline = time.monotonic() + 60
     record("submitted")
     command = None
@@ -711,11 +721,13 @@ def run_session_toggles(desktop, task, report):
         phase_dir.mkdir()
         desktop.EVIDENCE = phase_dir
         phase_report = {"action": action, "nativeCommandVerified": False, "passed": False}
+        phase_report["pendingWork"] = "command"
         phases.append(phase_report)
         try:
             run_session_command(
                 desktop, transcript, action, [f"Smart Router is {action}"], task_page=task_page
             )
+            phase_report["pendingWork"] = None
             phase_report["nativeCommandVerified"] = True
             checkpoint = session_evidence["transcript_checkpoint"](transcript)
             phase = {
@@ -731,7 +743,14 @@ def run_session_toggles(desktop, task, report):
                 else 0,
             }
             desktop.save("task.json", json.dumps(phase, indent=2))
-            run_task(desktop, phase, phase_report)
+            phase_report["pendingWork"] = "task"
+            try:
+                run_task(desktop, phase, phase_report)
+            except Exception:
+                if phase_report.get("taskFinished") is True:
+                    phase_report["pendingWork"] = None
+                raise
+            phase_report["pendingWork"] = None
             capture_sessions(desktop, phase)
             decision = session["routingDecisions"][0]
             prefix = decision["decision_id"][:8]
@@ -742,6 +761,7 @@ def run_session_toggles(desktop, task, report):
                 )
                 for model_prefix in ("system.ai.", "databricks-"):
                     model = model.removeprefix(model_prefix)
+            phase_report["pendingWork"] = "command"
             run_session_command(
                 desktop,
                 transcript,
@@ -761,6 +781,8 @@ def run_session_toggles(desktop, task, report):
                 "logs-detail",
                 task_page=task_page,
             )
+            phase_report["pendingWork"] = None
+            phase_report["passed"] = True
             phase_report["logsDisplayVerified"] = True
             desktop.save("result.json", json.dumps(phase_report, indent=2))
         except Exception as exc:

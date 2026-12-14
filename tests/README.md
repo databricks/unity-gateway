@@ -1,5 +1,24 @@
 # Test suites and user journeys
 
+The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
+then requires current-launch readiness before every actual test prompt. MCP tasks also
+wait for a current-launch `web_search` connection before preparing or opening the test task.
+The warm-up reply must finish before the first test starts; it does not count as test coverage.
+Recognized native startup failures permit five launch attempts within a 1,500-second budget;
+functional failures are never retried. Component coverage checks recovery, exhaustion,
+cleanup failures, stale readiness, MCP gate ordering and onboarding appearing after a
+transient task screen.
+Each macOS source keeps one Desktop/VM alive across its separately reported checks,
+with a readiness check before each task and at handoff. Component cases cover failed-probe
+shutdown, dead/unhealthy sessions, MCP checkpoint handoff and final shutdown/policy
+restoration. A successful task stays successful after a failed readiness/session handoff
+only when shutdown and saved-state clearing are confirmed; the next independent check starts
+a replacement without replaying the task. This includes setup-only routing bootstrap.
+Completed assertion failures retain a healthy session for later checks;
+incomplete, missing, corrupt or unknown saved state is replaced before the current independent check
+starts, and unfinished routing follow-ups cannot reuse stale task completion. A real subprocess
+check verifies process identity with launch arguments. Native repeated-run validation is pending.
+
 Host test workflows use `.github/actions/setup-test-tools` to select Node, uv, and the
 Databricks CLI with explicit inputs. Integration jobs load it from the workflow revision;
 container images install tools separately. Workflow contracts check pins, setup order,
@@ -7,6 +26,10 @@ Windows PATH and cache gates. Recovery workflow contracts also check planner out
 matrices, and empty Cowork lanes; native runner behavior still requires CI.
 
 The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. Standalone live suites using `--confcutdir` do not load the root plugin.
+
+`native_claude/mod_tests/background-wait.test.ts` covers the headless wait, native-limit precedence, authenticated inspection bounds, nested work, lookup failures and cleanup.
+The savings tests cover complete accounting when an inspection step is stopped before inference.
+These use controlled native events and provider responses; they do not measure live model quality or latency.
 
 Pi launch CI uploads `pi-launch-diagnostics-<runner OS>` on failure or success. Its bounded
 process events include the case tag, run metadata, timestamps, byte counts and whether the
@@ -25,6 +48,14 @@ The configure journey also generates the real routing plugin from a saved manage
 Retained-hook cases cover changed hosts, workspace IDs, selected profiles and missing profiles,
 plus failed MCP/skill refreshes, requiring no authentication for stale bindings. Startup
 auth/cache failures suppress orchestration until successful validation and still permit retries.
+Profile-edit component coverage replaces generated candidates, labels and source headers
+from the active Desktop profile, validates changes before child selection, and preserves
+explicit off. Prompt/compaction hooks suppress stale orchestration without network calls.
+Empty, rejected and timed-out inventories stay off after profile restoration; explicit on
+or a new session can validate again. Automatic recovery is outside this change.
+Explicit on authentication failures leave persisted controls off for OAuth and PAT;
+child routing stays disabled until a later explicit on succeeds.
+These are controlled component/native-host checks; live Desktop/gateway verification is pending.
 The delayed-HTTP case reuses the request recorder to correlate prompt, offered models,
 HTTP 200 response and decision identity; its upstream is controlled, not a live gateway.
 
@@ -79,7 +110,11 @@ Native retesting is separate from these component checks.
 
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
-same-task recovery refuses duplicate Recents titles. Component checks cover returning through
+follow-ups focus the original task, type or paste the input, then submit once with Return.
+Shared routing jobs install the plugin after native onboarding, then reopen Desktop
+before warming the VM so its command catalog includes the plugin. Component checks
+cover setup before VM work, cleanup on setup failure, and reuse across later checks.
+Same-task recovery refuses duplicate Recents titles. Component checks cover returning through
 Recents and failure before input if the original task is unavailable or ambiguous. An exact
 window/process matcher distinguishes kinds, covers bare and AX-annotated errors, and rejects
 unrelated errors. This does not establish fresh macOS UI coverage. Follow-up timing component
@@ -564,19 +599,21 @@ an app that is already installed. Native Cowork CI still requires completed infe
 
 Native macOS Cowork inference is covered by `cowork-inference-macos` in
 `.github/workflows/integration.yml`, alongside the Windows job. On a disposable
-`macos-15-intel` runner it installs signed Claude Desktop 4.23118.0, configures
+`macos-15-large` runner it installs signed Claude Desktop 4.23118.0, configures
 installed UG through its CLI, and asserts a completed exact-answer task through macOS
 Accessibility for the Claude Databricks Hosted and Anthropic relay MPS sources
 (see `scripts/cowork-inference/README.md`). Both jobs block the
 integration gate. Each macOS model source is one matrix leg that completes first-launch
 onboarding and the folded-in file read in one owned Desktop session, then runs that
 source's remaining capability checks sequentially: skill execution, the separate Smart
-Routing on and off checks for Databricks Hosted, and MCP web search last so the desktop
-policy it applies cannot color another check's evidence. The hosted GPT and OSS sources
+Routing on and off checks for Databricks Hosted, and MCP web search. The MCP policy is applied before the shared process starts
+and restored after it exits; native WebSearch is disabled throughout the job. The hosted GPT and OSS sources
 keep their file-read-only coverage, mirroring the Windows job's per-source legs, and
 each source keeps its own blocking time budget and job ceiling. The skill task's account
-directory stays on the same runner; every check is its own step, so one failure does not
-hide the others, and each check keeps its own evidence under the leg's single artifact.
+directory stays on the same runner. Every check keeps its own step, result and evidence
+under the leg's single artifact. An unfinished or unhealthy task stops and clears the shared
+session; a later independent check starts a replacement without replaying that task. A failed
+initial inference prerequisite skips dependent task submissions.
 Contract coverage in
 `test_integration_contract.py` checks the capability matrix and inference prerequisite;
 these local contracts do not establish a live macOS pass. Apple Silicon, Code-tab, MCP
@@ -596,9 +633,8 @@ removal, invalid UTF-8 in diagnostic transcript copies, separate UI/session capt
 and graceful timeout termination of a real isolated subprocess. Denied process-group signals
 are tolerated only after bounded inspection finds no live members; live groups, failed
 inspection and malformed output still fail cleanup without changing the probe result.
-The same harness verifies the shared baseline/file launch checkpoint, startup before
-intentional shutdown, immediate pre-stop recheck and ordered cleanup evidence for sources
-that include routing. It also checks startup after successful routing-on/off tasks and before
+The same harness verifies the shared launch checkpoint, readiness at each handoff,
+and startup before intentional shutdown with ordered cleanup evidence. It also checks startup after successful routing-on/off tasks and before
 routing-on toggles. Shared-session cases cover checkpoint handoff, startup failure, missing
 checkpoint and missing shutdown evidence; standalone cases cover a pre-stop race. Native
 validation must cover the current consolidated sequencing.
@@ -813,8 +849,9 @@ drawn as cards above the parent's next reply in call order (replies drawn before
 never used, calls still routing waiting for a later reply, cards kept across a turn that
 ends while a background agent runs and dropped on abort), distinct IDs for identical tasks,
 nothing above the prompt, pending row and turn-spinner routing timers, and disabled/failed
-routing. They do not establish live
-parallel-agent TUI or gateway coverage.
+routing. Brief tests cover fresh task-file reads, session changes, aborts, routing toggles,
+and user text copied from an inspection. Python tests cover the inspection provenance signal.
+These checks do not establish live parallel-agent TUI or gateway coverage.
 
 The bottom-bar regression in the native mod suite checks the spawn's returned child ID
 against its transcript animal name, reverse completion order, a model-only spawn override,
@@ -1076,8 +1113,10 @@ The mod's own tests (`native_claude/mod_tests`) cover the same rules for both to
 without a live agent. They also cover the hint row's ` · N subagents running` suffix:
 only native `running` statuses count, one uses singular wording, background work survives
 parent-turn completion and routing toggles, existing tails are preserved, and zero hides
-the count. A mounted row updates on the one-second timer without another prompt or a
-redraw when the count is unchanged. This count has no live TUI coverage.
+the count. Each entry shows the helper's name, its launched model unless the display flag
+is `0`, and rounded elapsed time; entries past the budget fold into `+N more`.
+A mounted row updates on the one-second timer without another prompt or a
+redraw when the rendered text is unchanged. This count has no live TUI coverage.
 They also check the Agent `tool.describe` hook: a host `Usage notes` section is kept, and
 a host description with a missing or empty section still gets the fixed SendMessage
 continuation note, with the `fork` exception only when the host offers fork subagents.
@@ -1163,6 +1202,9 @@ delegated-owner markers, the complete workflow with its truncation self-heal, co
 delivery, the fail-closed behavior for unreadable or marker-corrupt skills, and the
 hash-bound contract the library extracts. The actual bundled skill
 is checked for both contract delivery and the absence of an unsupported capability claim.
+`test_codex_smart_routing_v2.py` checks root-model cleanup and recording on the first turn,
+including failed selection and missing-prompt behavior. `test_codex_routing.py` checks that
+an expensive reviewer is denied and logged without leaving a pending decision.
 The proxy tests exercise a local relay with a simulated upstream gateway;
 none of these component checks is a live Codex, gateway, or quality run.
 
@@ -1676,10 +1718,10 @@ PAT and non-401 errors retain their behavior.
 These checks do not establish live login or launch-time savings.
 
 `TestConfigureSharedStateOverlapsProbeAndListing` in `test_cli.py` uses a loopback HTTP
-server and the real pooled client for three paths: a skip-discovery Claude launch overlaps
-its web-search listing with the probe and returns the selected model; ordinary discovery
-overlaps the calls and reuses both process caches on a second configure; and a skip-discovery
-Codex-only launch sends only the probe.
+server and the real pooled client for three paths: a skip-discovery Claude launch with
+server-side search off overlaps its web-search listing with the probe and returns the selected
+model; ordinary discovery overlaps the calls and reuses both process caches on a second configure;
+and a skip-discovery Codex-only launch sends only the probe.
 `test_skip_model_discovery_overlaps_web_search_listing_with_probe` also asserts the bearer
 token, JSON Accept header, and a single listing GET on the wire. A fake of `_http_get_json`
 holds the listing open while a failed probe abandons a skip-discovery launch. A separate
@@ -1698,15 +1740,25 @@ by the same ug version, profile and auth mode that skips model discovery sends n
 Claude and Codex. Full discovery, explicit configure, a missing, malformed, expired or
 future-dated record, a changed ug version, profile or auth mode, changed custom OAuth settings
 (reordered scopes excepted), a workspace switch on another host or workspace ID, and a missing
-saved web-search model still probe. PAT and external-bearer launches always probe live and never
-write the record. Empty, inconclusive and not-enabled (HTTP 404) probes clear the same workspace's record
-on disk. Full Claude model discovery saves UG's selected web-search model, refreshing a stale value.
-Empty listings, listings without GPT models, and failed listings preserve it. Loopback component
-tests verify the saved model enables a subsequent warm launch without workspace discovery requests.
-`TestWarmClaudeLaunchGatewayVerification` runs two `ug claude` launches through the CLI
-and asserts the second sends no model-services request. `TestExplicitConfigureGatewayVerification`
+saved web-search model when that lookup is needed still probe. PAT and external-bearer launches
+always probe live and never write the record. Empty, inconclusive and not-enabled (HTTP 404) probes
+clear the same workspace's record on disk. `TestWarmClaudeLaunchGatewayVerification` runs
+`ug claude` through the CLI and asserts a server-side-search launch with managed defaults and no
+saved search model probes once without listing; after clearing process caches, the next launch
+reuses saved verification and sends no request. A relayed launch retains the search-model lookup
+and saves the selected model to state. Model-services requests use loopback HTTP; agent
+configuration and launch are faked at the CLI boundary. These cases do not exercise policy changes
+during startup or fallback discovery after restart. Unchanged native-deny selection is covered by
+`TestServerSideWebSearchOptIn` in `test_agent_claude.py`, including
+`test_unchangeable_deny_keeps_gpt_search_and_warns` and
+`test_project_settings_deny_keeps_gpt_search_and_warns` for normal and routed launches.
+Full Claude model discovery saves UG's selected web-search model, refreshing a stale value. Empty
+listings, listings without GPT models, and failed listings preserve it. Loopback component tests
+verify the saved model enables a subsequent warm launch without workspace discovery requests.
+`TestExplicitConfigureGatewayVerification`
 asserts `ug configure` probes despite a fresh record. Authentication, managed-config and budget
-fetches, agent configuration and the agent launch are faked at the CLI boundary. These are component checks and do not establish live launch-time savings.
+fetches, and most agent configuration and launch behavior are faked at the CLI boundary. These are
+component checks and do not establish live launch-time savings.
 
 `test_mcp_web_search_concurrency.py` drives the real stdio dispatcher with controlled
 HTTP and authentication boundaries. It covers concurrent results and catalog requests,
@@ -1808,6 +1860,8 @@ The model-forwarding cases fix Codex's reported version at 0.165.0 so managed ro
 does not depend on an agent installed on the test runner.
 `test_smart_router.py` also runs each agent's orchestrator hook in a fresh Python
 process and requires enabled workflow context, covering hook-startup import cycles.
+Reviewer-outage component tests preserve the spawn while pricing is unavailable, including
+pending/failed refreshes, and decline the same fallback once root pricing is known.
 `test_codex_config.py` distinguishes native options and their
 values from positional prompts and utility subcommands. It reuses UG's model/config
 syntax instead of mirroring all native options. Other options with separate values
@@ -1934,8 +1988,13 @@ quiet window. Another models Claude Code 2.1.325, which reads 64 or more bytes t
 together as a paste: clearing a long held prompt and typing `/model` must still run as keys,
 also when that fake stops reading partway through the clear. A held prompt that is exactly one
 `<pasted_content>` marker pair is replayed as its body, since Claude Code wraps the replay paste
-again; any other prompt is replayed unchanged. These are component checks; live first-prompt
-routing on a pinned Claude Code version is not executed here.
+again; any other prompt is replayed unchanged. Socket component checks cover ownership before
+and during first-prompt routing, disabled holds, unreadable records, invalid Unicode, release after
+failed record or socket cleanup, and continued routing when hold-record writes fail. A failed first
+attempt releases the prompt and does not route later prompts. Portable ownership tests cover
+platforms without AF_UNIX.
+These are component checks; live first-prompt routing on a pinned Claude Code version is not
+executed here.
 
 Codex version tests cover one longer probe after an inconclusive cached result. Supported
 versions can pass that probe; old, unparseable, or repeatedly timed-out versions still fail
@@ -2532,9 +2591,23 @@ hosts, matching the Linux scanner; Python parser checks also run on Windows. Sen
 rejection checks the annotation as well as the exit status.
 
 Fork PRs get no secrets, so their `pull_request` run skips every credentialed integration
-job. Only org members can comment `/integration-test`, on any PR: integration runs the PR's
+job. Only org members can comment `/integration-test <sha>`, on any PR: integration runs the PR's
 code with CI secrets, so a member reviews the changes first and other contributors ask one.
-`/integration-test <sha>` additionally requires the current head to match that commit.
+The full 40-character reviewed SHA is required and must exactly match the current head.
+`test_fork_integration_authorize_requires_the_full_reviewed_head` runs the workflow Bash
+with synthetic GitHub CLI responses. It rejects bare commands, short or malformed SHAs,
+a changed head, and deleted forks, and accepts matching full SHAs for fork and same-repo PRs.
+For fork PRs, the repository's GitHub `pushed_at` must precede the command's `created_at`.
+Any branch push in the fork invalidates approval. Equal timestamps and missing, malformed,
+or unreadable times refuse the run; same-repo reruns do not use this timestamp check.
+The Bash cases use synthetic times and cover these refusal paths without CI credentials.
+`test_integration_secrets.py` checks explicit secret declarations and maps for the fork
+integration and nested Cowork calls. Integration receives 13 used entries; Cowork receives
+only its four used entries. CUJ workspaces come from test classes. Credential scope and
+expiry are not checked by these tests.
+Scanner coverage recognizes both Codex token names, and budget checks inspect runner-job
+environments without treating reusable-workflow secret maps as environment variables.
+These component tests do not run credentialed jobs or exercise live GitHub event delivery.
 After authorization, the shared gate must find a successful
 scan for that exact commit before integration receives CI secrets. A comment reuses the latest
 scan for the authorized SHA; its later timestamp does not invalidate the earlier scan.
@@ -3042,7 +3115,9 @@ collaboration receipts, disabled turns, first-prompt baselines,
 nested spawns, model changes while children run, extra cost, workspace/session isolation,
 absent child events, cold-resume suppression, malformed snapshots, recovery after
 collector startup failures, footer write failures and queue overflow, delayed controls
-reads, and missing/expired rates. Asynchronous footer polls retry transient read-sharing errors
+reads, missing/expired rates, and reuse of workspace prices across app-server launches with a
+partial cache miss. Unpriced services are cached per workspace until expiry; failed fetches are not.
+Asynchronous footer polls retry transient read-sharing errors
 within their unchanged four-second deadline, preserve persistent permission errors, and still fail
 invalid JSON immediately. Fresh-session checks use one polled snapshot for both identity and values.
 `test_codex_metadata.py` checks registered hook receipts, opt-in raw events,
@@ -3192,3 +3267,14 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+Desktop startup/cleanup follow-up component coverage checks delayed sidebar transitions under
+startup deadlines, separate warm-up completion time, snapshot polling before relaunch,
+bounded setup-only relaunch without replaying functional work, fail-closed UI retries with
+rotated/unreadable/oversized evidence, legitimate missing-log recovery, and correlated
+failed-check quarantine handling at finalization. Missing shutdown markers after healthy stops,
+passed-check crashes and cleanup/evidence
+failures remain fatal. PAT tests cover safe phase diagnostics, the parent timeout budget, and
+DNS-only creation retries; quarantine/workflow contracts distinguish unavailable lists from
+valid empty lists and bound independent cleanup steps. These Linux component checks do not
+establish native macOS recovery or identify the observed PAT timeout's network cause.

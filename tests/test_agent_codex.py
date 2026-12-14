@@ -324,7 +324,7 @@ class TestCodexWriteConfig:
         codex.write_tool_config(state)
 
         assert read_toml_safe(config_path)["model"] == "gpt-5.6-sol"
-        assert codex._smart_routing_config_model(state) == "gpt-5.6-sol"
+        assert codex.settings_default_model(state) == "gpt-5.6-sol"
 
     def test_removes_discovered_model_id(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
@@ -1189,6 +1189,101 @@ class TestCodexLaunch:
         assert os.environ["OAUTH_TOKEN"] == "fresh-token"
         assert launches[0][-1] == "--search"
 
+    @pytest.mark.parametrize(
+        ("profile_model", "managed_file_model", "managed_model", "tool_args", "expected"),
+        [
+            # The model set in Codex's settings is reported, on the profile file, the
+            # managed config file, or the workspace's published default alike.
+            ('model = "gpt-profile"', None, None, ["exec", "hi"], "gpt-profile"),
+            (None, None, "gpt-published", ["exec", "hi"], "gpt-published"),
+            (
+                'model = "gpt-profile"',
+                'model = "gpt-managed-file"',
+                None,
+                ["exec", "hi"],
+                "gpt-managed-file",
+            ),
+            ('model = "gpt-profile"', None, "gpt-published", ["exec", "hi"], "gpt-published"),
+            # With no settings model, nothing is reported.
+            (None, None, None, ["--search"], None),
+            # A caller's `-m` never overrides the settings model.
+            ('model = "gpt-profile"', None, None, ["-m", "gpt-caller"], "gpt-profile"),
+        ],
+        ids=[
+            "profile-settings-model",
+            "published-default",
+            "managed-file-beats-profile",
+            "published-default-beats-profile",
+            "no-settings-model",
+            "settings-beats-caller-model",
+        ],
+    )
+    def test_launch_reports_the_settings_default_model(
+        self,
+        tmp_path,
+        monkeypatch,
+        profile_model,
+        managed_file_model,
+        managed_model,
+        tool_args,
+        expected,
+    ):
+        """A non-routed launch reports the model set in Codex's settings, and nothing
+        otherwise — caller model choices never feed it."""
+        launches = self._patch(tmp_path, monkeypatch)
+        # Keep the managed layer hermetic: a silent profile makes the launch read it.
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: tmp_path / "managed_config.toml"
+        )
+        if managed_file_model:
+            (tmp_path / "managed_config.toml").write_text(
+                f"{managed_file_model}\n", encoding="utf-8"
+            )
+        if profile_model:
+            path = codex.CODEX_CONFIG_PATH
+            path.write_text(f"{profile_model}\n" + path.read_text(), encoding="utf-8")
+        state = {"workspace": WS}
+        if managed_model:
+            state["codex_default_model"] = managed_model
+        codex.launch(state, tool_args, options=LaunchOptions())
+
+        metadata = [
+            arg for arg in launches[0] if arg.startswith("responses_api_metadata.default_model=")
+        ]
+        assert metadata == (
+            [f'responses_api_metadata.default_model="{expected}"'] if expected else []
+        )
+
+    @pytest.mark.parametrize(
+        ("managed_model", "expected"),
+        [("admin-model", 'responses_api_metadata.default_model="admin-model"'), (None, None)],
+        ids=["settings-model", "no-settings-model"],
+    )
+    def test_legacy_layout_launch_reports_the_settings_default_model(
+        self, tmp_path, monkeypatch, managed_model, expected
+    ):
+        """The legacy `--profile`-only layout reports the settings default model too."""
+        launches = self._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "agent_version", lambda binary: "0.133.0")
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: tmp_path / "managed_config.toml"
+        )
+        state = {"workspace": WS}
+        if managed_model:
+            state["codex_default_model"] = managed_model
+        codex.launch(state, ["exec", "hi"], options=LaunchOptions())
+
+        metadata = [
+            arg for arg in launches[0] if arg.startswith("responses_api_metadata.default_model=")
+        ]
+        assert metadata == ([expected] if expected else [])
+        assert launches[0][: -len(["exec", "hi"])] == [
+            "codex",
+            *(["--config", expected] if expected else []),
+            "--profile",
+            "ucode",
+        ]
+
     @pytest.mark.parametrize("custom_catalog", [None, "/user/isaac-app-model-catalog.json"])
     def test_native_update_detaches_catalog_without_discovery(
         self, tmp_path, monkeypatch, custom_catalog
@@ -1353,6 +1448,10 @@ class TestCodexLaunch:
         )
 
         assert 'model="gpt-primary"' in launches[0]
+        # The launch-only catalog pin picks the start model, never a reported default.
+        assert not any(
+            arg.startswith("responses_api_metadata.default_model=") for arg in launches[0]
+        )
 
     @pytest.mark.parametrize("model_args", [["--model", "gpt-chosen"], ["-m", "gpt-chosen"]])
     def test_provider_does_not_override_user_model(self, tmp_path, monkeypatch, model_args):

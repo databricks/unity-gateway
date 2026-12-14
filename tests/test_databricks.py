@@ -2155,12 +2155,18 @@ class TestListMcpServices:
         assert reason is None
         assert names == ["system.ai.atlassian", "system.ai.github", "system.ai.slack"]
 
-    def test_accepts_legacy_active_status(self, monkeypatch):
+    def test_keeps_services_whatever_their_connection_state(self, monkeypatch):
+        # A strict listing drives removal of managed servers, so connection health must not
+        # hide a service from it; `ug mcp add` warns about broken connections instead.
         payload = {
             "mcp_services": [
                 {
                     "name": "mcp-services/system.ai.github",
-                    "config": {"connection": {"status": "ACTIVE"}},
+                    "config": {"source_connection": {"status": "ACTIVE"}},
+                },
+                {
+                    "name": "mcp-services/system.ai.broken",
+                    "config": {"source_connection": {"status": "FAILED", "is_deleted": True}},
                 },
             ]
         }
@@ -2169,28 +2175,7 @@ class TestListMcpServices:
         names, reason = db_mod.list_mcp_services(WS, "token")
 
         assert reason is None
-        assert names == ["system.ai.github"]
-
-    def test_rejects_explicit_non_active_status(self, monkeypatch):
-        # If the field is present and non-ACTIVE, drop the entry — the
-        # backing connection is broken and the proxy will fail.
-        payload = {
-            "mcp_services": [
-                {
-                    "name": "mcp-services/system.ai.github",
-                    "config": {"connection": {"status": "ACTIVE"}},
-                },
-                {
-                    "name": "mcp-services/system.ai.broken",
-                    "config": {"connection": {"status": "FAILED"}},
-                },
-            ]
-        }
-        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
-
-        names, _reason = db_mod.list_mcp_services(WS, "token")
-
-        assert names == ["system.ai.github"]
+        assert names == ["system.ai.broken", "system.ai.github"]
 
     def test_ignores_non_system_ai_entries(self, monkeypatch):
         payload = {
@@ -2571,10 +2556,6 @@ class TestListAllMcpServices:
                 return {
                     "mcp_services": [
                         {"name": "mcp-services/main.tools.linear", "comment": "Linear"},
-                        {
-                            "name": "mcp-services/main.tools.inactive",
-                            "config": {"connection": {"status": "FAILED"}},
-                        },
                     ],
                     "next_page_token": "second",
                 }, None
@@ -7240,6 +7221,60 @@ class TestMcpServiceNeedsConnectionLogin:
         # Safe default: an unreachable API must not push a service into an OAuth flow.
         self._mock_http(monkeypatch, details=None, err="HTTP 500")
         assert db_mod.mcp_service_needs_connection_login(WS, "t", "system.ai.github") is False
+
+
+class TestMcpServiceConnectionProblem:
+    """`mcp_service_connection_problem` reports a deleted or broken source connection."""
+
+    def _mock_http(self, monkeypatch, details=None, err=None):
+        urls: list[str] = []
+
+        def fake_get(url, token, **kwargs):
+            urls.append(url)
+            return details, err
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        return urls
+
+    def test_deleted_connection(self, monkeypatch):
+        urls = self._mock_http(
+            monkeypatch,
+            details={"config": {"source_connection": {"status": "ACTIVE", "is_deleted": True}}},
+        )
+        problem, reason = db_mod.mcp_service_connection_problem(WS, "t", "main.tools.linear")
+        assert problem is not None and "deleted" in problem
+        assert reason is None
+        assert urls == [f"{WS}/api/2.1/unity-catalog/mcp-services/main.tools.linear"]
+
+    @pytest.mark.parametrize("status", ["FAILED", "DEGRADED", "DELETING"])
+    def test_broken_status(self, monkeypatch, status):
+        self._mock_http(monkeypatch, details={"config": {"source_connection": {"status": status}}})
+        problem, reason = db_mod.mcp_service_connection_problem(WS, "t", "main.tools.linear")
+        assert problem is not None and status in problem
+        assert reason is None
+
+    @pytest.mark.parametrize("status", ["ACTIVE", "PROVISIONING", "UPDATING", "STATE_UNSPECIFIED"])
+    def test_usable_or_transient_status(self, monkeypatch, status):
+        self._mock_http(monkeypatch, details={"config": {"source_connection": {"status": status}}})
+        assert db_mod.mcp_service_connection_problem(WS, "t", "main.tools.linear") == (None, None)
+
+    @pytest.mark.parametrize(
+        "details",
+        [{"config": {"source_connection": {}}}, {"config": {"internal": {}}}, {}],
+    )
+    def test_missing_status_or_connection(self, monkeypatch, details):
+        self._mock_http(monkeypatch, details=details)
+        assert db_mod.mcp_service_connection_problem(WS, "t", "system.ai.web_search") == (
+            None,
+            None,
+        )
+
+    def test_lookup_failure_returns_reason(self, monkeypatch):
+        self._mock_http(monkeypatch, details=None, err="HTTP 500 Server Error")
+        assert db_mod.mcp_service_connection_problem(WS, "t", "main.tools.linear") == (
+            None,
+            "HTTP 500 Server Error",
+        )
 
 
 class TestRunDecodesUtf8:

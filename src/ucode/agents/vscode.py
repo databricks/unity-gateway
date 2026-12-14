@@ -431,6 +431,9 @@ DEFAULT_MODEL_SETTING = "chat.defaultModel"
 RUNTIME_PATH_SETTING = "chat.agentHost.copilot.runtimePath"
 RUNTIME_WRAPPER_NAME = "ug-copilot-runtime"
 _NODE_ARCHES = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
+# The npm scope VS Code bundles its Copilot SDK packages under: `@microsoft` from 1.148,
+# `@github` before.
+_SDK_SCOPES = ("@microsoft", "@github")
 
 
 def _runtime_in(app: Path) -> Path | None:
@@ -441,20 +444,21 @@ def _runtime_in(app: Path) -> Path | None:
     if system is None:
         return None
     name = "copilot-runtime.exe" if system == "win32" else "copilot-runtime"
-    sdks = app / "node_modules.asar.unpacked" / "@github"
-    try:
-        targets = sorted(
-            entry.name.removeprefix("copilot-sdk-")
-            for entry in sdks.iterdir()
-            if entry.name.startswith(f"copilot-sdk-{system}-")
-        )
-    except OSError:
-        return None
     own = f"{system}-{_NODE_ARCHES.get(platform.machine().lower(), '')}"
-    for target in sorted(targets, key=lambda t: t != own):
-        runtime = sdks / f"copilot-sdk-{target}" / "prebuilds" / target / name
-        if runtime.is_file():
-            return runtime
+    for scope in _SDK_SCOPES:
+        sdks = app / "node_modules.asar.unpacked" / scope
+        try:
+            targets = sorted(
+                entry.name.removeprefix("copilot-sdk-")
+                for entry in sdks.iterdir()
+                if entry.name.startswith(f"copilot-sdk-{system}-")
+            )
+        except OSError:
+            continue
+        for target in sorted(targets, key=lambda t: t != own):
+            runtime = sdks / f"copilot-sdk-{target}" / "prebuilds" / target / name
+            if runtime.is_file():
+                return runtime
     return None
 
 

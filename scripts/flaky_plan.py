@@ -26,7 +26,6 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -39,6 +38,8 @@ from run_integration import (  # noqa: E402
     WINDOWS_UNSUPPORTED_NODES,
     select_marker,
 )
+
+from ucode.os_compatibility import subprocess_cross_os as process  # noqa: E402
 
 # e2e-shards in .github/workflows/ci.yml routes tests/test_e2e.py by class; gateway is the
 # residue that needs no agent CLI.
@@ -84,7 +85,7 @@ COWORK_MACOS_SOURCES = [
         "model": "system.ai.claude-haiku-4-5",
         "relay": False,
         "checks": ["file", "skill", "mcp", "routing-on", "routing-off"],
-        "timeout": 200,
+        "timeout": 352,
     },
     {
         "id": "anthropic-relay",
@@ -93,7 +94,7 @@ COWORK_MACOS_SOURCES = [
         "model": "claude-haiku-4-5-20251001",
         "relay": True,
         "checks": ["file", "skill", "mcp"],
-        "timeout": 125,
+        "timeout": 242,
     },
     {
         "id": "databricks-gpt",
@@ -102,7 +103,7 @@ COWORK_MACOS_SOURCES = [
         "model": "system.ai.gpt-6-luna",
         "relay": False,
         "checks": ["file"],
-        "timeout": 80,
+        "timeout": 142,
     },
     {
         "id": "databricks-oss",
@@ -111,7 +112,7 @@ COWORK_MACOS_SOURCES = [
         "model": "system.ai.glm-5-3-flash",
         "relay": False,
         "checks": ["file"],
-        "timeout": 80,
+        "timeout": 142,
     },
 ]
 COWORK_STAGING_CHECKS = [
@@ -321,7 +322,7 @@ def collect_markers(root: Path, dump: Path, suite_args: list[str]) -> dict[str, 
     nothing was dumped, every id of the suite is unrouted the same way."""
     # A dump left by an earlier run must never stand in for this collection.
     dump.unlink(missing_ok=True)
-    result = subprocess.run(
+    result = process.run(
         [sys.executable, "-m", "pytest", *suite_args, "--collect-only", "-q",
          "--continue-on-collection-errors", "-p", "scripts.marker_dump"],
         cwd=root,

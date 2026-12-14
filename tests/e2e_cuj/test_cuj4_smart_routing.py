@@ -6,6 +6,7 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,6 +40,8 @@ from .helpers.evidence import (
     assert_inference_evidence,
     canonical_model,
     claude_file_task,
+    completed_turn,
+    message_text,
     served_inference_request,
     task_inference_request,
 )
@@ -57,6 +60,177 @@ SMART_ROUTER_CONFIG_VERSIONS = (
     SUBAGENT_ORCH_V0,
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
 )
+
+
+def _named_claude_child_completion(sessions, existing, prompt, requested_model):
+    """Return the assignment only after this child hands back and the parent answers."""
+    for path, records in sessions.items():
+        if path in existing or is_child_session(CLAUDE, path, records):
+            continue
+        prompts = [
+            i
+            for i, row in enumerate(records)
+            if row.get("type") == "user"
+            and message_text(row.get("message", {}).get("content")) == prompt
+        ]
+        if not prompts:
+            continue
+        for row in records[prompts[-1] + 1 :]:
+            message = row.get("message", {})
+            content = message.get("content", []) if isinstance(message, dict) else []
+            if row.get("type") != "assistant" or not isinstance(content, list):
+                continue
+            for part in content:
+                if (
+                    not isinstance(part, dict)
+                    or part.get("type") != "tool_use"
+                    or part.get("name") != "Agent"
+                ):
+                    continue
+                tool_input = part.get("input")
+                if not isinstance(tool_input, dict):
+                    continue
+                selected = tool_input.get("model")
+                if not isinstance(selected, str) or requested_model not in selected.lower():
+                    continue
+                assignment = tool_input.get("prompt")
+                if not isinstance(assignment, str) or not assignment:
+                    continue
+                prefix = path.removesuffix(".jsonl") + "/subagents/agent-"
+                for child_path, child_records in sessions.items():
+                    if child_path in existing or not child_path.startswith(prefix):
+                        continue
+                    if not any(
+                        child.get("type") == "user"
+                        and message_text(child.get("message", {}).get("content")) == assignment
+                        for child in child_records
+                    ):
+                        continue
+                    if not any(
+                        re.search(r"(?i)(?<!\w)(?:2|two)(?!\w)", answer)
+                        for answer in assistant_answers(CLAUDE, child_records)
+                    ):
+                        continue
+                    child_id = Path(child_path).stem.removeprefix("agent-")
+                    for index, parent_row in enumerate(records[prompts[-1] + 1 :], prompts[-1] + 1):
+                        parent_message = parent_row.get("message", {})
+                        text = (
+                            parent_message.get("content")
+                            if isinstance(parent_message, dict)
+                            else None
+                        )
+                        origin = parent_row.get("origin", {})
+                        if (
+                            parent_row.get("type") != "user"
+                            or parent_row.get("isMeta") is not True
+                            or not isinstance(origin, dict)
+                            or origin.get("kind") != "peer"
+                            or origin.get("from") != child_id
+                            or not isinstance(text, str)
+                            or not re.search(r"(?i)(?<!\w)(?:2|two)(?!\w)", text)
+                        ):
+                            continue
+                        for final_row in records[index + 1 :]:
+                            message = final_row.get("message", {})
+                            if (
+                                final_row.get("type") == "assistant"
+                                and isinstance(message, dict)
+                                and message.get("stop_reason") in ("end_turn", "stop_sequence")
+                                and any(
+                                    re.search(r"(?i)(?<!\w)(?:2|two)(?!\w)", answer)
+                                    for answer in assistant_answers(CLAUDE, [final_row])
+                                )
+                            ):
+                                return assignment
+    return None
+
+
+def _named_codex_child_completion(sessions, existing, prompt, requested_model):
+    """Return the named child's assignment after its and the parent's turns finish."""
+    task = SimpleNamespace(prompt=prompt, value="2")
+    for path, records in sessions.items():
+        if path in existing or is_child_session(CODEX, path, records):
+            continue
+        parent = completed_turn(CODEX, records, task)
+        if parent is None:
+            continue
+        events = [
+            (index, row.get("payload", {}).get("item", {}))
+            for index, row in enumerate(records)
+            if row.get("type") == "event_msg"
+            and row.get("payload", {}).get("type") == "item_completed"
+            and row.get("payload", {}).get("turn_id") == parent.turn_id
+            and isinstance(row.get("payload", {}).get("item"), dict)
+        ]
+        parent_finish = next(
+            index
+            for index, row in enumerate(records)
+            if row.get("type") == "event_msg"
+            and row.get("payload", {}).get("type") == "task_complete"
+            and row["payload"].get("turn_id") == parent.turn_id
+        )
+        for _, item in events:
+            if item.get("type") != "SubAgentActivity" or item.get("kind") != "started":
+                continue
+            model = item.get("model")
+            child_id = item.get("agent_thread_id")
+            child_path = item.get("agent_path")
+            if not isinstance(model, str) or requested_model not in model.lower():
+                continue
+            if not isinstance(child_id, str) or not isinstance(child_path, str):
+                continue
+            if not any(
+                index < parent_finish
+                and event.get("type") == "SubAgentActivity"
+                and event.get("kind") == "completed"
+                and event.get("agent_thread_id") == child_id
+                for index, event in events
+            ):
+                continue
+            for child_file, child_records in sessions.items():
+                if child_file in existing or not is_child_session(CODEX, child_file, child_records):
+                    continue
+                metadata = next(
+                    (
+                        row.get("payload", {})
+                        for row in child_records
+                        if row.get("type") == "session_meta"
+                    ),
+                    {},
+                )
+                if (
+                    metadata.get("id") != child_id
+                    or metadata.get("parent_thread_id") != parent.session_id
+                ):
+                    continue
+                if not any(
+                    re.search(r"(?i)(?<!\w)(?:2|two)(?!\w)", answer)
+                    for answer in assistant_answers(CODEX, child_records)
+                ):
+                    continue
+                for row in child_records:
+                    payload = row.get("payload", {})
+                    if (
+                        row.get("type") != "response_item"
+                        or payload.get("type") != "agent_message"
+                        or payload.get("recipient") != child_path
+                    ):
+                        continue
+                    for part in payload.get("content", []):
+                        if not isinstance(part, dict):
+                            continue
+                        text = part.get("text")
+                        if (
+                            part.get("type") == "input_text"
+                            and isinstance(text, str)
+                            and "\nPayload:\n" in text
+                        ):
+                            return text.split("\nPayload:\n", 1)[1]
+                        if part.get("type") == "encrypted_content" and part.get(
+                            "encrypted_content"
+                        ):
+                            return child_path.rsplit("/", 1)[-1]
+    return None
 
 
 def _smart_router_band_shown(tui, *, enabled, first_prompt):
@@ -1132,16 +1306,12 @@ class TestCujSmartRouting(BaseCujTest):
         # Claude (system.ai.claude-*), luna for Codex (system.ai.gpt-*).
         [(CLAUDE, "sonnet"), (CODEX, "luna")],
     )
-    def test_router_policies_preset_honors_an_explicit_subagent_model_request(
-        self, cuj, agent, requested_model
-    ):
+    def test_named_subagent_model_is_kept_and_not_routed(self, cuj, agent, requested_model):
         """Scenario: under subagent_orch_v0_router_policies_v1, ask for a named-model subagent.
 
-        Expected: the subagent's routes:select request opts into the router-policies-v1
-        policy layer and carries the human's prompt as latest_user_instruction, the
-        router selects the requested model family and explains the user's explicit
-        choice, the child serves inference on the selected model, and the decision is
-        recorded with the same rationale.
+        Expected: the leader names the requested model on the spawn, so the subagent keeps
+        it. The spawn makes no routes:select request, and the child's inference is served
+        on the named model family.
         """
         with smart_router_preset(cuj, SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1) as (
             session,
@@ -1157,16 +1327,99 @@ class TestCujSmartRouting(BaseCujTest):
                 prompt += ' Use the Agent tool with subagent_type "general-purpose"; do not fork or resume.'
             checkpoint = recorder.checkpoint()
             recorder.prepare_launch()
+            existing_sessions = set(agent_sessions(session, agent))
+
+            with Terminal(session, f"named-model-{requested_model}-{agent}", [agent]) as tui:
+                tui.boot(timeout=150)
+                tui.submit(prompt)
+                if agent == CLAUDE:
+
+                    def completed_assignment():
+                        return _named_claude_child_completion(
+                            agent_sessions(session, agent),
+                            existing_sessions,
+                            prompt,
+                            requested_model,
+                        )
+
+                    tui.wait_until(
+                        completed_assignment,
+                        f"the {requested_model} child handback and parent answer",
+                        timeout=300,
+                    )
+                    requests = recorder.requests_after(checkpoint)
+                    inference = task_inference_request(
+                        requests, agent, completed_assignment(), after=checkpoint
+                    )
+                    served = served_inference_request(recorder, requests, inference, agent)
+                    assert requested_model in str(served.payload.get("model", "")).lower(), (
+                        served.payload
+                    )
+                    tui.wait_for_background_tasks()
+                else:
+
+                    def completed_assignment():
+                        return _named_codex_child_completion(
+                            agent_sessions(session, agent),
+                            existing_sessions,
+                            prompt,
+                            requested_model,
+                        )
+
+                    tui.wait_until(
+                        completed_assignment,
+                        f"the {requested_model} child and parent to complete",
+                        timeout=300,
+                    )
+                    requests = recorder.requests_after(checkpoint)
+                    inference = task_inference_request(
+                        requests, agent, completed_assignment(), after=checkpoint
+                    )
+                    served = served_inference_request(recorder, requests, inference, agent)
+                    assert requested_model in str(served.payload.get("model", "")).lower(), (
+                        served.payload
+                    )
+                tui.exit_normally()
+
+            # A spawn that names a model is kept, so no routing request is made for it.
+            routes = [
+                request
+                for request in recorder.requests_after(checkpoint)
+                if request.path == ROUTING_PATH
+            ]
+            assert not routes, (agent, routes)
+
+    @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
+    def test_router_policies_preset_sends_the_user_instruction_for_an_unnamed_spawn(
+        self, cuj, agent
+    ):
+        """Scenario: under subagent_orch_v0_router_policies_v1, ask for a subagent that names no model.
+
+        Expected: the spawn is routed, and its routes:select request opts into the
+        router-policies-v1 policy layer and carries the human's prompt as
+        latest_user_instruction. The router's selection is served as the child's model.
+        """
+        with smart_router_preset(cuj, SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1) as (
+            session,
+            workspace,
+            recorder,
+            configs,
+        ):
+            prompt = "pls spawn a subagent to run 1+1"
+            if agent == CLAUDE:
+                prompt += ' Use the Agent tool with subagent_type "general-purpose"; do not fork or resume.'
+            checkpoint = recorder.checkpoint()
+            recorder.prepare_launch()
 
             def spawn_route():
                 requests = recorder.requests_after(checkpoint)
                 return [request for request in requests if request.path == ROUTING_PATH]
 
             def child_inference_served():
-                requests = recorder.requests_after(checkpoint)
-                routes = [request for request in requests if request.path == ROUTING_PATH]
+                routes = spawn_route()
                 if not routes:
                     return False
+                requests = recorder.requests_after(checkpoint)
                 try:
                     inference = task_inference_request(
                         requests,
@@ -1179,43 +1432,38 @@ class TestCujSmartRouting(BaseCujTest):
                     return False
                 return True
 
-            with Terminal(session, f"router-policies-{requested_model}-{agent}", [agent]) as tui:
+            with Terminal(session, f"unnamed-policy-{agent}", [agent]) as tui:
                 tui.boot(timeout=150)
                 tui.submit(prompt)
-                tui.wait_until(
-                    lambda: spawn_route(),
-                    f"the {requested_model} subagent's routing decision",
-                    timeout=300,
-                )
-                tui.wait_until(
-                    child_inference_served,
-                    f"the {requested_model} child's inference on the routed model",
-                    timeout=300,
-                )
+                tui.wait_until(spawn_route, "the unnamed subagent's routing decision", timeout=300)
                 if agent == CLAUDE:
+                    tui.wait_for(
+                        lambda text: (
+                            child_inference_served() and "waiting for it to report back" not in text
+                        ),
+                        "the routed child to report back",
+                        timeout=300,
+                    )
                     tui.wait_for_background_tasks()
+                else:
+                    tui.wait_until(
+                        child_inference_served,
+                        "the routed child's inference",
+                        timeout=300,
+                    )
                 tui.exit_normally()
 
-            requests = recorder.requests_after(checkpoint)
-            # A native retry can add calls; every recorded select is this spawn's,
-            # so the first carries the contract.
-            routes = [request for request in requests if request.path == ROUTING_PATH]
-            assert routes, (agent, requests)
+            routes = spawn_route()
+            assert routes, (agent, recorder.requests_after(checkpoint))
             smart_router = routes[0].payload["route_selector"]["config"]["smart_router"]
             assert smart_router["policy_version"] == "router-policies-v1"
-            assert smart_router["latest_user_instruction"].strip() == prompt.strip(), smart_router[
-                "latest_user_instruction"
-            ]
+            assert smart_router["latest_user_instruction"].strip() == prompt.strip()
             response = recorder.response_for(routes[0])
             assert response.status_code == 200
             selections = response.payload["route_selection"]
             assert len(selections) == 1
             selected = canonical_model(selections[0]["route_option"]["model"])
-            assert requested_model in selected, selected
-            assert (
-                "because the current user explicitly requested this eligible model"
-                in (response.payload["rationale"])
-            )
+            requests = recorder.requests_after(checkpoint)
             inference = task_inference_request(
                 requests,
                 agent,

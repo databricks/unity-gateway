@@ -1362,7 +1362,6 @@ def test_dedicated_cuj_ci_runs_each_discovered_file_on_its_own_runner():
     assert "include: ${{ fromJSON(needs.dedicated-cuj-plan.outputs.cujs) }}" in job
     assert 'pytest --confcutdir=tests/e2e_cuj "tests/e2e_cuj/${{ matrix.test }}"' in job
     assert 'UV_HTTP_TIMEOUT: "120"' in job and 'UV_HTTP_RETRIES: "6"' in job
-    assert "UG_CUJ1_WORKSPACE: ${{ secrets.UG_CUJ1_WORKSPACE }}" in job
     assert '"@github/copilot@$COPILOT_VERSION"' in job
     assert (
         "CODEX_VERSION: ${{ (matrix.test == 'test_cuj4_smart_routing.py' || "
@@ -1641,6 +1640,7 @@ def test_fork_integration_runs_only_authorized_pr_heads():
     assert "CONTRIBUTOR" not in workflow
     assert "only Databricks org members can run integration tests" in reject
     assert "set -euo pipefail" in authorize
+    assert "COMMENT_CREATED_AT: ${{ github.event.comment.created_at }}" in authorize
     assert '[[ "$sha" =~ ^[0-9a-f]{40}$ ]]' in authorize
     assert "state=pending" in authorize
     assert "needs: authorize" in gate
@@ -1672,19 +1672,81 @@ PR_HEAD_JQ = '[.head.sha, (.head.repo.full_name // "")] | @tsv'
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the authorize step runs bash on Linux")
 @pytest.mark.parametrize(
-    ("comment", "head_repo", "accepted", "reason"),
+    ("comment", "head_repo", "pushed_at", "comment_created_at", "accepted", "reason"),
     [
-        ("/integration-test", "fork/unity-gateway", True, ""),
-        (f"/integration-test {HEAD[:7]}", "fork/unity-gateway", True, ""),
-        (f"/integration-test {HEAD}", "fork/unity-gateway", True, ""),
-        ("/integration-test", "databricks/unity-gateway", True, ""),
-        ("/integration-test 1234567", "fork/unity-gateway", False, "the PR head is now 0123456"),
-        ("/integration-test please", "fork/unity-gateway", False, "use `/integration-test`"),
-        ("/integration-test", None, False, "fork repository no longer exists"),
+        ("/integration-test", "fork/unity-gateway", "", "", False, "full 40-character"),
+        (f"/integration-test {HEAD[:7]}", "fork/unity-gateway", "", "", False, "full 40-character"),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "2026-12-05T12:00:00Z",
+            "2026-12-05T12:00:01Z",
+            True,
+            "",
+        ),
+        (f"/integration-test {HEAD}", "databricks/unity-gateway", "", "", True, ""),
+        (
+            f"/integration-test {'1' * 40}",
+            "fork/unity-gateway",
+            "",
+            "",
+            False,
+            "the PR head is now 0123456",
+        ),
+        ("/integration-test please", "fork/unity-gateway", "", "", False, "full 40-character"),
+        (f"/integration-test {HEAD}", None, "", "", False, "fork repository no longer exists"),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "2026-12-05T12:00:02Z",
+            "2026-12-05T12:00:01Z",
+            False,
+            "pushed at or after",
+        ),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "2026-12-05T12:00:01Z",
+            "2026-12-05T12:00:01Z",
+            False,
+            "pushed at or after",
+        ),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "",
+            "2026-12-05T12:00:01Z",
+            False,
+            "could not verify",
+        ),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "2026-12-05T12:00:00Z",
+            "",
+            False,
+            "could not verify",
+        ),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "not-a-timestamp",
+            "2026-12-05T12:00:01Z",
+            False,
+            "could not verify",
+        ),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "api-error",
+            "2026-12-05T12:00:01Z",
+            False,
+            "could not read",
+        ),
     ],
 )
-def test_fork_integration_authorize_pins_the_pr_head_or_the_reviewed_commit(
-    tmp_path, comment, head_repo, accepted, reason
+def test_fork_integration_authorize_requires_the_full_reviewed_head(
+    tmp_path, comment, head_repo, pushed_at, comment_created_at, accepted, reason
 ):
     workflow = _workflow("fork-integration.yml")
     authorize = workflow.split("\n  authorize:\n", 1)[1].split("\n  reject:\n", 1)[0]
@@ -1693,12 +1755,16 @@ def test_fork_integration_authorize_pins_the_pr_head_or_the_reviewed_commit(
     bin_dir.mkdir()
     # What real gh prints for that query; any other --jq expression gets no output and is refused.
     (tmp_path / "pr.tsv").write_text(f"{HEAD}\t{head_repo or ''}\n")
+    (tmp_path / "pushed-at").write_text(pushed_at)
     fake_gh = bin_dir / "gh"
     fake_gh.write_text(
         "#!/bin/sh\n"
         f'echo "$*" >> "{tmp_path}/calls"\n'
         f"case \"$*\" in 'api repos/databricks/unity-gateway/pulls/7 --jq {PR_HEAD_JQ}')"
-        f' cat "{tmp_path}/pr.tsv";; esac\n'
+        f' cat "{tmp_path}/pr.tsv";;\n'
+        "'api repos/fork/unity-gateway --jq .pushed_at // \"\"')\n"
+        f' [ "$(cat "{tmp_path}/pushed-at")" != api-error ] || exit 1\n'
+        f' cat "{tmp_path}/pushed-at";; esac\n'
     )
     fake_gh.chmod(0o755)
     output = tmp_path / "github-output"
@@ -1711,6 +1777,7 @@ def test_fork_integration_authorize_pins_the_pr_head_or_the_reviewed_commit(
             "PR_NUMBER": "7",
             "COMMENT_ID": "99",
             "COMMENT_BODY": comment,
+            "COMMENT_CREATED_AT": comment_created_at,
             "RUN_URL": "https://example/run",
         },
         capture_output=True,
@@ -3294,7 +3361,7 @@ def test_vscode_lane_pins_vscode_and_copilot_and_blocks_the_gate():
     action = LIVE_STEPS.read_text()
     jobs = _integration_jobs()
     job = jobs["vscode"]
-    assert "  VSCODE_VERSION: ${{ inputs.vscode_version || '1.147.0' }}" in workflow
+    assert "  VSCODE_VERSION: ${{ inputs.vscode_version || '1.148.0' }}" in workflow
     assert (
         'vscode) args=(--copilot-version "$COPILOT_VERSION" --vscode-version "$VSCODE_VERSION") ;;'
         in action
@@ -4563,17 +4630,17 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         assert sources[source_id]["checks"] == checks
     inference = job.index("      - name: Configure and assert Cowork inference")
     # Every source folds the file check into its onboarding Desktop session, so
-    # the inference step always runs the combined journey on a 38-minute clock,
+    # the inference step always runs the combined journey with startup and task budgets,
     # and each source's job ceiling covers the sum of its own step ceilings.
-    check_ceilings = {"file": 19, "skill": 19, "mcp": 19, "routing-on": 38, "routing-off": 38}
+    check_ceilings = {"file": 19, "skill": 47, "mcp": 47, "routing-on": 53, "routing-off": 53}
     # Each source's job ceiling comes from its matrix entry (cowork.yml's input default).
     for source_id, checks in expected_checks.items():
         assert "file" in checks
-        assert sources[source_id]["timeout"] >= 38 + sum(check_ceilings[check] for check in checks)
+        assert sources[source_id]["timeout"] >= 94 + sum(check_ceilings[check] for check in checks)
     inference_step = job.split("      - name: Configure and assert Cowork inference", 1)[1].split(
         "      - name: ", 1
     )[0]
-    assert "timeout-minutes: 38" in inference_step
+    assert "timeout-minutes: 94" in inference_step
     assert "--capability inference-file\n" in inference_step
     assert "UG_COWORK_ROUTING_BOOTSTRAP" not in inference_step
     bootstrap = job.split("      - name: Configure routing bootstrap for this leg\n", 1)[1].split(
@@ -4604,7 +4671,7 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
             assert "macos-cowork-evidence/file/result.json" in step
         else:
             assert f"--capability {capability}\n" in step
-        assert "timeout-minutes: 19" in step
+        assert f"timeout-minutes: {check_ceilings[capability]}" in step
     for direction, capability in (("on", "routing-on"), ("off", "routing-off")):
         step = job.split(f"      - name: Assert Cowork global Smart Routing {direction}\n", 1)[
             1
@@ -4613,12 +4680,11 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         assert f"contains(matrix.source.checks, '{capability}')" in step
         assert f"--capability {capability}\n" in step
         assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in step
-        assert "timeout-minutes: 38" in step
+        assert f"timeout-minutes: {check_ceilings[capability]}" in step
     # The off check starts from routing enabled, as its standalone leg did.
     off = job.split("      - name: Assert Cowork global Smart Routing off\n", 1)[1]
     assert "cowork-smart-routing on\n" in off.split("      - name: ", 1)[0]
-    # The MCP check runs last so the desktop policy it applies cannot color
-    # another check's evidence; the restore step cleans it after Desktop exits.
+    # The MCP policy lasts for the shared process and is restored after Desktop exits.
     routing_off_end = job.index("      - name: Assert Cowork global Smart Routing off\n")
     mcp_start = job.index("      - name: Assert Cowork MCP web search\n")
     assert routing_off_end < mcp_start
@@ -4633,7 +4699,14 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     restore = job.split("      - name: Restore Cowork MCP policy\n", 1)[1].split(
         "      - name: ", 1
     )[0]
-    assert "contains(matrix.source.checks, 'mcp')" in restore
+    assert "if: always()" in restore
+    assert "UG_COWORK_REUSE_DESKTOP: true" in job
+    finish = job.split("      - name: Verify and finish the shared Desktop session\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "if: always()" in finish
+    assert "--finish-session" in finish
+    assert job.index("--finish-session") < job.index("      - name: Stop desktop processes")
     assert "steps.cowork-stop.outcome" in restore
     assert restore.index("steps.cowork-stop.outcome") < restore.index("desktop-policy.py restore")
     assert "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.name }}\n" in job
@@ -5305,3 +5378,98 @@ def test_staging_cowork_build_isolation_uses_transferred_windows_wheels():
     assert "'--no-deps', '--no-index', '--find-links'" in cached
     assert "(Join-Path $runtime 'build-wheels')" in cached
     assert "--no-build-isolation" not in installer
+
+
+def test_release_creates_the_tag_atomically_at_the_tested_commit():
+    # `gh release create` silently reuses an existing tag and ignores --target, so
+    # a tag pushed mid-CI would release a different commit. The tag must be looked
+    # up and created explicitly via the API (which fails on an existing ref) before
+    # the release, and gh must be told to verify it instead of creating it. Same-SHA
+    # skip paths make re-running failed jobs safe.
+    job = _workflow("release.yml").split("\n  github-release:\n", 1)[1]
+    lookup = job.index("git/ref/tags/")
+    creation = job.index("git/refs")
+    release_create = job.index("gh release create")
+    assert lookup < creation < release_create
+    assert '-f sha="$GITHUB_SHA"' in job
+    assert "--verify-tag" in job
+    assert "--target" not in job
+    assert "skipping creation" in job
+    assert "gh release view" in job
+    assert "not the tested commit" in job
+
+
+def test_integration_concurrency_group_separates_reusable_workflow_callers():
+    # github.workflow is the caller's workflow name when integration.yml is called
+    # as a reusable workflow (ci.yml, fork-integration.yml, release.yml), so called
+    # runs get their own group and can't cancel or be cancelled by a direct
+    # workflow_dispatch of integration.yml on the same ref.
+    concurrency = (
+        _workflow("integration.yml").split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]
+    )
+    assert (
+        "group: integration-${{ github.event.pull_request.number "
+        "|| github.event.issue.number || github.ref }}-${{ github.workflow }}"
+        "-${{ github.event_name }}" in concurrency
+    )
+    assert "cancel-in-progress: ${{ github.event_name != 'schedule' }}" in concurrency
+
+
+def test_pyproject_renders_prerelease_stages_in_built_versions():
+    # A pre-release tag (e.g. v0.2.2rc1) must not build as the final version: the
+    # format-jinja template renders the PEP 440 stage + revision in both the
+    # tagged (distance 0) and the off-tag local-segment branches.
+    pyproject = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text()
+    format_jinja = re.search(r'(?m)^format-jinja = "(.*)"$', pyproject).group(1)
+    stage_render = "{% if stage in ['a', 'b', 'rc'] %}{{ stage }}{{ revision }}{% endif %}"
+    assert format_jinja.count(stage_render) == 2
+    assert format_jinja.index(stage_render) < format_jinja.index("+{{ distance }}")
+
+
+def test_macos_cleanup_bounds_preserve_setup_allowance_and_quarantine_outcomes():
+    job = _cowork_jobs()["cowork-inference-macos"]
+    ceilings = {
+        "Verify and finish the shared Desktop session": 3,
+        "Stop desktop processes": 2,
+        "Restore Cowork MCP policy": 2,
+        "Revoke the Desktop PAT": 2,
+        "Upload Cowork inference evidence": 3,
+    }
+    for name, ceiling in ceilings.items():
+        step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
+        assert f"timeout-minutes: {ceiling}\n" in step
+        assert "if: always()" in step
+    finalizer = job.split("      - name: Verify and finish the shared Desktop session\n", 1)[
+        1
+    ].split("      - name: ", 1)[0]
+    assert "continue-on-error" not in finalizer
+    for capability in ("file", "skill", "routing-on", "routing-off", "mcp"):
+        assert (
+            f"inputs.strict != true && steps.quarantine.outputs.{capability} == 'true' && steps.cowork-{capability}.outcome == 'failure'"
+            in finalizer
+        )
+        assert f"id: cowork-{capability}\n" in job
+    assert "steps.cowork-stop.outcome" in job
+    previous = {
+        "databricks": 340,
+        "anthropic-relay": 230,
+        "databricks-gpt": 130,
+        "databricks-oss": 130,
+    }
+    for source in _cowork_input_default("macos_sources"):
+        assert source["timeout"] >= previous[source["id"]] + sum(ceilings.values())
+
+
+def test_release_api_jobs_run_on_the_protected_runner_group():
+    # The GitHub API is IP-allowlisted for the org, so the validate and
+    # github-release jobs must run on the protected runner pool; hosted runners
+    # get HTTP 403. The build job only builds and stays on hosted runners.
+    release = _workflow("release.yml")
+    validate = release.split("\n  validate:\n", 1)[1].split("\n  ci:\n", 1)[0]
+    release_job = release.split("\n  github-release:\n", 1)[1]
+    for job in (validate, release_job):
+        assert "group: databricks-protected-runner-group\n" in job
+        assert "labels: linux-ubuntu-latest\n" in job
+    build = release.split("\n  build:\n", 1)[1].split("\n  github-release:\n", 1)[0]
+    assert "runs-on: ubuntu-latest" in build
+    assert "databricks-protected-runner-group" not in build

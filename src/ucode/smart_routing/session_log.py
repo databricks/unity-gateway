@@ -136,6 +136,7 @@ def append_decision(
             },
             "selected_model": decision.model,
             "requested_model": requested_model,
+            **({"effort": decision.reasoning_effort} if decision.reasoning_effort else {}),
             "candidates": candidates,
             **({"explanation": decision.explanation} if decision.explanation is not None else {}),
             "router_name": decision.router_name,
@@ -294,6 +295,7 @@ def overview(record: dict[str, Any]) -> dict[str, Any]:
         "preview": preview,
         "selected_model": record.get("selected_model"),
         "selected_model_display_name": _short_model(record.get("selected_model")),
+        **({"effort": record.get("effort")} if record.get("effort") else {}),
         "routing_ms": record.get("routing_ms"),
     }
 
@@ -586,8 +588,12 @@ def render_detail(
             _display_model(selected, record.get("display_model"), harness=record.get("harness")),
         ),
         ("Routing time:", f"{record['routing_ms'] / 1000:.1f}s"),
-        ("Rationale:", _clean(" ".join(rationale.split()))),
     ]
+    # Only the router's effort request is shown; a spawn or turn that kept its own
+    # level is reconciled by its receipt, not by this record.
+    if isinstance(record.get("effort"), str) and record["effort"]:
+        fields.append(("Routed effort:", record["effort"]))
+    fields.append(("Rationale:", _clean(" ".join(rationale.split()))))
     if markdown:
         rows = [(label.removesuffix(":"), value) for label, value in fields]
         lines = [f"### {_markdown_text(title)}", "", _markdown_table(("Field", "Value"), rows)]

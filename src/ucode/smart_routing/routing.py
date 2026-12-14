@@ -26,7 +26,12 @@ from pathlib import Path
 from typing import Any
 
 from ucode import metrics
-from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, ROUTER_POLICIES_VERSION_ENV_VAR
+from ucode.constants import (
+    CODEX_HOSTED_MODEL_EFFORTS,
+    MODEL_PROVIDER_SERVICE_HEADER,
+    ROUTER_POLICIES_VERSION_ENV_VAR,
+    match_codex_hosted_model,
+)
 from ucode.smart_routing.rationale import format_rationale
 from ucode.string_utils import unqualified_model_name
 from ucode.telemetry import ucode_user_agent, ug_version
@@ -39,6 +44,31 @@ ROUTING_PATH = "/ai-gateway/routing/v1/routes:select"
 VALIDATION_PATH = "/ai-gateway/routing/v1/routes:validate"
 MAX_ROUTE_OPTIONS = 128
 REQUEST_TIMEOUT_S = 30.0
+# Effort levels the router may ask the client to apply. Anything else — including the
+# "provider_default" sentinel the server sends when a policy sets no effort — leaves the
+# spawn or turn on its own effort.
+ROUTER_EFFORT_LEVELS = ("high", "max")
+ROUTER_EFFORT_NONE_VALUE = "provider_default"
+
+
+def codex_effort_level(effort: str | None, model: str) -> str | None:
+    """Map a routed effort level onto the levels the selected Codex model accepts.
+
+    The spawn hook has no model list, so it can verify only the catalog's hosted
+    levels. A model the catalog does not list gets no effort and keeps its own
+    default.
+    """
+    if effort is None:
+        return None
+    hosted = match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS) or ()
+    return effort if effort in hosted else None
+
+
+def codex_model_key(model: str) -> str:
+    """The catalog's key for a model: its service prefix dropped, dots as dashes."""
+    return model.removeprefix("system.ai.").removeprefix("databricks-").replace(".", "-")
+
+
 SUBAGENT_ROUTING_DISCLAIMER = (
     "Spawned subagents are routed independently based on their own complexity."
 )
@@ -51,11 +81,12 @@ _FERNET_TOKEN_RE = re.compile(r"^gAAAAA[A-Za-z0-9_-]+={0,2}$")
 _EXPLANATION_MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,159}")
 
 
-def format_switch_message(model: str, reason: str | None) -> str:
+def format_switch_message(model: str, reason: str | None, effort: str | None = None) -> str:
     """Format the first-prompt routed-model notice."""
     lines = [
         "Using Unity Gateway Smart Router.",
         f"Selected Model : {model}",
+        *([f"Effort : {effort}"] if effort else []),
         *([f"Reason : {reason}"] if reason else []),
         SUBAGENT_ROUTING_DISCLAIMER,
     ]
@@ -68,6 +99,7 @@ def format_subagent_message(
     *,
     subagent_name: str | None = None,
     prompt: str | None = None,
+    effort: str | None = None,
 ) -> str:
     """Format a routed-subagent notice without the first-prompt disclaimer."""
     lines = [
@@ -80,6 +112,7 @@ def format_subagent_message(
             else []
         ),
         f"Selected Model : {model}",
+        *([f"Effort : {effort}"] if effort else []),
         *([f"Reason : {reason}"] if reason else []),
     ]
     return _format_box(lines)
@@ -117,6 +150,9 @@ class RoutingDecision:
     router_name: str = ""
     raw_rationale: str | None = None
     explanation: dict[str, Any] | None = None
+    # Effort the router asked to apply to this spawn or turn; None everywhere
+    # until a server that sends reasoning_effort returns one.
+    reasoning_effort: str | None = None
 
     def display_message(
         self,
@@ -139,8 +175,11 @@ class RoutingDecision:
                 self.rationale,
                 subagent_name=subagent_name,
                 prompt=prompt,
+                effort=self.reasoning_effort,
             )
-        return format_switch_message(model_label or self.model, self.rationale)
+        return format_switch_message(
+            model_label or self.model, self.rationale, self.reasoning_effort
+        )
 
 
 @dataclass(frozen=True)
@@ -196,7 +235,7 @@ def _nonempty_string(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _plaintext_string(value: Any) -> str | None:
+def plaintext_string(value: Any) -> str | None:
     text = _nonempty_string(value)
     if text is None or _FERNET_TOKEN_RE.fullmatch(text):
         return None
@@ -636,6 +675,7 @@ def select_route(
     attribution_headers: Mapping[str, str] | None = None,
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
+    accept_reasoning_effort: bool = False,
 ) -> tuple[RoutingDecision | None, str | None]:
     """POST one ``routes:select`` request and return the router's pick.
 
@@ -716,6 +756,7 @@ def select_route(
         logging.getLogger(__name__).debug(
             "Discarded routing explanation: invalid schema or offered-model identities"
         )
+    reasoning_effort = _router_reasoning_effort(params) if accept_reasoning_effort else None
     return (
         RoutingDecision(
             model=model,
@@ -724,9 +765,27 @@ def select_route(
             router_name=router_name,
             raw_rationale=raw_rationale if rationale != raw_rationale else None,
             explanation=explanation,
+            reasoning_effort=reasoning_effort,
         ),
         None,
     )
+
+
+def _router_reasoning_effort(params: Any) -> str | None:
+    """Return the routed effort level; anything unrecognized is None so an older
+    server or policy never disturbs the session."""
+    if not isinstance(params, dict):
+        return None
+    raw_effort = params.get("reasoning_effort")
+    if raw_effort in ROUTER_EFFORT_LEVELS:
+        return raw_effort
+    if (
+        isinstance(raw_effort, str)
+        and raw_effort.strip()
+        and raw_effort != ROUTER_EFFORT_NONE_VALUE
+    ):
+        logging.getLogger(__name__).debug("Discarded routed reasoning effort: %r", raw_effort)
+    return None
 
 
 def spawn_assignment(tool_input: dict[str, Any]) -> str | None:
@@ -734,10 +793,24 @@ def spawn_assignment(tool_input: dict[str, Any]) -> str | None:
         (
             value
             for field in ("prompt", "description", "message")
-            if (value := _plaintext_string(tool_input.get(field))) is not None and value.strip()
+            if (value := plaintext_string(tool_input.get(field))) is not None and value.strip()
         ),
         None,
     )
+
+
+def explicit_spawn_model(value: Any) -> str | None:
+    """A caller-named model on a spawn input, or None when routing should choose.
+
+    Blank values and ``inherit`` name no model (``inherit`` defers to the
+    session's model), so those spawns still route.
+    """
+    if not isinstance(value, str):
+        return None
+    model = value.strip()
+    if not model or model.lower() == "inherit":
+        return None
+    return model
 
 
 def resolve_spawn_route(
@@ -752,6 +825,12 @@ def resolve_spawn_route(
         return None
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
+        return None
+    # A model the caller named is an explicit choice; keep it instead of routing.
+    if (named_model := explicit_spawn_model(tool_input.get("model"))) is not None:
+        logging.getLogger(__name__).debug(
+            "Smart Router skipped subagent: caller named model %r", named_model
+        )
         return None
     # Agent names and encrypted messages carry no assignment the router can judge.
     task = spawn_assignment(tool_input)
@@ -788,6 +867,12 @@ def resolve_spawn_route(
             "Discarded routing explanation: session or tool-call identity does not match request"
         )
         decision = replace(decision, explanation=None)
+    if decision.reasoning_effort is not None and any(
+        _nonempty_string(tool_input.get(field)) for field in ("effort", "reasoning_effort")
+    ):
+        # An effort the spawn already carries wins over the router's, so the
+        # decision does not propose a routed override for this call.
+        decision = replace(decision, reasoning_effort=None)
     routed_model = model_id_mapper(decision.model)
     return SpawnRoute(tool_input, task, decision, routed_model)
 
@@ -810,12 +895,28 @@ def route_spawn_tool(
     )
     if route is None:
         return None
+    if route.decision.reasoning_effort is not None:
+        # Codex names the override `reasoning_effort` and denies unknown fields, so
+        # the level is resolved against the selected model; records and notices
+        # show the level actually applied.
+        route = replace(
+            route,
+            decision=replace(
+                route.decision,
+                reasoning_effort=codex_effort_level(
+                    route.decision.reasoning_effort, route.routed_model
+                ),
+            ),
+        )
     if record_decision is not None:
         record_decision(payload, route.task, route.decision, route.routed_model)
+    updated_input: dict[str, Any] = {**route.tool_input, "model": route.routed_model}
+    if route.decision.reasoning_effort:
+        updated_input["reasoning_effort"] = route.decision.reasoning_effort
     output: dict[str, Any] = {
         "hookEventName": "PreToolUse",
         "permissionDecision": "allow",
-        "updatedInput": {**route.tool_input, "model": route.routed_model},
+        "updatedInput": updated_input,
     }
     result: dict[str, Any] = {"hookSpecificOutput": output}
     if notice_config.show_message:
@@ -910,6 +1011,7 @@ def write_decision_record(
             **task_fields,
             "router_model": decision.model,
             "requested_model": requested_model,
+            **({"effort": decision.reasoning_effort} if decision.reasoning_effort else {}),
             "route_options": [
                 {"model": model, "harness": harness} for model, harness in decision.route_options
             ],

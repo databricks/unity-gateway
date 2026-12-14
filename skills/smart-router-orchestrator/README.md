@@ -4,7 +4,7 @@ UG bundles the `smart-router-orchestrator` workflow and five Claude role definit
 Smart-routed Claude and Codex launches install and activate this skill alongside
 `smart-router` with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0`, `subagent_orch_v0`, `subagent_orch_v1`, or
 `subagent_orch_v2`. With `--enable-smart-routing` or workspace smart routing and no other
-version set, the default `subagent_orch_savings_v0_blind_subagent_model` installs both skills for Claude and Codex. An
+version set, the default `subagent_orch_savings_v1_blind_subagent_model` installs both skills for Claude and Codex. An
 explicitly selected `subagent_orch_v0_claude_only` keeps Codex unrouted.
 UG expands the selected version into the session's feature flags. The `_v1` revision
 enables both V2 and subagent-only routing flags alongside orchestration; subagent-only still
@@ -49,6 +49,17 @@ workflow with one line deferring to that skill, and spawns of `ug-smart-router:<
 agents are denied by the routing hook, in both the native mod and the PreToolUse path. The
 Agent tool description drops the orchestrator advice too. The hook reads only the transcript
 bytes appended since its last call, so long sessions stay within the hook timeout.
+
+A Claude session whose transcript shows spawns of caller-defined agent types (a plugin,
+project or user agent, not `ug-smart-router:` roles and not Claude Code's built-ins) gets
+the same one-line step-aside, recorded in the same sidecar; spawns of `ug-smart-router:` agents are
+not refused for it, and subagent routing stays on. A prompt that names a plugin-qualified
+type gets a turn-scoped notice for that turn — only a recorded spawn settles the step-aside,
+so a question or a pasted log naming a type never withdraws the workflow for the session.
+Plugins loaded through `--plugin-dir` sit outside Claude's plugin cache, so the launch
+records their roots beside the session controls for these lookups. The Agent tool
+description keeps the orchestrator's delegation advice for such sessions; the
+step-aside notice's precedence rule covers it.
 
 Claude loads the bundled roles as `ug-smart-router:<role>` in its temporary
 routing plugin. Claude omits model overrides; its bundled roles default to Sonnet.

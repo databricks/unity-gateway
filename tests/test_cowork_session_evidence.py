@@ -54,6 +54,125 @@ def test_transcript_checkpoint_rejects_missing_or_invalid_uuids(tmp_path, rows):
         session_evidence["transcript_checkpoint"](transcript)
 
 
+@pytest.mark.parametrize("subagent_status", [None, "completed", "running"])
+def test_task_work_completion_requires_a_fresh_finished_turn_and_terminal_tools(subagent_status):
+    task = {"prompt": "Current task 8c71f1ab"}
+    records = [
+        {"message": {"role": "user", "content": task["prompt"]}},
+        {
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "spawn", "name": "Agent", "input": {}}],
+            },
+        },
+        {
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "spawn", "content": "done"}],
+            },
+            "toolUseResult": {"status": subagent_status} if subagent_status else None,
+        },
+        {
+            "message": {
+                "role": "assistant",
+                "model": "claude-haiku-4-5",
+                "stop_reason": "end_turn",
+                "content": "A complete answer that fails the task assertion.",
+            }
+        },
+    ]
+
+    assert session_evidence["task_work_complete"](records, task) is (subagent_status == "completed")
+    assert not session_evidence["task_work_complete"](
+        [
+            {"message": {"role": "user", "content": "Previous task 7c1d3a02"}},
+            records[-1],
+        ],
+        task,
+    )
+    assert not session_evidence["task_work_complete"](records[:-1], task)
+    malformed_tool = copy.deepcopy(records)
+    malformed_tool[1]["message"]["content"][0].pop("id")
+    assert not session_evidence["task_work_complete"](malformed_tool, task)
+
+
+@pytest.mark.parametrize(
+    "activity",
+    [
+        {"message": {"role": "assistant", "stop_reason": "tool_use", "content": []}},
+        {"message": {"role": "assistant", "content": "Still working"}},
+        {"message": {"role": "user", "content": "Continue with another request"}},
+        {
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "background"}],
+            },
+            "toolUseResult": {"status": "completed"},
+        },
+        {"type": "system", "subtype": "local_command", "content": "follow-up command"},
+    ],
+)
+def test_task_work_completion_rejects_native_activity_after_end_turn(activity):
+    task = {"prompt": "Current task 6b7f24a1"}
+    records = [
+        {"message": {"role": "user", "content": task["prompt"]}},
+        {
+            "message": {
+                "role": "assistant",
+                "model": "claude-haiku-4-5",
+                "stop_reason": "end_turn",
+                "content": "The task answer is complete.",
+            }
+        },
+        activity,
+    ]
+
+    assert not session_evidence["task_work_complete"](records, task)
+
+
+def test_task_work_completion_rejects_background_launch_acknowledged_before_end_turn():
+    task = {"prompt": "Current task 2a61d94c"}
+    records = [
+        {"message": {"role": "user", "content": task["prompt"]}},
+        {
+            "message": {
+                "role": "assistant",
+                "stop_reason": "tool_use",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "background-command",
+                        "name": "Bash",
+                        "input": {"command": "sleep 300", "run_in_background": True},
+                    }
+                ],
+            }
+        },
+        {
+            "message": {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "background-command",
+                        "content": "Command started in the background.",
+                    }
+                ],
+            }
+        },
+        {
+            "message": {
+                "role": "assistant",
+                "model": "claude-haiku-4-5",
+                "stop_reason": "end_turn",
+                "content": "The requested work is complete.",
+            }
+        },
+    ]
+
+    assert not session_evidence["task_work_complete"](records, task)
+
+
 @pytest.mark.parametrize("audit", [False, True])
 @pytest.mark.parametrize(
     "invalid", [None, "command", "action", "model", "unbacked", "stderr", "malformed"]
@@ -461,6 +580,7 @@ def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp
     )
     result = inspect_sessions(root, task)
     assert result["status"] == "failed"
+    assert result["workComplete"] is True
     assert result["error"] == "Disabled routing produced a classifier decision"
 
 

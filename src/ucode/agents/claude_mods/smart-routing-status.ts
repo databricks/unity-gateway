@@ -1,10 +1,11 @@
-import type { On } from 'claude-code'
+import type { AgentInfo, On, PluginOptions } from 'claude-code'
 import { autoTarget, type AutoPicker } from './auto-model.ts'
 import {
   LOGS_DETAILS_HINT, SMART_ROUTING_KEY, SUBAGENT_ONLY_KEY, UNSUPPORTED_MODEL_LIST_WARNING, UNSUPPORTED_ROUTER_STATE,
   VALIDATION_FAILED_WARNING,
 } from './constants.ts'
 import { isRoutingEnabled } from './routing-state.ts'
+import { routedModels, safeText, shortModel } from './subagent-routing.ts'
 
 const BANNER = 'unity gateway smart router'
 
@@ -88,6 +89,40 @@ export function holdStatusBand(): void {
   validation.isPending = true
 }
 
+// The hint row is one line, so helper entries share a fixed character budget and the rest
+// collapse to "+N more". At least one entry always shows.
+const HELPER_BUDGET = 90
+const HELPER_NAME_LIMIT = 24
+
+// Whole 5 s steps under a minute, then minutes, then hours: the row redraws only when text changes.
+export function formatElapsed(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  if (s < 60) return `${s - (s % 5)}s`
+  if (s < 3600) return `${Math.floor(s / 60)}m`
+  return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`
+}
+
+export type HelperRow = { name: string; model?: string; seconds?: number }
+
+export function helperSummary(rows: readonly HelperRow[], budget = HELPER_BUDGET): string {
+  const entries = rows.map(({ name, model, seconds }) =>
+    [name.slice(0, HELPER_NAME_LIMIT), model, seconds === undefined ? undefined : formatElapsed(seconds)]
+      .filter(Boolean).join(' '))
+  let shown = 0
+  let length = 0
+  for (const entry of entries) {
+    const next = length + entry.length + (shown ? 2 : 0)
+    if (shown && next > budget) break
+    length = next
+    shown++
+  }
+  const more = entries.length - shown
+  return entries.slice(0, shown).join(', ') + (more ? `, +${more} more` : '')
+}
+
+// When each running helper was first seen: Claude's agent list has no start time.
+const firstSeen = new Map<string, number>()
+
 // Auto can never route an unsupported model list, so its OFF band drops the reenable hint.
 export function markModelListUnsupported(): void {
   validation.isModelListUnsupported = true
@@ -106,20 +141,49 @@ function routingWarning(): string | undefined {
   return band.isUnsupported ? UNSUPPORTED_MODEL_LIST_WARNING : undefined
 }
 
-export const registerStatusBand = (on: On, auto?: AutoPicker): void => {
-  let running = 0
+// The text after the hint's state: the count, then each running helper. Empty with none running.
+async function describeRunning($: any, showModel: boolean): Promise<string> {
+  const running: AgentInfo[] = (await $.agent.list()).filter((agent: AgentInfo) => agent.status === 'running')
+  for (const id of [...firstSeen.keys()]) if (!running.some((agent) => agent.id === id)) firstSeen.delete(id)
+  if (!running.length) return ''
+  let now: number | undefined
+  try {
+    now = await $.clock.now()
+  } catch {}
+  const rows = running.map((agent): HelperRow => {
+    if (now !== undefined && !firstSeen.has(agent.id)) firstSeen.set(agent.id, now)
+    const record = routedModels.record(agent.id)
+    const started = firstSeen.get(agent.id)
+    return {
+      // A description is model-written, so it may carry newlines or ANSI codes into a
+      // one-line row; safeText strips those, and a blank one falls back to a bare label.
+      name: record?.name ?? safeText(agent.description, HELPER_NAME_LIMIT) ?? 'helper',
+      // The receipt's model, not the routing accessor: that one keeps the selected model for
+      // child inference when the launch differs, and this row reports what actually runs.
+      model: showModel && record?.spawned?.model ? shortModel(record.spawned.model) : undefined,
+      seconds: now !== undefined && started !== undefined ? (now - started) / 1000 : undefined,
+    }
+  })
+  return ` · ${running.length} subagent${running.length === 1 ? '' : 's'} running: ${helperSummary(rows)}`
+}
+
+export const registerStatusBand = (on: On, auto?: AutoPicker, options?: PluginOptions): void => {
+  // Same reading as the routing cards: only an explicit 0 hides the model from the main TUI.
+  const showModel = options?.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0'
+  let shown = ''
   let refresh: { cancel: () => void } | undefined
+  // A fresh registration starts the elapsed timers over, the way routedModels resets records.
+  firstSeen.clear()
+
   // The prompt hint row always carries the state as a plain tail, so it stays visible after
   // the band hides and flips as soon as a toggle succeeds.
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
     const { enabled } = await readRoutingState($)
-    running = (await $.agent.list()).filter((agent) => agent.status === 'running').length
+    const agents = (shown = await describeRunning($, showModel))
     // Background agents can change state without changing Claude's cached hint props.
     if (!refresh) refresh = $.clock.every(1000, async () => {
-      const count = (await $.agent.list()).filter((agent) => agent.status === 'running').length
-      if (count !== running) $.ui.invalidate('ui.render')
+      if (await describeRunning($, showModel) !== shown) $.ui.invalidate('ui.render')
     })
-    const agents = running ? ` · ${running} subagent${running === 1 ? '' : 's'} running` : ''
     const warning = routingWarning()
     const routerState = enabled ? 'ON' : warning ? UNSUPPORTED_ROUTER_STATE : 'OFF'
     let state = validation.isPending ? '' : `smart router ${routerState}${agents}`

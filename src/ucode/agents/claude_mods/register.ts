@@ -1,4 +1,5 @@
 import type { EngineInterface, On, PluginOptions, PromptOrigin } from 'claude-code';
+import { GRACE_MS, PLUGIN_NAME, SUPERVISION_STOPPED_MESSAGE, WaitState, registerBackgroundWait } from './background-wait.ts';
 import {
   endStatusBandTurn,
   holdStatusBand,
@@ -12,7 +13,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { endSubagentRoutingTurn, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay } from './subagent-routing.ts';
+import { endSubagentRoutingTurn, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -29,7 +30,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
 import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
-import { isRoutingEnabled } from './routing-state.ts';
+import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled } from './routing-state.ts';
 import {
   AUTO_RETRY_HINT,
   LOGS_COMMAND_TIMEOUT_MS,
@@ -42,6 +43,179 @@ import {
   routingLogsPaneOpen,
 } from './routing-logs.ts';
 import { AUTO_CONFIRMATION, AUTO_MAIN_TITLE, autoTarget, formatAutoConfirmation, isStaticAuto, resolveAutoModel, sameAutoTarget, type AutoPicker } from './auto-model.ts';
+
+// Shared helpers stay here: 2.1.290 cannot validate EngineInterface parameters
+// across imports. Engine calls inside inline event handlers are supported.
+const MAX_INSPECTION_STEPS = 2;
+const NATIVE_DEFAULT_CEILING_MS = 600_000;
+
+type BackgroundStepStream = ReturnType<EngineInterface['turn']['step']>;
+
+async function* trackBackgroundStep(
+  $: EngineInterface, state: WaitState, request: { agentId?: string; turnId: string; index: number }, stream: BackgroundStepStream,
+): BackgroundStepStream {
+  if (!state.active && !state.inspection) return yield* stream;
+  const id = request.agentId;
+  state.progress(id);
+  try {
+    if (!id && state.inspection && request.turnId === state.inspection.turnId
+        && (!state.active || state.stoppingInspection || ++state.inspection.steps > MAX_INSPECTION_STEPS)) {
+      try { await stopInspection($, state); }
+      catch { state.stopObserving(); }
+      // An absent result makes native skip this hook and forward the request.
+      // Finish the cancelled step explicitly without consuming its model stream.
+      return { turnId: request.turnId, index: request.index, answer: '', toolUses: [] };
+    }
+    let send: unknown;
+    while (true) {
+      const result = await stream.next(send);
+      if (result.done) return result.value;
+      if (['text', 'thinking', 'tool', 'input'].includes(result.value.kind)) state.progress(id);
+      send = yield result.value;
+    }
+  } catch (error) {
+    // A cancellation thrown into the step must reach the inner pipeline, not
+    // silently complete it; the finally still ends the stream afterwards.
+    await stream.throw(error).catch(() => {});
+    throw error;
+  } finally { await stream.return({ turnId: request.turnId, index: request.index, answer: '', toolUses: [] }); }
+}
+
+async function startBackgroundWait($: EngineInterface, state: WaitState, interactive: boolean): Promise<void> {
+  await endBackgroundWait($, state);
+  if (interactive) return;
+  const epoch = state.epoch;
+  const raw = await $.env.get('UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS');
+  if (!raw || !/^\d+$/.test(raw)) return;
+  const timeout = Number(raw);
+  if (!Number.isSafeInteger(timeout) || timeout < 1000) return;
+  // An explicit native setting (including zero) is the caller's policy.
+  if (await $.env.get('CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS') !== undefined) return;
+  const [core, prerelease] = (await $.session.version()).version.split('+', 1)[0].split('-', 2);
+  const [major = 0, minor = 0, patch = 0] = core.split('.').map(part => parseInt(part, 10));
+  if (!(major > 2 || major === 2 && (minor > 1 || minor === 1 && (patch > 325 || patch === 325 && prerelease === undefined)))) return;
+  if (epoch !== state.epoch) return;
+  state.idleMs = timeout;
+  state.active = true;
+  state.timer = $.clock.every(1000, async () => {
+    if (state.ticking || epoch !== state.epoch) return;
+    state.ticking = true;
+    try { await (state.tickDone = tick($, state, epoch)); }
+    catch {
+      // The last written value is finite even if the plugin or its APIs fail.
+      state.stopObserving();
+      $.ui.log(SUPERVISION_STOPPED_MESSAGE);
+    } finally { state.ticking = false; state.tickDone = undefined; }
+  });
+}
+
+async function tick($: EngineInterface, state: WaitState, epoch: number): Promise<void> {
+  const now = await $.clock.now();
+  const agents = await $.agent.list();
+  if (epoch !== state.epoch) return;
+  if (await $.env.get('CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS') !== state.writtenCeiling) {
+    state.stopObserving(); // A later caller/plugin setting takes precedence too.
+    return;
+  }
+  if (epoch !== state.epoch) return;
+  const running = new Set(agents.filter(a => a.status === 'running' || a.status === 'waiting').map(a => a.id));
+  for (const id of state.children.keys()) if (!running.has(id)) state.children.delete(id);
+  for (const id of running) {
+    const child = state.child(id, now);
+    if (state.activity.has(id)) child.progress = now;
+  }
+  state.activity.clear();
+  if (state.idleSince === undefined) return;
+  // A waiting parent is healthy while its own child is still working. Other
+  // branches and running ancestors retain their independent inactivity deadlines.
+  const delegated = new Set(agents.filter(a => running.has(a.id)).map(a => a.parentId));
+  const waiting = new Set(agents.filter(a => a.status === 'waiting').map(a => a.id));
+  // A waiting parent covered by a running descendant stays healthy while that
+  // descendant works; renew it so it is not instantly due when it finishes.
+  for (const [id, child] of state.children) {
+    if (waiting.has(id) && delegated.has(id)) child.progress = now;
+  }
+  const deadlines = [...state.children].filter(([id]) => !waiting.has(id) || !delegated.has(id)).map(([id, child]) => ({
+    id, at: Math.max(child.progress + state.idleMs, ...child.tools.values()),
+  }));
+  if (!deadlines.length) {
+    if (state.writtenCeiling !== undefined) await $.env.set('CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS', undefined);
+    state.writtenCeiling = undefined;
+    return;
+  }
+  const due = deadlines.filter(d => d.at <= now);
+  if (due.length && !state.inspected) state.inspectionAt = now;
+  // The native ceiling stops all children. Keep it beyond every justified
+  // deadline so an inactive branch cannot kill a healthy sibling.
+  const stopAt = Math.max(...deadlines.map(d => d.at), state.inspectionAt ?? 0) + GRACE_MS;
+  const ceiling = String(Math.max(NATIVE_DEFAULT_CEILING_MS, Math.ceil(stopAt - state.idleSince)));
+  if (ceiling !== state.writtenCeiling) {
+    await $.env.set('CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS', ceiling);
+    state.writtenCeiling = ceiling;
+  }
+  if (epoch !== state.epoch || state.idleSince === undefined || !due.length || state.inspected) return;
+  // At most one automatic inspection per invocation. Native completion
+  // notifications still deliver results normally, without polling the model.
+  state.inspected = true;
+  state.inspectionText = `Background work has made no observed progress within its inactivity window: ${due.map(d => d.id).join(', ')}. `
+    + 'Inspect these existing agents once and report any incomplete work. If a result has arrived, use it. '
+    + 'Do not restart work, spawn a monitor, or poll repeatedly. Preserve permissions, stops and the caller\'s budget. '
+    + `This inspection has at most ${MAX_INSPECTION_STEPS} parent model steps and ${GRACE_MS / 1000} seconds; the native finite wait limit remains active.`;
+  const inspectionText = state.inspectionText;
+  try { await $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', inspectionText); }
+  catch { $.ui.log('Could not identify the background inspection to Smart Router.'); return; }
+  if (epoch !== state.epoch) {
+    await $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', undefined).catch(() => {
+      $.ui.log('Could not clear the background inspection marker.');
+    });
+    return;
+  }
+  void $.prompt.submit({ text: inspectionText }).finally(() =>
+    $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', undefined).catch(() => {
+      $.ui.log('Could not clear the background inspection marker.');
+    }),
+  ).catch(() => {});
+}
+
+async function completeBackgroundWait($: EngineInterface, state: WaitState, agentId: string | undefined, aborted: boolean): Promise<void> {
+  if (agentId) { state.progress(agentId); return; }
+  const stoppedInspection = state.stoppingInspection;
+  state.stoppingInspection = false;
+  state.inspection = undefined;
+  // The inspection's own wall-clock deadline ends with its turn.
+  state.inspectionTimer?.cancel();
+  state.inspectionTimer = undefined;
+  if (!state.active) return;
+  if (aborted && !stoppedInspection) { state.reset(); return; }
+  const epoch = state.epoch;
+  const now = await $.clock.now();
+  if (epoch === state.epoch) state.idleSince = now;
+}
+
+async function stopInspection($: EngineInterface, state: WaitState): Promise<void> {
+  if (!state.inspection || state.stoppingInspection) return;
+  // Our inspection budget must not end protection for healthy children. A
+  // cancellation from the caller still stops supervision in turn.complete.
+  // Claim the abort before awaiting it, and retain ownership until turn.complete:
+  // the step and clock limits may overlap while native completion is pending.
+  state.stoppingInspection = true;
+  // A failed abort still consumes this attempt; suppress later steps until the
+  // turn completes instead of repeatedly calling a failing host operation.
+  await $.turn.abort({ turnId: state.inspection.turnId });
+}
+
+async function endBackgroundWait($: EngineInterface, state: WaitState): Promise<void> {
+  // Wait for an admitted write before restoring it on clear/resume/exit.
+  state.timer?.cancel();
+  state.epoch++;
+  await state.tickDone?.catch(() => {});
+  const written = state.writtenCeiling;
+  state.reset();
+  if (written !== undefined && await $.env.get('CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS') === written) {
+    await $.env.set('CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS', undefined);
+  }
+  state.writtenCeiling = undefined;
+}
 
 // Native transcript contracts; exercised by the real terminal tests on CI's Claude pin.
 const MODEL_SWITCH_RETRY = /^The model changed while you were confirming; pick again(?:$|<)/;
@@ -220,6 +394,7 @@ async function readEnvironment($: EngineInterface): Promise<Environment> {
     ENABLE_SMART_ROUTING_SAVINGS: await readSavingsFlag($),
     ENABLE_SMART_ROUTER_AUTO_MODE: await $.env.get('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI'),
+    ENABLE_SMART_ROUTING_EFFORT: await $.env.get('ENABLE_SMART_ROUTING_EFFORT'),
     ROUTER_POLICIES_VERSION: await $.env.get('ROUTER_POLICIES_VERSION'),
   };
 }
@@ -237,6 +412,7 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
         'ENABLE_SMART_ROUTING_SAVINGS',
         'ENABLE_SMART_ROUTER_AUTO_MODE',
         'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI',
+        'ENABLE_SMART_ROUTING_EFFORT',
         'ROUTER_POLICIES_VERSION',
       ]) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
@@ -315,6 +491,7 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
   try { await $.env.set('ENABLE_SMART_ROUTING_SAVINGS', env.ENABLE_SMART_ROUTING_SAVINGS); } catch {}
   await $.env.set('ENABLE_SMART_ROUTER_AUTO_MODE', env.ENABLE_SMART_ROUTER_AUTO_MODE);
   await $.env.set('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI', env.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI);
+  await $.env.set('ENABLE_SMART_ROUTING_EFFORT', env.ENABLE_SMART_ROUTING_EFFORT);
   await $.env.set('ROUTER_POLICIES_VERSION', env.ROUTER_POLICIES_VERSION);
   // `CLAUDE_CODE_EXTRA_BODY` is never written here: the guard denies that variable to the user
   // tier, and ug's managed recipe mod owns it at the policy tier instead.
@@ -360,6 +537,7 @@ async function setRouting(
     ENABLE_SMART_ROUTING_SAVINGS: enabled ? original('ENABLE_SMART_ROUTING_SAVINGS') : '0',
     ENABLE_SMART_ROUTER_AUTO_MODE: original('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: enabled ? original('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI') : '0',
+    ENABLE_SMART_ROUTING_EFFORT: enabled ? original('ENABLE_SMART_ROUTING_EFFORT') : '0',
     // The preset-scoped policy version is preserved across toggles, never cleared.
     ROUTER_POLICIES_VERSION: original('ROUTER_POLICIES_VERSION'),
   };
@@ -574,8 +752,11 @@ function scheduleAutoFallback($: EngineInterface, auto: AutoPicker, state: Routi
 }
 
 export function register(on: On, options: PluginOptions): void {
+  const backgroundWait = new WaitState();
+  registerBackgroundWait(on, backgroundWait);
   const auto: AutoPicker | undefined = options.ENABLE_SMART_ROUTER_AUTO_MODE === '1' && options.autoPicker ? JSON.parse(options.autoPicker as string) : undefined;
-  registerSavings(on, options, auto);
+  const rootPublication: RootPublicationState = {};
+  registerSavings(on, options, auto, rootPublication);
   const internalModels: string[] = [];
   const routingSync: RoutingSyncState = {
     verdict: options.startupValidation === '1' ? 'pending' : 'supported',
@@ -632,6 +813,8 @@ export function register(on: On, options: PluginOptions): void {
   }
 
   on('session.start', async ($, e, next) => {
+    await $.env.set('UCODE_CLAUDE_ORCHESTRATOR_EPOCH', crypto.randomUUID()).catch(() => undefined);
+    await startBackgroundWait($, backgroundWait, e.isInteractive).catch(() => {});
     routingSync.turnActive = false;
     routedDisplays.records.clear();
     try {
@@ -680,6 +863,8 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
+    if (e.reason === 'resume') await $.env.set('UCODE_CLAUDE_ORCHESTRATOR_EPOCH', crypto.randomUUID()).catch(() => undefined);
+    await endBackgroundWait($, backgroundWait).catch(() => {});
     routingSync.sessionActive = false;
     routingSync.turnActive = false;
     routingSync.selectionGeneration++;
@@ -707,6 +892,7 @@ export function register(on: On, options: PluginOptions): void {
 
   on('prompt.submit', async ($, e, next) => {
     startStatusBandTurn();
+    await waitForRootPublication($, rootPublication.pending);
     await savingsPromptSubmit($, e, auto);
     return next(e);
   });
@@ -770,9 +956,16 @@ export function register(on: On, options: PluginOptions): void {
         void publishSavingsStatusline($);
       }
       let completed = false;
+      let forwarded = false;
+      async function* modelStep() {
+        forwarded = true;
+        return yield* forward(request);
+      }
       try {
-        const result = yield* forward(request);
+        const result = yield* trackBackgroundStep($, backgroundWait, request, modelStep());
         completed = true;
+        // A bounded inspection can end before any request reaches the provider.
+        if (!forwarded) return result;
         const requestCompleted = trackSavings ? await savingsNow($) : undefined;
         try {
           const usage = (result as any)?.usage;
@@ -802,7 +995,7 @@ export function register(on: On, options: PluginOptions): void {
         return result;
       } finally {
         // A thrown or cancelled request may have been billed without returning usage.
-        if (!completed && trackSavings) {
+        if (!completed && forwarded && trackSavings) {
           try {
             if (state && await readSavingsState($) !== false) markUsageIncomplete($, state);
           } catch {}
@@ -833,19 +1026,36 @@ export function register(on: On, options: PluginOptions): void {
     // The stream router takes the few calls it needs, as the validator follows `$` no further.
     const routing = {
       session: {id: () => $.session.id(), model: () => $.session.model()},
-      // A server-side auto-mode verdict covers the call as the model wrote it.
-      serverReview: async () => await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER') === '1',
-      // Claude's local auto-mode fallback check is off when any of these is set, mirroring its
-      // own CT(): any non-empty value for the first two, 1/true/yes/on for DO_NOT_TRACK.
-      fallbackOff: async () => Boolean(await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'))
-        || Boolean(await $.env.get('DISABLE_TELEMETRY'))
-        || ['1', 'true', 'yes', 'on'].includes(`${await $.env.get('DO_NOT_TRACK') ?? ''}`.toLowerCase().trim()),
+      settings: {read: () => $.settings.read()},
+      readTask: () => readSessionUserTask({
+        sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
+      }),
+      reviewableSpawn: async () => {
+        try {
+          return canReviewRewrittenSpawn({
+            serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
+            nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
+            telemetry: await $.env.get('DISABLE_TELEMETRY'),
+            doNotTrack: await $.env.get('DO_NOT_TRACK'),
+          });
+        } catch { return false; }
+      },
+      reviewableRewrite: async (tool: string, input: Record<string, unknown>, changed: Record<string, unknown>) => {
+        try {
+          const [original, rewritten] = await Promise.all([
+            $.tool.check({tool, input}),
+            $.tool.check({tool, input:changed}),
+          ]);
+          // Preserve the existing review requirement and ensure it covers the rewritten input.
+          return hasReviewGate(original.decision, rewritten.decision);
+        } catch { return false; }
+      },
       routingEnabled: async () => isRoutingEnabled({
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
       }),
       process: {run: (command: readonly string[], init: {stdin: string; timeoutMs: number}) => $.process.run(command, init)},
-      clock: {now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick)},
+      clock: {now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick)},
       ui: {invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text)},
     };
     return yield* routeAgentStream(routing, e, trackedStep(model ? {...e, model} : e));
@@ -955,6 +1165,9 @@ export function register(on: On, options: PluginOptions): void {
               await syncAutoRouting($, options, auto, routingSync, 'picked');
               if (autoSave !== request) return;
               await recordSavingsModelSwitch($, auto);
+              // A static chooser save updates auto.variant without a native Set-model
+              // append, so the root is recorded here or it stays on the previous model.
+              if (options.orchestratorInstructions) scheduleRootPublication($, auto, rootPublication);
               $.ui.invalidate('ui.render');
               await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => {
                 $.ui.toast('Auto saved. Press Esc to close the main model chooser.');
@@ -1087,7 +1300,7 @@ export function register(on: On, options: PluginOptions): void {
         return {};
       }
       const internalCommand = internalModels.includes(e.args)
-        && (switchingAuto || (e.origin?.kind === 'plugin' && e.origin.name === 'ug-smart-router'));
+        && (switchingAuto || (e.origin?.kind === 'plugin' && e.origin.name === PLUGIN_NAME));
       let entry: string | undefined;
       if (!internalCommand) {
         const retry = routingSync.verdict === 'failed';
@@ -1160,7 +1373,7 @@ export function register(on: On, options: PluginOptions): void {
       const keptOrAborted = keptModel || switchAborted;
       const selected = setModel || keptOrAborted ? await selectedModel($, auto) : undefined;
       const saving = autoSave && !e.agentId
-        && ((e.origin.kind === 'plugin' && e.origin.name === 'ug-smart-router') || (keptOrAborted && e.origin.kind === 'engine'))
+        && ((e.origin.kind === 'plugin' && e.origin.name === PLUGIN_NAME) || (keptOrAborted && e.origin.kind === 'engine'))
         && ((setModel && selected === autoSave.model) || switchAborted || (keptModel && selected === autoSave.baseline))
         ? autoSave : undefined;
       if (saving) {
@@ -1171,7 +1384,7 @@ export function register(on: On, options: PluginOptions): void {
       const fallbackSwitch = setModel && e.origin.kind === 'engine' && routingSync.sessionActive
         && routingSync.fallbackCommand?.model === selected
         && routingSync.fallbackCommand.generation === routingSync.selectionGeneration;
-      const internalIndex = selected && (fallbackSwitch || (e.origin.kind === 'plugin' && e.origin.name === 'ug-smart-router'))
+      const internalIndex = selected && (fallbackSwitch || (e.origin.kind === 'plugin' && e.origin.name === PLUGIN_NAME))
         ? internalModels.indexOf(selected) : -1;
       const internalSwitch = Boolean(saving) || internalIndex >= 0 || fallbackSwitch;
       if (!internalSwitch && (setModel || keptModel)) {
@@ -1225,7 +1438,7 @@ export function register(on: On, options: PluginOptions): void {
         ? publicAutoEcho : undefined;
       const echoArgs = pendingEcho?.args ?? 'Auto';
       const autoEcho = echo && (pendingEcho
-        || (e.origin.kind === 'plugin' && e.origin.name === 'ug-smart-router')
+        || (e.origin.kind === 'plugin' && e.origin.name === PLUGIN_NAME)
         || (!e.agentId && e.origin.kind === 'engine' && autoSave?.model === echoModel))
         && auto.models.some((row) => row.autoModel === echoModel);
       if (pendingEcho) publicAutoEcho = undefined;
@@ -1399,6 +1612,7 @@ export function register(on: On, options: PluginOptions): void {
       const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
       enabled &&= !verdict?.disabled;
       await setRouting($, options, enabled, 'manual');
+      if (enabled && options.orchestratorInstructions) scheduleRootPublication($, auto, rootPublication);
       showStatusBand();
       if (verdict?.disabled) {
         if (verdict.failed) warnValidationFailed();
@@ -1412,10 +1626,11 @@ export function register(on: On, options: PluginOptions): void {
     }
     return {text: enabled ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY};
   });
-  registerStatusBand(on, auto);
-  registerSubagentRouting(on, options, auto?.models.map(row => row.autoModel));
+  registerStatusBand(on, auto, options);
+  registerSubagentRouting(on, options, auto, ($) => waitForRootPublication($, rootPublication.pending));
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
+    await completeBackgroundWait($, backgroundWait, e.agentId, e.isAborted).catch(() => {});
     if (auto && !e.agentId) routingSync.turnActive = false;
     endSubagentRoutingTurn(e.isAborted, e.agentId);
     if (endStatusBandTurn()) $.ui.invalidate('ui.render');
@@ -2042,6 +2257,67 @@ function flush($: EngineInterface): Promise<void> {
   return flushing;
 }
 
+const ROOT_PUBLICATION_TIMEOUT_MS = 5000;
+const rootPublications = new Map<string, Promise<void>>();
+type RootPublicationState = { pending?: Promise<void> };
+
+async function waitForRootPublication(
+  $: { clock: Pick<EngineInterface['clock'], 'after'> }, pending: Promise<void> | undefined,
+  onTimeout?: () => void,
+): Promise<void> {
+  if (!pending) return;
+  let timer: { cancel: () => void } | undefined;
+  const deadline = new Promise<void>((resolve) => {
+    timer = $.clock.after(ROOT_PUBLICATION_TIMEOUT_MS, () => { onTimeout?.(); resolve(); });
+  });
+  try { await Promise.race([pending, deadline]); } finally { timer?.cancel(); }
+}
+
+function scheduleRootPublication($: EngineInterface, auto: AutoPicker | undefined, state: RootPublicationState, selectedModel?: string, after?: Promise<void>): void {
+  const pending = after
+    ? waitForRootPublication($, after).then(() => recordOrchestratorRoot($, auto, selectedModel))
+    : recordOrchestratorRoot($, auto, selectedModel);
+  state.pending = pending;
+  void pending.finally(() => { if (state.pending === pending) state.pending = undefined; });
+}
+
+// Record the selected root through UG using the same session key the gates read.
+async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker, selectedModel?: string): Promise<void> {
+  try {
+    let expired = false;
+    let session: string | undefined;
+    let captured: { model: string | undefined | null; python: string | undefined; enabled: boolean } | undefined;
+    const sessionRead = $.session.id().then((value) => { session = value; });
+    const selection = Promise.all([
+      sessionRead, selectedModel === undefined ? $.session.model() : Promise.resolve(selectedModel),
+      $.env.get('UCODE_SMART_ROUTER_PYTHON'), readSessionEnvironment($),
+    ]).then(([, selected, python, environment]) => {
+      captured = { model: servingRootModel(str(selected) ?? '', auto), python, enabled: isRoutingEnabled(environment) };
+    }, () => { if (!expired) $.ui.log('Smart Router could not record the orchestrator root model.'); });
+    const lookup = waitForRootPublication($, selection, () => { expired = true; });
+    await Promise.race([sessionRead, lookup]);
+    if (expired || !session) return;
+    const sessionId = session;
+    const previous = rootPublications.get(sessionId) ?? Promise.resolve();
+    const publication = previous.then(async () => {
+      try {
+        await lookup;
+        if (expired || !captured?.model || !captured.python || !captured.enabled) return;
+        const result = await $.process.run(
+          [captured.python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', captured.model],
+          { stdin: JSON.stringify({ session_id: sessionId }), timeoutMs: ROOT_PUBLICATION_TIMEOUT_MS },
+        );
+        if (result.exitCode !== 0) $.ui.log('Smart Router could not record the orchestrator root model.');
+      } catch {
+        if (!expired) $.ui.log('Smart Router could not record the orchestrator root model.');
+      }
+    });
+    rootPublications.set(sessionId, publication);
+    try { await publication; }
+    finally { if (rootPublications.get(sessionId) === publication) rootPublications.delete(sessionId); }
+  } catch {}
+}
+
 async function recordSavingsModelSwitch($: EngineInterface, auto?: AutoPicker): Promise<void> {
   try {
     await ready($);
@@ -2163,7 +2439,7 @@ function renderUsageModels(ui: SavingsUi, usage: UsageSummary) {
   ] });
 }
 
-function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): void {
+function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | undefined, rootPublication: RootPublicationState): void {
   // Handle usage before the routing controls, including when savings is disabled.
   // Claude's native /usage command remains unchanged.
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
@@ -2207,6 +2483,38 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
       : 'A Smart Routing usage estimate is not available yet.';
     return { text: `${reason} Use /usage for Claude usage and limits.` };
   });
+
+  // Native confirmations retain switches away and back between model requests.
+  if (options.ENABLE_SMART_ROUTING_SAVINGS === '1' || options.orchestratorInstructions) {
+    on('session.append', { door: 'command' }, async ($, e, next) => {
+      const content = e.message?.content;
+      const modelText = Array.isArray(content) ? content.find(block =>
+        block && block.type === 'text' && typeof block.text === 'string' && block.text.startsWith(MODEL_SET_PREFIX))?.text : undefined;
+      const setModel = typeof modelText === 'string';
+      const selectedText = setModel ? modelText.slice(MODEL_SET_PREFIX.length) : '';
+      const confirmedModel = /^(`+)([^`\n]+)\1/.exec(selectedText)?.[2]
+        ?? /^[^<\n]+/.exec(selectedText)?.[0]?.trim();
+      let finishAppend: (() => void) | undefined;
+      if (!e.agentId && setModel && options.orchestratorInstructions) {
+        if (confirmedModel && /^[a-z0-9][a-z0-9._:/\[\]-]*$/.test(confirmedModel)) {
+          scheduleRootPublication($, auto, rootPublication, confirmedModel);
+        } else {
+          const settled = new Promise<void>((resolve) => { finishAppend = resolve; });
+          scheduleRootPublication($, auto, rootPublication, undefined, settled);
+        }
+      }
+      let result;
+      try {
+        result = await next(e);
+      } finally {
+        finishAppend?.();
+      }
+      if (!e.agentId && setModel && options.ENABLE_SMART_ROUTING_SAVINGS === '1') {
+        await recordSavingsModelSwitch($, auto);
+      }
+      return result;
+    });
+  }
 
   if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') return;
   const raw = options as Record<string, unknown>;
@@ -2282,16 +2590,6 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
       ] }),
       ...(usage ? [renderUsageRequests(ui, usage, columns, now), renderUsageModels(ui, usage)] : []),
     ] });
-  });
-
-  // Native confirmations retain switches away and back between model requests.
-  on('session.append', { door: 'command' }, async ($, e, next) => {
-    const content = e.message?.content;
-    const setModel = Array.isArray(content) && content.some(block =>
-      block.type === 'text' && block.text.startsWith(MODEL_SET_PREFIX));
-    const result = await next(e);
-    if (!e.agentId && setModel) await recordSavingsModelSwitch($, auto);
-    return result;
   });
 
   // Flush completed turns too, off the turn's critical path. The status band holds the

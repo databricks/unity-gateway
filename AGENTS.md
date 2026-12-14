@@ -51,7 +51,26 @@ Tests live in `tests/`.
   Require relevant evidence and validate every matching call; use exact counts only when
   cardinality is the contract being tested, such as routing disabled or one selection per response.
 - Never trigger a workflow with `pull_request_target`; `tests/test_integration_contract.py` rejects it. Use `pull_request` for checks that need no secrets. For checks that need secrets on fork PRs, use the default-branch `issue_comment` workflows. Only members/owners may request a run that executes PR code with CI secrets (as in `fork-integration.yml`), after reviewing the changes. Review commands that run no PR code (`ug-review.yml`) may also let GitHub-classified `CONTRIBUTOR`s request their own PR; first-time contributors need a member.
+- Request integration with a plain-text `/integration-test <sha>` comment containing the full 40-character reviewed head SHA, not a short hash or commit link. A push to any branch in a fork requires a fresh comment.
 - Do not modify generated or lock files unless the dependency graph intentionally changes.
+
+## Releasing
+
+Releases are cut by the [Release workflow](.github/workflows/release.yml): run it manually
+from `main` with the version (e.g. `0.2.2`). It runs the full CI gate, proves the tag
+builds (`uv build --no-sources --build-constraint build-constraints.txt --require-hashes`,
+`twine check --strict`, and wheel/sdist smoke tests; the build environment is hash-pinned by
+`build-constraints.txt` — regenerate it when the build-system requirements in
+`pyproject.toml` change; see the file's header), and only then tags `v<version>` and
+creates the GitHub Release. If the GitHub-release job fails after tagging, use
+"Re-run failed jobs" on the same run — re-dispatching would fail validation because
+the tag already exists.
+
+Publishing to PyPI happens afterwards through the central
+`databricks/secure-public-registry-releases-eng` pipeline (its `release-unity-gateway.yml`,
+onboarding pending): run it with ref `v<version>`, following its dry-run → TestPyPI → PyPI
+sequence. The central build must fetch full git history and tags (uv-dynamic-versioning
+derives the version from tags) and use the same build command as our Release workflow.
 
 ## CLI performance metrics
 
@@ -364,10 +383,10 @@ Fields live in `~/.claude/ucode-settings.json` and the OS-managed settings file 
 | `managedMcpServers` | Ignore | Merge | Add/update the config's MCP server entries for a published MDM policy or explicit `--global` configure; other entries left alone. Regular user configure and launch register Claude MCPs in user scope because an unmarked machine file does not make these entries visible to Claude |
 | Smart-routing hooks | Merge | Merge | `PreToolUse`, `PostToolUse`, `SessionStart`, `SubagentStart`; only `ug`'s own marked handlers, other hooks left alone |
 | Admin `agent_native_settings` | Ignore | Create/replace | Managed file only; copied as-is. Keys `ug` owns are skipped, `permissions.deny` and hooks are merged, and `ug`'s MCP servers are added to an admin `allowedMcpServers`. Removed when the admin drops them, unless edited by hand |
-| Smart Router Orchestrator hooks | Merge | Merge | Launch-only `UserPromptSubmit` and compact `SessionStart` handlers for smart-routed sessions with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`; read the same session controls as routing |
+| Smart Router Orchestrator hooks | Merge | Merge | Launch-only `UserPromptSubmit` and compact/resume `SessionStart` handlers, plus a Claude `SessionEnd` handler — registered for every routed session, since it also removes the mod-route dedupe markers routing writes with the feature off — that removes the session's orchestrator state files (recorded task, picks, delegation marker, root-model record, spawn history, and mod-route markers), for smart-routed sessions with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`; read the same session controls as routing. Claude's prompt handler sends a one-line reminder when the active branch already has the context since compaction. Resume records a fresh session-scoped epoch; the first prompt delivers the full context even when rewind discards SessionStart output, then later prompts use reminders |
 | `parentSettingsBehavior` | Create/replace | Create/replace | Managed file only: `"merge"`, so Claude Desktop layers its own policy for Cowork and Chat under this file instead of dropping it (and stops warning about it). Like the header mod, only `ug configure` adds it and a plain launch never does; an administrator's own value is kept. Revert removes it |
 | Header mod | Merge | Merge | Managed file only, Linux, macOS, and Windows: `extraKnownMarketplaces.ucode-managed`, `enabledPlugins["ug-headers@ucode-managed"]`, and `ug-headers@ucode-managed` first in `prependPlugins` (an unset list becomes the mod plus `sec-default@builtin`). The mod's files live in an administrator-only `ucode-plugins` folder beside the managed file and add `UG_HEADERS` to each request. Installed, upgraded, and enabled only by `ug configure` (a terminal, or in place over an existing managed file through `sudo -n`; on Windows, elevated), never by a launch (even with `UG_HEADERS`, which instead warns when no header mod is enabled: neither ug's, current, nor another tool's enabled `ug-headers@` plugin such as Isaac's), so a launch writes no machine-wide files and another writer of the file that drops them isn't fought on every launch. The entries are written only once the files are in place; revert removes both, keeping `sec-default@builtin` when an admin has extended the list |
-| Recipe mod | Merge | Merge | Managed file only, Linux, macOS, and Windows: `enabledPlugins["ug-smart-router-recipe@ucode-managed"]` and that mod beside `ug-headers@ucode-managed` in `prependPlugins` (an unset list becomes both mods plus `sec-default@builtin`). The mod's files ship in the header mod's `ucode-plugins` marketplace folder, and it alone writes the smart-router recipe into `CLAUDE_CODE_EXTRA_BODY`: the session mod never touches that variable, which Claude 2.1.331's guard denies to the user tier, so a machine without this mod simply sends no recipe. It re-reads the routing flags on every turn step, so a `/smart-router` toggle reaches the next request regardless of mod order. Installed and enabled by `ug configure` like the header mod, and by a managed run, which installs only this mod (per-launch headers stay out of one) into `prependPlugins` ahead of `sec-default@builtin` while keeping the administrator's own entries; revert removes its entries with the header mod's |
+| Recipe mod | Merge | Merge | Managed file only, Linux, macOS, and Windows: `enabledPlugins["ug-smart-router-recipe@ucode-managed"]` and that mod beside `ug-headers@ucode-managed` in `prependPlugins` (an unset list becomes both mods plus `sec-default@builtin`). The mod's files ship in the header mod's `ucode-plugins` marketplace folder, and it alone writes the smart-router recipe into `CLAUDE_CODE_EXTRA_BODY`: the session mod never touches that variable, which Claude 2.1.331's guard denies to the user tier, so a machine without this mod simply sends no recipe. It owns the root `default_model` field the same way — a ug-launched session sends `default_model`, its configured default model (see docs/claude-mod.md), when the marker is non-empty; it never removes a caller's `default_model`, and other fields and sessions ug did not launch stay untouched. It also tags ug's `User-Agent` in `ANTHROPIC_CUSTOM_HEADERS` with `claude-code/<version>` and the `cli` or `sdk-cli` entrypoint before the platform suffix using `session.start` interactivity, and reapplies it on each turn; admin UAs and sessions with no valid version or known interactivity remain unchanged. It re-reads routing flags on each turn, so toggles reach the next request. Installed and enabled by `ug configure` like the header mod, and by a managed run, which enables only this mod (not per-launch `UG_HEADERS`) ahead of `sec-default@builtin` while keeping the administrator's entries; revert removes its entries with the header mod's |
 
 </details>
 
@@ -459,7 +478,10 @@ Hook failures retain normal delegation; hooks check the saved preference before 
 The runtime also checks the selected Desktop profile's workspace URL and selector headers
 before authentication, so a retained plugin cannot route another workspace's assignments.
 CLI controls do not authenticate routing or call the shared route validator. Desktop validates
-the candidate list at session start. Prompt and compaction hooks require a cached successful
+the current Desktop profile candidate list at session start and before child selection after
+profile edits. Session controls retain their generated identity, so explicit off survives edits.
+Empty or rejected inventories disable the session until a new session or explicit on.
+Prompt and compaction hooks require a matching cached successful
 verdict before enabling orchestration. Missing or rejected verdicts return disabled context
 without validation requests; startup authentication or cache-write failures allow later routing retries.
 Routing needs no downloaded skills or connectors. This control does not enable CLI routing or MDM.
@@ -565,7 +587,7 @@ Fields live in `~/.codex/ucode.config.toml` and `/etc/codex/managed_config.toml`
 | Smart Router and Smart Router Orchestrator hooks | Merge | Merge | Launch-only `PreToolUse`, plus `UserPromptSubmit` and compact `SessionStart` with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`; Codex combines them with its native hook sources and applies project trust; `features.hooks` is enabled for a smart-routed launch |
 | Native v2 collaboration | Launch-only (-c), never written | Launch-only (-c), never written | `features.multi_agent_v2.non_code_mode_only=false` and matching `root_agent_usage_hint_text` / `subagent_usage_hint_text` override saved values for the session; only for smart routing on Codex 0.171.0 or newer. User config files, general developer instructions, and native delegation-mode controls are preserved |
 | Smart Router footer | Launch-only (-c), never written | Launch-only (-c), never written | On routed Codex 0.171.0 or newer, enable `features.tui_extensions_statusline`, select `tui.status_line_provider`, and add only `mcp_servers.ug-smart-router-statusline`. The app-server owns the session-local stdio provider; the terminal client receives the feature and selection overrides. Routed launches require stable 0.171.0 or newer through the existing upgrade gate. Saved footer settings and unrelated MCP servers are preserved. The footer relies on that launch gate; do not add a second version probe |
-| Smart Router native metadata | Launch-only (-c), never written | Launch-only (-c), never written | `responses_api_metadata.smart_router_recipe_name` records the configured recipe. The app-server interposer updates `smart_router_state` per main turn; spawn hooks stamp child task names. Reserve the state key for the interposer; a static config value would override turn updates |
+| Smart Router native metadata | Launch-only (-c), never written | Launch-only (-c), never written | A `ug codex` launch adds `responses_api_metadata.default_model` — the default model set in Codex's settings (the workspace's published default or the `model` key in its config files), absent when none is set — and a routed launch also adds `responses_api_metadata.smart_router_recipe_name`, the configured recipe. The app-server interposer updates `smart_router_state` per main turn; spawn hooks stamp child task names. Reserve the state key for the interposer; a static config value would override turn updates |
 
 </details>
 

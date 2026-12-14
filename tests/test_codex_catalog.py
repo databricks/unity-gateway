@@ -10,6 +10,7 @@ import pytest
 
 from ucode import databricks as db_mod
 from ucode.agents import codex_catalog as catalog
+from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS
 
 
 @pytest.fixture
@@ -348,6 +349,34 @@ def test_mixed_destinations_use_only_shared_capabilities(bundled):
         (["gpt-6-astra", "gpt-5.6-sol"], "high", ["high"]),
         (["gpt-99", "gpt-98"], "medium", ["low", "medium", "high"]),
         (["gpt-99", "system.ai.kimi-k3"], "low", ["low", "high"]),
+        (
+            ["system.ai.databricks-kimi-k3", "system.ai.databricks-kimi-k3-1-pro"],
+            "max",
+            ["low", "high", "max"],
+        ),
+        (
+            ["system.ai.databricks-kimi-k3", "system.ai.databricks-kimi-k3-1-pro-fast"],
+            "max",
+            ["low", "high", "max"],
+        ),
+        (
+            ["system.ai.databricks-glm-5-3", "system.ai.databricks-glm-5-3-datadog"],
+            "max",
+            ["low", "high", "max"],
+        ),
+        (
+            ["system.ai.databricks-glm-5-2", "system.ai.databricks-glm-5-2-fast"],
+            "max",
+            ["high", "max"],
+        ),
+        (
+            [
+                "system.ai.databricks-deepseek-v4-1-flash",
+                "system.ai.databricks-deepseek-v4-1-flash-1017-fast",
+            ],
+            "max",
+            ["low", "high", "xhigh", "max"],
+        ),
     ],
 )
 def test_mixed_reasoning_uses_shared_native_or_fallback_levels(
@@ -595,22 +624,50 @@ def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
 @pytest.mark.parametrize(
     "name,modalities,efforts,default",
     [
-        ("system.ai.glm-5-2", ["text"], ["high", "max"], "max"),
-        ("glm-5-3", ["text"], ["low", "high", "max"], "max"),
-        ("system.ai.glm-5-3-flash", ["text", "image"], ["low", "high", "max"], "max"),
-        ("system.ai.kimi-k3", ["text", "image"], ["low", "high", "max"], "max"),
-        (
-            "system.ai.deepseek-v4-1-flash",
-            ["text", "image"],
-            ["low", "high", "xhigh", "max"],
-            "max",
-        ),
-        (
-            "system.ai.deepseek-v4-1-flash-1017",
-            ["text", "image"],
-            ["low", "high", "xhigh", "max"],
-            "max",
-        ),
+        *[
+            (name, modalities, efforts, efforts[-1])
+            for name, modalities, efforts in [
+                ("system.ai.glm-5-2", ["text"], ["high", "max"]),
+                ("system.ai.databricks-glm-5-2-fast", ["text"], ["high", "max"]),
+                ("glm-5-3", ["text"], ["low", "high", "max"]),
+                ("system.ai.databricks-glm-5-3-datadog", ["text"], ["low", "high", "max"]),
+                ("system.ai.glm-5-3-flash", ["text", "image"], ["low", "high", "max"]),
+                (
+                    "system.ai.databricks-glm-5-3-flash-datadog",
+                    ["text", "image"],
+                    ["low", "high", "max"],
+                ),
+                (
+                    "system.ai.databricks-glm-5-3-flash-fast",
+                    ["text", "image"],
+                    ["low", "high", "max"],
+                ),
+                ("databricks-glm-5.3-flash-fast", ["text", "image"], ["low", "high", "max"]),
+                ("system.ai.kimi-k3", ["text", "image"], ["low", "high", "max"]),
+                ("system.ai.kimi-k3-1-pro", ["text", "image"], ["low", "high", "max"]),
+                ("system.ai.kimi-k3.1-pro", ["text", "image"], ["low", "high", "max"]),
+                (
+                    "system.ai.databricks-kimi-k3-1-pro-fast",
+                    ["text", "image"],
+                    ["low", "high", "max"],
+                ),
+                (
+                    "system.ai.deepseek-v4-1-flash",
+                    ["text", "image"],
+                    ["low", "high", "xhigh", "max"],
+                ),
+                (
+                    "system.ai.deepseek-v4-1-flash-1017",
+                    ["text", "image"],
+                    ["low", "high", "xhigh", "max"],
+                ),
+                (
+                    "system.ai.databricks-deepseek-v4-1-flash-1017-fast",
+                    ["text", "image"],
+                    ["low", "high", "xhigh", "max"],
+                ),
+            ]
+        ],
         *[
             (
                 f"{prefix}gemini-4-{model}",
@@ -646,6 +703,26 @@ def test_fallback_uses_200k_window_without_changing_tool_capabilities(bundled, n
     assert model["input_modalities"] == ["text"]
     assert model["default_reasoning_level"] == "none"
     assert model["supports_search_tool"] is False
+
+
+def test_hosted_modalities_and_efforts_share_exact_keys():
+    assert set(catalog._HOSTED_MODALITIES) == set(CODEX_HOSTED_MODEL_EFFORTS)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "custom.schema.kimi-k3",
+        "kimi-k3.prod.custom",
+        "eu/kimi-k3",
+        "system.ai.kimi-k30",
+    ],
+)
+def test_additional_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bundled, name):
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+    assert model["input_modalities"] == ["text"]
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
+    assert model["default_reasoning_level"] == "none"
 
 
 @pytest.mark.parametrize("name", ["custom.schema.kimi-k3", "main.team.gemini-4-neon"])

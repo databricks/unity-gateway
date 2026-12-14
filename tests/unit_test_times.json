@@ -282,8 +282,8 @@
     27
    ],
    "tests/test_databricks.py": [
-    11.5,
-    703
+    12.09,
+    714
    ],
    "tests/test_desktop_auth.py": [
     0.38,
@@ -478,8 +478,8 @@
     104
    ],
    "tests/test_mcp.py": [
-    6.57,
-    356
+    5.67,
+    380
    ],
    "tests/test_mcp_connection_login.py": [
     0.27,
@@ -1102,8 +1102,8 @@
     27
    ],
    "tests/test_databricks.py": [
-    46.94,
-    703
+    31.88,
+    714
    ],
    "tests/test_desktop_auth.py": [
     2.53,
@@ -1298,8 +1298,8 @@
     104
    ],
    "tests/test_mcp.py": [
-    15.35,
-    356
+    20.66,
+    380
    ],
    "tests/test_mcp_connection_login.py": [
     0.87,
