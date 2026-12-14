@@ -219,6 +219,10 @@ def device(tmp_path, monkeypatch):
     monkeypatch.setattr(desktop, "RECORD_PATH", tmp_path / "ug" / "desktop-routing.json")
     monkeypatch.setattr(desktop, "codex_managed_config_path", lambda: tmp_path / "managed.toml")
     monkeypatch.setattr(desktop, "codex_system_config_path", lambda: tmp_path / "system.toml")
+    # Hook/runtime cases use an authoritative catalog; setup cases remove this layer.
+    (tmp_path / "managed.toml").write_text(
+        tomlkit.dumps({"model_catalog_json": str(home / "models.json")})
+    )
     monkeypatch.setattr(cli, "load_state", lambda: copy.deepcopy(state))
     return SimpleNamespace(home=home, work=work, state=state, root=tmp_path)
 
@@ -259,6 +263,7 @@ def root_dry_run_command(action):
 def missing_catalog(device, monkeypatch):
     from ucode.agents import codex, codex_catalog
 
+    (device.root / "managed.toml").unlink(missing_ok=True)
     path = device.home / "config.toml"
     document = tomlkit.parse(path.read_text())
     document.pop("model_catalog_json")
@@ -746,18 +751,266 @@ def test_catalog_preparation_preserves_concurrent_native_edit(device, missing_ca
     assert not desktop.RECORD_PATH.exists()
 
 
-def test_foreign_catalog_is_preserved_without_preparation(device, missing_catalog):
+def test_explicit_on_selects_ug_candidates_without_changing_foreign_source(device, missing_catalog):
     path = device.home / "config.toml"
     document = tomlkit.parse(path.read_text())
     foreign = device.home / "user-models.json"
     foreign.write_text(json.dumps({"models": [{"slug": CHILD, "visibility": "list"}]}))
     document["model_catalog_json"] = str(foreign)
     path.write_text(tomlkit.dumps(document))
-    before = path.read_bytes(), foreign.read_bytes()
+    before = path.read_bytes(), foreign.read_bytes(), foreign.stat().st_mtime_ns
     assert command("on").exit_code == 0
-    assert (path.read_bytes(), foreign.read_bytes()) == before
-    assert not missing_catalog.calls
+    assert tomlkit.parse(path.read_text())["model_catalog_json"] == str(missing_catalog.target)
+    assert foreign.read_bytes() == before[1]
+    assert foreign.stat().st_mtime_ns == before[2]
+    expected = [PARENT, CHILD, "system.ai.gpt-6-1-sol", "gpt-6.1-sol"]
+    rows = json.loads(missing_catalog.target.read_bytes())["models"]
+    assert [row["slug"] for row in rows] == expected
+    assert all(row["multi_agent_tools_in_code_mode"] is True for row in rows)
+    assert missing_catalog.calls
+    assert command("on").exit_code == 0
+    assert command("off").exit_code == 0
+    assert path.read_bytes() == before[0]
+    assert foreign.read_bytes() == before[1]
     assert not missing_catalog.target.exists()
+
+
+@pytest.fixture
+def foreign_reference(device, missing_catalog):
+    path = device.home / "config.toml"
+    foreign = device.home / "foreign-models.json"
+    parent = "custom_catalog.custom_schema.gpt-6-1-sol"
+    foreign.write_text(
+        json.dumps(
+            {
+                "models": [
+                    {
+                        "slug": parent,
+                        "visibility": "list",
+                        "multi_agent_version": "v2",
+                        "tool_mode": "code_mode_only",
+                        "multi_agent_tools_in_code_mode": None,
+                    }
+                ]
+            }
+        )
+    )
+    document = tomlkit.parse(path.read_text())
+    document["model_catalog_json"] = foreign.name
+    document["model"] = parent
+    path.write_text(tomlkit.dumps(document))
+    return SimpleNamespace(path=path, source=foreign, parent=parent, before=path.read_bytes())
+
+
+def test_foreign_reference_upgrade_selects_only_configured_ug_models(
+    device, missing_catalog, foreign_reference, routing_clock
+):
+    device.state["codex_models"] = [PARENT, CHILD, "system.ai.gpt-6-1-sol"]
+    source_before = (
+        foreign_reference.source.read_bytes(),
+        foreign_reference.source.stat().st_mtime_ns,
+    )
+    # The installed legacy hook can be enabled without preparing its foreign catalog.
+    with desktop._locked():
+        device.state["codex_models"].append(foreign_reference.parent)
+        desktop._configure_locked(device.state, prepare_catalog=False)
+    device.state["codex_models"].remove(foreign_reference.parent)
+    since = desktop._record()["enabled_since"]
+    routing_clock.now += 60
+    result = command("on", "--user")
+    assert result.exit_code == 0, result.output
+    assert "select an available UG model" in result.output
+    assert foreign_reference.parent in result.output
+    assert desktop._native_config(device.home)["model"] == foreign_reference.parent
+    assert desktop._record()["enabled_since"] > since
+    rows = json.loads(missing_catalog.target.read_bytes())["models"]
+    assert [row["slug"] for row in rows] == [PARENT, CHILD, "system.ai.gpt-6-1-sol", "gpt-6.1-sol"]
+    assert foreign_reference.parent not in desktop.configured_native_models()
+    gpt = next(row for row in rows if row["slug"] == "gpt-6.1-sol")
+    assert (gpt["multi_agent_version"], gpt["tool_mode"]) == ("v2", "code_mode_only")
+    assert all(row["multi_agent_tools_in_code_mode"] is True for row in rows)
+    record = desktop._record()
+    assert record["catalog_restore"]["reference_before"] == foreign_reference.source.name
+    assert command("on").exit_code == 0
+    assert desktop._record()["enabled_since"] == record["enabled_since"]
+    assert command("off").exit_code == 0
+    assert foreign_reference.path.read_bytes() == foreign_reference.before
+    assert (
+        foreign_reference.source.read_bytes(),
+        foreign_reference.source.stat().st_mtime_ns,
+    ) == source_before
+
+
+@pytest.mark.parametrize("action", ["on", "refresh"])
+def test_foreign_source_edits_do_not_change_selected_ug_catalog(
+    device, missing_catalog, foreign_reference, action
+):
+    assert command("on").exit_code == 0
+    before = missing_catalog.target.read_bytes()
+    since = desktop._record()["enabled_since"]
+    foreign_reference.source.write_text("foreign owner changed or removed its models")
+    if action == "on":
+        assert command("on").exit_code == 0
+    else:
+        desktop.refresh(device.state)
+    assert missing_catalog.target.read_bytes() == before
+    assert desktop._record()["enabled_since"] == since
+    # Ordinary configure releases opt-in restoration history; explicit on retains it.
+    if action == "on":
+        assert command("off").exit_code == 0
+        assert foreign_reference.path.read_bytes() == foreign_reference.before
+    assert foreign_reference.source.read_text() == "foreign owner changed or removed its models"
+
+
+@pytest.mark.parametrize("change", ["catalog", "reference", "unrelated"])
+def test_foreign_reference_off_preserves_user_edits(
+    device, missing_catalog, foreign_reference, change
+):
+    assert command("on").exit_code == 0
+    if change == "catalog":
+        missing_catalog.target.write_text("user edited UG catalog")
+    else:
+        document = tomlkit.parse(foreign_reference.path.read_text())
+        document["model_catalog_json" if change == "reference" else "unrelated"] = "user edit"
+        foreign_reference.path.write_text(tomlkit.dumps(document))
+    before = foreign_reference.path.read_bytes(), missing_catalog.target.read_bytes()
+    assert command("off").exit_code == 0
+    if change in {"catalog", "reference"}:
+        assert foreign_reference.path.read_bytes() == before[0]
+        assert missing_catalog.target.read_bytes() == before[1]
+    else:
+        document = tomlkit.parse(foreign_reference.path.read_text())
+        assert document["unrelated"] == "user edit"
+        assert document["model_catalog_json"] == foreign_reference.source.name
+        assert not missing_catalog.target.exists()
+
+
+def test_standard_ug_reference_ignores_unrelated_foreign_files(device, missing_catalog):
+    assert command("on").exit_code == 0
+    before = missing_catalog.target.read_bytes(), (device.home / "config.toml").read_bytes()
+    unrelated = device.home / "foreign-models.json"
+    unrelated.write_text("not even valid JSON")
+    missing_catalog.calls.clear()
+    assert command("on").exit_code == 0
+    assert (
+        missing_catalog.target.read_bytes(),
+        (device.home / "config.toml").read_bytes(),
+    ) == before
+    assert not missing_catalog.calls
+    assert unrelated.read_text() == "not even valid JSON"
+
+
+def test_normal_configure_preserves_foreign_reference_until_explicit_routing_on(
+    device, missing_catalog, foreign_reference, monkeypatch
+):
+    from ucode.agents import codex
+
+    device.state["codex_static_models"] = list(device.state["codex_models"])
+    monkeypatch.setitem(codex.SPEC, "binary", str(device.root / "bin" / "codex"))
+    monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", device.home / "ucode.config.toml")
+    monkeypatch.setattr(codex, "agent_version", lambda *args, **kwargs: "0.177.1")
+    monkeypatch.setattr(codex, "_explicit_configure", True)
+    source_before = foreign_reference.source.read_bytes()
+    codex.write_tool_config(copy.deepcopy(device.state))
+    assert foreign_reference.path.read_bytes() == foreign_reference.before
+    configured_catalog = missing_catalog.target.read_bytes()
+    assert command("on").exit_code == 0
+    assert desktop._native_config(device.home)["model_catalog_json"] == str(missing_catalog.target)
+    assert foreign_reference.source.read_bytes() == source_before
+    assert command("off").exit_code == 0
+    assert foreign_reference.path.read_bytes() == foreign_reference.before
+    assert missing_catalog.target.read_bytes() == configured_catalog
+
+
+def test_foreign_reference_unreadable_config_keeps_disabled_backup_for_retry(
+    device, missing_catalog, foreign_reference
+):
+    assert command("on").exit_code == 0
+    selected = foreign_reference.path.read_bytes()
+    foreign_reference.path.write_text("invalid = [")
+    assert command("off").exit_code == 0
+    assert desktop._record()["enabled"] is False
+    assert "catalog_restore" in desktop._record()
+    foreign_reference.path.write_bytes(selected)
+    assert command("off").exit_code == 0
+    assert foreign_reference.path.read_bytes() == foreign_reference.before
+    assert not missing_catalog.target.exists()
+
+
+def test_managed_reference_remains_authoritative_over_foreign_user_selection(
+    device, missing_catalog, foreign_reference
+):
+    managed = device.root / "managed-models.json"
+    managed.write_text(json.dumps({"models": [{"slug": CHILD, "visibility": "list"}]}))
+    (device.root / "managed.toml").write_text(tomlkit.dumps({"model_catalog_json": str(managed)}))
+    before = managed.read_bytes(), foreign_reference.source.read_bytes()
+    assert command("on").exit_code == 0
+    assert foreign_reference.path.read_bytes() == foreign_reference.before
+    assert desktop.configured_native_models() == [CHILD]
+    assert before == (managed.read_bytes(), foreign_reference.source.read_bytes())
+    assert not missing_catalog.target.exists()
+    assert not missing_catalog.calls
+
+
+def test_legitimate_exact_custom_ug_candidate_is_not_remapped(
+    device, missing_catalog, foreign_reference, monkeypatch
+):
+    from ucode.agents import codex_catalog
+
+    monkeypatch.setattr(desktop, "launch_token", lambda *args: "synthetic-token")
+    monkeypatch.setattr(
+        codex_catalog,
+        "get_model_service",
+        lambda *args, **kwargs: (
+            {
+                "config": {
+                    "routing": {
+                        "destinations": [
+                            {"external_model_config": {"target": {"model": "gpt-6.1-sol"}}}
+                        ]
+                    }
+                }
+            },
+            None,
+        ),
+    )
+    device.state["codex_models"] = [foreign_reference.parent, CHILD]
+    result = command("on")
+    assert result.exit_code == 0, result.output
+    assert "select an available UG model" not in result.output
+    assert [row["slug"] for row in json.loads(missing_catalog.target.read_bytes())["models"]] == [
+        foreign_reference.parent,
+        CHILD,
+    ]
+
+
+def test_ug_selected_catalog_v2_routes_at_http_boundary(
+    device, missing_catalog, foreign_reference, routed
+):
+    rows = json.loads(missing_catalog.target.read_bytes())["models"]
+    parent = next(row for row in rows if row["slug"] == "gpt-6.1-sol")
+    assert parent["multi_agent_tools_in_code_mode"] is True
+    payload = transcript(device, model=parent["slug"], version=parent["multi_agent_version"])
+    payload["tool_name"] = "spawn_agent"
+    original = {
+        "message": "Read /tmp/ug-desktop-routing-test.txt with a tool and return its contents.",
+        "task_name": "read_file",
+        "fork_turns": "none",
+    }
+    payload["tool_input"] = original
+    result = CliRunner().invoke(cli.app, installed_hook_argv()[3:], input=json.dumps(payload))
+    assert result.exit_code == 0, result.output
+    updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+    assert_visible_spawn(updated, original, CHILD)
+    assert routed[0]["body"]["task"] == {"prompt": original["message"]}
+    assert routed[0]["headers"]["x-databricks-workspace-id"] == "123"
+    assert {option["model"] for option in routed[0]["body"]["route_options"]} == {
+        PARENT,
+        CHILD,
+        "system.ai.gpt-6-1-sol",
+    }
+    assert json.loads(routing.DECISIONS_PATH.read_text())["requested_model"] == CHILD
+    assert foreign_reference.parent not in desktop.configured_native_models()
 
 
 def test_hidden_native_alias_is_usable_for_routed_gpt(device, routed, monkeypatch):

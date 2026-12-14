@@ -3292,6 +3292,10 @@ The component suite also covers native-shaped GPT v2 and exact three-part parent
 routing HTTP boundary, plus code-mode catalog preparation shared with CLI routing. Both v1 and
 v2 retain encrypted, explicit-model, off, and HTTP-failure fallbacks. Existing live macOS evidence
 is v1 only; native GPT v2 execution and selected-model rendering require a new Mac run.
+Component cases additionally verify explicit routing opt-in selecting only effective UG
+candidates over a foreign user reference, source preservation/reference restoration, unchanged
+ordinary configure preservation, unrelated-file isolation and generated-catalog GPT/v2 requests.
+They do not establish the user's current Mac source selection or native code-mode execution.
 Routing-visibility component checks require native notice fields and a selected-model prefix in
 the child assignment, preserving the original task and its audit identity. Native v1 nicknames
 remain unchanged. This does not establish the prefix or notice rendering on macOS Desktop.

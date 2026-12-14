@@ -87,6 +87,10 @@ def _record() -> dict:
         or not isinstance(restoration.get("config_created"), bool)
     ):
         raise RuntimeError(f"Unsupported Desktop catalog restoration record at {RECORD_PATH}.")
+    if restoration is not None and not isinstance(
+        restoration.get("reference_before"), (str, type(None))
+    ):
+        raise RuntimeError(f"Unsupported Desktop catalog reference backup at {RECORD_PATH}.")
     return record
 
 
@@ -285,6 +289,14 @@ def _catalog_restore_record(
                     path == hooks_path().parent / "config.toml" and before is None
                     for path, before, _ in changes
                 ),
+                "reference_before": next(
+                    (
+                        tomlkit.parse(before.decode("utf-8-sig")).get("model_catalog_json")
+                        for path, before, _ in changes
+                        if path == hooks_path().parent / "config.toml" and before is not None
+                    ),
+                    None,
+                ),
             }
             if carries_backup and isinstance(saved, dict):
                 baseline = saved
@@ -322,9 +334,15 @@ def _restore_catalog_changes(
     current = _read_bytes(catalog)
     path = home / "config.toml"
     config_before = _read_bytes(path)
-    document = (
-        tomlkit.parse(config_before.decode("utf-8-sig")) if config_before else tomlkit.document()
-    )
+    try:
+        document = (
+            tomlkit.parse(config_before.decode("utf-8-sig"))
+            if config_before
+            else tomlkit.document()
+        )
+    except (ValueError, UnicodeError):
+        print_warning("Codex configuration is unreadable; preserving the catalog backup.")
+        return [], [], False
     reference_owned = not saved.get("reference_added") or codex._is_ucode_catalog_reference(
         document.get("model_catalog_json")
     )
@@ -340,7 +358,10 @@ def _restore_catalog_changes(
     original = base64.b64decode(before, validate=True) if isinstance(before, str) else None
     changes = [(catalog, current, original)]
     if saved.get("reference_added"):
-        document.pop("model_catalog_json", None)
+        if saved.get("reference_before") is not None:
+            document["model_catalog_json"] = saved["reference_before"]
+        else:
+            document.pop("model_catalog_json", None)
         encoded = tomlkit.dumps(document).encode("utf-8")
         config_after = None if saved.get("config_created") and not encoded.strip() else encoded
         changes.append((path, config_before, config_after))
@@ -361,16 +382,27 @@ def _prepare_native_catalog(
 
     settings = _native_config(home)
     reference = settings.get("model_catalog_json")
-    if reference is not None and not codex._is_ucode_catalog_reference(reference):
-        return configured_native_models(home), [], []
     managed_path = codex_managed_config_path()
     if managed_path is not None and managed_path.is_file():
         managed = tomlkit.parse(managed_path.read_text(encoding="utf-8-sig"))
         if managed.get("model_catalog_json") is not None:
             return configured_native_models(home), [], []
+    path = home / "config.toml"
+    before = _read_bytes(path)
+    document = tomlkit.parse(before.decode("utf-8-sig")) if before else tomlkit.document()
+    replacing_user_reference = False
+    if reference is not None and not codex._is_ucode_catalog_reference(reference):
+        user_reference = document.get("model_catalog_json")
+        if not isinstance(user_reference, str):
+            return configured_native_models(home), [], []
+        user_path = Path(user_reference).expanduser()
+        user_path = user_path if user_path.is_absolute() else home / user_path
+        if str(user_path) != reference:
+            return configured_native_models(home), [], []
+        replacing_user_reference = True
     catalog = None
-    if reference is not None:
-        catalog_before = _read_bytes(codex.CODEX_MODEL_CATALOG_PATH)
+    catalog_before = _read_bytes(codex.CODEX_MODEL_CATALOG_PATH)
+    if reference is not None and not replacing_user_reference:
         existing_catalog = (
             _document(catalog_before, codex.CODEX_MODEL_CATALOG_PATH)
             if catalog_before is not None
@@ -385,11 +417,13 @@ def _prepare_native_catalog(
             catalog = existing_catalog
     if not names:
         raise RuntimeError("No configured routing models are available; configure Codex first.")
-    path = home / "config.toml"
-    before = _read_bytes(path)
-    fences = [(path, before)] if reference is not None else []
-    if reference is None:
-        catalog_before = _read_bytes(codex.CODEX_MODEL_CATALOG_PATH)
+    fences = [
+        (layer, _read_bytes(layer))
+        for layer in (codex_system_config_path(), managed_path)
+        if layer is not None
+    ]
+    if reference is not None and not replacing_user_reference:
+        fences.append((path, before))
     host = state["workspace"]
     if state.get("workspace_id"):
         workspace.pin(host, state["workspace_id"])
@@ -414,8 +448,7 @@ def _prepare_native_catalog(
             _encode(catalog),
         )
     ]
-    if reference is None:
-        document = tomlkit.parse(before.decode("utf-8-sig")) if before else tomlkit.document()
+    if reference is None or replacing_user_reference:
         document["model_catalog_json"] = str(codex.CODEX_MODEL_CATALOG_PATH)
         changes.append((path, before, tomlkit.dumps(document).encode("utf-8")))
     return _catalog_native_models(catalog), changes, fences
@@ -663,7 +696,14 @@ def _configure_locked(state: dict, *, prepare_catalog: bool = True) -> bool:
         raise RuntimeError("Workspace policy changed during Desktop routing setup; retry.")
     fences.extend(policy_fences)
     changes.append((RECORD_PATH, record_bytes, _encode(record)))
+    parent = _native_config(home).get("model") if prepare_catalog else None
     _commit(changes, fences=fences)
+    if isinstance(parent, str) and parent not in native_models:
+        print_warning(
+            f"The saved parent model {parent} is not in the UG-configured catalog. "
+            "After restarting Desktop, select an available UG model before starting "
+            "a fresh conversation. The saved parent was not changed."
+        )
     return not unchanged
 
 

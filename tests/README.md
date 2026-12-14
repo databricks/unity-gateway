@@ -2785,8 +2785,14 @@ validation, hidden canonical aliases, existing catalog preservation, managed cur
 lists, wildcard-policy refusal without writes, workspace/source restrictions, concurrent edits,
 and transactional rollback. Bundled-only models are excluded from the picker, and explicit on
 repairs an expanded standard UG catalog while
-preserving candidate metadata, parent settings, and canonical aliases; foreign catalogs remain
-untouched. Dry-run and global refusal leave an expanded catalog unchanged. Off restores catalog
+preserving candidate metadata, parent settings, and canonical aliases. Explicit-on cases replace
+foreign user references using only effective UG candidates, not foreign model rows; preserve source
+bytes/mtime; restore relative references on off; and ignore unrelated foreign files. Managed
+catalogs stay authoritative. Cases cover legacy enabled upgrades, reruns/source and user edits,
+missing-parent warnings, legitimate exact custom UG IDs, ordinary configure preserving foreign
+references, and generated-catalog GPT/v2 routing at the HTTP boundary. Hook-only fixtures use an
+authoritative native catalog so routing tests do not depend on setup discovery.
+Dry-run and global refusal leave an expanded catalog unchanged. Off restores catalog
 contents/references changed by opt-in while fingerprints and workspace policy still match;
 later edits are preserved and failed restoration retains a disabled backup for retry. Real
 Codex configure cases cover retained static catalogs and a return to native discovery without

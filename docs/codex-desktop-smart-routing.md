@@ -10,11 +10,20 @@ choose; an explicitly named child model keeps that native choice.
 For UG-owned user catalogs, opt-in exposes collaboration to native code mode, using the same
 preparation as routed Codex CLI launches. GPT parents such as 6.1 Sol keep their native v2 and
 `code_mode_only` metadata; their spawn calls can then run through code mode with readable task
-arguments. No messages are decrypted and encrypted direct calls remain unchanged. Managed and
-foreign catalogs are not changed to enable code mode. If they exclude collaboration from code
-mode, their owner must explicitly enable `multi_agent_tools_in_code_mode` on the relevant native
-model entries. Models using direct-only tools still need a plaintext assignment to route.
+arguments. No messages are decrypted and encrypted direct calls remain unchanged.
+Explicit `on` selects UG's configured model candidates, replacing an active foreign user catalog
+reference with a UG-owned catalog. It does not copy foreign model rows, edit the foreign file,
+or depend on unrelated catalog files existing. Managed catalog references stay authoritative;
+their owner must enable `multi_agent_tools_in_code_mode` when needed. System-only foreign
+references are also left untouched. Models using direct-only tools still need a plaintext
+assignment to route.
 Custom three-part UC service IDs remain exact; they are not treated as `system.ai` aliases.
+
+The workspace endpoint and model source are separate choices. Using a workspace does not select
+a particular Unity Catalog schema. Routing uses the effective UG-configured candidates, including
+workspace policy restrictions, not models found in another tool's catalog. Custom IDs appear only
+when they are legitimate UG candidates. Check the selected UG source before enabling if the model
+list is unexpected; do not override managed model-location policy.
 
 Routed child instructions start with `Smart Router · Selected: <native model id>`, followed by
 the complete original assignment. This puts the selection in Desktop's created-agent instructions
@@ -52,7 +61,10 @@ reference to the user's native config. Bundled Codex entries supply metadata for
 unconfigured bundled models are not added to the picker. Re-running `on` repairs an existing
 UG-owned standard catalog if it contains models outside the current candidate list and required
 canonical aliases, and upgrades its code-mode collaboration exposure without changing native
-model versions or tool modes. Foreign and managed catalog references and their contents remain unchanged. Catalog,
+model versions or tool modes. An active foreign user reference is backed up and replaced with
+this candidate-only UG catalog; the original source file is neither read for models nor changed.
+Re-running `on` upgrades an already enabled installation without requiring `off`.
+Managed references remain unchanged. Catalog,
 config, hook, and ownership changes roll back together on failure. The workspace policy controls
 the candidate list; managed static lists do not gain extra models. The selected parent model,
 provider, and unrelated settings are preserved. Unsupported managed sources or a different managed
@@ -64,7 +76,8 @@ unsupported by Desktop routing, even when ordinary Codex configuration expands t
 the restriction. This release requires an explicit model list from the workspace administrator.
 
 The ownership record backs up catalog contents changed by opt-in and fingerprints the installed
-version. `off` restores that backup and removes an added native reference while those changes
+version. `off` restores that backup and the original foreign user reference (or removes a newly
+added reference) while those changes
 remain unchanged. Other native settings are preserved. Catalog/reference edits or a different
 workspace/provider/policy preserve the current configuration with recovery guidance.
 Restoration failures retain a disabled record and its backup so `off` can be retried.
@@ -72,9 +85,14 @@ A policy change also retains ownership history while the installed catalog is un
 `on` refuses to replace it with a different policy's models until normal configure establishes
 the new baseline. Normal configure releases this history even while routing is disabled.
 
-If an older catalog left Desktop on a bundled-only model, select a model available in the
+Ordinary `ug configure` still preserves an active foreign app reference. Explicit routing `on`
+is the choice to use UG's candidate catalog. Foreign source edits after selection do not change
+UG's model list; edited UG catalogs and replaced references retain existing ownership protections.
+
+If an older catalog left Desktop on a model outside UG's configured candidates, select a model available in the
 configured workspace before starting a fresh conversation. Catalog repair preserves the saved
-parent selection; a missing parent model can fail before any subagent hook runs.
+parent selection and warns when that saved model is absent. It never maps an arbitrary custom ID
+to `system.ai`; a missing parent model can fail before any subagent hook runs.
 
 Candidates must match exact IDs in the native catalog, including hidden canonical GPT aliases;
 an inventory entry alone is insufficient. After setup, missing catalogs, unsupported models,
@@ -103,6 +121,10 @@ the running CLI. At the handler level, press `t` for this selected handler only;
 do not press `t` at the top-level hook list, which trusts every hook.
 
 ### Native verification journey
+
+After upgrading, run `ug codex-desktop-smart-routing on --user` again. Quit and reopen Desktop.
+Select an available UG GPT model, then start a fresh conversation. Do not keep using a previous
+custom parent unless it is actually in UG's configured candidate list.
 
 If a file-read answer has no corresponding decision, do not infer that a child or routing hook
 ran. The read-only `scripts/diagnose_codex_desktop_routing.py` can be run with the installed UG

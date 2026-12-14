@@ -182,8 +182,10 @@ explicit `--provider` or `--model-location` still overrides it for that launch.
 `ug codex` validates discovered models with the installed Codex binary and publishes
 them to `~/.ucode/codex-model-catalog.json`, referenced by shared `~/.codex/config.toml`
 for Codex App. Managed static lists use the same path during `ug configure`. The
-latest refresh supplies the app's catalog; custom catalogs (including Isaac's) and
-custom providers are preserved. The app's gateway provider and authentication must
+latest refresh supplies the app's catalog; custom catalogs and custom providers are preserved.
+Explicit `ug codex-desktop-smart-routing on` is the exception for a foreign user catalog
+reference: it selects UG's configured candidate catalog with guarded restoration on off.
+The app's gateway provider and authentication must
 already be configured. Validation covers the local Codex binary.
 
 For custom model services in a managed static list, UG reads the downstream model IDs
@@ -291,7 +293,10 @@ builds and validates a UG-owned catalog containing configured workspace candidat
 entries supply metadata only. Re-running `on` repairs that standard UG catalog if it contains
 unconfigured bundled models. Owned user catalogs expose collaboration to native code mode, as CLI
 routing does, without changing model versions or tool modes. Encrypted direct calls keep native
-behavior. Foreign and managed catalog references and contents remain unchanged. Managed
+behavior. Explicit `on` replaces an active foreign user catalog reference with UG's candidate-only
+catalog, preserving the foreign file and restoring its original reference on `off` while owned.
+Unrelated catalog files have no effect. Workspace endpoint and model source are separate;
+no custom schema is inferred from the workspace. Managed catalog references remain authoritative. Managed
 model restrictions still apply. Approve only
 that handler in Desktop, then quit and reopen Desktop. `off` removes the owned handler and
 restores unchanged catalog edits made by opt-in. Normal configure retains control of subsequent
