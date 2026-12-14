@@ -1,5 +1,7 @@
 [build-system]
-requires = ["hatchling", "uv-dynamic-versioning>=0.7.0"]
+# hatchling >= 1.27 is required for PEP 639: `license` (SPDX expression) and
+# `license-files` (older releases silently drop them from the metadata).
+requires = ["hatchling>=1.27", "uv-dynamic-versioning>=0.7.0"]
 build-backend = "hatchling.build"
 
 [project]
