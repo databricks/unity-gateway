@@ -10953,14 +10953,18 @@ class TestCodexCallerCatalog:
         assert not any("model_catalog_json=" in arg for arg in launches[0])
         assert "Ignoring the Codex model catalog" in result.output
 
-    @pytest.mark.parametrize("form", ["-c", "--config", "--config="])
+    @pytest.mark.parametrize("form", ["-c", "-cattached", "--config", "--config="])
     def test_last_catalog_override_wins(self, gateways, monkeypatch, tmp_path, form):
         gateway = gateways()
         launches = self._setup(gateway, monkeypatch, tmp_path)
         catalog = tmp_path / "catalog.json"
         catalog.write_text(json.dumps({"models": [{"slug": "main.default.last"}]}))
         override = f"model_catalog_json='{catalog}'"
-        last = [form + override] if form.endswith("=") else [form, override]
+        last = (
+            ["-c" + override]
+            if form == "-cattached"
+            else ([form + override] if form.endswith("=") else [form, override])
+        )
 
         result = runner.invoke(app, ["codex", "--", "-c", "model_catalog_json=/missing", *last])
 
@@ -10998,8 +11002,9 @@ class TestCodexCallerCatalog:
         assert gateway.requests == []
 
     @pytest.mark.parametrize("source", ["managed", "machine", "provider", "location"])
+    @pytest.mark.parametrize("config_flag", ["-c", "-cattached"])
     def test_source_takes_precedence_over_caller_catalog(
-        self, gateways, monkeypatch, tmp_path, source
+        self, gateways, monkeypatch, tmp_path, source, config_flag
     ):
         gateway = gateways()
         self._setup(gateway, monkeypatch, tmp_path)
@@ -11031,16 +11036,17 @@ class TestCodexCallerCatalog:
             cli_mod, "launch_agent", lambda *args, **kwargs: launched.append((args, kwargs))
         )
 
-        result = runner.invoke(
-            app, ["codex", *source_args, "--", "-c", f"model_catalog_json={catalog}"]
-        )
+        config = f"model_catalog_json={catalog}"
+        args = ["-c" + config] if config_flag == "-cattached" else ["-c", config]
+        result = runner.invoke(app, ["codex", *source_args, "--", *args])
 
         assert result.exit_code == 0, result.output
         assert not any("model_catalog_json=" in arg for arg in launched[0][0][2])
         assert launched[0][1]["options"].codex_catalog_models is None
 
+    @pytest.mark.parametrize("attached", [False, True])
     def test_routing_receives_catalog_models_instead_of_saved_models(
-        self, gateways, monkeypatch, tmp_path
+        self, gateways, monkeypatch, tmp_path, attached
     ):
         gateway = gateways()
         self._setup(gateway, monkeypatch, tmp_path)
@@ -11058,14 +11064,14 @@ class TestCodexCallerCatalog:
             cli_mod.smart_routing_v2, "launch_codex", lambda *_a, **kw: captured.append(kw)
         )
 
-        result = runner.invoke(
-            app, ["codex", "--enable-smart-routing", "--", "-c", f"model_catalog_json={catalog}"]
-        )
+        config = f"model_catalog_json={catalog}"
+        args = ["-c" + config] if attached else ["-c", config]
+        result = runner.invoke(app, ["codex", "--enable-smart-routing", "--", *args])
 
         assert result.exit_code == 0, result.output
         assert gateway.requests == []
         assert captured[0]["available_models"] == ["main.default.first", "main.default.second"]
-        assert captured[0]["caller_catalog_arg"] == ["-c", f"model_catalog_json={catalog}"]
+        assert captured[0]["caller_catalog_arg"] == args
         assert captured[0]["start_model"] == "main.default.first"
 
 

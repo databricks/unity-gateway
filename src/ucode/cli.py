@@ -61,18 +61,16 @@ from ucode.agents import copilot as copilot_agent
 from ucode.agents import (
     launch as launch_agent,
 )
-from ucode.agents.args import codex_config_arg, has_explicit_model_arg, without_codex_config_arg
+from ucode.agents.args import has_explicit_model_arg
 from ucode.agents.codex import revert_legacy_shared_config
 from ucode.agents.pi import PI_SETTINGS_BACKUP_PATH, PI_SETTINGS_PATH
 from ucode.cloud import app as cloud_app
 from ucode.cloud_probe import probe_json as cloud_probe_json
 from ucode.codex_config import (
-    ModelVisibility,
-    catalog_slugs,
     is_codex_app_server_launch,
     is_codex_interactive_launch,
 )
-from ucode.config_io import is_dry_run, read_json_safe, read_toml_safe, restore_file, set_dry_run
+from ucode.config_io import is_dry_run, restore_file, set_dry_run
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
@@ -5109,42 +5107,11 @@ def _launch_tool(
         codex_catalog_models = None
         codex_catalog_arg = []
         if tool == AGENT_CODEX:
-            catalog_path, codex_catalog_arg = codex_config_arg(ctx.args, "model_catalog_json")
-            managed_path = codex_agent.codex_managed_config_path() if codex_catalog_arg else None
-            machine_catalog = managed_path and read_toml_safe(managed_path).get(
-                "model_catalog_json"
-            )
-            if (
-                catalog_path
-                and managed is None
-                and not provider
-                and not parent_schema
-                and not machine_catalog
-            ):
-                try:
-                    catalog = read_json_safe(Path(catalog_path).expanduser())
-                    rows = catalog.get("models")
-                    if (
-                        isinstance(rows, list)
-                        and rows
-                        and all(
-                            isinstance(row, dict)
-                            and isinstance(row.get("slug"), str)
-                            and row["slug"].strip()
-                            for row in rows
-                        )
-                    ):
-                        codex_catalog_models = catalog_slugs(
-                            catalog, required_visibility=ModelVisibility.LIST
-                        ) or catalog_slugs(catalog)
-                except ValueError:
-                    codex_catalog_models = None
-            if codex_catalog_arg and not codex_catalog_models:
-                print_warning(
-                    "Ignoring the Codex model catalog because it is invalid or a managed "
-                    "model source takes precedence."
+            catalog_path, codex_catalog_models, codex_catalog_arg, ctx.args = (
+                codex_agent.caller_catalog_args(
+                    ctx.args, use_catalog=managed is None and not provider and not parent_schema
                 )
-                ctx.args = without_codex_config_arg(ctx.args, "model_catalog_json")
+            )
         # Managed smart routing overrides individual routing env vars, but not the flag or a known
         # version. Its version is applied right before launch, after the launch options below.
         managed_smart_routing_applies = (
@@ -5555,6 +5522,12 @@ def _launch_tool(
             if not ok and not codex_catalog_models:
                 detail = _availability_failure_detail(tool, state)
                 raise RuntimeError(f"Codex is not available on this workspace.{detail}")
+        caller_owns_ug_catalog = bool(
+            codex_catalog_models
+            and catalog_path
+            and Path(catalog_path).expanduser().resolve()
+            == codex_agent.CODEX_MODEL_CATALOG_PATH.resolve()
+        )
         with (
             managed_files.managed_write_batch([TOOL_SPECS[tool]["display"]])
             if first_codex_launch
@@ -5572,14 +5545,7 @@ def _launch_tool(
                 custom_model=None,
                 coding_agent_config_defaults=coding_agent_config_defaults,
                 parent_schema=parent_schema,
-                **(
-                    {"preserve_codex_catalog": True}
-                    if codex_catalog_models
-                    and catalog_path
-                    and Path(catalog_path).expanduser().resolve()
-                    == codex_agent.CODEX_MODEL_CATALOG_PATH.resolve()
-                    else {}
-                ),
+                preserve_codex_catalog=caller_owns_ug_catalog,
             )
         if first_codex_launch:
             state["available_tools"] = list(set((state.get("available_tools") or []) + [tool]))

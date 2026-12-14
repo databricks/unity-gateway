@@ -643,7 +643,7 @@ def configure_tool(
             provider=provider,
             parent_schema=parent_schema,
             relayed=relayed,
-            **({"preserve_catalog": True} if preserve_codex_catalog else {}),
+            preserve_catalog=preserve_codex_catalog,
         )
     elif tool == AGENT_CLAUDE:
         # A Model Provider Service or parent schema routes by header and discovers models natively,

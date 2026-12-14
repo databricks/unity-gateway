@@ -38,6 +38,9 @@ def codex_config_arg(tool_args: list[str], name: str) -> tuple[str | None, list[
         elif arg.startswith("--config="):
             entry = arg[len("--config=") :]
             original = [arg]
+        elif arg.startswith("-c") and len(arg) > 2:
+            entry = arg[2:]
+            original = [arg]
         else:
             continue
         key, separator, raw = entry.partition("=")
@@ -68,6 +71,8 @@ def without_codex_config_arg(tool_args: list[str], name: str) -> list[str]:
         elif arg.startswith("--config=") and (
             arg[len("--config=") :].partition("=")[0].strip() == name
         ):
+            continue
+        elif arg.startswith("-c") and arg[2:].partition("=")[0].strip() == name:
             continue
         else:
             result.append(arg)

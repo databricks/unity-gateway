@@ -27,6 +27,7 @@ from tomlkit.exceptions import ParseError
 from ucode import agents, config_io, databricks, metrics
 from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
+    ModelVisibility,
     catalog_slugs,
     codex_config_args,
     codex_managed_config_path,
@@ -129,7 +130,7 @@ from ucode.ug_headers import published_agent_config_headers_warning, ug_headers
 from ucode.ui import print_note, print_success, print_warning, print_warning_err
 from ucode.workspace import mcp_entry_matches_workspace, workspace_headers, workspace_id_args
 
-from .args import LaunchOptions, codex_config_arg
+from .args import LaunchOptions, codex_config_arg, without_codex_config_arg
 from .codex_catalog import prepare_codex_catalog, validate_codex_catalog
 from .request_tags import request_tags_header_value
 
@@ -2825,13 +2826,44 @@ def _launch_smart_routing(
         configured_model=settings_model or None,
         render_overlay=_render_launch_overlay,
         **({"caller_catalog_arg": catalog_arg} if catalog_arg else {}),
-        **({"available_models": models} if catalog_arg and launch_config is None else {}),
-        **(
-            {"launch_config": launch_config, "available_models": models}
-            if launch_config is not None
-            else {}
-        ),
+        **({"available_models": models} if catalog_arg or launch_config is not None else {}),
+        **({"launch_config": launch_config} if launch_config is not None else {}),
     )
+
+
+def caller_catalog_args(
+    tool_args: list[str], *, use_catalog: bool
+) -> tuple[str | None, list[str] | None, list[str], list[str]]:
+    catalog_path, catalog_arg = codex_config_arg(tool_args, "model_catalog_json")
+    managed_path = codex_managed_config_path() if catalog_arg else None
+    machine_catalog = managed_path and read_toml_safe(managed_path).get("model_catalog_json")
+    models = None
+    if catalog_path and use_catalog and not machine_catalog:
+        try:
+            catalog = read_json_safe(Path(catalog_path).expanduser())
+            rows = catalog.get("models")
+            if (
+                isinstance(rows, list)
+                and rows
+                and all(
+                    isinstance(row, dict)
+                    and isinstance(row.get("slug"), str)
+                    and row["slug"].strip()
+                    for row in rows
+                )
+            ):
+                models = catalog_slugs(
+                    catalog, required_visibility=ModelVisibility.LIST
+                ) or catalog_slugs(catalog)
+        except ValueError:
+            models = None
+    if catalog_arg and not models:
+        print_warning(
+            "Ignoring the Codex model catalog because it is invalid or a managed "
+            "model source takes precedence."
+        )
+        tool_args = without_codex_config_arg(tool_args, "model_catalog_json")
+    return catalog_path, models, catalog_arg, tool_args
 
 
 def disable_smart_routing(state: dict) -> bool:
