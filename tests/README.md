@@ -3110,7 +3110,7 @@ retain non-JSON gateway errors alongside native usage.
 
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
-suppression, reasoning output,
+suppression, missing served models with positive cache writes, reasoning output,
 deduplication, routed/unrouted child attribution through both v2 activity and legacy
 collaboration receipts, disabled turns, first-prompt baselines,
 nested spawns, model changes while children run, extra cost, workspace/session isolation,
@@ -3125,8 +3125,10 @@ keeps the app-server wait bounded. Failed lookups and rate requests remain retry
 Early child events retain their original baseline, event time and
 controls until native parentage and the hook receipt arrive, including errors while
 routing is enabled, disabled or unknown. Cases cover nested model
-mismatches, unrouted children, session isolation and permanent suppression after buffer
-overflow while preserving pending session-start requests.
+mismatches, unrouted children and session isolation. Buffer overflow preserves prior
+savings when all lost events were disabled; any lost enabled or unknown event still
+suppresses existing estimates. Pending session-start requests survive either case,
+and fully observed work after disabled-only overflow remains priceable.
 Asynchronous footer polls retry transient read-sharing errors
 within their unchanged four-second deadline, preserve persistent permission errors, and still fail
 invalid JSON immediately. Fresh-session checks use one polled snapshot for both identity and values.

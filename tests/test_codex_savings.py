@@ -444,6 +444,15 @@ def test_unknown_native_cache_write_ttl_is_not_guessed_from_prices(events, model
     assert events.display()["savings"] is None
 
 
+def test_missing_native_model_with_cache_writes_hides_previous_savings(events):
+    events.spawn()
+    events.child_turn()
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
+    events.spawn("unknown-model", model=None, routed=False, call="unknown-model")
+    events.child_turn("unknown-model", usage={**USAGE, "cacheWriteInputTokens": 1})
+    assert events.display()["savings"] is None
+
+
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
 @pytest.mark.parametrize("failure", ["lookup", "external", "split", "fallback", "budget"])
 def test_custom_service_with_unresolved_billing_has_no_estimate(events, monkeypatch, failure):
@@ -1023,15 +1032,33 @@ def test_deferred_child_is_accounted_only_to_its_parent_session(events):
     assert events.display()["savings"] == original
 
 
-def test_deferred_event_overflow_hides_affected_sessions_but_not_new_ones(events, monkeypatch):
+@pytest.mark.parametrize(
+    ("queued_enabled", "overflow_enabled"),
+    [(False, False), (True, False), (None, False), (False, True), (False, None)],
+)
+def test_deferred_event_overflow_hides_affected_sessions_but_not_new_ones(
+    events, monkeypatch, queued_enabled, overflow_enabled
+):
     monkeypatch.setattr(codex_savings, "_DEFERRED_EVENT_LIMIT", 2)
     events.spawn()
     events.child_turn()
-    assert events.display()["savings"]
+    before = events.display()["savings"]
+    assert before == {"saved": True, "amount": "$9.90", "percent": "90%"}
     events.account.tui({"id": "open", "method": "thread/start", "params": {}})
-    events.child_turn("late", "late-turn")
+    events.start("late", "late-turn", enabled=queued_enabled)
+    events.response("late", "late-turn", enabled=queued_enabled)
+    events.emit(
+        "turn/completed",
+        {"threadId": "late", "turn": {"id": "late-turn", "status": "completed"}},
+        enabled=overflow_enabled,
+    )
+    disabled_only = queued_enabled is False and overflow_enabled is False
+    assert events.display()["savings"] == (before if disabled_only else None)
     events.receipt("late", call="late-call")
-    assert events.display()["savings"] is None
+    events.child_turn("late", "after-overflow")
+    assert events.display()["savings"] == (
+        {"saved": True, "amount": "$19.80", "percent": "90%"} if disabled_only else None
+    )
     events.account.engine(
         {"id": "open", "result": {"model": MAIN, "thread": {"id": "fresh"}}}, True
     )

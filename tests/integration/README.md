@@ -3132,9 +3132,11 @@ Untimed rows cannot crowd out new responses; malformed zero-token history rows
 mark the history incomplete without changing valid session totals.
 Native component startup checks cover resolved aliases and empty initial request history;
 they do not make live model calls.
-Codex accounting, cache retry, pending session starts during overflow, report
+Codex accounting, cache retry, disabled-only overflow, pending session starts during overflow, report
 validation and non-JSON error diagnostics are covered in the
 [detailed test index](../README.md#smart-routing-savings).
+Overflow preserves complete totals only when all lost events were disabled.
+Positive cache writes with no served model suppress earlier savings.
 Component cases also cover a shared startup price-refresh timeout so slow custom
 metadata leaves time to fetch hosted rates. They make no live network requests.
 Numeric UC namespaces retain distinct prices and costs in component tests, which also

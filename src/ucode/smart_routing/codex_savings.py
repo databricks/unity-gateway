@@ -391,8 +391,15 @@ class Accounting:
                 "error",
             ):
                 if sum(map(len, self.deferred.values())) >= _DEFERRED_EVENT_LIMIT:
-                    for doc in self.roots.values():
-                        doc["incomplete_usage"] = True
+                    # Keep disabled lifecycle events for replay, but losing only
+                    # disabled work cannot invalidate previously priced usage.
+                    if enabled is not False or any(
+                        event.enabled is not False
+                        for events in self.deferred.values()
+                        for event in events
+                    ):
+                        for doc in self.roots.values():
+                            doc["incomplete_usage"] = True
                     self.deferred.clear()
                 else:
                     self.deferred.setdefault(thread, []).append(
