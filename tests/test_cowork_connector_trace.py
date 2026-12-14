@@ -517,6 +517,119 @@ except (diagnostics['ProbeStopped'], KeyboardInterrupt):
             parent.wait()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals and process groups required")
+@pytest.mark.parametrize(
+    "stop_signal",
+    [signal.SIGTERM, signal.SIGINT, getattr(signal, "SIGALRM", signal.SIGTERM)],
+    ids=["term", "int", "alarm"],
+)
+def test_warm_shared_backend_stop_during_spawn_reaps_checker_and_connector(
+    tmp_path, account_shell_environment, stop_signal
+):
+    connector = tmp_path / "connector.py"
+    connector.write_text("""
+import os, signal, sys, time
+from pathlib import Path
+root = Path(sys.argv[1])
+def stop(*_args):
+    (root / 'stopped').touch()
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+(root / 'connector-pid').write_text(str(os.getpid()))
+time.sleep(30)
+""")
+    profile = tmp_path / "profile.json"
+    profile.write_text(
+        json.dumps(
+            {
+                "managedMcpServers": [
+                    {
+                        "name": "web_search",
+                        "command": sys.executable,
+                        "args": [str(connector), str(tmp_path)],
+                    }
+                ]
+            }
+        )
+    )
+    # Inject cancellation after the real spawn but before its handle reaches the caller.
+    source = """
+import os, runpy, signal, subprocess, sys, time
+from pathlib import Path
+script, profile, root, signum = sys.argv[1:]
+root = Path(root)
+readiness = runpy.run_path(script)
+diagnostics = runpy.run_path(Path(script).parent / 'macos/diagnostics.py')
+def stop(*_args):
+    raise diagnostics['ProbeStopped']('stopped')
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGALRM, stop)
+original = readiness['process'].popen
+spawned = []
+def stop_after_spawn(*args, **kwargs):
+    child = original(*args, **kwargs)
+    spawned.append(child)
+    deadline = time.monotonic() + 5
+    while not (root / 'connector-pid').exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert (root / 'connector-pid').exists(), 'connector did not start'
+    os.kill(os.getpid(), int(signum))
+    return child
+readiness['process'].popen = stop_after_spawn
+try:
+    try:
+        readiness['warm_shared_backend'](root, Path(profile), 'web_search')
+    except (diagnostics['ProbeStopped'], KeyboardInterrupt):
+        print('stop propagated', flush=True)
+    else:
+        sys.exit('stop was swallowed')
+    assert spawned[0].poll() is not None, 'checker survived cancellation during spawn'
+    assert (root / 'stopped').exists(), 'connector did not finish cleanup'
+    try:
+        os.kill(int((root / 'connector-pid').read_text()), 0)
+    except ProcessLookupError:
+        pass
+    else:
+        sys.exit('connector survived cancellation during spawn')
+finally:
+    for child in spawned:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=3)
+"""
+    parent = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            source,
+            str(READINESS),
+            str(profile),
+            str(tmp_path),
+            str(stop_signal),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = parent.communicate(timeout=30)
+        assert parent.returncode == 0, stderr
+        assert stdout.strip() == "stop propagated"
+        assert account_shell_environment.exists()
+        assert not (tmp_path / "mcp-warmup.json").exists()
+    finally:
+        try:
+            os.killpg(parent.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        parent.wait(timeout=3)
+
+
 def test_capture_failure_is_reported_without_raising(tmp_path):
     (tmp_path / "connector-trace.json").mkdir()
     report = {}

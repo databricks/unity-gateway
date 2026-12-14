@@ -13,7 +13,9 @@ prerequisites and stop safety. Owned-launch cases exercise default-environment m
 sampler shutdown on relaunch and current-launch-only evidence. Unsupported empty/relative
 PATH components skip warm-up; unavailable/timed-out warm-up still permits the functional task.
 Warm-up initialization and signal tests control the external account shell and PATH in child
-processes. Without a warm candidate, late process inspection is skipped and its evidence is
+processes. Real signal regressions cover cancellation during the outer checker spawn as well
+as the inner connector and login-shell spawns, requiring process cleanup before propagation.
+Without a warm candidate, late process inspection is skipped and its evidence is
 unavailable. Backend variants run through successful gates; representative connector/VM
 failures still prevent submission even with early reuse evidence.
 Recognized native startup failures permit five launch attempts within a 1,500-second budget;

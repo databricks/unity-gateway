@@ -14,7 +14,8 @@ terminal prerequisites, stop safety, owned-launch/relaunch sampler lifecycle and
 default-environment mapping. Empty/relative PATH rejection and functional launch after
 unavailable/timed-out warm-up are component checks, not native Desktop validation.
 Warm-up initialization/signal cases control account-shell lookup and PATH across child
-processes. Late inspection is skipped without a warm candidate; backend variants exercise
+processes. Actual subprocess/signal cases cover cancellation during the outer checker spawn
+and inner connector/login-shell spawns. Late inspection is skipped without a warm candidate; backend variants exercise
 successful gates while representative connector/VM failures retain submission guards.
 Recognized native startup failures permit five launch attempts within a 1,500-second budget;
 functional failures are never retried. Component coverage checks recovery, exhaustion,

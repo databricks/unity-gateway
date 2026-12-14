@@ -34,37 +34,40 @@ def warm_shared_backend(evidence, profile_path, server_name):
     """Warm the shared backend before each Desktop launch attempt; failures are
     evidence-only (see tests/failure_log/2026-12-12-cowork-mcp-connector-cold-start.md)."""
     try:
-        child = process.popen(
-            [
-                sys.executable,
-                str(Path(__file__).parent / "mcp-connect-check.py"),
-                "--profile",
-                str(profile_path),
-                "--server",
-                server_name,
-                "--desktop-warmup",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            stdin=subprocess.DEVNULL,
-        )
+        child = None
         try:
+            with defer_stop_signals():
+                child = process.popen(
+                    [
+                        sys.executable,
+                        str(Path(__file__).parent / "mcp-connect-check.py"),
+                        "--profile",
+                        str(profile_path),
+                        "--server",
+                        server_name,
+                        "--desktop-warmup",
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    stdin=subprocess.DEVNULL,
+                )
             stdout, _ = child.communicate(timeout=150)
         except BaseException:
-            with defer_stop_signals():
-                try:
-                    child.terminate()
-                except ProcessLookupError:
-                    pass
-                try:
-                    child.wait(timeout=8)
-                except subprocess.TimeoutExpired:
+            if child is not None:
+                with defer_stop_signals():
                     try:
-                        child.kill()
+                        child.terminate()
                     except ProcessLookupError:
                         pass
-                    child.wait(timeout=3)
+                    try:
+                        child.wait(timeout=8)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            child.kill()
+                        except ProcessLookupError:
+                            pass
+                        child.wait(timeout=3)
             raise
         record = {"warmup": "returned", "returncode": child.returncode}
         try:
