@@ -51,6 +51,10 @@ MODERN_PAYLOAD = {
     "use_pat": True,
 }
 
+# ug cloud refuses Windows hosts; these exercise the Sandbox-side probe ($HOME, ~/.databrickscfg),
+# POSIX signal delivery, and terminal line handling, which only run on Linux and macOS.
+_POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="ug cloud is Linux/macOS only")
+
 
 def _ok(stdout: str = "", returncode: int = 0, stderr: str = ""):
     return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
@@ -471,6 +475,7 @@ def test_interactive_failure_on_reused_sandbox_retains_it_with_commands(fake, mo
     "signum",
     [s for s in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None)) if s],
 )
+@_POSIX_ONLY
 def test_termination_signal_during_headless_run_deletes_created_sandbox(fake, monkeypatch, signum):
     """H1: SIGTERM/SIGHUP take the same cleanup path as Ctrl-C and restore the old handlers."""
     interactive(monkeypatch, False)
@@ -515,6 +520,7 @@ def test_create_timeout_without_a_found_sandbox_names_it_and_points_at_list(fake
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+@_POSIX_ONLY
 def test_second_signal_during_delete_still_deletes(fake, monkeypatch, signum):
     """S1: the first signal's exit code stands; a second one during cleanup changes nothing."""
     interactive(monkeypatch, False)
@@ -529,6 +535,7 @@ def test_second_signal_during_delete_still_deletes(fake, monkeypatch, signum):
 @pytest.mark.parametrize(
     "signum", [s for s in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None)) if s]
 )
+@_POSIX_ONLY
 def test_second_termination_signal_during_cleanup_still_deletes(fake, monkeypatch, signum):
     """L1: a second TERM fired inside the delete must not escape cleanup with a traceback."""
     interactive(monkeypatch)
@@ -541,6 +548,7 @@ def test_second_termination_signal_during_cleanup_still_deletes(fake, monkeypatc
     assert signal.getsignal(signum) is before
 
 
+@_POSIX_ONLY
 def test_second_ctrl_c_during_reconciliation_keeps_ownership(fake, monkeypatch):
     """S1: dropping `owned` on a second signal would leak the Sandbox this run created."""
     interactive(monkeypatch, False)
@@ -679,6 +687,7 @@ def test_termination_signal_during_session_stops_it_and_keeps_hints(fake, monkey
 
 
 @pytest.mark.parametrize("stderr_is_terminal", [True, False])
+@_POSIX_ONLY
 def test_hints_after_a_dropped_connection_start_on_a_clean_line(
     fake, monkeypatch, stderr_is_terminal
 ):
@@ -1526,6 +1535,7 @@ def test_legacy_image_saved_for_another_workspace_is_not_overwritten(fake, monke
         ({"workspace": None, "profile": None}, None, None),
     ],
 )
+@_POSIX_ONLY
 def test_legacy_probe_reports_saved_workspace_and_tolerates_null(
     monkeypatch, tmp_path, capsys, state, workspace, profile
 ):
@@ -1564,6 +1574,7 @@ def test_newer_protocol_warns_without_blocking(fake, monkeypatch, capsys):
     assert "newer cloud protocol" in result.output
 
 
+@_POSIX_ONLY
 def test_cloud_probe_reports_readiness_without_credentials(monkeypatch, tmp_path):
     home = tmp_path / "home"
     home.mkdir()
