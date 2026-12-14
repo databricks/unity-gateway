@@ -837,6 +837,11 @@ both Claude and Codex. Two parameterized tests run all six
 context in inference input, and a completed explicitly requested native subagent, and a
 Claude-only one checking the status band and hint row at launch and across off/on toggles.
 This is not automatic orchestrator-delegation coverage. No workspace configuration is modified.
+The named-model bypass case requests Claude's native `sonnet` alias and Codex's offered
+`system.ai.gpt-6-luna` ID: Codex does not accept the family shorthand `luna` on `spawn_agent`.
+Both still require completed child and parent turns, served inference on the named model, and
+no route-selection request. Offline completion checks cover the full Codex ID, missing or
+wrong-model children, and incomplete parent turns; they do not prove live spawning.
 The `subagent_orch_v2` selector is covered offline only as an alias of the V1 flag set; it has
 no live run in this CUJ.
 CUJ4 matches both Codex 0.154.0's top-level tools and 0.162.1's Responses Lite
