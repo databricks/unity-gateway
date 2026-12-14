@@ -5058,7 +5058,10 @@ def _launch_tool(
         # Checked before discovery, which can take tens of seconds, so a blocked launch fails fast.
         _reject_disabled_agent(managed, tool)
         # Taken before expansion, which adds per-run model lists that the Sandbox never sees.
-        applied_receipt = policy_receipt(state_workspace_key(state) or state["workspace"], managed)
+        # Without a workspace there is nothing to name in a receipt, and reading the key the
+        # fallback used would raise instead.
+        workspace_key_ = state_workspace_key(state)
+        applied_receipt = policy_receipt(workspace_key_, managed) if workspace_key_ else None
         if managed is not None:
             managed, _ = _expand_managed_model_sources(
                 managed, state, tool, fallbacks=get_managed_model_source_expansions(state, tool)
