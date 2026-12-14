@@ -2703,6 +2703,7 @@ def _probe_home(monkeypatch, tmp_path, *, token: bool = True) -> None:
     )
 
 
+@_POSIX_ONLY
 def test_probe_reports_the_applied_config_and_keeps_stdout_a_single_json_object(
     fake, monkeypatch, tmp_path, capsys
 ):
@@ -2739,6 +2740,7 @@ def test_probe_without_the_sandbox_credential_reads_no_token(fake, monkeypatch, 
     assert "authentication is missing" in payload["cac_error"]
 
 
+@_POSIX_ONLY
 def test_probe_reports_a_policy_newer_than_this_build_as_an_error(fake, monkeypatch, tmp_path):
     """Scenario: the workspace publishes a config newer than the Sandbox's ug supports.
     Expected: the probe reports an error rather than a receipt, so the launcher refuses."""
@@ -2757,6 +2759,7 @@ def test_remote_status_parses_only_a_receipt_with_a_sha(fake):
     assert malformed.cac is None and malformed.cac_error is None
 
 
+@_POSIX_ONLY
 def test_probe_reports_an_expired_credential_without_starting_a_login(fake, monkeypatch, tmp_path):
     """Scenario: the Sandbox's PAT is present but the workspace rejects it (HTTP 401).
     Expected: the probe reports `credential expired`, and never reaches for a browser login."""
@@ -3045,6 +3048,7 @@ def test_failed_local_build_stops_before_any_sandbox(fake, local_ug, headless_la
     assert not local_ug.built_into[0].exists()
 
 
+@_POSIX_ONLY
 def test_wheel_install_of_a_file_that_still_exists_uses_that_file(
     fake, local_ug, headless_launch, tmp_path
 ):
