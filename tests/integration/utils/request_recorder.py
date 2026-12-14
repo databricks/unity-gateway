@@ -688,8 +688,25 @@ def assert_served(recorder, request, model):
     assert response.body, "Inference response was empty"
 
 
+def _served_native_retry(recorder, requests, request):
+    """The later request that resent `request`'s conversation to its model and got HTTP 200."""
+    for candidate in requests[requests.index(request) + 1 :]:
+        if (
+            candidate.method == request.method
+            and candidate.path == request.path
+            and all(
+                candidate.payload.get(field) == request.payload.get(field)
+                for field in ("model", "input", "tools")
+            )
+        ):
+            response = recorder.response_for(candidate, timeout=240)
+            if response.status_code == 200 and response.body:
+                return candidate
+    return None
+
+
 def served_inference_request(recorder, requests, request, agent):
-    """Require HTTP 200 or verified native Claude/Copilot compatibility retries."""
+    """Require HTTP 200 or a verified native retry: Claude/Copilot compatibility, Codex after 5xx."""
     model = request.payload["model"]
     # Claude 2.1.290 may remove display, then safeguards after separate Bedrock
     # validation errors. Inspect recorded traffic only; never replay or edit it.
@@ -699,6 +716,12 @@ def served_inference_request(recorder, requests, request, agent):
         thinking = payload.get("thinking", {})
         thinking_type = thinking.get("type")
         response = recorder.response_for(request, timeout=240)
+        if agent == "codex" and 500 <= response.status_code < 600:
+            # Codex resends the same request after a transient gateway 5xx. Inspect recorded
+            # traffic only; an unretried or still-failing request falls through to the assert.
+            retry = _served_native_retry(recorder, requests, request)
+            if retry is not None:
+                return retry
         error_message = None
         if agent in {"claude", "copilot"} and response.status_code == 400:
             try:

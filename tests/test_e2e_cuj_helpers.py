@@ -236,11 +236,13 @@ def test_terminal_rejects_a_missing_unsupported_or_mismatched_agent(tmp_path, ar
         Terminal(session, "rejected", args, agent=agent)
 
 
-def test_wait_until_rejects_a_permission_prompt(tmp_path):
-    session = _fake_ug(
-        tmp_path, "import time\nprint('Do you want to proceed?', flush=True)\ntime.sleep(30)\n"
-    )
-    with Terminal(session, "rejects", [], agent=CLAUDE) as tui:
+@pytest.mark.parametrize(
+    ("agent", "prompt"),
+    [(CLAUDE, "Do you want to proceed?"), (CODEX, "Would you like to run the following command?")],
+)
+def test_wait_until_rejects_a_permission_prompt(tmp_path, agent, prompt):
+    session = _fake_ug(tmp_path, f"import time\nprint({prompt!r}, flush=True)\ntime.sleep(30)\n")
+    with Terminal(session, "rejects", [], agent=agent) as tui:
         with pytest.raises(AssertionError, match="Unexpected permission request"):
             tui.wait_until(lambda: False, "never", timeout=10)
 
@@ -985,6 +987,85 @@ def test_cuj_inference_rejects_unverified_safeguards_recovery(
         else:
             inference = task_inference_request(requests, agent, task.prompt)
             served_inference_request(recorder, requests, inference, agent)
+
+
+def _codex_5xx_exchange(*statuses):
+    """One Codex request per status, each resending the same conversation to the same model."""
+    model = "system.ai.gpt-6-luna"
+    payload = {"model": model, "input": [{"role": "user"}], "tools": [{"name": "exec_command"}]}
+    requests = [
+        SimpleNamespace(
+            sequence=number, method="POST", path=INFERENCE_PATHS[CODEX], payload=dict(payload)
+        )
+        for number, _ in enumerate(statuses, 1)
+    ]
+    responses = [
+        SimpleNamespace(
+            status_code=status,
+            headers={},
+            body=b'{"code": "INTERNAL_ERROR"}' if status >= 500 else b"successful stream",
+        )
+        for status in statuses
+    ]
+    recorder = SimpleNamespace(
+        requests_after=lambda checkpoint: requests,
+        response_for=lambda request, timeout: responses[requests.index(request)],
+    )
+    return recorder, requests, responses
+
+
+@pytest.mark.parametrize("status", [500, 502, 504])
+def test_served_inference_accepts_codex_retry_after_gateway_5xx(status):
+    recorder, requests, _ = _codex_5xx_exchange(status, 200)
+    assert served_inference_request(recorder, requests, requests[0], CODEX) is requests[1]
+
+
+def test_served_inference_accepts_codex_retry_after_repeated_5xx_and_interleaved_traffic():
+    recorder, requests, responses = _codex_5xx_exchange(502, 200, 502, 200)
+    # Parent traffic on the same endpoint between the attempts is not the retry.
+    requests[1].payload["input"] = [{"role": "user", "content": "parent turn"}]
+    assert served_inference_request(recorder, requests, requests[0], CODEX) is requests[3]
+    assert served_inference_request(recorder, requests, requests[2], CODEX) is requests[3]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "no_retry",
+        "retry_still_5xx",
+        "empty_retry",
+        "changed_input",
+        "changed_model",
+        "changed_tools",
+        "other_path",
+        "not_a_5xx",
+        "claude",
+    ],
+)
+def test_served_inference_rejects_unverified_codex_5xx_recovery(failure):
+    recorder, requests, responses = _codex_5xx_exchange(502, 200)
+    agent = CODEX
+    if failure == "no_retry":
+        requests.pop()
+    elif failure == "retry_still_5xx":
+        responses[1].status_code = 502
+    elif failure == "empty_retry":
+        responses[1].body = b""
+    elif failure == "changed_input":
+        requests[1].payload["input"] = [{"role": "user", "content": "different task"}]
+    elif failure == "changed_model":
+        requests[1].payload["model"] = "system.ai.gpt-6-sol"
+    elif failure == "changed_tools":
+        requests[1].payload["tools"] = []
+    elif failure == "other_path":
+        requests[1].path = "/other"
+    elif failure == "not_a_5xx":
+        responses[0].status_code = 429
+    elif failure == "claude":
+        # Only Codex's native retry is evidenced; another agent's 5xx still fails.
+        agent = CLAUDE
+    with pytest.raises(AssertionError):
+        served_inference_request(recorder, requests, requests[0], agent)
 
 
 def test_assert_models_maps_native_aliases():
