@@ -478,6 +478,14 @@ def windows_codex_system_config_path() -> Path:
     return system_cross_os.windows_program_data_dir() / "OpenAI" / "Codex" / "config.toml"
 
 
+def windows_codex_model_catalog_path() -> Path:
+    """ug's machine-wide Codex model catalog beside the Windows system ``config.toml``.
+
+    The file name matches Codex's POSIX catalog ``/etc/codex/ug-model-catalog.json``
+    (``codex.MANAGED_MODEL_CATALOG_NAME``); keep the two in sync."""
+    return windows_codex_system_config_path().with_name("ug-model-catalog.json")
+
+
 def codex_system_config_path() -> Path | None:
     """Codex's machine-wide ``config.toml`` path on the current OS, if supported."""
     os_kind = current_os()
@@ -2118,6 +2126,7 @@ def _windows_codex_targets() -> tuple[Path, ...]:
     return (
         windows_codex_managed_settings_path(),
         windows_codex_system_config_path(),
+        windows_codex_model_catalog_path(),
     )
 
 

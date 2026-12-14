@@ -138,7 +138,7 @@ CODEX_PROFILE_NAME = "ucode"
 CODEX_CONFIG_PATH = CODEX_CONFIG_DIR / f"{CODEX_PROFILE_NAME}.config.toml"
 CODEX_BACKUP_PATH = APP_DIR / "codex-ucode-config.backup.toml"
 CODEX_MODEL_CATALOG_PATH = APP_DIR / "codex-model-catalog.json"
-# The static catalog `ug configure` enforces for every user, beside managed_config.toml.
+# The static catalog `ug configure` names in the machine-wide config.toml for every user.
 MANAGED_MODEL_CATALOG_NAME = "ug-model-catalog.json"
 LEGACY_CODEX_CONFIG_PATH = CODEX_CONFIG_DIR / "config.toml"
 LEGACY_CODEX_BACKUP_PATH = APP_DIR / "codex-config.backup.toml"
@@ -762,9 +762,9 @@ def write_tool_config(
             )
         else:
             compose(base, include_catalog=False)
-        if managed_catalog_path is not None:
-            base["model_catalog_json"] = str(managed_catalog_path)
-        elif _named_managed_catalog(base):
+        if _named_managed_catalog(base):
+            # An earlier ug named its catalog in this lock file, which outranks every user's own
+            # settings; the overridable system config.toml names it now.
             base.pop("model_catalog_json")
         return base
 
@@ -787,14 +787,18 @@ def write_tool_config(
             state,
             compose_managed,
             relayed=relay_compatible or desktop_model_service_relay,
-            catalog=catalog if managed_catalog_path is not None else None,
             requirements_passthrough=requirements_passthrough,
+        )
+        catalog_wrote = _reconcile_system_catalog(
+            catalog if managed_catalog_path is not None else None
         )
         if _explicit_configure:
             from ucode.published_agent_config import reconcile_codex_native_config
 
             reconcile_codex_native_config(
-                state, announce=not managed_wrote, include_provider=include_provider
+                state,
+                announce=not (managed_wrote or catalog_wrote),
+                include_provider=include_provider,
             )
         elif not relayed and not managed_settings_skipped():
             _warn_stale_requirements_provider(overlay)
@@ -891,6 +895,8 @@ def managed_config_status(state: dict) -> tuple[Path | None, str, str]:
 
 
 def revert_managed_config() -> str:
+    # The managed lock file no longer names the catalog, but an older ug's backup may still hold
+    # a companion record for it.
     result = revert_managed_file(
         "codex",
         display="Codex",
@@ -904,9 +910,18 @@ def revert_managed_config() -> str:
         _remove_managed_catalog()
     from ucode.published_agent_config import CODEX_NATIVE_FILE_TOOLS
 
-    for tool in CODEX_NATIVE_FILE_TOOLS:
+    for tool in (*CODEX_NATIVE_FILE_TOOLS, "codex-system-catalog"):
         native_result = revert_managed_file(
-            tool, display="Codex", parser=_parse_managed_config, dumper=tomlkit.dumps
+            tool,
+            display="Codex",
+            parser=_parse_managed_config,
+            dumper=tomlkit.dumps,
+            companion_reference=(
+                ("model_catalog_json", catalog_path)
+                if tool == "codex-system-catalog"
+                and (catalog_path := _managed_catalog_path()) is not None
+                else None
+            ),
         )
         if native_result == "unchanged":
             continue
@@ -1457,7 +1472,6 @@ def _reconcile_managed_config(
     state: dict,
     compose: Callable[[dict], dict],
     relayed: bool = False,
-    catalog: dict | None = None,
     requirements_passthrough: SettingsPassthrough | None = None,
     announce: bool = True,
 ) -> bool:
@@ -1540,12 +1554,6 @@ def _reconcile_managed_config(
             leaf_path for leaf_path, _ in previous_leaves if isinstance(leaf_path, list)
         )
     conflicts = managed_file_conflicts(managed_before, desired_doc, conflict_paths)
-    named = _named_managed_catalog(managed_before)
-    # ug's enforced list outranks the local one, so a dropped or changed list must be written.
-    if named and (
-        catalog is None or catalog_slugs(read_json_safe(named)) != catalog_slugs(catalog)
-    ):
-        conflicts.append("model_catalog_json")
     # A CLI launch may use workspace auth while the independently configured Desktop uses a seat.
     if not conflicts and (
         not managed_writes_allowed()
@@ -1561,28 +1569,21 @@ def _reconcile_managed_config(
             state, "codex", path, scope="relay-compatible" if relayed else "local-compatible"
         )
         return False
-    owned_paths: list[list[str]] = [*MANAGED_KEYS, ["model_catalog_json"]]
+    owned_paths: list[list[str]] = [*MANAGED_KEYS]
     if requirements_passthrough is not None:
         owned_paths.extend(requirements_passthrough.paths)
     try:
-        companion = None
-        if (catalog_path := _managed_catalog_path()) is not None and (catalog is not None or named):
-            companion = (
-                catalog_path,
-                json.dumps(catalog, indent=2) + "\n" if catalog is not None else None,
-            )
-        with managed_companion_file("codex", path, companion, display="Codex"):
-            outcome = reconcile_managed_file(
-                path,
-                tomlkit.dumps(desired_doc),
-                tool="codex",
-                display="Codex",
-                owned_paths=owned_paths,
-                parser=_parse_managed_config,
-                dumper=tomlkit.dumps,
-                expected_current_text=current_text,
-                quiet=not announce,
-            )
+        outcome = reconcile_managed_file(
+            path,
+            tomlkit.dumps(desired_doc),
+            tool="codex",
+            display="Codex",
+            owned_paths=owned_paths,
+            parser=_parse_managed_config,
+            dumper=tomlkit.dumps,
+            expected_current_text=current_text,
+            quiet=not announce,
+        )
     except ManagedFileWriteUnavailable:
         # `ug configure` must leave the machine-wide file correct, so it never degrades silently.
         if conflicts or explicit_managed_writes():
@@ -1597,8 +1598,6 @@ def _reconcile_managed_config(
         return False
     if requirements_passthrough is not None:
         record_settings_passthrough("codex", requirements_passthrough.record())
-    if catalog is None:
-        _remove_managed_catalog()
     mark_managed_file_verified(
         state, "codex", path, scope="relay-compatible" if relayed else "managed"
     )
@@ -1606,12 +1605,10 @@ def _reconcile_managed_config(
 
 
 def _managed_catalog_path() -> Path | None:
-    """ug's root-owned model catalog beside ``managed_config.toml``; None on Windows, whose
-    ``requirements.toml`` can't name one."""
-    path = codex_managed_config_path()
-    if path is None or path.name == CODEX_REQUIREMENTS_FILE:
-        return None
-    return path.parent / MANAGED_MODEL_CATALOG_NAME
+    """ug's root-owned model catalog beside the machine-wide ``config.toml`` that names it; None
+    where the platform has no machine-wide config.toml."""
+    path = codex_system_config_path()
+    return path.parent / MANAGED_MODEL_CATALOG_NAME if path is not None else None
 
 
 def _named_managed_catalog(doc: dict) -> Path | None:
@@ -1621,22 +1618,104 @@ def _named_managed_catalog(doc: dict) -> Path | None:
 
 
 def _remove_managed_catalog() -> None:
-    """Remove ug's machine-wide catalog unless the managed file still names it; a failure only
+    """Remove ug's machine-wide catalog unless a config file still names it; a failure only
     warns."""
-    path = codex_managed_config_path()
     catalog_path = _managed_catalog_path()
     if catalog_path is None or is_dry_run():
         return
-    try:
-        text = read_managed_file(path) if path is not None else None
-        if text is not None and _named_managed_catalog(_parse_managed_config(text)):
-            return
-    except RuntimeError:
-        return  # An unreadable managed file may still name it.
+    for path in (codex_managed_config_path(), codex_system_config_path()):
+        try:
+            text = read_managed_file(path) if path is not None else None
+            if text is not None and _named_managed_catalog(_parse_managed_config(text)):
+                return
+        except RuntimeError:
+            return  # An unreadable config file may still name it.
     try:
         reconcile_privileged_files({catalog_path: None}, display="Codex")
     except (OSError, CalledProcessError, ManagedFileWriteUnavailable) as exc:
         print_warning_err(f"Could not remove the Codex model catalog at {catalog_path}: {exc}")
+
+
+def _reconcile_system_catalog(catalog: dict | None) -> bool:
+    """Name or withdraw ug's machine-wide catalog in Codex's system ``config.toml``.
+
+    The system file is Codex's overridable machine default: a developer's own
+    ``~/.codex/config.toml`` or a ``-c model_catalog_json=...`` overrides the catalog, which the
+    managed lock file that used to name it never allowed. Returns True when the file was created
+    or updated.
+    """
+    path = codex_system_config_path()
+    catalog_path = _managed_catalog_path()
+    if managed_settings_skipped() or path is None or catalog_path is None:
+        return False
+    if path.is_symlink():
+        raise RuntimeError(
+            f"Refusing to use Codex system settings through symlink {path}. Replace it with a "
+            "regular file or contact your administrator."
+        )
+    current_text = read_managed_file(path)
+    try:
+        existing = _parse_managed_config(current_text) if current_text is not None else {}
+    except RuntimeError as exc:
+        raise RuntimeError(
+            f"Cannot safely update Codex system settings at {path}: {exc}. ucode did not modify "
+            "the file. Repair it or contact your administrator."
+        ) from exc
+    named = _named_managed_catalog(existing)
+    if catalog is None and named is None:
+        # Nothing to withdraw; also drop a catalog file left unreferenced by an earlier ug.
+        _remove_managed_catalog()
+        return False
+    desired = copy.deepcopy(existing)
+    if catalog is None:
+        desired.pop("model_catalog_json", None)
+    else:
+        desired["model_catalog_json"] = str(catalog_path)
+    desired_text = tomlkit.dumps(desired)
+    # A Codex upgrade changes model details, not the admin's list, and a launch-triggered
+    # reconfigure must neither prompt for sudo nor fail: only a changed reference or a changed
+    # model list forces the machine-wide write headless.
+    material = desired_text != current_text or (
+        catalog is not None
+        and catalog_slugs(read_json_safe(catalog_path)) != catalog_slugs(catalog)
+    )
+    if not is_dry_run() and not managed_writes_allowed() and (not material or current_text is None):
+        # A headless run can't create the file and doesn't need a metadata-only refresh; the
+        # per-user reference still applies the list to `ug codex`.
+        warn_managed_write_skipped(path, existing, desired)
+        return False
+    companion = (
+        catalog_path,
+        json.dumps(catalog, indent=2) + "\n" if catalog is not None else None,
+    )
+    try:
+        # The companion writes the catalog before this reference and removes it after a
+        # withdrawal, so Codex never sees a reference to a missing file.
+        with managed_companion_file("codex-system-catalog", path, companion, display="Codex"):
+            outcome = reconcile_managed_file(
+                path,
+                desired_text,
+                tool="codex-system-catalog",
+                display="Codex",
+                owned_paths=[["model_catalog_json"]],
+                parser=_parse_managed_config,
+                dumper=tomlkit.dumps,
+                expected_current_text=current_text,
+                quiet=True,
+            )
+    except ManagedFileWriteUnavailable:
+        # An explicit configure must leave the machine default correct, so it never degrades
+        # silently; a launch-triggered reconfigure keeps going on the per-user reference.
+        if machine_wide_only() or _explicit_configure:
+            raise
+        print_warning_err(
+            f"Codex's machine-wide model catalog could not be named at {path}; `ug codex` still "
+            f"applies the list through {CODEX_CONFIG_PATH}."
+        )
+        return False
+    if catalog is None:
+        _remove_managed_catalog()
+    return outcome in ("created", "written")
 
 
 def _as_requirements(compose: Callable[[dict], dict]) -> Callable[[dict], dict]:
@@ -2172,6 +2251,25 @@ def _is_ucode_catalog_reference(value: object) -> bool:
     return isinstance(value, str) and Path(value).expanduser() == CODEX_MODEL_CATALOG_PATH
 
 
+def _catalog_supplied_below_launch(tool_args: list[str]) -> bool:
+    """Whether a layer below ug's ``-c`` overrides already names Codex's model catalog: the
+    machine-wide system ``config.toml``, the developer's own ``config.toml``, or the caller's own
+    ``-c model_catalog_json=...``. ug's static-list reference steps aside for each of them, so
+    they keep the precedence Codex gives them."""
+    for path in (codex_system_config_path(), user_mcp_config_path()):
+        if path is not None and read_toml_safe(path).get("model_catalog_json"):
+            return True
+    for index, arg in enumerate(tool_args):
+        value = None
+        if arg in ("-c", "--config") and index + 1 < len(tool_args):
+            value = tool_args[index + 1]
+        elif arg.startswith("--config=") or arg.startswith("-c="):
+            value = arg.partition("=")[2]
+        if value is not None and value.partition("=")[0] == "model_catalog_json":
+            return True
+    return False
+
+
 def _read_app_config() -> tomlkit.TOMLDocument:
     path = _legacy_config_path()
     try:
@@ -2679,7 +2777,11 @@ def launch(
     launches_session_on_mps = bool(workspace and token and provider) and not (updating or relayed)
     if launches_session_on_mps:
         profile_doc.update(_bedrock_runtime_web_search_overlay(state, workspace, token, provider))
-    if updating and _is_ucode_catalog_reference(profile_doc.get("model_catalog_json")):
+    if _is_ucode_catalog_reference(profile_doc.get("model_catalog_json")) and (
+        updating or _catalog_supplied_below_launch(tool_args)
+    ):
+        # A config layer the user controls already names a catalog, and this `-c` would outrank
+        # it, so ug's static-list reference steps aside.
         profile_doc.pop("model_catalog_json")
     source_models = None
     if workspace and token and (provider or parent_schema) and not updating and not relayed:

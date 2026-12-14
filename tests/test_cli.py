@@ -5962,6 +5962,9 @@ class TestAutoConfigureOnFirstRun:
         codex = cli_mod.codex_agent
         policy = tmp_path / "managed_config.toml"
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: policy)
+        monkeypatch.setattr(
+            codex, "codex_system_config_path", lambda: tmp_path / "system-config.toml"
+        )
         monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "codex-config.backup.toml")
         monkeypatch.setattr(codex, "agent_version", lambda _: "0.171.0")
         monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
@@ -6164,7 +6167,10 @@ class TestAutoConfigureOnFirstRun:
                 assert after["model_providers"] == before["model_providers"]
             assert after["model"] == models[0]
             assert after["mcp_servers"] == before["mcp_servers"]
-            catalog = Path(after["model_catalog_json"])
+            # The catalog reference ships in the overridable system config, not the lock file.
+            assert "model_catalog_json" not in after
+            system = tomllib.loads(codex.codex_system_config_path().read_text())
+            catalog = Path(system["model_catalog_json"])
             catalog_before = catalog.read_bytes()
             assert [model["slug"] for model in json.loads(catalog_before)["models"]] == models
             profile = tomllib.loads(codex.CODEX_CONFIG_PATH.read_text())
