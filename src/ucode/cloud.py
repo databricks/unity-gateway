@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Any
 
 import typer
-from typer.core import TyperCommand
+from typer import _click
+from typer.core import TyperCommand, TyperGroup
 
 from ucode import cloud_compat, cloud_probe, cloud_version, ui
 from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
@@ -34,21 +35,46 @@ from ucode.databricks import databricks_cli_path, list_profile_entries
 from ucode.launcher import exec_or_spawn
 from ucode.managed_config import (
     applied_policy_receipt,
+    load_managed_state,
     managed_state_workspace,
     receipt_revision,
     stale_saved_workspace,
     stale_selection_note,
 )
 from ucode.managed_files import OS, current_os
-from ucode.managed_resolve import managed_enabled_tools, reject_disabled_agent
+from ucode.managed_resolve import (
+    managed_enabled_tools,
+    recommended_agent,
+    reject_disabled_agent,
+)
 from ucode.os_compatibility.subprocess_cross_os import popen, run
 from ucode.state import is_self_managed, load_state
 from ucode.workspace import resolve_workspace, split_workspace_key
 
+AGENT_ARGUMENTS_HINT = 'Put agent arguments after the agent name: ug cloud claude -p "task"'
+
+
+class _CloudGroup(TyperGroup):
+    """`ug cloud` alone launches an agent, so an option it does not know is an agent argument."""
+
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        try:
+            return super().parse_args(ctx, args)
+        except _click.exceptions.NoSuchOption as exc:
+            raise _click.exceptions.UsageError(
+                f"No such option: {exc.option_name}. {AGENT_ARGUMENTS_HINT}", ctx=ctx
+            ) from None
+
+
 app = typer.Typer(
+    cls=_CloudGroup,
     help="Cloud Agents: run coding agents in a Databricks Sandbox (preview).",
-    epilog="Options before the agent name belong to ug cloud; everything after it goes to the agent.",
-    no_args_is_help=True,
+    epilog=(
+        "ug cloud alone starts the default agent (Claude unless your workspace's agent "
+        "configuration names Codex). Options before the agent name belong to ug cloud; "
+        "everything after it goes to the agent."
+    ),
+    invoke_without_command=True,
 )
 
 SANDBOX_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
@@ -264,6 +290,20 @@ def checked(t: Target, args: list[str]) -> str:
     return result.stdout
 
 
+def _cli_upgrade_hint() -> str:
+    if current_os() is OS.MACOS:
+        how = "brew upgrade databricks  (or: brew tap databricks/tap && brew install databricks)"
+    else:
+        how = (
+            "curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh"
+        )
+    return (
+        f"Upgrade with: {how}\n"
+        "If the version does not change, `which -a databricks` may list an older copy earlier on "
+        "your PATH; remove it or put the upgraded one first."
+    )
+
+
 def ensure_cli() -> None:
     """Fail before any Sandbox call when the Databricks CLI cannot run `sandbox`."""
     path = databricks_cli_path()
@@ -280,8 +320,8 @@ def ensure_cli() -> None:
         found = tuple(int(part) for part in match.groups())
         if found < MIN_CLI_VERSION:
             raise RuntimeError(
-                f"Databricks CLI {'.'.join(map(str, found))} cannot run ug cloud. "
-                f"Upgrade it to {minimum} or newer, then retry."
+                f"Databricks CLI {'.'.join(map(str, found))} at {path} cannot run ug cloud. "
+                f"Upgrade it to {minimum} or newer, then retry.\n{_cli_upgrade_hint()}"
             )
     else:
         probe = run(
@@ -293,7 +333,8 @@ def ensure_cli() -> None:
         )
         if probe.returncode:
             raise RuntimeError(
-                f"This Databricks CLI does not support sandboxes. Upgrade it to {minimum} or newer."
+                f"The Databricks CLI at {path} does not support sandboxes. Upgrade it to "
+                f"{minimum} or newer.\n{_cli_upgrade_hint()}"
             )
     _checked_clis.add(path)
 
@@ -426,7 +467,7 @@ class _ForwardCommand(TyperCommand):
         return super().parse_args(ctx, args)
 
 
-@app.callback()
+@app.callback(cls=_CloudGroup, invoke_without_command=True)
 def options(
     ctx: typer.Context,
     workspace: str | None = typer.Option(None, help="Databricks workspace URL."),
@@ -462,7 +503,8 @@ def options(
             "--resume",
             f"ug cloud --resume is deprecated; use ug cloud resume {ctx.invoked_subcommand}.",
         )
-    launches = ctx.invoked_subcommand in {"claude", "codex", "resume"}
+    # A bare `ug cloud` launches the default agent, so it takes the setting too.
+    launches = ctx.invoked_subcommand in {None, "claude", "codex", "resume"}
     if launches:
         # Only a launch uses the setting, so a bad UG_CLOUD_UG_VERSION never blocks list or delete.
         try:
@@ -478,6 +520,18 @@ def options(
         legacy_resume,
         ug_version if launches else cloud_version.LOCAL_SPEC,
     )
+    if ctx.invoked_subcommand is None:
+        _launch_default_agent(ctx)
+
+
+def _launch_default_agent(ctx: typer.Context) -> None:
+    """Bare `ug cloud`: the same launch as `ug cloud <agent>` with no agent arguments."""
+    if not _terminal_attached():
+        # Scripts and CI get the help, not a Sandbox they cannot talk to.
+        typer.echo(ctx.get_help())
+        raise typer.Exit()
+    t = resolve(ctx)
+    launch(ctx, _default_agent(t), t)
 
 
 def resolve(ctx: typer.Context) -> Target:
@@ -1238,6 +1292,22 @@ def _say(message: str) -> None:
         pass
 
 
+def _stderr_attached() -> bool:
+    """Whether stderr is a terminal. A single seam so tests can run the terminal-only path."""
+    return sys.stderr.isatty()
+
+
+def _start_hints() -> None:
+    """Move to a clean line after a remote TUI, which can leave the cursor mid-screen.
+
+    Only on a terminal: a redirected stderr must not collect control characters.
+    """
+    if _stderr_attached():
+        with contextlib.suppress(OSError):
+            sys.stderr.write("\r\n")
+            sys.stderr.flush()
+
+
 def _error_line(message: str) -> str:
     """One `Error:` prefix even when the CLI's own message already starts with one."""
     return "Error: " + re.sub(r"(?i)^error:\s*", "", str(message).strip())
@@ -1327,8 +1397,8 @@ def _terminal_hint(agent: str, region: list[str]) -> str:
     return 'Interactive launch needs a terminal. For headless Codex work use: ug cloud codex exec "task".'
 
 
-def launch(ctx: typer.Context, agent: str) -> None:
-    t = resolve(ctx)
+def launch(ctx: typer.Context, agent: str, t: Target | None = None) -> None:
+    t = t or resolve(ctx)
     args = list(ctx.args)
     if args[:1] == ["--"]:
         args.pop(0)
@@ -1520,7 +1590,13 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
         if headless:
             handed_off = True
             # Stay alive to clean up after the child exits; interactive launches run a session.
-            exit_code = run(endpoint.argv(remote, tty=False), env=t.env()).returncode
+            # A terminal's stdin has nothing to forward, and Claude waits seconds for piped
+            # input before warning; real piped input is the agent's and stays forwarded.
+            exit_code = run(
+                endpoint.argv(remote, tty=False),
+                env=t.env(),
+                stdin=subprocess.DEVNULL if _terminal_attached() else None,
+            ).returncode
         else:
             forked = _forks_session(agent, region)
             # A forked conversation has its own ID, which the launcher cannot read back, so the
@@ -1563,6 +1639,7 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
                     exit_code = 128 + exc.signum
                 else:
                     exit_code = 128 - wait_code if wait_code < 0 else wait_code
+            _start_hints()
             if wait_code == 255 or wait_code < 0:
                 _say("The connection to the Sandbox was lost; the Sandbox keeps running.")
             # The agent prints its own resume hint with remote-only paths; ours is the one
@@ -1595,6 +1672,18 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
         raise typer.Exit(exit_code)
 
 
+def _agent_help(command: str, display: str) -> str:
+    """One string per paragraph, so Rich wraps it to the terminal instead of breaking lines."""
+    return (
+        f"Launch {display}. Remaining arguments are forwarded to the Sandbox's ug {command}.\n\n"
+        "Shared options (--profile, --workspace, --id, --directory) go before the agent name; "
+        "see `ug cloud --help`.\n\n"
+        f"Everything after the agent name, or after `--`, goes to the Sandbox's ug {command}. "
+        f"`ug cloud {command} -- --help` therefore prints that ug command's help, not "
+        f"{display}'s own."
+    )
+
+
 _FORWARD = {
     "allow_extra_args": True,
     "ignore_unknown_options": True,
@@ -1602,29 +1691,30 @@ _FORWARD = {
 }
 
 
-@app.command(cls=_ForwardCommand, context_settings=_FORWARD)
+@app.command(cls=_ForwardCommand, context_settings=_FORWARD, help=_agent_help("claude", "Claude"))
 def claude(ctx: typer.Context) -> None:
-    """Launch Claude. Remaining arguments are forwarded to remote ug claude.
-
-    Shared options (--profile, --workspace, --id, --directory) go before the agent name; see
-    `ug cloud --help`. Everything after the agent name, or after `--`, goes to the agent:
-    `ug cloud claude -- --help` shows Claude's own help.
-    """
     launch(ctx, "claude")
 
 
-@app.command(cls=_ForwardCommand, context_settings=_FORWARD)
+@app.command(cls=_ForwardCommand, context_settings=_FORWARD, help=_agent_help("codex", "Codex"))
 def codex(ctx: typer.Context) -> None:
-    """Launch Codex. Remaining arguments are forwarded to remote ug codex.
-
-    Shared options (--profile, --workspace, --id, --directory) go before the agent name; see
-    `ug cloud --help`. Everything after the agent name, or after `--`, goes to the agent:
-    `ug cloud codex -- --help` shows Codex's own help.
-    """
     launch(ctx, "codex")
 
 
 _AGENTS = ("claude", "codex")
+
+
+def _default_agent(t: Target) -> str:
+    """The agent bare `ug cloud` starts: what plain `ug` would pick, when `ug cloud` runs it.
+
+    Plain `ug` launches the managed config's `default_agent`, else its first enabled agent (a
+    budget tier can override both, which needs a local token fetch that `ug cloud` does not make).
+    Without a saved config for this workspace, or when it names an agent `ug cloud` cannot run,
+    the answer is Claude.
+    """
+    managed = load_managed_state(t.key) or {}
+    agent = recommended_agent(None, managed) or next(iter(managed_enabled_tools(managed)), None)
+    return agent if agent in _AGENTS else "claude"
 
 
 def _most_recent_agent(t: Target) -> str:
@@ -1654,13 +1744,18 @@ def _most_recent_agent(t: Target) -> str:
     return newest[1]
 
 
-@app.command(cls=_ForwardCommand, context_settings=_FORWARD)
+@app.command(
+    cls=_ForwardCommand,
+    context_settings=_FORWARD,
+    help=(
+        "Resume the last interactive conversation. Name claude or codex, or omit it for the "
+        "latest.\n\n"
+        "Shared options (--profile, --workspace, --directory) go before the agent name; see "
+        "`ug cloud --help`. Arguments after the agent name, or after `--`, go to the Sandbox's "
+        "ug command for that agent."
+    ),
+)
 def resume(ctx: typer.Context) -> None:
-    """Resume the last interactive conversation. Name claude or codex, or omit it for the latest.
-
-    Shared options (--profile, --workspace, --directory) go before the agent name; see
-    `ug cloud --help`. Arguments after the agent name, or after `--`, go to the agent.
-    """
     args = list(ctx.args)
     if args[:1] in (["claude"], ["codex"]):
         agent = args.pop(0)

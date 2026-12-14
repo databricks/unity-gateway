@@ -116,6 +116,257 @@ class _Response:
         return False
 
 
+def test_hook_refreshes_profile_candidates_without_regenerating_plugin(
+    configured, tmp_path, monkeypatch
+):
+    config_path = tmp_path / "routing.json"
+    config_path.write_text(json.dumps(configured))
+    profile_path = desktop.claude_desktop_directory() / f"{desktop.PROFILE_ID}.json"
+    profile = json.loads(profile_path.read_text())
+    glm = "anthropic-aigw-77df06ea-system.ai.glm-5-3"
+    validations = []
+
+    def validate(workspace, token, options, **kwargs):
+        validations.append((options, kwargs.get("provider")))
+        return {"routing_disabled": False}
+
+    monkeypatch.setattr(route_validation, "validate", validate)
+    opener, _ = transport()
+    with monkeypatch.context() as upstream:
+        upstream.setattr(routing.urllib.request, "urlopen", opener)
+        assert cowork_routing.run_hook(spawn(), config_path, WORKSPACE)["model"] == SONNET
+
+    for models, headers, selected in (
+        ([SONNET, glm], {MODEL_PROVIDER_SERVICE_HEADER: "main.models.provider"}, glm),
+        ([SONNET], {}, SONNET),
+    ):
+        profile["inferenceModels"] = [
+            {"name": model, "labelOverride": f"Current {model}"} for model in models
+        ]
+        profile["inferenceCustomHeaders"] = headers
+        profile_path.write_text(json.dumps(profile))
+        opener, requests = transport(selected)
+        with monkeypatch.context() as upstream:
+            upstream.setattr(routing.urllib.request, "urlopen", opener)
+            result = cowork_routing.run_hook(spawn(), config_path, WORKSPACE)
+        assert result["model"] == selected
+        assert result["display_model"] == f"Current {selected}"
+        assert json.loads(requests[0][0].data)["route_options"] == [
+            {"model": model, "harness": "claude"} for model in models
+        ]
+        assert requests[0][0].get_header(MODEL_PROVIDER_SERVICE_HEADER.capitalize()) == headers.get(
+            MODEL_PROVIDER_SERVICE_HEADER
+        )
+
+    assert validations == [
+        ([(HAIKU, "claude"), (SONNET, "claude")], None),
+        ([(SONNET, "claude"), (glm, "claude")], "main.models.provider"),
+        ([(SONNET, "claude")], None),
+    ]
+    assert json.loads(config_path.read_text()) == configured
+    profile["inferenceModels"] = []
+    profile_path.write_text(json.dumps(profile))
+    monkeypatch.setattr(
+        cowork_routing,
+        "get_databricks_token",
+        lambda *args: pytest.fail("An empty profile must not route cached candidates"),
+    )
+    assert cowork_routing.run_hook(spawn(), config_path, WORKSPACE) == {}
+
+
+@pytest.mark.parametrize("event", ["UserPromptSubmit", "SessionStart"])
+def test_profile_edit_suppresses_stale_orchestration(configured, tmp_path, monkeypatch, event):
+    config_path = tmp_path / "routing.json"
+    config_path.write_text(json.dumps(configured))
+    profile_path = desktop.claude_desktop_directory() / f"{desktop.PROFILE_ID}.json"
+    profile = json.loads(profile_path.read_text())
+    control = {"hook_event_name": "NativeControl", "session_id": "session"}
+    startup = {"hook_event_name": "SessionStart", "session_id": "session"}
+    prompt = {**startup, "hook_event_name": event, "source": "compact"}
+
+    profile["inferenceModels"] = [{"name": SONNET}]
+    profile_path.write_text(json.dumps(profile))
+    assert cowork_routing.run_hook(startup, config_path, WORKSPACE)
+    for models in ([HAIKU, SONNET], [HAIKU]):
+        profile["inferenceModels"] = [{"name": model} for model in models]
+        profile_path.write_text(json.dumps(profile))
+        with monkeypatch.context() as cached:
+            cached.setattr(
+                cowork_routing,
+                "get_databricks_token",
+                lambda *args: pytest.fail("Prompt and status hooks must use cached validation"),
+            )
+            cached.setattr(
+                route_validation,
+                "validate",
+                lambda *args, **kwargs: pytest.fail("Prompt hooks must not revalidate"),
+            )
+            output = cowork_routing.run_hook(prompt, config_path, WORKSPACE)
+            assert (
+                output["hookSpecificOutput"]["additionalContext"] == orchestrator.DISABLED_CONTEXT
+            )
+            assert cowork_routing.run_hook(control, config_path, WORKSPACE)["enabled"] is True
+        opener, requests = transport(models[0])
+        with monkeypatch.context() as upstream:
+            upstream.setattr(routing.urllib.request, "urlopen", opener)
+            assert cowork_routing.run_hook(spawn(), config_path, WORKSPACE)["model"] == models[0]
+        assert json.loads(requests[0][0].data)["route_options"] == [
+            {"model": model, "harness": "claude"} for model in models
+        ]
+        active = cowork_routing.run_hook(prompt, config_path, WORKSPACE)
+        assert (
+            "Smart Router Orchestrator is on" in active["hookSpecificOutput"]["additionalContext"]
+        )
+
+    cowork_routing.run_hook({**control, "action": "off"}, config_path, WORKSPACE)
+    disabled = cowork_routing.run_hook(prompt, config_path, WORKSPACE)
+    assert disabled["hookSpecificOutput"]["additionalContext"] == orchestrator.DISABLED_CONTEXT
+
+
+@pytest.mark.parametrize("failure", ["empty", "rejected", "timeout"])
+@pytest.mark.parametrize("resume", ["on", "restart"])
+def test_profile_validation_failure_requires_explicit_retry(
+    configured, tmp_path, monkeypatch, failure, resume
+):
+    config_path = tmp_path / "routing.json"
+    config_path.write_text(json.dumps(configured))
+    profile_path = desktop.claude_desktop_directory() / f"{desktop.PROFILE_ID}.json"
+    original = profile_path.read_text()
+    profile = json.loads(original)
+    startup = {"hook_event_name": "SessionStart", "session_id": "session"}
+    control = {**startup, "hook_event_name": "NativeControl"}
+    assert cowork_routing.run_hook(startup, config_path, WORKSPACE)
+    profile["inferenceModels"] = [] if failure == "empty" else [{"name": SONNET}]
+    profile_path.write_text(json.dumps(profile))
+    with monkeypatch.context() as rejected:
+        response = (
+            ({"is_supported": False}, None)
+            if failure == "rejected"
+            else (None, route_validation.TIMED_OUT_FAILURE_REASON)
+        )
+        rejected.setattr(route_validation, "_http_post_json", lambda *a, **k: response)
+        assert cowork_routing.run_hook(spawn(), config_path, WORKSPACE) == {}
+    profile_path.write_text(original)
+    with monkeypatch.context() as paused:
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("Restoring candidates must not automatically retry a disabled session")
+
+        paused.setattr(cowork_routing, "get_databricks_token", unexpected)
+        paused.setattr(route_validation, "validate", unexpected)
+        assert cowork_routing.run_hook(control, config_path, WORKSPACE)["enabled"] is False
+        assert cowork_routing.run_hook(spawn(), config_path, WORKSPACE) == {}
+        for event in (
+            {**startup, "hook_event_name": "UserPromptSubmit"},
+            {**startup, "source": "compact"},
+        ):
+            result = cowork_routing.run_hook(event, config_path, WORKSPACE)
+            assert (
+                result["hookSpecificOutput"]["additionalContext"] == orchestrator.DISABLED_CONTEXT
+            )
+    if resume == "on":
+        assert cowork_routing.run_hook({**control, "action": "on"}, config_path, WORKSPACE)[
+            "enabled"
+        ]
+        session = "session"
+    else:
+        session = "restarted"
+        assert cowork_routing.run_hook({**startup, "session_id": session}, config_path, WORKSPACE)
+    opener, _ = transport()
+    with monkeypatch.context() as upstream:
+        upstream.setattr(routing.urllib.request, "urlopen", opener)
+        assert (
+            cowork_routing.run_hook(spawn(session_id=session), config_path, WORKSPACE)["model"]
+            == SONNET
+        )
+
+
+def test_empty_profile_hooks_return_disabled_without_errors(
+    configured, tmp_path, monkeypatch, caplog
+):
+    config_path = tmp_path / "routing.json"
+    config_path.write_text(json.dumps(configured))
+    profile_path = desktop.claude_desktop_directory() / f"{desktop.PROFILE_ID}.json"
+    profile = json.loads(profile_path.read_text())
+    startup = {"hook_event_name": "SessionStart", "session_id": "session"}
+    assert cowork_routing.run_hook(startup, config_path, WORKSPACE)
+    profile["inferenceModels"] = []
+    profile_path.write_text(json.dumps(profile))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Empty candidates must not authenticate, route, validate or report a failure")
+
+    monkeypatch.setattr(cowork_routing, "get_databricks_token", unexpected)
+    monkeypatch.setattr(route_validation, "validate", unexpected)
+    monkeypatch.setattr(routing.urllib.request, "urlopen", unexpected)
+    monkeypatch.setattr(cowork_routing.metrics, "failure", unexpected)
+    for event in (
+        startup,
+        spawn(),
+        {**startup, "hook_event_name": "NativeDisplay"},
+    ):
+        assert cowork_routing.run_hook(event, config_path, WORKSPACE) == {}
+    for event in ("UserPromptSubmit", "SessionStart"):
+        result = cowork_routing.run_hook(
+            {**startup, "hook_event_name": event, "source": "compact"}, config_path, WORKSPACE
+        )
+        assert result["hookSpecificOutput"]["additionalContext"] == orchestrator.DISABLED_CONTEXT
+    for action in ("status", "on", "off"):
+        result = cowork_routing.run_hook(
+            {**startup, "hook_event_name": "NativeControl", "action": action},
+            config_path,
+            WORKSPACE,
+        )
+        assert result["enabled"] is False
+        assert Path(result["controls_path"]).is_file()
+    assert not caplog.records
+
+
+def test_profile_candidate_refresh_preserves_session_off(configured, tmp_path, monkeypatch):
+    config_path = tmp_path / "routing.json"
+    config_path.write_text(json.dumps(configured))
+    control = {"hook_event_name": "NativeControl", "session_id": "session"}
+    off = cowork_routing.run_hook({**control, "action": "off"}, config_path, WORKSPACE)
+    profile_path = desktop.claude_desktop_directory() / f"{desktop.PROFILE_ID}.json"
+    profile = json.loads(profile_path.read_text())
+    profile["inferenceModels"] = [{"name": SONNET}]
+    profile_path.write_text(json.dumps(profile))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Session off must survive profile edits without authentication or routing")
+
+    monkeypatch.setattr(cowork_routing, "get_databricks_token", unexpected)
+    monkeypatch.setattr(routing.urllib.request, "urlopen", unexpected)
+    status = cowork_routing.run_hook(control, config_path, WORKSPACE)
+    assert status["enabled"] is False
+    assert status["controls_path"] == off["controls_path"]
+    assert cowork_routing.run_hook(spawn(), config_path, WORKSPACE) == {}
+
+
+def test_status_uses_current_candidates_after_enabling(configured, tmp_path, monkeypatch):
+    config_path = tmp_path / "routing.json"
+    profile_path = desktop.claude_desktop_directory() / f"{desktop.PROFILE_ID}.json"
+    profile = json.loads(profile_path.read_text())
+    config_path.write_text(json.dumps(cowork_routing.configuration(state.load_state(), profile)))
+    monkeypatch.setattr(
+        route_validation, "validate", lambda *args, **kwargs: {"routing_disabled": True}
+    )
+    startup = {"hook_event_name": "SessionStart", "session_id": "session"}
+    assert "systemMessage" in cowork_routing.run_hook(startup, config_path, WORKSPACE)
+
+    profile["inferenceModels"] = [{"name": SONNET}]
+    profile_path.write_text(json.dumps(profile))
+    monkeypatch.setattr(
+        route_validation, "validate", lambda *args, **kwargs: {"routing_disabled": False}
+    )
+    control = {"hook_event_name": "NativeControl", "session_id": "session"}
+    enabled = cowork_routing.run_hook({**control, "action": "on"}, config_path, WORKSPACE)
+    assert enabled["enabled"] is True
+    status = cowork_routing.run_hook(control, config_path, WORKSPACE)
+    assert status["enabled"] is True
+    assert status["controls_path"] == enabled["controls_path"]
+
+
 @pytest.mark.parametrize("tool", ["Agent", "Task"])
 @pytest.mark.parametrize("selected", [HAIKU, SONNET])
 def test_hook_routes_preserves_assignment_and_records_model(configured, selected, tool):
@@ -334,11 +585,17 @@ def test_auth_failure_and_missing_config_fail_open(configured, tmp_path, monkeyp
         assert cowork_routing.run_hook(startup, path, WORKSPACE) == {}
         assert cowork_routing.run_hook(spawn(), path, WORKSPACE) == {}
     with monkeypatch.context() as prompt:
-        prompt.setattr(cowork_routing, "get_databricks_token", unavailable)
-        for event in (
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("Unchanged prompt and compaction hooks must not authenticate or validate")
+
+        prompt.setattr(cowork_routing, "get_databricks_token", unexpected)
+        prompt.setattr(route_validation, "validate", unexpected)
+        events = (
             {"hook_event_name": "UserPromptSubmit"},
             {"hook_event_name": "SessionStart", "source": "compact"},
-        ):
+        )
+        for event in events * 3:
             output = cowork_routing.run_hook({**event, "session_id": "session"}, path, WORKSPACE)
             assert (
                 output["hookSpecificOutput"]["additionalContext"] == orchestrator.DISABLED_CONTEXT
@@ -466,6 +723,55 @@ def test_off_needs_no_auth_and_failed_on_stays_disabled(configured, monkeypatch)
         json.loads(Path(status["controls_path"]).read_text())["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"]
         == "0"
     )
+
+
+@pytest.mark.parametrize("auth_helper", ["get_databricks_token", "ensure_pat_bearer"])
+def test_failed_on_authentication_leaves_routing_off(
+    configured, tmp_path, monkeypatch, auth_helper
+):
+    configured["use_pat"] = auth_helper == "ensure_pat_bearer"
+    path = tmp_path / "routing.json"
+    path.write_text(json.dumps(configured))
+    control = {"hook_event_name": "NativeControl", "session_id": "session"}
+    assert (
+        cowork_routing.run_hook({**control, "action": "off"}, path, WORKSPACE)["enabled"] is False
+    )
+    # Authentication is external; keep the hook and persisted controls real.
+    monkeypatch.setattr(cowork_routing, "ensure_pat_bearer", lambda *args: None)
+
+    def unavailable(*args):
+        raise RuntimeError("credentials unavailable")
+
+    with monkeypatch.context() as failed:
+        failed.setattr(cowork_routing, auth_helper, unavailable)
+        assert cowork_routing.run_hook({**control, "action": "on"}, path, WORKSPACE) == {}
+        status = cowork_routing.run_hook(control, path, WORKSPACE)
+        assert status["enabled"] is False
+        assert json.loads(Path(status["controls_path"]).read_text()) == {
+            cowork_routing.ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"
+        }
+        failed.setattr(
+            cowork_routing,
+            auth_helper,
+            lambda *args: pytest.fail("Failed on must leave child routing disabled"),
+        )
+        assert cowork_routing.run_hook(spawn(), path, WORKSPACE) == {}
+    assert cowork_routing.run_hook({**control, "action": "on"}, path, WORKSPACE)["enabled"] is True
+
+
+def test_explicit_off_wins_during_on_validation(configured, monkeypatch):
+    control = {"hook_event_name": "NativeControl", "session_id": "session"}
+
+    def validate(*args, **kwargs):
+        assert (
+            cowork_routing.hook_output({**control, "action": "off"}, configured)["enabled"] is False
+        )
+        return {"routing_disabled": False}
+
+    monkeypatch.setattr(route_validation, "validate", validate)
+    result = cowork_routing.hook_output({**control, "action": "on"}, configured)
+    assert result["enabled"] is False
+    assert cowork_routing.hook_output(control, configured)["enabled"] is False
 
 
 def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monkeypatch, tmp_path):
@@ -648,11 +954,16 @@ def test_session_validation_disables_unsupported_models(configured, monkeypatch,
     )
     startup = {"hook_event_name": "SessionStart", "session_id": "session"}
     assert "systemMessage" in cowork_routing.hook_output(startup, configured)
-    # The cached disabled verdict persists for the session.
-    monkeypatch.setattr(
-        route_validation, "_http_post_json", lambda *a, **k: pytest.fail("validated twice")
-    )
-    assert cowork_routing.hook_output(spawn(), configured) == {}
+    with monkeypatch.context() as rejected:
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("Unchanged rejected candidates must not authenticate or validate")
+
+        rejected.setattr(cowork_routing, "get_databricks_token", unexpected)
+        rejected.setattr(route_validation, "validate", unexpected)
+        rejected.setattr(route_validation, "_http_post_json", unexpected)
+        assert cowork_routing.hook_output(spawn(), configured) == {}
+        assert cowork_routing.hook_output(spawn(tool_use_id="another-child"), configured) == {}
     monkeypatch.setattr(
         route_validation, "_http_post_json", lambda *a, **k: ({"is_supported": True}, None)
     )
@@ -679,6 +990,17 @@ def test_session_validation_disables_unsupported_models(configured, monkeypatch,
             "Smart Router Orchestrator is on" in active["hookSpecificOutput"]["additionalContext"]
         )
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
+    with monkeypatch.context() as retry:
+        retry.setattr(cowork_routing, "get_databricks_token", lambda *a: "token")
+        retry.setattr(
+            route_validation, "_http_post_json", lambda *a, **k: ({"is_supported": True}, None)
+        )
+        assert (
+            cowork_routing.hook_output(
+                {**startup, "hook_event_name": "NativeControl", "action": "on"}, configured
+            )["enabled"]
+            is True
+        )
 
 
 def test_routes_with_provider_schema_and_workspace_context(configured):

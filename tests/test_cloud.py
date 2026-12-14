@@ -107,6 +107,7 @@ class FakeCloud:
         self.probe_after_configure: dict | None = None
         self.legacy_image = False
         self.child_returncode = 0
+        self.child_stdin = "not run"
         self.on_child = None
         self.on_probe = None
         self.on_delete = None
@@ -221,6 +222,7 @@ class FakeCloud:
             return _ok(self.transcripts.get(name, ""))
         if "mkdir -p -- " in command:
             self.child_commands.append(command)
+            self.child_stdin = kwargs.get("stdin")
             if self.on_child:
                 self.on_child()
             return _ok(returncode=self.child_returncode)
@@ -530,6 +532,16 @@ def test_created_sandbox_names_are_unique_per_launch(fake, monkeypatch):
         assert len(name) <= 256
 
 
+@pytest.mark.parametrize(("terminal", "forwarded"), [(True, False), (False, True)])
+def test_headless_run_forwards_stdin_only_when_it_is_piped(fake, monkeypatch, terminal, forwarded):
+    """Claude waits for piped input; a terminal has none, so the remote command gets /dev/null."""
+    interactive(monkeypatch, terminal)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert (fake.child_stdin is None) is forwarded
+    assert (fake.child_stdin == subprocess.DEVNULL) is not forwarded
+
+
 def test_headless_child_failure_keeps_status_and_deletes_created(fake, monkeypatch):
     interactive(monkeypatch, False)
     fake.child_returncode = 7
@@ -790,6 +802,22 @@ def test_termination_signal_during_session_stops_it_and_keeps_hints(fake, monkey
     assert fake.session_terminated
     assert fake.deleted == []
     assert "To continue from this machine:" in result.output
+
+
+@pytest.mark.parametrize("stderr_is_terminal", [True, False])
+def test_hints_after_a_dropped_connection_start_on_a_clean_line(
+    fake, monkeypatch, stderr_is_terminal
+):
+    """A remote TUI leaves the cursor mid-line; only a terminal gets the line break."""
+    interactive(monkeypatch)
+    monkeypatch.setattr(cloud, "_stderr_attached", lambda: stderr_is_terminal)
+    fake.session_returncode = 255
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 255
+    lost = "The connection to the Sandbox was lost"
+    assert lost in result.output
+    # The runner folds the carriage return, leaving an empty line before the first hint.
+    assert (f"\n\n{lost}" in result.output) is stderr_is_terminal
 
 
 def test_interactive_session_restores_terminal_state(fake, monkeypatch):
@@ -1067,8 +1095,86 @@ def test_agent_help_explains_the_option_boundary(fake, agent):
     assert fake.child_commands == []
 
 
+def _remote_agent(fake):
+    """The agent the remote `ug` was asked to run in the interactive session."""
+    return re.search(r"/ug (claude|codex) --workspace", fake.session_argv[-1])[1]
+
+
+def _managed_default(monkeypatch, agent):
+    """The workspace's saved managed config, read from the same place plain `ug` reads it."""
+    config = {"default_agent": agent, "enabled_agents": {agent: {}}} if agent else None
+    monkeypatch.setattr(cloud, "load_managed_state", lambda _workspace: config)
+
+
+@pytest.mark.parametrize("args", [(), ("--profile", "test")])
+def test_bare_cloud_launches_claude_like_the_claude_command(fake, monkeypatch, args):
+    """Scenario: `ug cloud` alone starts Claude, as `ug cloud claude` does."""
+    interactive(monkeypatch)
+    _managed_default(monkeypatch, None)
+    fake.state = {"workspace": "https://test.cloud.databricks.com", "profile": "test"}
+    result = invoke(*args)
+    assert result.exit_code == 0, result.output
+    assert len(fake.created_names) == 1
+    assert fake.created_names[0].startswith("ug-cloud-claude")
+    assert fake.session_argv is not None and "-tt" in fake.session_argv
+    assert _remote_agent(fake) == "claude"
+
+
+def test_bare_cloud_without_a_terminal_prints_help_and_creates_nothing(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test")
+    assert result.exit_code == 0, result.output
+    assert "Usage" in result.output and "claude" in result.output
+    assert fake.created_names == [] and fake.child_commands == []
+    assert fake.session_argv is None and fake.exec_argv is None
+
+
+@pytest.mark.parametrize(
+    "args", [("-p", "hi"), ("--model", "x"), ("--profile", "test", "-p", "hi")]
+)
+def test_agent_arguments_without_an_agent_name_get_a_clear_error(fake, monkeypatch, args):
+    interactive(monkeypatch)
+    result = invoke(*args)
+    assert result.exit_code == 2
+    text = " ".join(re.sub(r"[│╭╮╰╯─]", " ", result.output).split())
+    assert 'Put agent arguments after the agent name: ug cloud claude -p "task"' in text
+    assert fake.created_names == [] and fake.session_argv is None
+
+
+def test_bare_cloud_honours_the_managed_default_agent(fake, monkeypatch):
+    interactive(monkeypatch)
+    _managed_default(monkeypatch, "codex")
+    result = invoke("--profile", "test")
+    assert result.exit_code == 0, result.output
+    assert fake.created_names[0].startswith("ug-cloud-codex")
+    assert _remote_agent(fake) == "codex"
+
+
+def test_bare_cloud_without_a_default_agent_uses_the_first_enabled_one(fake, monkeypatch):
+    """Plain `ug` does the same when the managed config names no default agent."""
+    interactive(monkeypatch)
+    config = {"enabled_agents": {"codex": {}, "claude": {}}}
+    monkeypatch.setattr(cloud, "load_managed_state", lambda _workspace: config)
+    assert invoke("--profile", "test").exit_code == 0
+    assert _remote_agent(fake) == "codex"
+
+
+@pytest.mark.parametrize("agent", ["gemini", "cursor", ""])
+def test_bare_cloud_falls_back_to_claude_for_an_agent_cloud_cannot_run(fake, monkeypatch, agent):
+    interactive(monkeypatch)
+    _managed_default(monkeypatch, agent)
+    result = invoke("--profile", "test")
+    assert result.exit_code == 0, result.output
+    assert _remote_agent(fake) == "claude"
+
+
+def test_group_help_says_bare_cloud_starts_an_agent(fake):
+    text = " ".join(re.sub(r"[│╭╮╰╯─]", " ", invoke("--help").output).split())
+    assert "ug cloud alone starts the default agent" in text
+
+
 def test_help_after_the_separator_reaches_the_agent(fake, monkeypatch):
-    """U3: `--help` after `--` is the agent's own flag, not ug's."""
+    """U3: `--help` after `--` goes to the Sandbox's ug command, not to ug cloud."""
     interactive(monkeypatch)
     result = invoke("--profile", "test", "claude", "--", "--help")
     assert result.exit_code == 0, result.output
@@ -1819,6 +1925,23 @@ def test_cli_version_gate_names_the_minimum(monkeypatch, version, ok):
             cloud.ensure_cli()
 
 
+@pytest.mark.parametrize(
+    ("os_name", "command"),
+    [(OS.MACOS, "brew upgrade databricks"), (OS.LINUX, "setup-cli/main/install.sh")],
+)
+def test_old_cli_error_gives_the_upgrade_command_and_binary_path(monkeypatch, os_name, command):
+    monkeypatch.setattr(cloud, "current_os", lambda: os_name)
+    monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "/opt/old/databricks")
+    monkeypatch.setattr(cloud, "_checked_clis", set())
+    monkeypatch.setattr(cloud, "run", Mock(return_value=_ok("Databricks CLI v1.20.0\n")))
+    with pytest.raises(RuntimeError) as raised:
+        cloud.ensure_cli()
+    message = str(raised.value)
+    assert "/opt/old/databricks" in message
+    assert command in message
+    assert "which -a databricks" in message
+
+
 def test_windows_is_rejected_with_a_clear_message(monkeypatch):
     monkeypatch.setattr(cloud, "current_os", lambda: OS.WINDOWS)
     monkeypatch.setattr(cloud, "load_state", lambda: {})
@@ -2550,6 +2673,24 @@ def test_option_beats_environment_and_environment_beats_default(fake, monkeypatc
     assert "@v0.2.1" in fake.install_commands[0]
     assert headless("--ug-version", "git:main").exit_code == 0
     assert "@main" in fake.install_commands[1]
+
+
+def test_bare_cloud_honours_the_ug_version_option_and_environment(fake, monkeypatch):
+    """Scenario: `ug cloud` alone installs the same ug a named agent launch would."""
+    interactive(monkeypatch)
+    _managed_default(monkeypatch, None)
+    monkeypatch.setenv(cloud_version.ENV_VAR, "git:main")
+    assert invoke("--profile", "test", "--ug-version", "0.2.1").exit_code == 0
+    assert "@v0.2.1" in fake.install_commands[0]
+    assert invoke("--profile", "test").exit_code == 0
+    assert "@main" in fake.install_commands[1]
+
+
+def test_bare_cloud_rejects_an_unsafe_ug_version_before_any_sandbox(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "--ug-version", "0.2.1; id")
+    assert result.exit_code == 2, result.output
+    assert fake.created_names == [] and fake.session_argv is None
 
 
 def test_matching_managed_ug_is_reused_without_installing(fake, headless_launch):

@@ -1,5 +1,5 @@
 import type { EngineInterface, On, PluginOptions } from 'claude-code';
-import { parseRoutingExplanation, type RoutingExplanation } from './subagent-routing.ts';
+import { claudeEffort, effortReceiptPath, parseRoutingExplanation, routedSpawnEffort, type RoutingExplanation } from './subagent-routing.ts';
 
 export const ROUTING_LOGS_PANE = 'smart-router-logs';
 export const LOGS_COMMAND_TIMEOUT_MS = 10000;
@@ -64,6 +64,11 @@ type Detail = {
   explanation?: RoutingExplanation;
   explanationModel?: string;
   showNumbers?: boolean;
+  proposedEffort?: string;
+  routedEffort?: string;
+  effortWasRouted?: boolean;
+  sessionId?: string;
+  toolUseId?: string;
 };
 
 const shortModel = (model: string, displayName?: unknown): string =>
@@ -147,6 +152,9 @@ function parseDecision(raw: string, id: string): Detail {
     routing_ms: d.routing_ms,
     rationale: typeof d.rationale === 'string' ? d.rationale : null,
     candidates: candidates as ModelOption[],
+    proposedEffort: claudeEffort(d.effort),
+    sessionId: typeof d.session_id === 'string' ? d.session_id : undefined,
+    toolUseId: typeof d.tool_use_id === 'string' ? d.tool_use_id : undefined,
     explanation,
     explanationModel: explanation?.selectedModel,
     showNumbers: false,
@@ -162,9 +170,11 @@ function failedDetail(id: string): Detail {
 
 async function openDecision($: EngineInterface, options: PluginOptions, id: string): Promise<Detail> {
   let result: { exitCode: number; stdout: string; isStdoutTruncated?: boolean };
+  let sessionId: string;
   try {
+    sessionId = await $.session.id();
     result = await $.process.run(
-      [...logsReaderCommand(options), '--session', await $.session.id(), '--decision', id],
+      [...logsReaderCommand(options), '--session', sessionId, '--decision', id],
       { timeoutMs: LOGS_COMMAND_TIMEOUT_MS },
     );
   } catch (error) {
@@ -175,7 +185,34 @@ async function openDecision($: EngineInterface, options: PluginOptions, id: stri
     if (result.exitCode !== 0 || result.isStdoutTruncated) {
       throw new Error(`decision command exited ${result.exitCode} or truncated output`);
     }
-    return parseDecision(result.stdout, id);
+    const detail = parseDecision(result.stdout, id);
+    // A decision is only a proposal; display an effort only after a spawn receipt.
+    if (detail.proposedEffort && detail.sessionId === sessionId && detail.toolUseId) {
+      const spawned = routedSpawnEffort(sessionId, detail.toolUseId);
+      if (spawned.kind === 'spawned') {
+        detail.routedEffort = claudeEffort(spawned.effort);
+        detail.effortWasRouted = true;
+      } else if (spawned.kind === 'unknown') {
+        try {
+          const root = await $.env.get('UCODE_AGENT_LABELS_DIR');
+          if (root) {
+            const path = effortReceiptPath(root, sessionId, detail.toolUseId);
+            if (await $.fs.exists(path)) {
+              const receipt = JSON.parse(await $.fs.read(path));
+              // Older receipts may record a native effort with routed: false.
+              if (receipt?.session_id === sessionId && receipt.tool_use_id === detail.toolUseId &&
+                  typeof receipt.routed === 'boolean') {
+                detail.routedEffort = claudeEffort(receipt.effort);
+                detail.effortWasRouted = receipt.routed;
+              }
+            }
+          }
+        } catch {
+          $.ui.log('Could not read the subagent effort receipt.', { to: 'debug' });
+        }
+      }
+    }
+    return detail;
   } catch (error) {
     $.ui.log(`Smart Router logs: ${error instanceof Error ? error.message : 'load failed'}`, { to: 'debug' });
     const detail = failedDetail(id);
@@ -470,6 +507,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         children.push(labeledRow(labelWidth, 'Prompt preview: ', Text({ children: [detail.preview ?? '(prompt not recorded)'] })));
         if (detail.subagent) children.push(labeledRow(labelWidth, 'Agent type: ', Text({ children: [detail.subagent] })));
         children.push(labeledRow(labelWidth, 'Selected: ', Text({ color: 'green', bold: true, children: [shortModel(detail.selected, detail.selectedDisplayName)] })));
+        if (detail.routedEffort) children.push(labeledRow(labelWidth, detail.effortWasRouted ? 'Routed Effort: ' : 'Effort: ', Text({ children: [detail.routedEffort] })));
         children.push(labeledRow(labelWidth, 'Routing Time: ', Text({ children: [`${(detail.routing_ms / 1000).toFixed(1)}s`] })));
         children.push(labeledRow(labelWidth, 'Rationale: ', Text({ children: [detail.rationale?.trim() || 'No rationale returned.'] })));
         children.push(Text({ dimColor: true, children: ['Candidates'] }));

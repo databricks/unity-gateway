@@ -2,8 +2,11 @@
 
 import json
 import os
+import re
 import threading
+import time
 from datetime import UTC, datetime
+from typing import Any
 
 # The console can contain task output. Only these fixed boot markers are retained.
 MARKERS = {
@@ -16,6 +19,13 @@ MARKERS = {
 READ_LIMIT = 65_536
 # shortcut: a final backlog can remain unread, increase the cap if `behind` recurs.
 SAMPLE_LIMIT = 2 * 1024 * 1024
+# shortcut: later milestones are omitted after 128 events; increase if truncation recurs.
+TIMELINE_LIMIT = 128
+TIMELINE_MARKERS = {marker: name for name, marker in MARKERS.items() if name != "kernel_output"}
+TIMELINE_PATTERN = re.compile(b"|".join(re.escape(marker) for marker in TIMELINE_MARKERS))
+HOST_LOAD_INTERVAL_SECONDS = 15
+# shortcut: load samples stop after 32 minutes, increase the cap if truncation recurs.
+HOST_LOAD_SAMPLE_LIMIT = 128
 
 
 class GuestBootObserver:
@@ -29,7 +39,8 @@ class GuestBootObserver:
         self.carry = b""
         self.seen_data = False
         self.events = {}
-        self.state = {
+        self.next_host_load = 0
+        self.state: dict[str, Any] = {
             "capability": capability,
             "runId": os.environ.get("GITHUB_RUN_ID"),
             "runAttempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
@@ -39,6 +50,8 @@ class GuestBootObserver:
             "status": "missing",
             "finished": False,
             "events": self.events,
+            "timeline": [],
+            "hostLoad": {"logicalCpus": os.cpu_count(), "samples": []},
         }
         try:
             stat = source.stat()
@@ -59,7 +72,27 @@ class GuestBootObserver:
         except OSError:
             pass
 
+    def sample_host_load(self, now, read_load):
+        if now < self.next_host_load:
+            return
+        self.next_host_load = now + HOST_LOAD_INTERVAL_SECONDS
+        host_load = self.state["hostLoad"]
+        if len(host_load["samples"]) >= HOST_LOAD_SAMPLE_LIMIT:
+            host_load["truncated"] = True
+        elif read_load is None:
+            host_load["unavailable"] = True
+        else:
+            try:
+                load = read_load()
+            except OSError:
+                host_load["unavailable"] = True
+            else:
+                host_load["samples"].append(
+                    {"observedAt": datetime.now(UTC).isoformat(), "averages1m5m15m": load}
+                )
+
     def observe(self):
+        self.sample_host_load(time.monotonic(), getattr(os, "getloadavg", None))
         if self.state["status"] == "checkpoint_unavailable":
             try:
                 stat = self.source.stat()
@@ -122,6 +155,20 @@ class GuestBootObserver:
             haystack = text if name == "kernel_output" else normalized
             if marker in haystack and name not in self.events:
                 self.events[name] = observed_at
+        boundary = len(self.carry.replace(b"[KERNEL]", b""))
+        for split in range(1, len(b"[KERNEL]")):
+            if self.carry.endswith(b"[KERNEL]"[:split]) and data.startswith(b"[KERNEL]"[split:]):
+                boundary -= split
+                break
+        for match in TIMELINE_PATTERN.finditer(normalized):
+            if match.end() <= boundary:
+                continue
+            if len(self.state["timeline"]) == TIMELINE_LIMIT:
+                self.state["timelineTruncated"] = True
+                break
+            self.state["timeline"].append(
+                {"event": TIMELINE_MARKERS[match.group()], "observedAt": observed_at}
+            )
         self.carry = text[-256:]
 
     def start(self):

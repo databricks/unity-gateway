@@ -235,7 +235,9 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     }) } };
   }
   on('process.run', async (_, e) => {
-    if (e.argv.includes('--record-route-validation')) return { value: { exitCode: 0, stdout: '', stderr: '' } };
+    if (e.argv.includes('--record-root-model') || e.argv.includes('--record-route-validation')) {
+      return { value: { exitCode: 0, stdout: '', stderr: '' } };
+    }
     if (!e.init?.stdin && e.argv.includes('--usage')) {
       return priceResult(JSON.parse(files.get(e.argv[e.argv.indexOf('--usage') + 1])!));
     }

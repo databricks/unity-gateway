@@ -104,6 +104,7 @@ class TestConfigure:
         rows = sum(len(p.models) for p in desired.app)
         assert f"the app adds {rows} Databricks models the next time it starts the plugin" in out
         assert "(Databricks)" in out
+        assert "quit and reopen it if it's open" in out
         assert "`ug status`" in out
         assert "Settings -> Model providers" not in out
 
@@ -265,7 +266,7 @@ class TestSeatRelayProvider:
             "GitHub Copilot app: installed ug's plugin, routing Copilot through copilot-seats"
             in out
         )
-        assert "In the GitHub Copilot app: open it (or restart it), then start a chat" in out
+        assert "In the GitHub Copilot app: open it, or quit and reopen it if it's open" in out
         assert self.checked == [("copilot-seats", "vscode")]
 
     def test_another_provider_service_gets_rows_and_no_relay(self, capsys):

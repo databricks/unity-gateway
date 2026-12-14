@@ -19,10 +19,19 @@ to the agent unchanged. Two flags therefore mean different things by position:
 - `--resume` before the agent name is deprecated; use `ug cloud resume`. After the agent name it is
   always the agent's native resume option.
 
+`ug cloud` alone, with or without `--profile`, `--workspace`, `--id` or `--directory`, starts the
+default agent exactly like `ug cloud claude` with no agent arguments. Agent arguments need the
+agent name: `ug cloud -p "task"` is rejected, so write `ug cloud claude -p "task"`. Without a
+terminal, `ug cloud` prints its help and creates nothing.
+
+`--` ends ug cloud's options and everything after it goes to the Sandbox's `ug claude` or `ug codex`, so
+`ug cloud claude -- --help` prints that ug command's help, not the agent's own.
+
 ## Commands
 
 | Command | Behavior |
 |---|---|
+| `ug cloud` | Start a new Claude conversation, like `ug cloud claude`; a saved workspace agent configuration whose default agent is Codex starts Codex instead. Needs a terminal |
 | `ug cloud claude` | Start a new Claude conversation in a new Sandbox; no session picker |
 | `ug cloud codex` | Start a new Codex conversation in a new Sandbox; no session picker |
 | `ug cloud resume claude` | Resume the last Claude conversation in its retained Sandbox |

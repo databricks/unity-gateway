@@ -15,16 +15,6 @@ from ucode.databricks import AnthropicModelCatalog
 from ucode.smart_routing import session_env, v2
 
 
-def _plugin_agent_models(plugin_dir: Path) -> set[str]:
-    models = set()
-    for agent_path in (plugin_dir / "agents").glob("*.md"):
-        model_line = next(
-            line for line in agent_path.read_text().splitlines() if line.startswith("model: ")
-        )
-        models.add(json.loads(model_line.removeprefix("model: ")))
-    return models
-
-
 def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_path, monkeypatch):
     """Windows uses hooks/plugin routing directly, without importing the Unix PTY or fcntl."""
     user_settings = tmp_path / "settings.json"
@@ -95,7 +85,7 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
             captured["settings_path"] = settings_path
             captured["plugin_dir"] = plugin_dir
             captured["settings"] = json.loads(settings_path.read_text())
-            captured["plugin_models"] = _plugin_agent_models(plugin_dir)
+            captured["plugin_agents"] = list((plugin_dir / "agents").glob("*.md"))
 
         def wait(self):
             return 7
@@ -130,7 +120,8 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     assert controls.name == "env.json"
     assert controls.parent.parent == tmp_path
     assert native_args == caller_args
-    assert captured["plugin_models"] == set()
+    # No models were provided for plugin generation and skill installation is stubbed.
+    assert captured["plugin_agents"] == []
     assert settings["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
     assert v2.ENABLE_SMART_ROUTING_ENV_VAR not in settings["env"]
     assert "UserPromptSubmit" not in settings["hooks"]

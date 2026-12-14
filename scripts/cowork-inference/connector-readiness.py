@@ -2,12 +2,21 @@
 
 import base64
 import hashlib
+import json
 import runpy
+import subprocess
 import sys
 import time
 from pathlib import Path
 
-redact = runpy.run_path(str(Path(__file__).parent / "macos/diagnostics.py"))["redact"]
+from ucode.os_compatibility import subprocess_cross_os as process
+
+_diagnostics = runpy.run_path(str(Path(__file__).parent / "macos/diagnostics.py"))
+redact = _diagnostics["redact"]
+
+
+class ConnectorTimeout(RuntimeError):
+    pass
 
 
 def log_checkpoint(log):
@@ -18,6 +27,55 @@ def log_checkpoint(log):
     return len(data), base64.b64encode(hashlib.sha256(data).digest()).decode()
 
 
+def warm_shared_backend(evidence, profile_path, server_name):
+    """Warm the shared backend before each Desktop launch attempt; failures are
+    evidence-only (see tests/failure_log/2026-12-12-cowork-mcp-connector-cold-start.md)."""
+    try:
+        check = process.run(
+            [
+                sys.executable,
+                str(Path(__file__).parent / "mcp-connect-check.py"),
+                "--profile",
+                str(profile_path),
+                "--server",
+                server_name,
+            ],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=150,
+        )
+        # Only allowlisted status is persisted: the checker report carries raw MCP
+        # responses, connector stderr and argv.
+        record = {"warmup": "returned", "returncode": check.returncode}
+        try:
+            report = json.loads(check.stdout or "")
+        except ValueError:
+            record["reportParsed"] = False
+        else:
+            for environment in ("fullEnvironment", "defaultEnvironment"):
+                variant = report.get(environment) if isinstance(report, dict) else None
+                if isinstance(variant, dict) and isinstance(
+                    variant.get("returncode"), (int, type(None))
+                ):
+                    record[environment] = {
+                        "initialized": bool(variant.get("initialized")),
+                        "returncode": variant["returncode"],
+                    }
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        if type(exc).__name__ == "ProbeStopped":
+            # The probe was cancelled; match by name because this script holds a
+            # different runpy copy of the class than the signal handler raises.
+            raise
+        record = {"warmup": "unavailable", "errorType": type(exc).__name__}
+    try:
+        (Path(evidence) / "mcp-warmup.json").write_text(json.dumps(record), encoding="utf-8")
+    except OSError as exc:
+        if type(exc).__name__ == "ProbeStopped":
+            raise
+        # Evidence-only: a broken evidence dir must not fail the Desktop launch.
+
+
 def wait_for_connector(log, offset, prefix_hash, deadline):
     # Desktop parks a failed connect and retries it lazily (observed in a passing run:
     # connect failed at 22:07:10, lazy reconnect, connected again at 22:09:01), so a
@@ -25,7 +83,9 @@ def wait_for_connector(log, offset, prefix_hash, deadline):
     if not log.exists() and not offset and not prefix_hash:
         # An empty checkpoint means the log was already absent before the launch; Desktop
         # logs startup well before its window opens, so it will never appear at this path.
-        raise RuntimeError(f"Desktop log not found at {log}; cannot observe the web_search connector")
+        raise RuntimeError(
+            f"Desktop log not found at {log}; cannot observe the web_search connector"
+        )
     last_failure = ""
     while time.monotonic() < deadline:
         try:
@@ -49,7 +109,7 @@ def wait_for_connector(log, offset, prefix_hash, deadline):
     message = "web_search connector did not connect within the task deadline"
     if last_failure:
         message += "; last connector failure: " + last_failure
-    raise RuntimeError(message)
+    raise ConnectorTimeout(message)
 
 
 if __name__ == "__main__":

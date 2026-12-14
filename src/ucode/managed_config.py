@@ -226,7 +226,7 @@ class AgentConfig:
         native_config = {
             variant: value
             for variant in AGENT_NATIVE_CONFIG_VARIANTS
-            if (value := _as_dict(native.get(variant)))
+            if (value := _normalize_struct_mapping(_as_dict(native.get(variant))))
         }
         return cls(
             http_headers=headers or None,
@@ -234,7 +234,8 @@ class AgentConfig:
             smart_routing_enabled=smart_routing.get("enabled") is True,
             otel_tracing_enabled=_enabled_flag(config_dict.get("tracing")),
             vscode_integration_enabled=_enabled_flag(config_dict.get("vscode_integration")),
-            settings=_as_dict(config_dict.get("agent_native_settings")) or None,
+            settings=_normalize_struct_mapping(_as_dict(config_dict.get("agent_native_settings")))
+            or None,
             native_config=native_config or None,
         )
 
@@ -550,6 +551,25 @@ def _enabled_flag(message: object) -> bool | None:
     tri-state value."""
     value = _as_dict(message).get("enabled")
     return value if isinstance(value, bool) else None
+
+
+# Upper bound for exact integer representation in IEEE-754 doubles (and well inside TOML i64).
+_MAX_EXACT_FLOAT_INT = 1 << 53
+
+
+def _normalize_struct_numbers(value: object) -> object:
+    """Coerce integral protobuf Struct floats to ints; Codex rejects 524288.0 for a usize."""
+    if isinstance(value, float) and value.is_integer() and abs(value) <= _MAX_EXACT_FLOAT_INT:
+        return int(value)
+    if isinstance(value, dict):
+        return {key: _normalize_struct_numbers(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize_struct_numbers(item) for item in value]
+    return value
+
+
+def _normalize_struct_mapping(mapping: dict) -> dict:
+    return {key: _normalize_struct_numbers(item) for key, item in mapping.items()}
 
 
 def _resolve_agent_tool(key: object) -> str | None:

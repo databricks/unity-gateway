@@ -28,6 +28,7 @@ import pytest
 
 from tests.conftest import e2e_state_for
 from tests.e2e_diagnostics import sanitize
+from tests.opencode_diagnostics import opencode_succeeded, run_opencode
 from tests.pi_timeout_diagnostics import run_pi
 from ucode.agents.request_tags import request_tags_header_value
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
@@ -956,35 +957,26 @@ class TestOpencodeLaunch:
             )
 
         _configure_opencode_minimal_thinking(config_path)
-        cmd = opencode.validate_cmd("opencode")
+        cmd = [*opencode.validate_cmd("opencode"), "--print-logs", "--log-level", "INFO"]
         print(f"[opencode-per-model] -> {provider}/{model}", flush=True)
         t0 = time.monotonic()
         try:
-            result = _run_agent(cmd, env=opencode.build_runtime_env(e2e_token), timeout=180)
-        except subprocess.TimeoutExpired as exc:
+            result = run_opencode(cmd, opencode.build_runtime_env(e2e_token), 180, provider, model)
+        except subprocess.TimeoutExpired:
             elapsed = time.monotonic() - t0
-            partial_stdout = _timeout_output(exc.stdout)
-            partial_stderr = _timeout_output(exc.stderr)
-            print(
-                f"[opencode-per-model] {provider}/{model} TIMEOUT after {elapsed:.1f}s\n"
-                f"  partial stdout: {partial_stdout[:500]!r}\n"
-                f"  partial stderr: {partial_stderr[:500]!r}",
-                flush=True,
-                file=sys.stderr,
-            )
             pytest.fail(
                 f"OpenCode launch failure: provider={provider} model={model} "
-                f"TIMEOUT after {elapsed:.1f}s stderr={partial_stderr[:300]!r}"
+                f"TIMEOUT after {elapsed:.1f}s; see OpenCode diagnostics",
+                pytrace=False,
             )
         elapsed = time.monotonic() - t0
-        combined = (result.stdout + result.stderr).strip()
-        status = "OK" if result.returncode == 0 and combined else f"FAIL rc={result.returncode}"
+        status = "OK" if opencode_succeeded(result) else f"FAIL rc={result.returncode}"
         print(f"[opencode-per-model] {provider}/{model} {status} ({elapsed:.1f}s)", flush=True)
-        if result.returncode != 0 or not combined:
+        if not opencode_succeeded(result):
             pytest.fail(
                 f"OpenCode launch failure: provider={provider} model={model} "
-                f"rc={result.returncode} elapsed={elapsed:.1f}s "
-                f"stdout={result.stdout[:300]!r} stderr={result.stderr[:300]!r}"
+                f"rc={result.returncode} elapsed={elapsed:.1f}s; see OpenCode diagnostics",
+                pytrace=False,
             )
 
     def test_launch_deepseek_v4_pro(
