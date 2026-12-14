@@ -403,6 +403,14 @@ class TestPluginRows:
         assert [m.reasoning_efforts for m in claude.models] == [("low", "medium", "high", "max")]
         assert [m.reasoning_efforts for m in gpt.models] == [("low", "medium", "high", "xhigh")]
         assert [m.reasoning_efforts for m in open_models.models] == [()]
+        claude_rows, gpt_rows, open_rows = (rows.models for rows in _app_providers())
+        assert [row.get("supportedReasoningEfforts") for row in claude_rows] == [
+            ["low", "medium", "high", "max"]
+        ]
+        assert [row.get("supportedReasoningEfforts") for row in gpt_rows] == [
+            ["low", "medium", "high", "xhigh"]
+        ]
+        assert [row.get("supportedReasoningEfforts") for row in open_rows] == [None]
 
 
 def test_unregister_deletes_only_ugs_providers(app):
