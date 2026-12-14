@@ -581,6 +581,7 @@ def test_systemctl_finds_the_user_manager_without_a_login_session(monkeypatch, t
     _os(monkeypatch, managed_files.OS.LINUX)
     monkeypatch.setenv("XDG_RUNTIME_DIR", "unset")
     monkeypatch.delenv("XDG_RUNTIME_DIR")
+    monkeypatch.setattr(login_service.os, "getuid", lambda: 1000, raising=False)
     runtime = tmp_path / "run"
     (runtime / "bus").mkdir(parents=True)
     monkeypatch.setattr(

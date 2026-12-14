@@ -132,9 +132,10 @@ def service_env() -> dict[str, str]:
 def _systemctl_env() -> dict[str, str] | None:
     """This environment, with the user manager's runtime folder when a shell without a login
     session (e.g. ``sudo -u``, a CI runner) didn't set it."""
-    if current_os() is not OS.LINUX or os.environ.get("XDG_RUNTIME_DIR"):
+    getuid = getattr(os, "getuid", None)
+    if current_os() is not OS.LINUX or getuid is None or os.environ.get("XDG_RUNTIME_DIR"):
         return None
-    runtime = Path(f"/run/user/{os.getuid()}")
+    runtime = Path(f"/run/user/{getuid()}")
     return {**os.environ, "XDG_RUNTIME_DIR": str(runtime)} if (runtime / "bus").exists() else None
 
 
