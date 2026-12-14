@@ -1034,28 +1034,49 @@ def test_native_ids_are_exact_after_mapping():
     assert desktop.native_compatible_models(configured, [CHILD]) == [CHILD]
 
 
+class _RoutingResponse:
+    def __init__(self, payload: dict):
+        self.payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+    def read(self) -> bytes:
+        return json.dumps(self.payload).encode("utf-8")
+
+
 @pytest.fixture
 def routed(device, monkeypatch):
     desktop.configure(device.state)
-    calls = []
+    requests = []
 
-    def select(*args, **kwargs):
-        calls.append((args, kwargs))
-        return routing.RoutingDecision(
-            model=CHILD,
-            rationale="selected",
-            raw_rationale="selected",
-            route_options=((CHILD, "codex"),),
-        ), None
+    def urlopen(request, timeout):
+        requests.append(
+            {
+                "url": request.full_url,
+                "headers": {name.lower(): value for name, value in request.header_items()},
+                "body": json.loads(request.data),
+                "timeout": timeout,
+            }
+        )
+        return _RoutingResponse(
+            {
+                "route_selection": [{"route_option": {"model": CHILD, "harness": "codex"}}],
+                "rationale": "selected",
+            }
+        )
 
     monkeypatch.setattr(cli, "_router_hook_token", lambda *args: "synthetic-token")
-    monkeypatch.setattr(routing, "request_routing_decision", select)
+    monkeypatch.setattr(routing.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(routing, "DECISIONS_PATH", device.root / "decisions.jsonl")
     # Session logging has its own separately tested writer; keep this component in its temp home.
     from ucode.smart_routing import session_log
 
     monkeypatch.setattr(session_log, "append_decision", lambda *args, **kwargs: None)
-    return calls
+    return requests
 
 
 def test_real_native_payload_routes_using_transcript_and_preserves_input(
@@ -1069,8 +1090,16 @@ def test_real_native_payload_routes_using_transcript_and_preserves_input(
     assert result.exit_code == 0, result.output
     updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
     assert_visible_spawn(updated, payload["tool_input"], CHILD)
-    assert routed[0][1]["policy_version"] is None
-    assert routed[0][1]["latest_user_instruction"] is None
+    assert len(routed) == 1
+    request = routed[0]
+    assert request["url"] == WS + routing.ROUTING_PATH
+    assert request["headers"]["authorization"] == "Bearer synthetic-token"
+    assert request["headers"]["x-databricks-workspace-id"] == "123"
+    assert request["body"] == {
+        "route_options": [{"model": CHILD, "harness": "codex"}],
+        "task": {"prompt": payload["tool_input"]["message"]},
+        "route_selector": {"router_name": routing.routing.ROUTER_NAME},
+    }
     assert (device.home / "config.toml").read_bytes() == parent
 
 
@@ -1136,6 +1165,7 @@ def test_desktop_routing_is_independent_of_cli_model_pins(device, routed, monkey
     "change",
     [
         "cli",
+        "cli-malformed-config",
         "v2",
         "session",
         "provider",
@@ -1157,14 +1187,17 @@ def test_desktop_routing_is_independent_of_cli_model_pins(device, routed, monkey
 def test_unsupported_contexts_never_authenticate(device, monkeypatch, change):
     desktop.configure(device.state)
     payload = transcript(device)
-    if change in {"cli", "v2", "session", "provider"}:
+    if change in {"cli", "cli-malformed-config", "v2", "session", "provider"}:
         options = {
             "cli": {"origin": "codex_cli_rs"},
+            "cli-malformed-config": {"origin": "codex_cli_rs"},
             "v2": {"version": "v2"},
             "session": {"session": "other"},
             "provider": {"provider": "OpenAI"},
         }
         payload = transcript(device, **options[change])
+        if change == "cli-malformed-config":
+            (device.home / "config.toml").write_text("invalid = [")
     elif change == "model":
         payload["model"] = "unknown"
     elif change == "missing":
@@ -1501,17 +1534,6 @@ def test_runtime_rejects_dynamic_workspace_selector_without_auth(device, monkeyp
     assert result.exit_code == 0 and result.stdout == ""
 
 
-def test_cli_origin_with_malformed_native_config_does_not_route(device, monkeypatch):
-    desktop.configure(device.state)
-    payload = transcript(device, origin="codex")
-    (device.home / "config.toml").write_text("invalid = [")
-    monkeypatch.setattr(
-        cli, "_router_hook_token", lambda *a: pytest.fail("CLI origin authenticated")
-    )
-    result = invoke_hook(payload)
-    assert result.exit_code == 0 and result.stdout == ""
-
-
 def test_catalog_change_requires_explicit_reconfigure(device, monkeypatch):
     desktop.configure(device.state)
     payload = transcript(device)
@@ -1708,23 +1730,9 @@ def test_refresh_does_not_hide_unexpected_native_failure(device, monkeypatch):
         desktop.refresh(device.state)
 
 
-def test_refresh_without_candidates_preserves_edited_hook_and_disables_record(device, capsys):
-    desktop.configure(device.state)
-    document = json.loads(desktop.hooks_path().read_bytes())
-    document["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 99
-    desktop.hooks_path().write_text(json.dumps(document))
-    before = desktop.hooks_path().read_bytes()
-    write_config(device.home, models=[PARENT])
-    desktop.refresh(device.state)
-    assert desktop.status() == (False, False)
-    assert desktop.hooks_path().read_bytes() == before
-    assert "ug codex-desktop-smart-routing on" in " ".join(capsys.readouterr().out.split())
-    assert desktop.RECORD_PATH.exists()
-
-
 @pytest.mark.parametrize("hook_state", ["edited", "missing"])
 def test_refresh_disables_routing_when_owned_hook_is_edited_or_missing(
-    device, monkeypatch, hook_state
+    device, monkeypatch, capsys, hook_state
 ):
     desktop.configure(device.state)
     path = desktop.hooks_path()
@@ -1753,6 +1761,8 @@ def test_refresh_disables_routing_when_owned_hook_is_edited_or_missing(
     desktop.refresh(device.state)
     assert desktop.status() == (False, False)
     assert path.read_bytes() == user_hooks
+    assert desktop.RECORD_PATH.exists()
+    assert "ug codex-desktop-smart-routing on" in " ".join(capsys.readouterr().out.split())
 
 
 def test_refresh_and_off_are_serialized_by_the_ownership_lock(device, monkeypatch):

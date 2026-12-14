@@ -91,6 +91,43 @@ launch that absolute executable with no `/hooks` argument. Then type `/hooks` in
 the running CLI. At the handler level, press `t` for this selected handler only;
 do not press `t` at the top-level hook list, which trusts every hook.
 
+### Native verification journey
+
+This is a manual macOS journey; the automated suites do not claim native approval or rendering.
+Use a workspace with at least two routable models, select a parent model, and complete onboarding
+before starting. Create an unpredictable input:
+
+```bash
+test_dir=$(mktemp -d /tmp/ug-desktop-routing.XXXXXX)
+openssl rand -hex 3 > "$test_dir/input.txt"
+printf '%s\n' "$test_dir/input.txt"
+```
+
+After enabling and approving routing, quit and reopen Desktop, then start a fresh v1 conversation.
+Ask the parent to keep its own model unchanged, delegate to a new child without naming the child
+model, have the child read the printed file with a tool, wait for it, and return only its contents.
+
+The journey passes only when all of these are true:
+
+- The created-agent instructions begin with `Smart Router · Selected: <native model id>`, followed
+  by the original assignment; the native nickname is unchanged.
+- The child completes and returns the exact random file value.
+- The parent's native model is unchanged.
+- The newest UG decision belongs to that parent session, and the child's native model equals the
+  decision's `requested_model`. `ug smart-router-logs --harness codex --session <session-id>
+  --format table` and the native session transcripts provide that evidence.
+
+Then run `ug codex-desktop-smart-routing off --user`, restart Desktop, and repeat the delegation
+with a fresh file and conversation. Native delegation may still complete, but the new agent must
+not contain the selected-model prefix and must not create a new UG decision for that session.
+
+For router-failure fallback, quit Desktop and relaunch its executable from Terminal with an
+invalid router name, such as `SMART_ROUTER_NAME=ug-desktop-routing-failure-probe`. Repeat with a
+fresh file and conversation: the child may still complete, but it must not contain the prefix or
+create a decision. If the workspace accepts that name and routing succeeds, use a name it
+reliably rejects; do not fake the failure. Component tests also preserve fallback when routing
+returns an error, so a manual run that cannot control the router leaves that part unverified.
+
 Use `ug codex-desktop-smart-routing off --user` to remove only the handler owned by UG. Re-running
 `on` is idempotent and refreshes its pinned absolute helper command. Unrelated hooks, settings, and
 user edits are preserved. Edited groups remain on disk, but disabling the ownership record

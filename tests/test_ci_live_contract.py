@@ -145,34 +145,23 @@ def test_agent_aggregator_preserves_cancellation_and_merge_group_behavior(event,
     assert _condition("e2e", event, False, cancelled=cancelled) is runs
 
 
-@pytest.mark.parametrize("cancelled", [False, True])
-def test_merge_group_rollup_keeps_mains_cancellation_condition(cancelled):
-    assert _condition("required-e2e", "merge_group", False, cancelled=cancelled) == (not cancelled)
-
-
-def test_pr_rollup_evaluates_even_when_upstream_work_is_cancelled():
-    assert _condition("required-e2e", "pull_request", False, cancelled=True)
-
-
-@pytest.mark.parametrize("cancelled", [False, True])
-def test_pr_rollup_skips_drafts_and_runs_ready_prs(cancelled):
-    assert not _condition("required-e2e", "pull_request", True, cancelled=cancelled)
-    assert _condition("required-e2e", "pull_request", False, cancelled=cancelled)
-
-
 @pytest.mark.parametrize(
-    ("event", "cancelled", "runs"),
+    ("event", "draft", "cancelled", "runs"),
     [
-        ("schedule", False, True),
-        ("schedule", True, False),
-        ("workflow_dispatch", False, True),
-        ("workflow_dispatch", True, False),
-        ("merge_group", False, True),
-        ("merge_group", True, False),
+        ("pull_request", True, False, False),
+        ("pull_request", True, True, False),
+        ("pull_request", False, False, True),
+        ("pull_request", False, True, True),
+        ("schedule", False, False, True),
+        ("schedule", False, True, False),
+        ("workflow_dispatch", False, False, True),
+        ("workflow_dispatch", False, True, False),
+        ("merge_group", False, False, True),
+        ("merge_group", False, True, False),
     ],
 )
-def test_non_pr_rollup_preserves_cancellation_and_merge_group_behavior(event, cancelled, runs):
-    assert _condition("required-e2e", event, False, cancelled=cancelled) is runs
+def test_required_rollup_preserves_readiness_and_cancellation(event, draft, cancelled, runs):
+    assert _condition("required-e2e", event, draft, cancelled=cancelled) is runs
 
 
 @pytest.mark.skipif(os.name == "nt", reason="required-e2e runs on Linux")

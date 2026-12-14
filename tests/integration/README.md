@@ -3282,7 +3282,11 @@ with an isolated native-command seam, including managed current/legacy model res
 candidate-only catalogs, repair of expanded UG-owned catalogs, foreign-catalog preservation, and
 transactional rollback. Bundled-only models are excluded from the picker; bundled metadata remains
 available to configured candidates. No integration test claims native Desktop launch,
-hook approval, or live router availability.
+hook approval, or live router availability. The manual macOS journey in
+`../docs/codex-desktop-smart-routing.md` extends the installed Desktop workflow to approve only
+the owned handler, read the selected-model assignment, require completed child output, verify the
+correlated native child model, and check disabled and router-failure fallback. It is not executed
+by CI; a run that cannot control the router leaves the failure leg to component coverage only.
 Routing-visibility component checks require native notice fields and a selected-model prefix in
 the child assignment, preserving the original task and its audit identity. Native v1 nicknames
 remain unchanged. This does not establish the prefix or notice rendering on macOS Desktop.
