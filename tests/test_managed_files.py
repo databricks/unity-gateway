@@ -756,6 +756,7 @@ class TestWorkspacePolicyWriter:
         monkeypatch.setattr(managed_files.sys.stdin, "isatty", lambda: True)
 
         def run(command, **kwargs):
+            assert command[:2] == [managed_files._SUDO, "-n"]
             policy_path.write_text(Path(command[-2]).read_text())
             return subprocess.CompletedProcess(command, 0)
 

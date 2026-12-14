@@ -872,6 +872,26 @@ def test_building_sudo_command_does_not_mark_input_wait(metrics_recorder, monkey
     ]
 
 
+def test_sudo_password_prompt_interrupted_by_user_marks_wait(
+    metrics_recorder, monkeypatch, tmp_path
+):
+    from ucode import managed_files
+
+    monkeypatch.setattr(managed_files, "_running_as_root", lambda: False)
+    monkeypatch.setattr(managed_files, "_sudo_may_prompt", lambda: True)
+    monkeypatch.setattr(managed_files, "_sudo_needs_password", lambda: True)
+    monkeypatch.setattr(
+        managed_files.subprocess_cross_os, "run", Mock(side_effect=KeyboardInterrupt)
+    )
+    metrics.start_agent("claude")
+    with metrics.measure(metrics.AGENT_CONFIGURATION_DURATION_MS, interactive_wait=False):
+        with pytest.raises(KeyboardInterrupt):
+            managed_files._sudo_remove(tmp_path / "missing")
+    assert observations(metrics_recorder, metrics.AGENT_CONFIGURATION_DURATION_MS)[0][1][
+        "interactive_wait"
+    ]
+
+
 def test_failed_sudo_spawn_does_not_mark_input_wait(metrics_recorder, monkeypatch, tmp_path):
     from ucode import managed_files
 

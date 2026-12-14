@@ -33,7 +33,7 @@ Desktop validation is claimed.
 
 Component-only startup wait assertions are in [test_metrics.py](../test_metrics.py) and
 [test_interactive_picker.py](../test_interactive_picker.py). The metrics checks simulate terminal
-sudo with and without a password, command construction, and failed process creation.
+sudo with and without a password, interrupted input, command construction, and failed process creation.
 [test_managed_files.py](../test_managed_files.py) covers sudo sessions and noninteractive updates.
 These do not exercise a live sudo policy.
 

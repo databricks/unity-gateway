@@ -2326,7 +2326,7 @@ def _run_privileged_command(command: list[str], **kwargs: Any) -> subprocess.Com
     needs_input = _sudo_command_needs_input(command)
     try:
         result = subprocess_cross_os.run(command, **kwargs)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, KeyboardInterrupt):
         if needs_input:
             metrics.mark_interactive_wait()
         raise
