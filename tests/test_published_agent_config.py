@@ -2883,6 +2883,12 @@ class TestWindowsPublishedAgentConfig:
             path.write_text(text, encoding="utf-8")
 
         monkeypatch.setattr(managed_files_mod, "_windows_replace", fake_windows_replace)
+        # No Codex binary on the CI runner; the catalog build is covered by its own tests.
+        monkeypatch.setattr(
+            machine,
+            "prepare_codex_catalog",
+            lambda binary, names, **kwargs: {"models": [{"slug": name} for name in names]},
+        )
 
         raw = _raw_config(
             claude_config={"claude_code": {"managed_settings": {"cleanupPeriodDays": 14}}},

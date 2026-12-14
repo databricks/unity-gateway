@@ -1348,8 +1348,10 @@ class TestCodexLaunch:
         app_catalog = tmp_path / "app-catalog.json"
         monkeypatch.setattr(codex, "CODEX_MODEL_CATALOG_PATH", app_catalog)
         profile_path = codex.CODEX_CONFIG_PATH
+        # json.dumps quotes the path as a valid TOML string, backslashes included (Windows).
         profile_path.write_text(
-            f'model_catalog_json = "{app_catalog}"\n' + profile_path.read_text(), encoding="utf-8"
+            f"model_catalog_json = {json.dumps(str(app_catalog))}\n" + profile_path.read_text(),
+            encoding="utf-8",
         )
         if system_catalog:
             (tmp_path / "etc-codex").mkdir()
