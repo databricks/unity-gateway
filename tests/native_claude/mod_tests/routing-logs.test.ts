@@ -981,21 +981,24 @@ test('decision detail reports the effort actually used by the spawn', { options 
   on('session.id', () => ({ value: 'session-one' }));
   on('ui.open', () => ({ value: { isPlaced: true } }));
   on('tool.call', () => ({ result: 'ok' }));
-  on('agent.spawn', () => ({ agentId: 'child', model: 'claude-sonnet' }));
+  on('agent.spawn', () => ({ agentId: 'child', model: 'gpt-6-2-sol[1m]' }));
   on('fs.write', ($, e) => { receipts.push(e); return { value: undefined }; });
   on('ui.log', () => ({ value: undefined }));
   on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(
     e.argv.includes('route-subagent-mod')
-      ? { model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'high' }
-      : e.argv.includes('--decision') ? { ...decision, decision: { ...decision.decision, effort: 'high' } }
+      ? { model: 'gpt-6-2-sol[1m]', rationale: 'Task', effort: 'high' }
+      : e.argv.includes('--decision') ? { ...decision, decision: { ...decision.decision, effort: 'max' } }
       : { v: 1, decisions: records },
   ) } }));
   await $.tool.call({ tool: 'Agent', tool_use_id: 't1', prompt: 'Task', description: 'Task', subagent_type: 'Explore' });
   await $.agent.spawn({
-    tool_use_id: 't1', prompt: 'Task', description: 'Task', subagentType: 'Explore', parentModel: 'system.ai.claude-sonnet-5',
+    tool_use_id: 't1', prompt: 'Task', description: 'Task', subagentType: 'Explore', parentModel: 'gpt-6-2-sol[1m]',
     provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
     permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
   });
+  // The router proposed `max` and the spawn carried a native `low`; the record the
+  // mod reads carries the gated level, which replaces the native one. The receipt
+  // and the decision detail report the level the spawn actually carried.
   expect(receipts.some(r => r.path === '/labels/session-one/effort-t1.json' && JSON.parse(r.text).effort === 'high' && JSON.parse(r.text).routed === true)).toBe(true);
   await $.command.run(command);
   const ui = await $.ui.mount(pane);
@@ -1003,6 +1006,7 @@ test('decision detail reports the effort actually used by the spawn', { options 
   const tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Routed Effort:');
   expect(tree).toContain('high');
+  expect(tree).not.toContain('"max"');
   expect(tree).not.toContain('"low"');
   await ui.unmount();
 });

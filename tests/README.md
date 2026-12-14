@@ -563,7 +563,10 @@ Smart Router catalog, preserve the host description in routing-only mode, append
 receipt-based guidance after orchestrator instructions and Usage notes, and leave the
 description unchanged when routing is off.
 Python component tests gate the routed level against the selected model's levels
-and cover both router opt-in states.
+and cover both router opt-in states. Native component tests cover the routed
+level the mod applies: inherited-effort replacement including an omitted
+subagent_type, an explicit call effort winning, a fallback launch model or missing
+parent keeping the spawn's own effort, streamed calls, and unknown levels.
 These tests use controlled router responses, not live model requests.
 Native routing components check the streamed parent reply on both sides of the fallback
 gate: with Claude's local auto-mode fallback check on, parallel Agent calls are routed once
