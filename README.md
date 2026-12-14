@@ -17,13 +17,23 @@ package is still named `ucode` for compatibility.
 ## Install
 
 ```bash
-uv tool install git+https://github.com/databricks/unity-gateway
+uv tool install unity-gateway
 ug --version
 ug --help
 ```
 
-Behind a TLS-inspection proxy, add `--system-certs` (`--native-tls` on older uv) so uv trusts the
-operating system's certificates; see
+Upgrade later with `ug upgrade` or `uv tool install --reinstall unity-gateway`.
+
+New releases can take some time to reach environments behind a PyPI proxy with a release
+cooldown (for example Databricks' internal PyPI proxy). To install the newest build from
+`main` instead:
+
+```bash
+uv tool install git+https://github.com/databricks/unity-gateway
+```
+
+Behind a TLS-inspection proxy, add `--system-certs` (`--native-tls` on older uv) to either
+command so uv trusts the operating system's certificates; see
 [TLS certificates behind an inspection proxy](#tls-certificates-behind-an-inspection-proxy).
 
 `--version` reports installed package metadata without loading the CLI. Use
@@ -37,7 +47,7 @@ Reinstall under the new distribution name:
 
 ```bash
 uv tool uninstall ucode
-uv tool install git+https://github.com/databricks/unity-gateway
+uv tool install unity-gateway
 ug --version
 ucode --version
 ug --help
@@ -367,7 +377,7 @@ certificate to list the server-authentication usage); `python` is the way out.
 
 With `os` in effect, `ug upgrade` also has uv read the OS trust store (`UV_SYSTEM_CERTS=1`, and
 `UV_NATIVE_TLS=1` for older uv). The first install runs before `ug` exists, so behind an inspection
-proxy pass it yourself: `uv tool install --system-certs git+https://github.com/databricks/unity-gateway`
+proxy pass it yourself: `uv tool install --system-certs unity-gateway`
 (`--native-tls` on older uv).
 
 Agents and the Databricks CLI are separate programs with their own trust settings. An agent built

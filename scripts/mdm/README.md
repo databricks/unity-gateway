@@ -2,9 +2,10 @@
 
 Use mobile device management (MDM) to install Unity Gateway on a pilot device, apply the
 workspace's coding-agent configuration, and let developers sign in with their own accounts.
-The provisioning scripts install Unity Gateway from `main` by default. To pin a commit SHA or tag,
-edit the `UG_REF` default in the macOS script before uploading it to Jamf, set `UG_REF` when
-running the Linux script, or pass `-UgRef` on Windows.
+The provisioning scripts install the latest Unity Gateway release from PyPI by default. To pin a
+version, edit the `UG_VERSION` default in the macOS script before uploading it to Jamf, set
+`UG_VERSION` when running the Linux script, or pass `-UgVersion <version>` on Windows. To install a
+specific git ref (tag or commit) instead, use `UG_REF` / `-UgRef` the same way.
 
 ## 1. Publish the workspace configuration
 
@@ -120,8 +121,8 @@ and `/etc/zshrc` exist. It installs any missing `curl`, `git`,
 
 ```bash
 sudo bash linux-provision.sh _ _ _ https://myws.cloud.databricks.com "$CLIENT_ID" "$CLIENT_SECRET"
-# To pin a commit or tag, pass UG_REF through sudo explicitly:
-sudo env UG_REF=<commit-or-tag> bash linux-provision.sh _ _ _ https://myws.cloud.databricks.com "$CLIENT_ID" "$CLIENT_SECRET"
+# To pin a release version, pass UG_VERSION through sudo explicitly:
+sudo env UG_VERSION=0.2.3 bash linux-provision.sh _ _ _ https://myws.cloud.databricks.com "$CLIENT_ID" "$CLIENT_SECRET"
 ```
 
 The client secret is visible to other local users in the process list while the script runs, as

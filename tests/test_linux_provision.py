@@ -41,7 +41,7 @@ def provision(tmp_path):
         _executable(mocks / name, "exit 0\n")
     _executable(mocks / "id", 'echo "${TEST_UID:-0}"\n')
     _executable(mocks / "uname", 'echo "${TEST_ARCH:-x86_64}"\n')
-    _executable(bin_dir / "uv", "exit 0\n")
+    _executable(bin_dir / "uv", 'printf "%s\\n" "$@" > "$TEST_ROOT/uv-args"\nexit 0\n')
     _executable(bin_dir / "databricks", "exit 0\n")
     _executable(
         mocks / "curl",
@@ -275,3 +275,34 @@ def test_token_parsing_ignores_modules_in_the_working_directory(provision, tmp_p
     result = run(cwd=planted)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (root / "hijacked").exists()
+
+
+def test_provision_installs_the_latest_pypi_release_by_default(provision):
+    run, root = provision
+    result = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "uv-args").read_text().split() == ["tool", "install", "--force", "unity-gateway"]
+
+
+def test_provision_pins_the_pypi_version_when_asked(provision):
+    run, root = provision
+    result = run(UG_VERSION="0.2.3")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "uv-args").read_text().split() == [
+        "tool",
+        "install",
+        "--force",
+        "unity-gateway==0.2.3",
+    ]
+
+
+def test_provision_installs_a_git_ref_when_asked(provision):
+    run, root = provision
+    result = run(UG_REF="v0.2.2")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "uv-args").read_text().split() == [
+        "tool",
+        "install",
+        "--force",
+        "git+https://github.com/databricks/unity-gateway@v0.2.2",
+    ]

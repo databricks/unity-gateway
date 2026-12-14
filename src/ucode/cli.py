@@ -7082,7 +7082,7 @@ def _require_shared_installation() -> None:
         if sys.platform == "win32"
         else " For example, as root: `UV_TOOL_DIR=/usr/local/unity-gateway/tools "
         "UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR=/usr/local/unity-gateway/python "
-        "uv tool install git+https://github.com/databricks/unity-gateway` (see scripts/mdm)."
+        "uv tool install unity-gateway` (see scripts/mdm)."
     )
     raise RuntimeError(
         "`ug configure --global` writes settings every user's agents run, but this ug "
@@ -7240,29 +7240,43 @@ def web_cmd() -> None:
 
 
 @app.command("upgrade", rich_help_panel="Manage")
-def upgrade_cmd() -> None:
-    """Upgrade ug to the latest version from GitHub."""
+def upgrade_cmd(
+    from_git: bool = typer.Option(
+        False,
+        "--from-git",
+        help="Upgrade to the latest build on GitHub main instead of the latest PyPI release.",
+    ),
+) -> None:
+    """Upgrade ug to the latest release from PyPI."""
     legacy_distribution = "ucode"
     current_distribution = "unity-gateway"
     git_url = "git+https://github.com/databricks/unity-gateway"
     installed_distribution = _installed_cli_distribution()
-    upgrade_requirement = f"{installed_distribution} @ {git_url}"
+    # Installing the PyPI distribution replaces an existing install from any source
+    # (uv keys tools by package name), so a git-based install migrates in place;
+    # `uv tool upgrade` would re-resolve from the install's original git source.
+    source = f"{installed_distribution} @ {git_url}" if from_git else current_distribution
     migrated = False
     legacy_removed = False
+    legacy_cleaned = False
 
     print_section("Upgrade")
-    print_kv("Source", git_url)
+    print_kv("Source", git_url if from_git else "PyPI (latest release)")
     print_kv("Installed distribution", installed_distribution)
     try:
         result = subprocess_cross_os.run(
-            ["uv", "tool", "install", "--reinstall", upgrade_requirement],
+            ["uv", "tool", "install", "--reinstall", source],
             env=tls.uv_environment(),
             check=False,
             capture_output=True,
             text=True,
         )
         if result.returncode != 0:
-            if installed_distribution == legacy_distribution and _is_distribution_cutover(result):
+            if (
+                from_git
+                and installed_distribution == legacy_distribution
+                and _is_distribution_cutover(result)
+            ):
                 print_note(
                     "The package is now distributed as `unity-gateway`; migrating this installation."
                 )
@@ -7289,6 +7303,12 @@ def upgrade_cmd() -> None:
 
         if migrated:
             _verify_upgraded_commands()
+        elif not from_git and installed_distribution == legacy_distribution:
+            # The PyPI install replaced the legacy install's commands; drop the
+            # stale legacy tool entry, best-effort.
+            subprocess_cross_os.run(["uv", "tool", "uninstall", legacy_distribution], check=False)
+            legacy_cleaned = True
+            _verify_upgraded_commands()
     except typer.Exit:
         raise
     except FileNotFoundError:
@@ -7309,7 +7329,7 @@ def upgrade_cmd() -> None:
         print_err(str(exc))
         raise typer.Exit(1) from None
 
-    if migrated:
+    if migrated or legacy_cleaned:
         print_success("Migrated to `unity-gateway`; both `ug` and `ucode` are working")
     else:
         print_success(f"{installed_distribution} upgraded; both `ug` and `ucode` are working")

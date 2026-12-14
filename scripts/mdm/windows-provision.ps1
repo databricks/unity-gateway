@@ -7,7 +7,8 @@ param(
   [string]$ClientSecret = $env:DATABRICKS_CLIENT_SECRET,
   [string]$Principal = $env:UG_PRINCIPAL,
   [string]$Group = $env:UG_GROUPS,
-  [string]$UgRef = 'main',
+  [string]$UgVersion = $env:UG_VERSION,
+  [string]$UgRef = $env:UG_REF,
   [switch]$Uninstall
 )
 
@@ -49,7 +50,9 @@ if (-not $Uninstall) {
       $uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or
       $uri.AbsolutePath -ne '/') { throw 'Workspace must be an https:// workspace origin.' }
   $null = Get-OverrideArgs $Principal $Group
-  if (-not $UgRef) { throw 'Supply a ug release tag or commit with -UgRef.' }
+  $UgVersion = $UgVersion.Trim()
+  $UgRef = $UgRef.Trim()
+  if ($UgVersion -and $UgRef) { throw 'Set either UgVersion or UgRef, not both.' }
   $Workspace = $Workspace.TrimEnd('/')
 }
 $nativeArch = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
@@ -205,7 +208,12 @@ try {
     Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $Tmp 'uv')
     Copy-Item (Join-Path $Tmp 'uv\uv.exe') $BinDir
   }
-  & $uv tool install --force --python cpython-3.13-windows-x86_64-none "git+$UgRepo@$UgRef"
+  # Latest PyPI release by default; -UgVersion pins a release, -UgRef installs a
+  # git ref (tag or commit) instead.
+  $ugPackage = 'unity-gateway'
+  if ($UgRef) { $ugPackage = "git+$UgRepo@$UgRef" }
+  elseif ($UgVersion) { $ugPackage = "unity-gateway==$UgVersion" }
+  & $uv tool install --force --python cpython-3.13-windows-x86_64-none $ugPackage
   if ($LASTEXITCODE -ne 0) { throw "uv tool install failed: $LASTEXITCODE" }
 
   # Install the Databricks CLI
@@ -294,6 +302,7 @@ if ([IO.Path]::GetFullPath($PSCommandPath) -ne [IO.Path]::GetFullPath($installed
 }
 @{
   workspace = $Workspace
+  ugVersion = $UgVersion
   ugRef = $UgRef
   scriptSha256 = $scriptHash
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Prefix 'provisioned.json') -Encoding UTF8
