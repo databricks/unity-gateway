@@ -1,7 +1,7 @@
 - date: 2026-12-13
 - test: `tests/native_claude/mod_tests/subagent-routing.test.ts`
 - kind: change detector
-- PR: <this PR>
+- PR: #2389
 
 The mod's routed-effort tests pinned the gates this PR removed: the Claude-only
 routed model, the requirement that the `agent.spawn` event already carry a
