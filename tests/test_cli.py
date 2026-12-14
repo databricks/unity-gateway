@@ -5962,9 +5962,16 @@ class TestAutoConfigureOnFirstRun:
         codex = cli_mod.codex_agent
         policy = tmp_path / "managed_config.toml"
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: policy)
-        monkeypatch.setattr(
-            codex, "codex_system_config_path", lambda: tmp_path / "system-config.toml"
-        )
+        # On POSIX the machine config is the file the shared fixtures already patch into tmp
+        # space, so the system catalog reconcile exercises the production path.
+        if managed_files.current_os() in (managed_files.OS.LINUX, managed_files.OS.MACOS):
+            monkeypatch.setattr(
+                codex, "codex_system_config_path", lambda: managed_files.CODEX_SYSTEM_CONFIG_PATH
+            )
+        else:
+            monkeypatch.setattr(
+                codex, "codex_system_config_path", lambda: tmp_path / "system-config.toml"
+            )
         monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "codex-config.backup.toml")
         monkeypatch.setattr(codex, "agent_version", lambda _: "0.171.0")
         monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)

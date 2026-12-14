@@ -81,6 +81,7 @@ from ucode.databricks import (
 )
 from ucode.launcher import exec_or_spawn
 from ucode.managed_files import (
+    CODEX_MODEL_CATALOG_NAME,
     CODEX_REQUIREMENTS_FILE,
     OS,
     ManagedFileWriteUnavailable,
@@ -138,8 +139,9 @@ CODEX_PROFILE_NAME = "ucode"
 CODEX_CONFIG_PATH = CODEX_CONFIG_DIR / f"{CODEX_PROFILE_NAME}.config.toml"
 CODEX_BACKUP_PATH = APP_DIR / "codex-ucode-config.backup.toml"
 CODEX_MODEL_CATALOG_PATH = APP_DIR / "codex-model-catalog.json"
-# The static catalog `ug configure` names in the machine-wide config.toml for every user.
-MANAGED_MODEL_CATALOG_NAME = "ug-model-catalog.json"
+# The static catalog `ug configure` names in the machine-wide config.toml for every user; the
+# single constant managed_files derives every OS's catalog path from.
+MANAGED_MODEL_CATALOG_NAME = CODEX_MODEL_CATALOG_NAME
 LEGACY_CODEX_CONFIG_PATH = CODEX_CONFIG_DIR / "config.toml"
 LEGACY_CODEX_BACKUP_PATH = APP_DIR / "codex-config.backup.toml"
 LEGACY_CODEX_MODEL_PROVIDER_NAME = "ucode-databricks"
@@ -1554,6 +1556,11 @@ def _reconcile_managed_config(
             leaf_path for leaf_path, _ in previous_leaves if isinstance(leaf_path, list)
         )
     conflicts = managed_file_conflicts(managed_before, desired_doc, conflict_paths)
+    if _named_managed_catalog(managed_before) is not None:
+        # A legacy ug named its catalog in this lock file, where it overrides model discovery;
+        # clearing the reference must happen even headless, or provider and UC launches reject
+        # the file in _reject_managed_model_catalog before discovery runs.
+        conflicts.append("model_catalog_json")
     # A CLI launch may use workspace auth while the independently configured Desktop uses a seat.
     if not conflicts and (
         not managed_writes_allowed()
@@ -1569,7 +1576,7 @@ def _reconcile_managed_config(
             state, "codex", path, scope="relay-compatible" if relayed else "local-compatible"
         )
         return False
-    owned_paths: list[list[str]] = [*MANAGED_KEYS]
+    owned_paths: list[list[str]] = [*MANAGED_KEYS, ["model_catalog_json"]]
     if requirements_passthrough is not None:
         owned_paths.extend(requirements_passthrough.paths)
     try:
@@ -1653,14 +1660,20 @@ def _reconcile_system_catalog(catalog: dict | None) -> bool:
             f"Refusing to use Codex system settings through symlink {path}. Replace it with a "
             "regular file or contact your administrator."
         )
-    current_text = read_managed_file(path)
     try:
+        current_text = read_managed_file(path)
         existing = _parse_managed_config(current_text) if current_text is not None else {}
     except RuntimeError as exc:
-        raise RuntimeError(
+        # An unreadable or malformed admin file must not block every launch; an explicit
+        # configure still reports it, because only that run can repair the file.
+        message = (
             f"Cannot safely update Codex system settings at {path}: {exc}. ucode did not modify "
             "the file. Repair it or contact your administrator."
-        ) from exc
+        )
+        if _explicit_configure or machine_wide_only():
+            raise RuntimeError(message) from exc
+        print_warning_err(message)
+        return False
     named = _named_managed_catalog(existing)
     if catalog is None and named is None:
         # Nothing to withdraw; also drop a catalog file left unreferenced by an earlier ug.
@@ -2251,21 +2264,45 @@ def _is_ucode_catalog_reference(value: object) -> bool:
     return isinstance(value, str) and Path(value).expanduser() == CODEX_MODEL_CATALOG_PATH
 
 
+def _is_ug_owned_catalog_reference(value: object) -> bool:
+    """Whether ``model_catalog_json`` names a catalog ug itself wrote: the per-user static list
+    or the Desktop relay's catalog, both in the developer's own ``config.toml``."""
+    if not isinstance(value, str) or not value:
+        return False
+    return Path(value).expanduser() in (CODEX_MODEL_CATALOG_PATH, _desktop_relay_catalog_path())
+
+
 def _catalog_supplied_below_launch(tool_args: list[str]) -> bool:
-    """Whether a layer below ug's ``-c`` overrides already names Codex's model catalog: the
-    machine-wide system ``config.toml``, the developer's own ``config.toml``, or the caller's own
-    ``-c model_catalog_json=...``. ug's static-list reference steps aside for each of them, so
-    they keep the precedence Codex gives them."""
-    for path in (codex_system_config_path(), user_mcp_config_path()):
-        if path is not None and read_toml_safe(path).get("model_catalog_json"):
-            return True
+    """Whether a layer below ug's ``-c`` overrides already names Codex's model catalog: a catalog
+    the developer authored in their own ``config.toml``, the admin's machine default in the
+    system ``config.toml``, or the caller's own ``-c model_catalog_json=...``. ug's static-list
+    reference steps aside for each of them, so they keep the precedence Codex gives them.
+
+    ug's own references don't count. The Desktop relay catalog in ``config.toml`` belongs to the
+    app's relay launches, not the CLI, and the machine-wide catalog ug names in the system
+    ``config.toml`` steps aside for the profile's list only while it holds the same models: a
+    stale machine catalog, left by a failed privileged write, must not strand the launch on the
+    old list."""
+    user_value = read_toml_safe(user_mcp_config_path()).get("model_catalog_json")
+    if user_value and not _is_ug_owned_catalog_reference(user_value):
+        return True
+    system = codex_system_config_path()
+    value = read_toml_safe(system).get("model_catalog_json") if system is not None else None
+    if value:
+        machine = _managed_catalog_path()
+        if machine is None or value != str(machine):
+            return True  # The admin's machine default.
+        # ug's own machine catalog: step aside only while it matches the profile's list.
+        return catalog_slugs(read_json_safe(machine)) == catalog_slugs(
+            read_json_safe(CODEX_MODEL_CATALOG_PATH)
+        )
     for index, arg in enumerate(tool_args):
-        value = None
+        arg_value = None
         if arg in ("-c", "--config") and index + 1 < len(tool_args):
-            value = tool_args[index + 1]
+            arg_value = tool_args[index + 1]
         elif arg.startswith("--config=") or arg.startswith("-c="):
-            value = arg.partition("=")[2]
-        if value is not None and value.partition("=")[0] == "model_catalog_json":
+            arg_value = arg.partition("=")[2]
+        if arg_value is not None and arg_value.partition("=")[0] == "model_catalog_json":
             return True
     return False
 

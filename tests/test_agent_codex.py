@@ -1370,6 +1370,59 @@ class TestCodexLaunch:
         ug_reference = f"model_catalog_json={json.dumps(str(app_catalog))}"
         assert (ug_reference in launches[0]) is expected
 
+    def _launch_with_static_catalog(self, tmp_path, monkeypatch):
+        """A profile carrying ug's per-user static catalog reference, ready to step aside."""
+        launches = self._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(
+            codex, "codex_system_config_path", lambda: tmp_path / "etc-codex" / "config.toml"
+        )
+        app_catalog = tmp_path / "app-catalog.json"
+        monkeypatch.setattr(codex, "CODEX_MODEL_CATALOG_PATH", app_catalog)
+        app_catalog.write_text(
+            json.dumps({"models": [{"slug": "gpt-5", "visibility": "list"}]}), encoding="utf-8"
+        )
+        profile_path = codex.CODEX_CONFIG_PATH
+        profile_path.write_text(
+            f"model_catalog_json = {json.dumps(str(app_catalog))}\n" + profile_path.read_text(),
+            encoding="utf-8",
+        )
+        return launches, app_catalog
+
+    def test_desktop_relay_catalog_keeps_the_cli_static_reference(self, tmp_path, monkeypatch):
+        """ug writes the Desktop relay's catalog into the developer's own config.toml; it serves
+        the app's relay launches, so the CLI launch must keep its static-list `-c`."""
+        launches, app_catalog = self._launch_with_static_catalog(tmp_path, monkeypatch)
+        relay_catalog = app_catalog.with_name("codex-model-catalog-desktop-relay.json")
+        codex.user_mcp_config_path().write_text(
+            f"model_catalog_json = {json.dumps(str(relay_catalog))}\n", encoding="utf-8"
+        )
+
+        codex.launch({"workspace": WS}, [], options=LaunchOptions())
+
+        assert f"model_catalog_json={json.dumps(str(app_catalog))}" in launches[0]
+
+    @pytest.mark.parametrize("stale", [False, True], ids=["same-list", "stale-list"])
+    def test_machine_catalog_steps_aside_only_for_the_same_list(self, tmp_path, monkeypatch, stale):
+        """The system config.toml names ug's own machine catalog; the CLI's static `-c` steps
+        aside only while the machine catalog holds the same models, so a failed or stale
+        privileged write can't strand the launch on the old list."""
+        launches, app_catalog = self._launch_with_static_catalog(tmp_path, monkeypatch)
+        machine_catalog = tmp_path / "etc-codex" / "ug-model-catalog.json"
+        machine_catalog.parent.mkdir()
+        slugs = (
+            [{"slug": "gpt-4", "visibility": "list"}]
+            if stale
+            else [{"slug": "gpt-5", "visibility": "list"}]
+        )
+        machine_catalog.write_text(json.dumps({"models": slugs}), encoding="utf-8")
+        (tmp_path / "etc-codex" / "config.toml").write_text(
+            f"model_catalog_json = {json.dumps(str(machine_catalog))}\n", encoding="utf-8"
+        )
+
+        codex.launch({"workspace": WS}, [], options=LaunchOptions())
+
+        assert (f"model_catalog_json={json.dumps(str(app_catalog))}" in launches[0]) is stale
+
     def test_provider_discovery_uses_authoritative_catalog(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
         catalog_path = tmp_path / "models.json"
@@ -2526,6 +2579,41 @@ class TestCodexManagedConfig:
     def _managed_catalog(self, managed_path):
         """ug's machine-wide catalog beside the system config.toml this class reconciles."""
         return self._system_config_path(managed_path).with_name(codex.MANAGED_MODEL_CATALOG_NAME)
+
+    def test_headless_launch_still_clears_a_legacy_catalog_reference(self, tmp_path, monkeypatch):
+        """Without a terminal, an upgraded launch reconfigure must still clear the legacy
+        reference from the lock file, or provider and UC launches reject the file before
+        model discovery runs."""
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        catalog_path = self._managed_catalog(managed_path)
+        managed_path.parent.mkdir(parents=True, exist_ok=True)
+        managed_path.write_text(f"model_catalog_json = {json.dumps(str(catalog_path))}\n")
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda: False)
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        assert "model_catalog_json" not in read_toml_safe(managed_path)
+
+    def test_unreadable_system_config_warns_only_outside_explicit_configure(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        config_path, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
+        system_path.parent.mkdir(parents=True, exist_ok=True)
+        system_path.write_text("not [ valid toml", encoding="utf-8")
+
+        # A launch-triggered reconfigure never blocks on a broken admin file.
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        assert "Cannot safely update Codex system settings" in capsys.readouterr().err
+        assert read_toml_safe(config_path)["model_catalog_json"] == str(
+            codex.CODEX_MODEL_CATALOG_PATH
+        )
+
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        with pytest.raises(RuntimeError, match="Cannot safely update Codex system settings"):
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
     def test_static_catalog_uses_workspace_launch_credentials(self, tmp_path, monkeypatch):
         _, managed_path = self._patch(tmp_path, monkeypatch)

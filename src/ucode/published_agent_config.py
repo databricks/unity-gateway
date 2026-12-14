@@ -87,12 +87,9 @@ def codex_machine_catalog_path() -> Path:
     Codex reads that file as its overridable machine default, so a developer's own
     ``~/.codex/config.toml`` or ``-c model_catalog_json=...`` still overrides the catalog.
     """
-    config = (
-        managed_files.windows_codex_system_config_path()
-        if managed_files.current_os() is managed_files.OS.WINDOWS
-        else managed_files.CODEX_SYSTEM_CONFIG_PATH
-    )
-    return config.parent / codex_agent.MANAGED_MODEL_CATALOG_NAME
+    if managed_files.current_os() is managed_files.OS.WINDOWS:
+        return managed_files.windows_codex_model_catalog_path()
+    return managed_files.CODEX_SYSTEM_CONFIG_PATH.parent / managed_files.CODEX_MODEL_CATALOG_NAME
 
 
 CODEX_FILE_HEADER = (
@@ -709,19 +706,18 @@ def _legacy_codex_lock_files(
     legacy = _legacy_codex_doc()
     files: dict[Path, str | None] = {}
     managed_text = read_managed_file(CODEX_MANAGED_CONFIG_PATH)
-    if ours or legacy is not None:
-        if managed_text is not None:
-            files[CODEX_MANAGED_CONFIG_PATH] = None
+    if managed_text is not None and (ours or legacy is not None):
+        files[CODEX_MANAGED_CONFIG_PATH] = None
         warnings.append(
             f"{'Would remove' if is_dry_run() else 'Removed'} {CODEX_MANAGED_CONFIG_PATH}, which "
             "an earlier Unity Gateway wrote: its values would outrank every user's own settings, "
             "so the model list now ships in the system config.toml instead."
         )
-    elif managed_text is not None and static:
+    elif managed_text is not None and static and _locks_model_catalog(managed_text):
         warnings.append(
             f"Codex's model list may not reach every user: {CODEX_MANAGED_CONFIG_PATH} wasn't "
-            "written by Unity Gateway, so it was left as is and outranks the system config.toml "
-            "this run writes. `ug codex` still applies the list."
+            "written by Unity Gateway and sets model_catalog_json, which outranks the system "
+            "config.toml this run writes. `ug codex` still applies the list."
         )
     if static:
         return files
@@ -731,6 +727,17 @@ def _legacy_codex_lock_files(
     ) is not None:
         files[catalog_path] = None
     return files
+
+
+def _locks_model_catalog(text: str) -> bool:
+    """Whether a non-UG ``managed_config.toml`` sets ``model_catalog_json``, the only key of
+    the lock file that overrides the catalog the system config.toml names. An unparseable file
+    counts: it may set it."""
+    try:
+        doc = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return True
+    return isinstance(doc.get("model_catalog_json"), str) and bool(doc["model_catalog_json"])
 
 
 def _legacy_codex_doc() -> dict | None:
@@ -857,20 +864,31 @@ def plan_agents(
                 if is_windows
                 else managed_files.CODEX_SYSTEM_CONFIG_PATH
             )
-            catalog_path = codex_machine_catalog_path()
+            machine_catalog = codex_machine_catalog_path()
             static = _codex_static_models(manifest)
+            catalog_path = machine_catalog if static else None
             if static:
                 try:
                     catalog = prepare_codex_catalog(
                         codex_agent.SPEC["binary"], static, workspace=workspace, get_token=get_token
                     )
                 except RuntimeError as exc:
-                    raise ManagedRunError(EXIT_USAGE, f"Codex: {exc}") from exc
-                # The catalog before the config.toml that names it, so Codex never reads a
-                # reference to a missing file.
-                plan.files[catalog_path] = json.dumps(catalog, indent=2) + "\n"
+                    if not is_windows:
+                        raise ManagedRunError(EXIT_USAGE, f"Codex: {exc}") from exc
+                    # A Windows admin often deploys ug before Codex; the list then reaches Codex
+                    # only through `ug codex` instead of failing the whole managed run.
+                    catalog_path = None
+                    plan.warnings.append(
+                        "Codex's static model list isn't enforced for bare `codex`: the model "
+                        f"catalog could not be built locally ({exc}). `ug codex` still applies "
+                        "the list."
+                    )
+                else:
+                    # The catalog before the config.toml that names it, so Codex never reads a
+                    # reference to a missing file.
+                    plan.files[machine_catalog] = json.dumps(catalog, indent=2) + "\n"
             requirements, settings = build_codex(
-                manifest, workspace, codex_mcp, catalog_path=catalog_path if static else None
+                manifest, workspace, codex_mcp, catalog_path=catalog_path
             )
             for composed, path in ((requirements, req_path), (settings, cfg_path)):
                 for dotted in _strip_nulls(composed.doc):
@@ -883,7 +901,7 @@ def plan_agents(
                 (((previous_state or {}).get("agents") or {}).get("codex") or {}).get("paths") or []
             )
             plan.files.update(
-                _legacy_codex_lock_files(previous_paths, plan.warnings, catalog_path, static)
+                _legacy_codex_lock_files(previous_paths, plan.warnings, machine_catalog, static)
             )
             version_warning = _codex_version_warning()
             if version_warning:

@@ -55,6 +55,9 @@ MANAGED_FINGERPRINT_VERSION = 1
 _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH = Path("/etc/unitygateway/agents-state.json")
 CODEX_SYSTEM_REQUIREMENTS_PATH = Path("/etc/codex/requirements.toml")
 CODEX_SYSTEM_CONFIG_PATH = Path("/etc/codex/config.toml")
+# ug's machine-wide Codex catalog file name, the one constant every OS derives its catalog path
+# from (``codex.MANAGED_MODEL_CATALOG_NAME`` aliases it).
+CODEX_MODEL_CATALOG_NAME = "ug-model-catalog.json"
 _MISSING = object()
 _managed_write_batch: tuple[str, ...] = ()
 _managed_write_notice_shown = False
@@ -479,11 +482,8 @@ def windows_codex_system_config_path() -> Path:
 
 
 def windows_codex_model_catalog_path() -> Path:
-    """ug's machine-wide Codex model catalog beside the Windows system ``config.toml``.
-
-    The file name matches Codex's POSIX catalog ``/etc/codex/ug-model-catalog.json``
-    (``codex.MANAGED_MODEL_CATALOG_NAME``); keep the two in sync."""
-    return windows_codex_system_config_path().with_name("ug-model-catalog.json")
+    """ug's machine-wide Codex model catalog beside the Windows system ``config.toml``."""
+    return windows_codex_system_config_path().with_name(CODEX_MODEL_CATALOG_NAME)
 
 
 def codex_system_config_path() -> Path | None:

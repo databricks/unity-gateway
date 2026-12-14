@@ -575,10 +575,15 @@ class TestCodexFiles:
         # The lock file's removal is a one-time upgrade notice.
         assert any(w.startswith("Removed") and str(ref) in w for w in plan.warnings)
 
-    def test_a_non_ug_managed_config_is_left_alone(self, catalog):
+    @pytest.mark.parametrize(
+        "lock_text",
+        ['approval_policy = "never"\n', 'model_catalog_json = "/admin/catalog.json"\n'],
+        ids=["other-keys", "locks-catalog"],
+    )
+    def test_a_non_ug_managed_config_is_left_alone(self, catalog, lock_text):
         ref = machine.CODEX_MANAGED_CONFIG_PATH
         ref.parent.mkdir(parents=True)
-        ref.write_text('approval_policy = "never"\n')
+        ref.write_text(lock_text)
         [plan] = machine.plan_agents(self._static(), WS, ["codex"], {}, None)
         cat = machine.codex_machine_catalog_path()
         config = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
@@ -586,7 +591,17 @@ class TestCodexFiles:
         # The catalog still ships as the overridable machine default.
         assert json.loads(plan.files[cat])["models"][0]["slug"] == "cat.sch.gpt-a"
         assert tomllib.loads(plan.files[config]) == {"model_catalog_json": str(cat)}
-        assert any("may not reach every user" in w for w in plan.warnings)
+        # Only a lock file that itself sets model_catalog_json outranks the machine default;
+        # one holding only other keys (an Arclet's developer_instructions, say) doesn't.
+        locks_catalog = lock_text.startswith("model_catalog_json")
+        assert any("may not reach every user" in w for w in plan.warnings) is locks_catalog
+
+    def test_no_removal_warning_once_the_lock_file_is_already_gone(self, catalog):
+        # The previous run recorded managed_config.toml, but it is no longer on disk.
+        previous = {"agents": {"codex": {"paths": [str(machine.CODEX_MANAGED_CONFIG_PATH)]}}}
+        [plan] = machine.plan_agents(self._static(), WS, ["codex"], {}, previous)
+        assert machine.CODEX_MANAGED_CONFIG_PATH not in plan.files
+        assert not any(str(machine.CODEX_MANAGED_CONFIG_PATH) in w for w in plan.warnings)
 
     def test_an_earlier_configures_file_is_removed(self, catalog):
         ref = machine.CODEX_MANAGED_CONFIG_PATH
@@ -2948,6 +2963,41 @@ class TestWindowsPublishedAgentConfig:
             str(codex_catalog),
         ]
         assert desktop_calls == [{"workspace": WS, "profile": None}]
+
+    def test_windows_configure_warns_and_skips_a_catalog_it_cannot_build(
+        self, monkeypatch, win_env
+    ):
+        # A Windows admin often deploys ug before Codex; the model list then reaches Codex only
+        # through `ug codex` instead of failing the whole managed run.
+        _, program_data, _, _, _ = win_env
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(machine, "get_databricks_token", lambda host, profile: "tok")
+
+        def fake_windows_replace(path, text):
+            managed_files_mod._validate_windows_target(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+        monkeypatch.setattr(managed_files_mod, "_windows_replace", fake_windows_replace)
+
+        def fail(binary, names, **kwargs):
+            raise RuntimeError("Codex isn't installed yet")
+
+        monkeypatch.setattr(machine, "prepare_codex_catalog", fail)
+        raw = _raw_config(codex_config={"models": {"sources": ["system.ai.gpt-5-2"]}})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+
+        result = _configure("--agent", "codex")
+
+        assert result.exit_code == 0, result.output
+        codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        assert "model_catalog_json" not in tomllib.loads(codex_cfg.read_text(encoding="utf-8"))
+        assert not (program_data / "OpenAI" / "Codex" / "ug-model-catalog.json").exists()
+        output = " ".join(result.output.split())
+        assert "could not be built locally" in output
+        assert "`ug codex` still applies the list" in output
 
     def test_windows_codex_plan_writes_mcp_servers_to_system_config_toml(self, win_env):
         _, program_data, _, _, _ = win_env
