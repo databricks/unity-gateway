@@ -28,6 +28,7 @@ from ucode.agents.copilot import (
     catalog_model_limits,
     copilot_catalog_model_id,
     model_labels,
+    reasoning_efforts,
 )
 from ucode.agents.desktop.copilot_app_plugin import (
     AppProviderRows,
@@ -200,7 +201,7 @@ def _model_rows(
     return list(rows.values())
 
 
-def _plugin_model(row: dict[str, Any], wire: Wire) -> PluginModel:
+def _plugin_model(row: dict[str, Any], wire: Wire, efforts: tuple[str, ...] | None) -> PluginModel:
     limits = None
     if "maxPromptTokens" in row:
         limits = (row["maxPromptTokens"], row["maxOutputTokens"])
@@ -214,6 +215,7 @@ def _plugin_model(row: dict[str, Any], wire: Wire) -> PluginModel:
         # reject it for GPT before 5, GLM 5.3 rejects `none`, and GLM and Kimi think less at `high`
         # than without it.
         reasoning_effort=False if wire == WIRE_COMPLETIONS else None,
+        reasoning_efforts=efforts or (),
     )
 
 
@@ -223,6 +225,7 @@ def desired_providers(
     """ug's providers on ``workspace``'s AI Gateway for ``catalog`` (see
     ``vscode.copilot_models``), each with its models; a wire with no models gets no provider."""
     catalog = list(catalog)
+    efforts = {model.id: reasoning_efforts(model) for model in catalog}
     base = workspace.rstrip("/")
     app: list[AppProvider] = []
     plugin: list[PluginProvider] = []
@@ -251,7 +254,9 @@ def desired_providers(
                 id=provider.id,
                 wire=spec.wire,
                 base_path=base_path,
-                models=tuple(_plugin_model(row, spec.wire) for row in rows),
+                models=tuple(
+                    _plugin_model(row, spec.wire, efforts.get(row["wireModel"])) for row in rows
+                ),
             )
         )
     headers = {MODEL_PROVIDER_SERVICE_HEADER: provider_service} if provider_service else {}

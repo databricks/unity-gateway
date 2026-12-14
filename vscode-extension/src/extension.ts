@@ -28,6 +28,8 @@ export interface ModelSetting {
   readonly api: (typeof APIS)[number];
   readonly maxInputTokens?: number;
   readonly maxOutputTokens?: number;
+  /** The reasoning efforts the model accepts, lowest first. */
+  readonly reasoningEfforts?: readonly string[];
 }
 
 export interface Settings {
@@ -54,6 +56,34 @@ const tokenLimits = (model: ModelSetting): Partial<ModelSetting> =>
       return typeof value === "number" && Number.isInteger(value) && value > 0 ? [[key, value]] : [];
     }),
   );
+
+const reasoningEfforts = (model: ModelSetting): Partial<ModelSetting> => {
+  const value: unknown = model.reasoningEfforts;
+  const efforts = Array.isArray(value) ? value.filter((effort): effort is string => typeof effort === "string" && effort !== "") : [];
+  return efforts.length ? { reasoningEfforts: efforts } : {};
+};
+
+const EFFORT_LABELS: Readonly<Record<string, string>> = { xhigh: "Extra High" };
+
+/** The picker's effort step; VS Code shows a `reasoningEffort` enum in the `navigation` group next to the model. */
+export const reasoningEffortSchema = (efforts: readonly string[]) => ({
+  properties: {
+    reasoningEffort: {
+      type: "string",
+      title: "Thinking Effort",
+      enum: [...efforts],
+      enumItemLabels: efforts.map((effort) => EFFORT_LABELS[effort] ?? effort.charAt(0).toUpperCase() + effort.slice(1)),
+      default: efforts.includes("medium") ? "medium" : efforts[0],
+      group: "navigation",
+    },
+  },
+});
+
+/** The effort the user picked for `model`, if it's one the model accepts. */
+export const selectedEffort = (model: ModelSetting, options: unknown): string | undefined => {
+  const effort = (options as { modelConfiguration?: { reasoningEffort?: unknown } } | undefined)?.modelConfiguration?.reasoningEffort;
+  return typeof effort === "string" && model.reasoningEfforts?.includes(effort) ? effort : undefined;
+};
 
 const managedHeaders = (value: unknown): Record<string, string> =>
   Object.fromEntries(
@@ -100,6 +130,7 @@ export const readConfig = (text: string | undefined): Settings => {
       ...(typeof model.family === "string" && model.family ? { family: model.family } : {}),
       api: model.api,
       ...tokenLimits(model),
+      ...reasoningEfforts(model),
     }));
   return {
     workspace: String(get("workspace") ?? "").replace(/\/+$/, ""),
@@ -137,7 +168,7 @@ export const sessionHeaders = (modelOptions: unknown): Record<string, string> =>
   return typeof id === "string" && /^[\x21-\x7e]{1,256}$/.test(id) ? { [SESSION_ID_HEADER]: id } : {};
 };
 
-type Model = vscode.LanguageModelChatInformation & { readonly api: ModelSetting["api"] };
+type Model = vscode.LanguageModelChatInformation & Pick<ModelSetting, "api" | "reasoningEfforts">;
 
 export class DatabricksModels implements vscode.LanguageModelChatProvider<Model> {
   private tokens: Tokens | undefined;
@@ -161,9 +192,10 @@ export class DatabricksModels implements vscode.LanguageModelChatProvider<Model>
       this.log("No Databricks models: run `ug configure --agents copilot` to set them up.");
       return [];
     }
-    return models.map(({ id, name, family, api, maxInputTokens, maxOutputTokens }) => ({
+    return models.map(({ id, name, family, api, maxInputTokens, maxOutputTokens, reasoningEfforts }) => ({
       id,
       api,
+      reasoningEfforts,
       name: name ?? id,
       // Copilot Chat tunes its prompts and tools by family, so this is the model's own name.
       family: family ?? id.split(".").pop() ?? id,
@@ -173,6 +205,7 @@ export class DatabricksModels implements vscode.LanguageModelChatProvider<Model>
       maxInputTokens: maxInputTokens ?? 128_000,
       maxOutputTokens: maxOutputTokens ?? 32_000,
       capabilities: { toolCalling: true, imageInput: api !== "completions" || id.includes("claude") },
+      ...(reasoningEfforts?.length ? { configurationSchema: reasoningEffortSchema(reasoningEfforts) } : {}),
     }));
   }
 
@@ -185,7 +218,13 @@ export class DatabricksModels implements vscode.LanguageModelChatProvider<Model>
   ): Promise<void> {
     const { workspace, authCommand, provider } = this.settings();
     this.tokens ??= new Tokens(authCommand, (expiresAt) => this.log(`Fetched a Databricks token (expires ${new Date(expiresAt).toISOString()})`));
-    const turn = { model: model.id, messages, tools: options.tools ?? [], toolRequired: options.toolMode === vscode.LanguageModelChatToolMode.Required };
+    const turn = {
+      model: model.id,
+      messages,
+      tools: options.tools ?? [],
+      toolRequired: options.toolMode === vscode.LanguageModelChatToolMode.Required,
+      effort: selectedEffort(model, options),
+    };
     const abort = new AbortController();
     const cancelled = token.onCancellationRequested(() => abort.abort());
     const headers = {

@@ -47,6 +47,7 @@ from ucode.agents.copilot import (
     managed_http_headers,
     model_labels,
     provider_service_catalog,
+    reasoning_efforts,
     resolve_copilot_model,
     unservable_static_models,
     uses_seat_relay,
@@ -341,6 +342,8 @@ def _model_entry(model: CopilotModel, name: str) -> dict[str, object]:
     # Models without known limits get the extension's 128K-in, 32K-out default.
     if limits := catalog_model_limits(model):
         entry["maxInputTokens"], entry["maxOutputTokens"] = limits
+    if efforts := reasoning_efforts(model):
+        entry["reasoningEfforts"] = list(efforts)
     return entry
 
 

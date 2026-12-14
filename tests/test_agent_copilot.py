@@ -1070,7 +1070,7 @@ class TestRenderProvidersConfig:
             ("databricks-completions", "completions")
         ]
 
-    def test_models_carry_claude_settings_and_limits(self):
+    def test_models_carry_claude_settings_limits_and_reasoning_efforts(self):
         config = copilot.render_providers_config(catalog(SONNET, GPT), PROXY, "secret")
 
         assert config["models"] == [
@@ -1082,12 +1082,24 @@ class TestRenderProvidersConfig:
                 "modelId": "claude-sonnet-5.5",
                 "maxPromptTokens": 872_000,
                 "maxOutputTokens": 128_000,
+                "capabilities": {
+                    "supports": {
+                        "reasoningEffort": True,
+                        "reasoning_effort": ["low", "medium", "high", "xhigh", "max"],
+                    }
+                },
             },
             {
                 "id": "gpt-5-4",
                 "provider": "databricks-responses",
                 "wireModel": GPT,
                 "name": "GPT 5.4",
+                "capabilities": {
+                    "supports": {
+                        "reasoningEffort": True,
+                        "reasoning_effort": ["low", "medium", "high", "xhigh"],
+                    }
+                },
             },
         ]
 
@@ -1153,8 +1165,25 @@ class TestRenderProvidersConfig:
                 "modelId": "claude-sonnet-4.6",
                 "maxPromptTokens": 872_000,
                 "maxOutputTokens": 128_000,
+                "capabilities": {
+                    "supports": {
+                        "reasoningEffort": True,
+                        "reasoning_effort": ["low", "medium", "high", "max"],
+                    }
+                },
             }
         ]
+
+    def test_models_without_known_efforts_declare_none(self):
+        models = [
+            copilot.CopilotModel("system.ai.claude-haiku-4-5", "anthropic"),
+            copilot.CopilotModel("system.ai.gpt-5-2-codex", "responses"),
+            copilot.CopilotModel("main.default.my_service", "responses"),
+        ]
+
+        entries = copilot.render_providers_config(models, PROXY, "secret")["models"]
+
+        assert [entry.get("capabilities") for entry in entries] == [None, None, None]
 
     def test_gpt_gets_its_listed_limits(self):
         model = copilot.CopilotModel(GPT, "responses", (922_000, 128_000))
@@ -2694,3 +2723,82 @@ class TestExternalClaudeModel:
     )
     def test_targets_that_do_not_name_a_claude_model_behave_as_themselves(self, target):
         assert copilot.external_claude_model(target) is None
+
+
+class TestReasoningEfforts:
+    @pytest.mark.parametrize(
+        ("model", "wire", "efforts"),
+        [
+            ("system.ai.claude-opus-5-5", "anthropic", ("low", "medium", "high", "xhigh", "max")),
+            ("system.ai.claude-opus-4-7", "anthropic", ("low", "medium", "high", "xhigh", "max")),
+            ("claude-opus-4.8", "anthropic", ("low", "medium", "high", "xhigh", "max")),
+            ("system.ai.claude-sonnet-4-6", "anthropic", ("low", "medium", "high", "max")),
+            ("system.ai.claude-opus-4-5", "anthropic", None),
+            ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "anthropic", None),
+            ("system.ai.gpt-5", "responses", ("minimal", "low", "medium", "high")),
+            ("system.ai.gpt-5-mini", "responses", ("minimal", "low", "medium", "high")),
+            ("system.ai.gpt-5-1", "responses", ("low", "medium", "high")),
+            ("system.ai.gpt-5-5", "responses", ("low", "medium", "high", "xhigh")),
+            ("gpt-5.4-mini", "responses", ("low", "medium", "high", "xhigh")),
+            ("system.ai.gpt-5-5-pro", "responses", ("medium", "high", "xhigh")),
+            ("system.ai.gpt-6-2-sol", "responses", ("low", "medium", "high", "xhigh", "max")),
+            ("system.ai.o3", "responses", ("low", "medium", "high")),
+            ("system.ai.gpt-5-2-codex", "responses", None),
+            ("system.ai.glm-5-3", "completions", None),
+            ("system.ai.gpt-4-1", "completions", None),
+        ],
+    )
+    def test_levels_the_backend_accepts(self, model, wire, efforts):
+        assert copilot.reasoning_efforts(copilot.CopilotModel(model, wire)) == efforts
+
+    def test_a_service_takes_its_served_models_levels(self):
+        model = copilot.CopilotModel(
+            "main.default.reviewer", "anthropic", served_model="system.ai.claude-sonnet-4-6"
+        )
+
+        assert copilot.reasoning_efforts(model) == ("low", "medium", "high", "max")
+
+
+class TestReasoningEffortClamper:
+    clamp = staticmethod(
+        copilot.reasoning_effort_clamper(
+            [
+                copilot.CopilotModel(GPT, "responses"),
+                copilot.CopilotModel("system.ai.claude-sonnet-4-6", "anthropic"),
+                copilot.CopilotModel("system.ai.glm-5-3", "completions"),
+            ]
+        )
+    )
+
+    def test_moves_an_effort_the_model_lacks_to_the_next_lower_one(self):
+        body = json.dumps({"model": GPT, "reasoning": {"effort": "max", "summary": "auto"}})
+
+        assert json.loads(self.clamp("/ai-gateway/mlflow/v1/responses", body.encode())) == {
+            "model": GPT,
+            "reasoning": {"effort": "xhigh", "summary": "auto"},
+        }
+        claude = json.dumps(
+            {"model": "system.ai.claude-sonnet-4-6", "output_config": {"effort": "xhigh"}}
+        )
+        assert json.loads(self.clamp("/ai-gateway/anthropic/v1/messages", claude.encode()))[
+            "output_config"
+        ] == {"effort": "high"}
+        minimal = json.dumps({"model": GPT, "reasoning": {"effort": "minimal"}})
+        assert json.loads(self.clamp("/ai-gateway/mlflow/v1/responses", minimal.encode()))[
+            "reasoning"
+        ] == {"effort": "low"}
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"model": GPT, "reasoning": {"effort": "high"}},
+            {"model": GPT, "reasoning": {"effort": "none"}},
+            {"model": "system.ai.glm-5-3", "reasoning_effort": "max"},
+            {"model": "unknown", "reasoning": {"effort": "max"}},
+            {"model": GPT, "input": "no effort"},
+        ],
+    )
+    def test_keeps_any_other_body_byte_for_byte(self, body):
+        raw = json.dumps(body).encode()
+
+        assert self.clamp("/ai-gateway/mlflow/v1/responses", raw) is raw
