@@ -157,7 +157,10 @@ def prepare_task(capability, desktop):
         "prompt": f"Task {uuid.uuid4().hex[:8]}. {prompt}",
     }
     if not capability.startswith("routing-"):
-        task["expected"] = f"{capability}-proof-{uuid.uuid4().hex[:12]}"
+        # Hyphen-separated groups keep the copied token sequence short; one model repeated part of an
+        # unbroken hex run.
+        nonce = uuid.uuid4().hex
+        task["expected"] = f"{capability}-proof-{nonce[:4]}-{nonce[4:8]}-{nonce[8:12]}"
     if expected_model := os.environ.get("UG_COWORK_VERIFY_MODEL"):
         task["expectedModel"] = expected_model
     if capability in {"file", "routing-on", "routing-off"}:
@@ -169,6 +172,7 @@ def prepare_task(capability, desktop):
             task.update(
                 folder=str(folder),
                 expectedFile=str(path),
+                prompt=task["prompt"].replace("{file}", str(path)),
             )
         else:
             enabled = capability == "routing-on"

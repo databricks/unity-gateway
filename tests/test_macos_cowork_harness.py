@@ -1864,7 +1864,7 @@ def test_prepared_task_prompts_have_distinct_nonces(harness, tasks, monkeypatch,
     for task in (first, second):
         prefix, prompt = task["prompt"].split(". ", 1)
         assert re.fullmatch(r"Task [0-9a-f]{8}", prefix)
-        assert prompt == base
+        assert prompt == base.replace("{file}", task.get("expectedFile", ""))
         assert not task.get("expected") or task["expected"] not in task["prompt"]
     assert first["prompt"] != second["prompt"]
 

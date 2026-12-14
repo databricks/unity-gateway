@@ -331,6 +331,15 @@ omitting the flag keeps the saved choice). An explicit `ug configure` then also 
 restores it only if that deny list wasn't edited since. ug never writes the deny to the managed file.
 Relayed launches are unaffected.
 
+### Default-model reporting for Claude Code
+
+A `ug claude` launch sends `default_model` to the gateway, routed or not. It requires the managed
+recipe mod, which bare or `--global` `ug configure` (or a managed run) installs; `--user` and
+`UG_SKIP_OS_SETTINGS=1` runs install no machine-wide files. The field is the session's configured
+default model — the workspace's managed default, else what Claude's own settings files set — absent
+when none resolves, and a `--model` never feeds it. Relayed launches send it too. The resolution
+rules live in [docs/claude-mod.md](docs/claude-mod.md).
+
 ### TLS certificates behind an inspection proxy
 
 `ug`'s own HTTPS requests verify servers against the operating system's trust store (Keychain on

@@ -10,6 +10,8 @@ harness module supplies just its own per-event hook groups.
 
 from __future__ import annotations
 
+from ucode.workspace import workspace_id_args
+
 
 def sync_managed_hooks(doc: dict, marker: str, groups: dict[str, list[dict]]) -> None:
     """Replace ucode's marked hooks with ``groups``, preserving user hooks."""
@@ -60,3 +62,26 @@ def remove_managed_hooks(doc: dict, marker: str) -> bool:
     if not hooks:
         doc.pop("hooks", None)
     return changed
+
+
+def route_args(state: dict, models: list[str]) -> list[str]:
+    """The workspace, auth and model options of a command that routes a prompt.
+
+    One builder serves both agents' hooks and the orchestrator's module hook, so no
+    routing argv can drift from another. The provider rides the neutral
+    ``launch_provider`` key; each caller maps its own launch spelling onto it.
+    """
+    workspace = str(state.get("workspace") or "")
+    args = ["--host", workspace, *workspace_id_args(workspace)]
+    profile = state.get("profile")
+    if isinstance(profile, str) and profile:
+        args += ["--profile", profile]
+    if state.get("use_pat"):
+        args.append("--use-pat")
+    provider = state.get("launch_provider")
+    if isinstance(provider, str) and provider:
+        args += ["--provider", provider]
+    for model in models:
+        if isinstance(model, str) and model:
+            args += ["--model", model]
+    return args

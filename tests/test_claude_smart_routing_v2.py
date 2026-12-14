@@ -15,7 +15,11 @@ from unittest.mock import ANY, Mock, patch
 
 import pytest
 
-from tests.conftest import assert_poll_hold_hook, metric_observations
+from tests.conftest import (
+    _write_launch_price_cache,
+    assert_poll_hold_hook,
+    metric_observations,
+)
 from ucode import (
     claude_answer_delivery,
     custom_oauth,
@@ -928,6 +932,14 @@ class TestFirstPromptHook:
         from ucode.smart_routing import prompt_route as prompt_route_module
 
         monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *a, **_k: "token")
+        # A priced root, so a routed pick can win the price gate instead of the
+        # missing-price pre-check stopping the route.
+        from ucode.constants import SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR
+
+        monkeypatch.setenv(
+            SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "databricks-claude-opus-5-5"
+        )
+        _write_launch_price_cache(monkeypatch)
 
     def test_held_claude_session_routes_nothing(self, tmp_path, monkeypatch, routed_claude_session):
         """A held session's module hook routes nothing and emits main's standing output.
@@ -958,8 +970,11 @@ class TestFirstPromptHook:
                 "prompt": prompt,
             }
             held = orchestrator.hook_output(payload, agent="claude", launch=launch)
-            # Exactly main's standing output: the same call with no launch at all.
+            # Exactly main's standing output: the same call with no launch at all,
+            # real and carrying the standing marker.
+            assert held is not None
             assert held == orchestrator.hook_output(payload, agent="claude")
+            assert orchestrator.CONTEXT_ID_PREFIX in held["hookSpecificOutput"]["additionalContext"]
         assert routed == []
         # No routing state is left behind: the standing flow is all that ran.
         assert not list(session_env.session_env_path().parent.glob("orchestrator-prompt-routed-*"))
@@ -983,10 +998,9 @@ class TestFirstPromptHook:
             payload, agent="claude", launch={"host": "https://w", "models": ["x"]}
         )
         assert routed == ["fix the parser"]
-        # Without prices the pick is priced as native, which still proves the route:
-        # the turn got the routed instruction, not the standing output.
+        # The priced pick wins the gate: the turn got the delegate instruction.
         assert (
-            orchestrator.NATIVE_TURN_INSTRUCTION
+            orchestrator.PROMPT_DELEGATE_CONTEXT["claude"]
             in output["hookSpecificOutput"]["additionalContext"]
         )
 

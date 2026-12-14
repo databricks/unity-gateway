@@ -19,7 +19,7 @@ from pathlib import Path
 
 from ucode.databricks import build_auth_token_argv
 from ucode.smart_routing import claude_poll_hold, hooks
-from ucode.workspace import workspace_id_args
+from ucode.smart_routing.hooks import route_args
 
 ROUTING_HOOK_COMMAND_MARKER = "claude-router-hook"
 ROUTE_FIRST_PROMPT_EVENT = "route-first-prompt"
@@ -178,23 +178,19 @@ def routing_hook_argv(state: dict, event: str) -> list[str]:
     ]
     if event not in MOD_EVENTS:
         return argv
-    argv += ["--host", workspace, *workspace_id_args(workspace)]
-    profile = state.get("profile")
-    if isinstance(profile, str) and profile:
-        argv += ["--profile", profile]
-    if state.get("use_pat"):
-        argv.append("--use-pat")
-    provider = state.get("_claude_launch_provider")
-    if isinstance(provider, str) and provider:
-        argv += ["--provider", provider]
     # The route-subagent hook resolves the router's chosen arm back to a routable
-    # workspace id, so it needs the discovered claude model ids.
+    # workspace id, so it needs the discovered claude model ids; both agents' hooks
+    # build their options with the one shared builder.
     claude_models = state.get("claude_models")
-    if isinstance(claude_models, dict):
-        for model in claude_models.values():
-            if isinstance(model, str) and model:
-                argv += ["--model", model]
-    return argv
+    models = (
+        [model for model in claude_models.values() if isinstance(model, str) and model]
+        if isinstance(claude_models, dict)
+        else []
+    )
+    return [
+        *argv,
+        *route_args({**state, "launch_provider": state.get("_claude_launch_provider")}, models),
+    ]
 
 
 def _routing_command_hook(argv: list[str], *, timeout: int = 35, status: str | None = None) -> dict:

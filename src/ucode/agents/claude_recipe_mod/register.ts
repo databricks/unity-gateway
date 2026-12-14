@@ -1,5 +1,7 @@
 import type { EngineInterface, On } from 'claude-code';
-import { DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD } from './constants.ts';
+import {
+  DEFAULT_MODEL_FIELD, DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD,
+} from './constants.ts';
 import { mergeExtraBody } from './extra-body.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 
@@ -8,9 +10,8 @@ import { isRoutingEnabled } from './routing-state.ts';
 // beside ug-headers as the organization's mod and lists it with it in the managed prepend tier.
 // A `/smart-router` toggle lands in the environment during its command, and this mod re-reads
 // the flags on every turn step, so the next request carries it whatever the order of the mods.
-// Only the recipe field in the request body is managed; other fields and unrouted bodies are left
-// untouched. The mod also tags Claude's entrypoint for published configurations, which enable
-// the recipe mod without the launch-header mod.
+// Only the recipe and `default_model` body fields are managed, and neither is ever removed.
+// The mod also tags Claude's entrypoint for published configurations.
 
 // Preserve Claude's entrypoint for gateway interaction-mode parsing.
 export function withEntrypoint(headers: string | undefined, interactive: boolean | undefined, runningVersion?: string): string | undefined {
@@ -84,35 +85,48 @@ async function childStateKey($: EngineInterface, agentId: string): Promise<strin
   return `cowork:${await $.session.id()}:${agentId}`;
 }
 
-async function apply($: EngineInterface, flags?: Record<string, unknown> | null, recordDisabledRecipe = false): Promise<void> {
+async function apply(
+  $: EngineInterface,
+  flags?: Record<string, unknown> | null,
+  recordDisabledRecipe = false,
+): Promise<void> {
   if (flags === undefined) flags = await routingFlags($);
-  if (flags === null) return;
+  const rawDefaultModel = await $.env.get('UG_CLAUDE_DEFAULT_MODEL');
+  const defaultModel = typeof rawDefaultModel === 'string' ? rawDefaultModel.trim() : '';
+  // A ug launch carries routing flags or its default-model marker; neither means the
+  // session is not ug's, and its body is left alone. The marker is inherited by a plain
+  // claude subprocess of a ug session, which counts as part of that session.
+  if (flags === null && !defaultModel) return;
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
-  let recipe: string;
-  if (isRoutingEnabled(flags)) {
-    const configured = await $.env.get('SMART_ROUTER_NAME');
-    recipe = typeof configured === 'string' && configured.trim() ? configured : DEFAULT_RECIPE;
-  } else if (recordDisabledRecipe) {
-    // Explicit task controls record off even when a settings reload dropped the recipe field.
-    recipe = DISABLED_RECIPE;
-  } else {
-    // Only replace a recipe that is already there: a session that never routed keeps its body.
-    try {
-      const body = JSON.parse(current ?? '{}');
-      if (!body || typeof body !== 'object' || Array.isArray(body) || !(RECIPE_FIELD in body)) {
-        return;
-      }
-    } catch {
-      return;
-    }
-    recipe = DISABLED_RECIPE;
-  }
-  let merged: string;
+  let body: Record<string, unknown>;
   try {
-    merged = mergeExtraBody(current, {[RECIPE_FIELD]: recipe});
+    const parsed: unknown = current ? JSON.parse(current) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    body = parsed as Record<string, unknown>;
   } catch {
     return; // A caller body that is not a JSON object is left alone.
   }
+  // The recipe: a routed session carries one, a disabled session only rewrites one already
+  // there, and a body ug never routed gains none. `flags !== null` is checked directly so
+  // strict TypeScript narrows `flags` past its reassignment above.
+  let recipe: string | undefined;
+  if (flags !== null && isRoutingEnabled(flags)) {
+    const configured = await $.env.get('SMART_ROUTER_NAME');
+    recipe = typeof configured === 'string' && configured.trim() ? configured : DEFAULT_RECIPE;
+  } else if (flags !== null && recordDisabledRecipe) {
+    // Explicit task controls record off even when a settings reload dropped the recipe field;
+    // a session carrying only the marker never routed, so nothing is recorded for it.
+    recipe = DISABLED_RECIPE;
+  } else if (flags !== null && RECIPE_FIELD in body) {
+    recipe = DISABLED_RECIPE;
+  }
+  // An empty marker sets nothing, so a caller's `default_model` stays.
+  const fields: Record<string, unknown> = {};
+  if (recipe !== undefined && body[RECIPE_FIELD] !== recipe) fields[RECIPE_FIELD] = recipe;
+  if (defaultModel && body[DEFAULT_MODEL_FIELD] !== defaultModel) fields[DEFAULT_MODEL_FIELD] = defaultModel;
+  // Nothing added or removed leaves the caller's body byte-identical.
+  if (Object.keys(fields).length === 0) return;
+  const merged = mergeExtraBody(current, fields);
   if (merged !== current) await $.env.set('CLAUDE_CODE_EXTRA_BODY', merged);
 }
 

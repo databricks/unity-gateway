@@ -351,6 +351,97 @@ def claude_token_limits(model: str) -> tuple[int, int] | None:
     return _CLAUDE_200K_TOKENS
 
 
+REASONING_EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_CLAUDE_VERSION_PATTERN = re.compile(r"^claude-[a-z]+-(\d+)(?:-(\d{1,2}))?(?!\d)")
+_GPT_VERSION_PATTERN = re.compile(r"^gpt-(\d+)(?:[.-](\d{1,2}))?(?![\d.])")
+
+
+def _effort_ladder(top: str, bottom: str = "low") -> tuple[str, ...]:
+    order = REASONING_EFFORT_ORDER
+    return order[order.index(bottom) : order.index(top) + 1]
+
+
+def reasoning_efforts(model: CopilotModel) -> tuple[str, ...] | None:
+    """The reasoning efforts ``model``'s backend accepts, lowest first, or None when ug doesn't
+    know them or keeps Copilot from sending one (Chat Completions)."""
+    name = bare_model_name(model.catalog_name).lower()
+    if model.wire == WIRE_ANTHROPIC:
+        version = _CLAUDE_VERSION_PATTERN.match(
+            _DOTTED_VERSION_PATTERN.sub("-", claude_model_name(name))
+        )
+        if version is None:
+            return None
+        release = (int(version.group(1)), int(version.group(2) or 0))
+        # Older Claude models reject adaptive thinking, which carries the effort.
+        if release < (4, 6):
+            return None
+        return ("low", "medium", "high", "max") if release == (4, 6) else _effort_ladder("max")
+    if model.wire != WIRE_RESPONSES:
+        return None
+    if _O_SERIES_PATTERN.match(name):
+        return _effort_ladder("high")
+    version = _GPT_VERSION_PATTERN.match(name)
+    if version is None or "codex" in name or "-chat" in name:
+        return None
+    release = (int(version.group(1)), int(version.group(2) or 0))
+    if release < (5, 0):
+        return None
+    if name.endswith("-pro") or "-pro-" in name:
+        return ("high",) if release == (5, 0) else _effort_ladder("xhigh", "medium")
+    if release == (5, 0):
+        return _effort_ladder("high", "minimal")
+    if release == (5, 1):
+        return ("none", *_effort_ladder("high"))
+    # Whether 5.6+ accepts `none` depends on the variant.
+    return ("none", *_effort_ladder("xhigh")) if release <= (5, 5) else _effort_ladder("max")
+
+
+def reasoning_effort_supports(efforts: tuple[str, ...]) -> dict[str, Any]:
+    """A provider model's ``capabilities.supports`` that offers ``efforts`` in Copilot's picker."""
+    # The typed BYOK schema has only the boolean; the runtime reads the levels from the
+    # `reasoning_effort` list Copilot's own catalog uses, and offers none without it.
+    return {"reasoningEffort": True, "reasoning_effort": list(efforts)}
+
+
+def clamp_reasoning_effort(effort: str, efforts: tuple[str, ...]) -> str:
+    """The highest of ``efforts`` that isn't above ``effort``, else the lowest."""
+    order = REASONING_EFFORT_ORDER
+    if effort in efforts or effort not in order:
+        return effort
+    # `none` turns reasoning off, so a level never moves down to it.
+    levels = [level for level in efforts if level != "none"] or list(efforts)
+    below = [level for level in levels if order.index(level) < order.index(effort)]
+    return below[-1] if below else levels[0]
+
+
+def reasoning_effort_clamper(catalog: Iterable[CopilotModel]) -> Callable[[str, bytes], bytes]:
+    """A proxy body rewriter that moves a reasoning effort the request's model doesn't accept to
+    one it does: ``--reasoning-effort`` and Copilot's settings aren't checked against a model's
+    levels, and the gateway passes the effort through to a backend that rejects it."""
+    efforts = {model.id: levels for model in catalog if (levels := reasoning_efforts(model))}
+
+    def clamp(_path: str, body: bytes) -> bytes:
+        if b'"effort"' not in body:
+            return body
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            return body
+        levels = efforts.get(payload.get("model")) if isinstance(payload, dict) else None
+        if levels is None:
+            return body
+        changed = False
+        for key in ("reasoning", "output_config"):
+            setting = payload.get(key)
+            if isinstance(setting, dict) and isinstance(setting.get("effort"), str):
+                clamped = clamp_reasoning_effort(setting["effort"], levels)
+                changed = changed or clamped != setting["effort"]
+                setting["effort"] = clamped
+        return json.dumps(payload).encode() if changed else body
+
+    return clamp
+
+
 def catalog_model_limits(model: CopilotModel) -> tuple[int, int] | None:
     """Copilot's ``(maxPromptTokens, maxOutputTokens)`` for ``model``, or None to keep its defaults.
 
@@ -869,6 +960,8 @@ def render_providers_config(
             entry["modelId"] = catalog_id
         if limits := catalog_model_limits(model):
             entry["maxPromptTokens"], entry["maxOutputTokens"] = limits
+        if efforts := reasoning_efforts(model):
+            entry["capabilities"] = {"supports": reasoning_effort_supports(efforts)}
         models.append(entry)
     return {"providers": providers, "models": models}
 
@@ -1710,6 +1803,7 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
         # reject it for GPT before 5, GLM 5.3 rejects `none`, and GLM and Kimi think less at `high`
         # than without it.
         dropped_chat_completions_fields=("reasoning_effort",),
+        body_rewriter=reasoning_effort_clamper(catalog),
         bad_request_rewriter=recognizable_context_overflow,
         allowed_path_prefixes=(*gateway_proxy.GATEWAY_MODEL_PATH_PREFIXES, *otel_paths),
         discarded_paths=(OTEL_METRICS_PATH,) if tracing else (),

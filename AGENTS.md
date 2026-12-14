@@ -56,21 +56,34 @@ Tests live in `tests/`.
 
 ## Releasing
 
-Releases are cut by the [Release workflow](.github/workflows/release.yml): run it manually
-from `main` with the version (e.g. `0.2.2`). It runs the full CI gate, proves the tag
-builds (`uv build --no-sources --build-constraint build-constraints.txt --require-hashes`,
+Releases are cut by the [Release workflow](.github/workflows/release.yml). It runs on a
+schedule weekdays at 15:00 UTC (schedule only): it bumps the patch version of the newest
+stable tag (0.2.3 → 0.2.4 → …), skipping itself when any `v*` tag — stable or pre-release
+— already points at `main`'s head. A manual dispatch from `main` requires an explicit
+version, including pre-releases (a tag such as `v0.2.2rc1` is created and the GitHub
+Release is marked as a pre-release). The workflow runs the full CI gate, proves
+the tag builds (`uv build --no-sources --build-constraint build-constraints.txt --require-hashes`,
 `twine check --strict`, and wheel/sdist smoke tests; the build environment is hash-pinned by
 `build-constraints.txt` — regenerate it when the build-system requirements in
 `pyproject.toml` change; see the file's header), and only then tags `v<version>` and
 creates the GitHub Release. If the GitHub-release job fails after tagging, use
 "Re-run failed jobs" on the same run — re-dispatching would fail validation because
-the tag already exists.
+the tag already exists. If a manual release and the scheduled run collide, one queued
+run may be dropped — check Actions and re-dispatch. The PyPI page text comes from
+PYPI.md; keep its links absolute and leave README.md as the GitHub-facing readme.
 
 Publishing to PyPI happens afterwards through the central
-`databricks/secure-public-registry-releases-eng` pipeline (its `release-unity-gateway.yml`,
-onboarding pending): run it with ref `v<version>`, following its dry-run → TestPyPI → PyPI
-sequence. The central build must fetch full git history and tags (uv-dynamic-versioning
-derives the version from tags) and use the same build command as our Release workflow.
+`databricks/secure-public-registry-releases-eng` pipeline (its `release-unity-gateway.yml`):
+run it with ref `v<version>`, following its dry-run → TestPyPI → PyPI sequence — the
+TestPyPI publish is automatic, the PyPI publish needs approval from the `pypi-unity-gateway`
+environment reviewers, and release status posts in #ug-release. The central build must
+fetch full git history and tags (uv-dynamic-versioning derives the version from tags) and
+use the same build command as our Release workflow.
+
+To pause the automatic schedule: Actions → Release → "…" → Disable workflow, or
+`gh workflow disable release.yml`. Tags are immutable by ruleset, so a bad release is
+never re-tagged or version-reused: yank the distribution on PyPI and cut a new patch
+with a manual dispatch.
 
 ## CLI performance metrics
 
@@ -386,7 +399,7 @@ Fields live in `~/.claude/ucode-settings.json` and the OS-managed settings file 
 | Smart Router Orchestrator hooks | Merge | Merge | Launch-only `UserPromptSubmit` and compact/resume `SessionStart` handlers, plus a Claude `SessionEnd` handler — registered for every routed session, since it also removes the mod-route dedupe markers routing writes with the feature off — that removes the session's orchestrator state files (recorded task, picks, delegation marker, root-model record, spawn history, and mod-route markers), for smart-routed sessions with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`; read the same session controls as routing. Claude's prompt handler sends a one-line reminder when the active branch already has the context since compaction. Resume records a fresh session-scoped epoch; the first prompt delivers the full context even when rewind discards SessionStart output, then later prompts use reminders |
 | `parentSettingsBehavior` | Create/replace | Create/replace | Managed file only: `"merge"`, so Claude Desktop layers its own policy for Cowork and Chat under this file instead of dropping it (and stops warning about it). Like the header mod, only `ug configure` adds it and a plain launch never does; an administrator's own value is kept. Revert removes it |
 | Header mod | Merge | Merge | Managed file only, Linux, macOS, and Windows: `extraKnownMarketplaces.ucode-managed`, `enabledPlugins["ug-headers@ucode-managed"]`, and `ug-headers@ucode-managed` first in `prependPlugins` (an unset list becomes the mod plus `sec-default@builtin`). The mod's files live in an administrator-only `ucode-plugins` folder beside the managed file and add `UG_HEADERS` to each request. Installed, upgraded, and enabled only by `ug configure` (a terminal, or in place over an existing managed file through `sudo -n`; on Windows, elevated), never by a launch (even with `UG_HEADERS`, which instead warns when no header mod is enabled: neither ug's, current, nor another tool's enabled `ug-headers@` plugin such as Isaac's), so a launch writes no machine-wide files and another writer of the file that drops them isn't fought on every launch. The entries are written only once the files are in place; revert removes both, keeping `sec-default@builtin` when an admin has extended the list |
-| Recipe mod | Merge | Merge | Managed file only, Linux, macOS, and Windows: `enabledPlugins["ug-smart-router-recipe@ucode-managed"]` and that mod beside `ug-headers@ucode-managed` in `prependPlugins` (an unset list becomes both mods plus `sec-default@builtin`). The mod's files ship in the header mod's `ucode-plugins` marketplace folder, and it alone writes the smart-router recipe into `CLAUDE_CODE_EXTRA_BODY`: the session mod never touches that variable, which Claude 2.1.331's guard denies to the user tier, so a machine without this mod simply sends no recipe. It also tags ug's `User-Agent` in `ANTHROPIC_CUSTOM_HEADERS` with `claude-code/<version>` and the `cli` or `sdk-cli` entrypoint before the platform suffix using `session.start` interactivity, and reapplies it on each turn; admin UAs and sessions with no valid version or known interactivity remain unchanged. It re-reads routing flags on each turn, so toggles reach the next request. Installed and enabled by `ug configure` like the header mod, and by a managed run, which enables only this mod (not per-launch `UG_HEADERS`) ahead of `sec-default@builtin` while keeping the administrator's entries; revert removes its entries with the header mod's |
+| Recipe mod | Merge | Merge | Managed file only, Linux, macOS, and Windows: `enabledPlugins["ug-smart-router-recipe@ucode-managed"]` and that mod beside `ug-headers@ucode-managed` in `prependPlugins` (an unset list becomes both mods plus `sec-default@builtin`). The mod's files ship in the header mod's `ucode-plugins` marketplace folder, and it alone writes the smart-router recipe into `CLAUDE_CODE_EXTRA_BODY`: the session mod never touches that variable, which Claude 2.1.331's guard denies to the user tier, so a machine without this mod simply sends no recipe. It owns the root `default_model` field the same way — a ug-launched session sends `default_model`, its configured default model (see docs/claude-mod.md), when the marker is non-empty; it never removes a caller's `default_model`, and other fields and sessions ug did not launch stay untouched. It also tags ug's `User-Agent` in `ANTHROPIC_CUSTOM_HEADERS` with `claude-code/<version>` and the `cli` or `sdk-cli` entrypoint before the platform suffix using `session.start` interactivity, and reapplies it on each turn; admin UAs and sessions with no valid version or known interactivity remain unchanged. It re-reads routing flags on each turn, so toggles reach the next request. Installed and enabled by `ug configure` like the header mod, and by a managed run, which enables only this mod (not per-launch `UG_HEADERS`) ahead of `sec-default@builtin` while keeping the administrator's entries; revert removes its entries with the header mod's |
 
 </details>
 

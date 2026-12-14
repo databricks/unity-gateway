@@ -64,6 +64,23 @@ def _managed_config_result(manifest: dict | None) -> SimpleNamespace:
     return SimpleNamespace(manifest=manifest)
 
 
+def isolate_default_model_settings(monkeypatch, tmp_path) -> None:
+    """Point every settings tier the default-model resolver reads at tmp_path, so the
+    machine's real files never feed a test."""
+    monkeypatch.setattr(
+        claude, "_managed_settings_path", lambda: tmp_path / "managed-settings.json"
+    )
+    monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", tmp_path / "user-settings.json")
+    monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(
+        claude,
+        "managed_file_snapshots",
+        lambda *_args: claude.ManagedFileSnapshots(None, None),
+    )
+
+
 # An admin's own picker in agent_native_config.claude_code.managed_settings: non-Claude rows
 # plus a duplicate Fable (Experimental) row, none of which the default Claude catalog covers.
 ADMIN_NATIVE_PICKER = {
@@ -4373,7 +4390,7 @@ class TestClaudeLaunch:
         ],
     )
     def test_relayed_launch_uses_refresh_proxy(
-        self, monkeypatch, state, expected_profile, options, tool_args, model_args
+        self, monkeypatch, tmp_path, state, expected_profile, options, tool_args, model_args
     ):
         calls: list[tuple] = []
 
@@ -4409,6 +4426,8 @@ class TestClaudeLaunch:
             calls.append(("proxy", workspace, port, token_provider(False)))
             return Server(), Cache(), Client()
 
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        (tmp_path / "user-settings.json").write_text(json.dumps({"model": "user.default"}))
         monkeypatch.setattr(claude, "_managed_relayed_conflicts", lambda: None)
         monkeypatch.setattr(claude, "_ensure_subscription_login", lambda: None)
         monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start_relay_proxy)
@@ -4420,7 +4439,9 @@ class TestClaudeLaunch:
         monkeypatch.setattr(claude.subprocess, "Popen", Process)
 
         with pytest.raises(SystemExit) as exc:
-            claude.launch(state, tool_args, options=options)
+            claude.launch(
+                {**state, "claude_default_model": "managed.default"}, tool_args, options=options
+            )
 
         assert exc.value.code == 0
         assert calls[0] == (
@@ -4430,6 +4451,10 @@ class TestClaudeLaunch:
             f"tok:{WS}:{expected_profile}:False",
         )
         argv = next(call[1] for call in calls if call[0] == "popen")
+        # The relayed child inherits the marker set once at launch: the workspace's managed
+        # default outranks the user file, and neither a caller's `--model` nor a budget pick
+        # ever becomes the configured default it carries.
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == "managed.default"
         model_flags = [arg for arg in argv if arg == "--model"]
         assert len(model_flags) == (1 if model_args or "--model" in tool_args else 0)
         if model_args:
@@ -4446,6 +4471,8 @@ class TestClaudeLaunch:
         native_binary.touch()
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(claude.os, "name", "nt")
+        # The simulated os.name makes pathlib build WindowsPath on Linux; not under test here.
+        monkeypatch.setattr(claude, "settings_default_model", lambda _state: None)
         monkeypatch.setattr(claude.shutil, "which", lambda _binary: str(shim))
         launch_v2 = Mock()
         monkeypatch.setattr(claude.smart_routing_v2, "launch_claude", launch_v2)
@@ -4458,12 +4485,13 @@ class TestClaudeLaunch:
 
         assert launch_v2.call_args.kwargs["binary"] == str(native_binary)
 
-    def test_default_launch_keeps_existing_auth_path(self, monkeypatch):
+    def test_default_launch_keeps_existing_auth_path(self, monkeypatch, tmp_path):
         calls: list[list[str]] = []
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.delenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, raising=False)
         monkeypatch.delenv("ANTHROPIC_DEFAULT_MODEL", raising=False)
         monkeypatch.delenv("OAUTH_TOKEN", raising=False)
+        isolate_default_model_settings(monkeypatch, tmp_path)
         monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "token")
         monkeypatch.setattr(
             claude, "exec_or_spawn", lambda argv: _capture_claude_launch(calls, argv)
@@ -4473,6 +4501,8 @@ class TestClaudeLaunch:
 
         assert os.environ["OAUTH_TOKEN"] == "token"
         assert "ANTHROPIC_DEFAULT_MODEL" not in os.environ
+        # Nothing configures a default, so the marker the recipe mod reads is empty.
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
         assert calls == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "--debug"]]
 
     def test_launch_token_fetches_with_the_launch_profile(self, tmp_path, monkeypatch):
@@ -4500,6 +4530,8 @@ class TestClaudeLaunch:
         prompt = 'keep "quotes" & pipes | and %PATH% literal'
         calls: list[list[str]] = []
         monkeypatch.setattr(claude.os, "name", "nt")
+        # The simulated os.name makes pathlib build WindowsPath on Linux; not under test here.
+        monkeypatch.setattr(claude, "settings_default_model", lambda _state: None)
         monkeypatch.setattr(claude.shutil, "which", lambda _binary: str(native_binary))
         monkeypatch.setattr(
             claude, "exec_or_spawn", lambda argv: _capture_claude_launch(calls, argv)
@@ -4554,8 +4586,9 @@ class TestClaudeLaunch:
         settings_path.write_text(
             json.dumps({"model": saved_model, "env": {"USER_SETTING": "keep"}})
         )
-        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", settings_path)
         original_settings = settings_path.read_bytes()
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", settings_path)
 
         custom_model = "system.ai.claude-opus-4-8"
         claude.launch(
@@ -4565,6 +4598,9 @@ class TestClaudeLaunch:
         )
 
         assert os.environ["ANTHROPIC_MODEL"] == custom_model
+        # The provider path's `--model` never becomes the configured default, and neither
+        # does the model ug saves in its own ucode-settings.json.
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
         assert calls[0][0:2] == ["claude", "--settings"]
         settings = json.loads(calls[0][2])
         assert settings["model"] == saved_model
@@ -4587,6 +4623,245 @@ class TestClaudeLaunch:
 
         assert calls[0][3:] == ["--model", "system.ai.claude-haiku-4-5", "--debug"]
         assert os.environ["ANTHROPIC_MODEL"] == "system.ai.claude-haiku-4-5"
+
+    def test_forwarded_model_does_not_override_the_default_model_marker(self, monkeypatch):
+        """A caller's `--model` wins on the argv but never the marker: the configured
+        default rides it, and so does a budget recommendation that differs from it."""
+        calls: list[list[str]] = []
+        monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "token")
+        monkeypatch.setattr(claude, "exec_or_spawn", lambda argv: calls.append(argv))
+
+        claude.launch(
+            {"workspace": WS, "claude_default_model": "managed.default"},
+            ["--model", "caller-model", "--debug"],
+            options=LaunchOptions(launch_model="budget.pick"),
+        )
+
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == "managed.default"
+        # ug's own model flag is dropped; the forwarded one reaches Claude.
+        assert calls[0][3:] == ["--model", "caller-model", "--debug"]
+
+    def test_routed_launch_inherits_the_default_model_marker(self, monkeypatch):
+        """The routed child inherits the marker from the launch's environment, and it never
+        carries ug's own `--model` or a budget pick: the managed default wins."""
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+        launch_v2 = Mock()
+        monkeypatch.setattr(v2, "launch_claude", launch_v2)
+
+        claude.launch(
+            {"workspace": WS, "claude_default_model": "managed.default"},
+            ["--resume", "session-1"],
+            options=LaunchOptions(
+                launch_smart_routing=True,
+                user_pinned_model="caller-model",
+                launch_model="budget.pick",
+            ),
+        )
+
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == "managed.default"
+        assert launch_v2.call_args.kwargs["launch_model"] == "caller-model"
+
+    def test_default_model_marker_degrades_to_empty_when_resolution_raises(self, monkeypatch):
+        """A reporting marker never blocks a launch: a resolution error leaves it empty."""
+        monkeypatch.setenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, "stale.model")
+        monkeypatch.setattr(
+            claude, "settings_default_model", Mock(side_effect=FileNotFoundError("cwd"))
+        )
+
+        claude._set_default_model_marker({})
+
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
+
+    def test_nested_launch_clears_an_inherited_body_default_model(self, monkeypatch):
+        """A nested `ug claude` with no default of its own strips the parent ug session's
+        inherited `default_model` — only when it matches the parent's marker — leaving every
+        other body field, or a body with nothing else, alone."""
+        monkeypatch.setattr(claude, "settings_default_model", lambda _state: None)
+        monkeypatch.setenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, "parent.model")
+        monkeypatch.setenv(
+            "CLAUDE_CODE_EXTRA_BODY",
+            '{"default_model":"parent.model","caller_field":"keep"}',
+        )
+
+        claude._set_default_model_marker({})
+
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
+        assert json.loads(os.environ["CLAUDE_CODE_EXTRA_BODY"]) == {"caller_field": "keep"}
+
+        # A body carrying only the stale default is dropped entirely.
+        monkeypatch.setenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, "parent.model")
+        monkeypatch.setenv("CLAUDE_CODE_EXTRA_BODY", '{"default_model":"parent.model"}')
+        claude._set_default_model_marker({})
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
+        assert "CLAUDE_CODE_EXTRA_BODY" not in os.environ
+
+        # A caller's own `default_model` that matches nothing ug wrote stays.
+        monkeypatch.setenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, "parent.model")
+        monkeypatch.setenv("CLAUDE_CODE_EXTRA_BODY", '{"default_model":"caller.model"}')
+        claude._set_default_model_marker({})
+        assert json.loads(os.environ["CLAUDE_CODE_EXTRA_BODY"]) == {"default_model": "caller.model"}
+
+    def test_standalone_launch_preserves_a_caller_default_model(self, monkeypatch):
+        """A standalone `ug claude` never touches a caller-set `default_model`: with no
+        prior marker there is nothing to clear."""
+        monkeypatch.setattr(claude, "settings_default_model", lambda _state: None)
+        monkeypatch.delenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, raising=False)
+        monkeypatch.setenv(
+            "CLAUDE_CODE_EXTRA_BODY",
+            '{"default_model":"caller.model","caller_field":"keep"}',
+        )
+
+        claude._set_default_model_marker({})
+
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
+        assert json.loads(os.environ["CLAUDE_CODE_EXTRA_BODY"]) == {
+            "default_model": "caller.model",
+            "caller_field": "keep",
+        }
+
+    @pytest.mark.parametrize(
+        ("state", "files", "expected"),
+        [
+            pytest.param(
+                {"claude_default_model": "managed.default"},
+                {"user-settings.json": {"model": "user.model"}},
+                "managed.default",
+                id="workspace-default-outranks-files",
+            ),
+            pytest.param(
+                {},
+                {"user-settings.json": {"model": "user.model"}},
+                "user.model",
+                id="user-file-model",
+            ),
+            pytest.param(
+                {},
+                {
+                    "user-settings.json": {
+                        "model": "file.model",
+                        "env": {"ANTHROPIC_MODEL": "env.model"},
+                    }
+                },
+                "env.model",
+                id="env-model-ahead-of-model-in-one-file",
+            ),
+            pytest.param(
+                {},
+                {
+                    "managed-settings.json": {"model": "managed.model"},
+                    "user-settings.json": {
+                        "env": {"ANTHROPIC_MODEL": "user.env.model"},
+                        "model": "user.model",
+                    },
+                },
+                "user.env.model",
+                id="env-model-in-lower-tier-outranks-higher-tier-model",
+            ),
+            pytest.param(
+                {},
+                {
+                    ".claude/settings.json": {"model": "project.model"},
+                    ".claude/settings.local.json": {"model": "local.model"},
+                    "user-settings.json": {"model": "user.model"},
+                },
+                "local.model",
+                id="project-local-outranks-project-and-user",
+            ),
+            pytest.param(
+                {},
+                {
+                    "managed-settings.json": {"env": {"ANTHROPIC_MODEL": "base.model"}},
+                    "managed-settings.d/10-a.json": {"env": {"ANTHROPIC_MODEL": "dropin.model"}},
+                },
+                "dropin.model",
+                id="managed-drop-in-outranks-base-managed-file",
+            ),
+            pytest.param(
+                {},
+                {
+                    "managed-settings.d/10-a.json": {"env": {"ANTHROPIC_MODEL": "early.model"}},
+                    "managed-settings.d/20-z.json": {"env": {"ANTHROPIC_MODEL": "late.model"}},
+                },
+                "late.model",
+                id="later-sorted-managed-drop-in-outranks-earlier-one",
+            ),
+        ],
+    )
+    def test_settings_default_model_follows_claude_precedence(
+        self, monkeypatch, tmp_path, state, files, expected
+    ):
+        """Each case writes the settings tiers it names and asserts Claude's precedence picks one."""
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        for name, content in files.items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(content))
+        assert claude.settings_default_model(state) == expected
+
+    def test_settings_default_model_honors_claude_config_dir(self, monkeypatch, tmp_path):
+        """CLAUDE_CONFIG_DIR relocates the user tier."""
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        config_dir = tmp_path / "custom-config"
+        config_dir.mkdir()
+        (config_dir / "settings.json").write_text(json.dumps({"model": "relocated.model"}))
+        (tmp_path / "user-settings.json").write_text(json.dumps({"model": "user.model"}))
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+        assert claude.settings_default_model({}) == "relocated.model"
+
+    def test_settings_default_model_ignores_ucodes_own_settings(self, monkeypatch, tmp_path):
+        """ug's ucode-settings.json carries its own picks, never a configured default."""
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        (tmp_path / "ucode-settings.json").write_text(
+            json.dumps({"env": {"ANTHROPIC_MODEL": "ucode.pick"}})
+        )
+        assert claude.settings_default_model({}) is None
+
+    def test_settings_default_model_excludes_ug_applied_managed_env_model(
+        self, monkeypatch, tmp_path
+    ):
+        """A managed env.ANTHROPIC_MODEL ug itself last applied is its launch pick; the
+        administrator's own value still counts."""
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        managed = tmp_path / "managed-settings.json"
+        managed.write_text(json.dumps({"env": {"ANTHROPIC_MODEL": "ug.pick"}}))
+        (tmp_path / "user-settings.json").write_text(json.dumps({"model": "user.model"}))
+        monkeypatch.setattr(
+            claude,
+            "managed_file_snapshots",
+            lambda *_args: claude.ManagedFileSnapshots(
+                None, {"env": {"ANTHROPIC_MODEL": "ug.pick"}}
+            ),
+        )
+        assert claude.settings_default_model({}) == "user.model"
+
+        managed.write_text(json.dumps({"env": {"ANTHROPIC_MODEL": "admin.pick"}}))
+        assert claude.settings_default_model({}) == "admin.pick"
+
+    def test_settings_default_model_resolves_an_auto_alias(self, monkeypatch, tmp_path):
+        """An Auto alias at the winning tier reports its target model, from the managed
+        overrides or its own verifiable digest."""
+        from ucode.agents.claude_auto import auto_variant
+
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        alias = auto_variant({"model": "team.main"})
+        managed = tmp_path / "managed-settings.json"
+        managed.write_text(json.dumps({"model": alias, "modelOverrides": {alias: "team.main"}}))
+        (tmp_path / "user-settings.json").write_text(json.dumps({"model": "user.model"}))
+        assert claude.settings_default_model({}) == "team.main"
+
+        # Without overrides the digest itself verifies the target.
+        managed.write_text(json.dumps({"model": alias}))
+        assert claude.settings_default_model({}) == "team.main"
+
+    def test_settings_default_model_never_falls_through_an_auto_alias(self, monkeypatch, tmp_path):
+        """An Auto alias that cannot be verified reports nothing, never a lower tier's model."""
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        (tmp_path / "managed-settings.json").write_text(
+            json.dumps({"model": "ug-auto-000000000000-unverifiable"})
+        )
+        (tmp_path / "user-settings.json").write_text(json.dumps({"model": "user.model"}))
+        assert claude.settings_default_model({}) is None
 
     def test_launch_only_model_reaches_smart_routing_model_flag(self, monkeypatch):
         """With smart routing, the budget pick still rides `--model` unless routing picks its own."""
