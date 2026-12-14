@@ -713,6 +713,7 @@ def test_hosted_modalities_and_efforts_share_exact_keys():
     "name",
     [
         "custom.schema.kimi-k3",
+        "main.team.gemini-4-neon",
         "kimi-k3.prod.custom",
         "eu/kimi-k3",
         "system.ai.kimi-k30",
@@ -723,13 +724,6 @@ def test_additional_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bun
     assert model["input_modalities"] == ["text"]
     assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
     assert model["default_reasoning_level"] == "none"
-
-
-@pytest.mark.parametrize("name", ["custom.schema.kimi-k3", "main.team.gemini-4-neon"])
-def test_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bundled, name):
-    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
-    assert model["input_modalities"] == ["text"]
-    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
 
 
 @pytest.mark.parametrize("name", ["kimi-k3", "gemini-4-neon"])
