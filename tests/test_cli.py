@@ -7,12 +7,14 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
 import time
 import tomllib
 import traceback
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
 from pathlib import Path
@@ -423,14 +425,44 @@ class TestUpgrade:
     def _which(command: str) -> str:
         return f"/tools/{command}"
 
+    @staticmethod
+    def _fake_uv():
+        """Model uv's shim semantics: installing `unity-gateway` without --force while
+        a legacy `ucode` tool still owns the `ug` shim fails with uv's real error."""
+
+        class FakeUv:
+            def __init__(self):
+                self.calls = []
+                self.legacy_present = True
+
+            def __call__(self, command, **kwargs):
+                self.calls.append(command)
+                if command[:3] == ["uv", "tool", "uninstall"] and command[3] == "ucode":
+                    self.legacy_present = False
+                    return subprocess.CompletedProcess([], 0, stdout="", stderr="")
+                if command[:3] == ["uv", "tool", "install"]:
+                    if self.legacy_present and "--force" not in command:
+                        return subprocess.CompletedProcess(
+                            [],
+                            2,
+                            stdout="",
+                            stderr="Install error: executable `ug` already exists",
+                        )
+                    return subprocess.CompletedProcess([], 0, stdout="", stderr="")
+                return subprocess.CompletedProcess([], 0, stdout="", stderr="")
+
+        return FakeUv()
+
     def test_pypi_upgrade_installs_the_latest_release(self):
         with (
             patch("ucode.cli._installed_cli_distribution", return_value="unity-gateway"),
+            patch("ucode.cli._verify_upgraded_commands") as verify,
             patch("ucode.cli.subprocess_cross_os.run", return_value=self._ok()) as run,
         ):
             result = runner.invoke(app, ["upgrade"], prog_name="ug")
 
         assert result.exit_code == 0, result.output
+        verify.assert_called_once()
         run.assert_called_once_with(
             ["uv", "tool", "install", "--reinstall", "unity-gateway"],
             env=self._UV_ENV,
@@ -442,9 +474,8 @@ class TestUpgrade:
         assert "unity-gateway upgraded" in result.output
 
     def test_pypi_upgrade_migrates_a_legacy_git_install_in_place(self):
-        # Installing the PyPI distribution replaces a git-sourced install of the
-        # same package name; the stale legacy `ucode` tool entry is removed
-        # best-effort and both entry points are verified.
+        # The legacy tool owns the ug/ucode shims, so it is uninstalled before the
+        # --force --reinstall install takes them over.
         with (
             patch("ucode.cli._installed_cli_distribution", return_value="ucode"),
             patch("ucode.cli.shutil.which", side_effect=self._which),
@@ -457,14 +488,14 @@ class TestUpgrade:
 
         assert result.exit_code == 0, result.output
         assert run.call_args_list == [
+            call(["uv", "tool", "uninstall", "ucode"], check=False, capture_output=True, text=True),
             call(
-                ["uv", "tool", "install", "--reinstall", "unity-gateway"],
+                ["uv", "tool", "install", "--force", "--reinstall", "unity-gateway"],
                 env=self._UV_ENV,
                 check=False,
                 capture_output=True,
                 text=True,
             ),
-            call(["uv", "tool", "uninstall", "ucode"], check=False),
             call(
                 ["/tools/ug", "--help"],
                 check=False,
@@ -480,24 +511,56 @@ class TestUpgrade:
         ]
         assert "Migrated to `unity-gateway`" in result.output
 
-    def test_pypi_legacy_cleanup_failure_does_not_fail_the_upgrade(self):
+    def test_upgrade_over_legacy_install_never_conflicts_on_shims(self):
+        # With uv's real semantics modeled, the migration flow uninstalls the legacy
+        # tool before installing, so no install without --force ever runs against a
+        # legacy-owned shim.
+        fake = self._fake_uv()
         with (
             patch("ucode.cli._installed_cli_distribution", return_value="ucode"),
             patch("ucode.cli.shutil.which", side_effect=self._which),
-            patch(
-                "ucode.cli.subprocess_cross_os.run",
-                side_effect=[
-                    self._ok(),
-                    subprocess.CompletedProcess([], 1, stdout="", stderr="denied"),
-                    self._ok(),
-                    self._ok(),
-                ],
-            ),
+            patch("ucode.cli.subprocess_cross_os.run", side_effect=fake),
         ):
             result = runner.invoke(app, ["upgrade"], prog_name="ug")
 
         assert result.exit_code == 0, result.output
-        assert "Migrated to `unity-gateway`" in result.output
+        assert "already exists" not in result.output
+        assert not fake.legacy_present
+        assert [
+            "uv",
+            "tool",
+            "install",
+            "--force",
+            "--reinstall",
+            "unity-gateway",
+        ] in fake.calls
+
+    def test_pypi_legacy_uninstall_failure_warns_instead_of_migrating(self):
+        failed = subprocess.CompletedProcess([], 1, stdout="", stderr="tool is busy")
+        with (
+            patch("ucode.cli._installed_cli_distribution", return_value="ucode"),
+            patch(
+                "ucode.cli.subprocess_cross_os.run",
+                side_effect=[failed, self._ok()],
+            ) as run,
+        ):
+            result = runner.invoke(app, ["upgrade"], prog_name="ug")
+
+        assert result.exit_code == 0, result.output
+        assert "Removing the legacy `ucode` tool failed" in result.output
+        assert "tool is busy" in result.output
+        assert "Migrated to `unity-gateway`" not in result.output
+        assert "unity-gateway upgraded" in result.output
+        assert run.call_args_list == [
+            call(["uv", "tool", "uninstall", "ucode"], check=False, capture_output=True, text=True),
+            call(
+                ["uv", "tool", "install", "--force", "--reinstall", "unity-gateway"],
+                env=self._UV_ENV,
+                check=False,
+                capture_output=True,
+                text=True,
+            ),
+        ]
 
     def test_pypi_upgrade_failure_leaves_the_install_unchanged(self):
         failure = subprocess.CompletedProcess([], 7, stdout="", stderr="no route to pypi.org")
@@ -521,11 +584,13 @@ class TestUpgrade:
     def test_from_git_upgrades_the_installed_distribution_from_git(self):
         with (
             patch("ucode.cli._installed_cli_distribution", return_value="unity-gateway"),
+            patch("ucode.cli._verify_upgraded_commands") as verify,
             patch("ucode.cli.subprocess_cross_os.run", return_value=self._ok()) as run,
         ):
             result = runner.invoke(app, ["upgrade", "--from-git"], prog_name="ug")
 
         assert result.exit_code == 0, result.output
+        verify.assert_called_once()
         run.assert_called_once_with(
             ["uv", "tool", "install", "--reinstall", f"unity-gateway @ {self.git_url}"],
             env=self._UV_ENV,
@@ -535,34 +600,34 @@ class TestUpgrade:
         )
         assert "unity-gateway upgraded" in result.output
 
-    def test_from_git_cutover_migrates_legacy_distribution_and_verifies_commands(self):
-        rename_failure = subprocess.CompletedProcess(
-            [],
-            1,
-            stdout="",
-            stderr=("Package metadata name `unity-gateway` does not match given name `ucode`"),
-        )
+    def test_from_git_migrates_a_legacy_install_through_the_shared_flow(self):
         with (
             patch("ucode.cli._installed_cli_distribution", return_value="ucode"),
             patch("ucode.cli.shutil.which", side_effect=self._which),
             patch(
                 "ucode.cli.subprocess_cross_os.run",
-                side_effect=[rename_failure, self._ok(), self._ok(), self._ok(), self._ok()],
+                side_effect=[self._ok(), self._ok(), self._ok(), self._ok()],
             ) as run,
         ):
             result = runner.invoke(app, ["upgrade", "--from-git"], prog_name="ug")
 
         assert result.exit_code == 0, result.output
         assert run.call_args_list == [
+            call(["uv", "tool", "uninstall", "ucode"], check=False, capture_output=True, text=True),
             call(
-                ["uv", "tool", "install", "--reinstall", f"ucode @ {self.git_url}"],
+                [
+                    "uv",
+                    "tool",
+                    "install",
+                    "--force",
+                    "--reinstall",
+                    f"unity-gateway @ {self.git_url}",
+                ],
                 env=self._UV_ENV,
                 check=False,
                 capture_output=True,
                 text=True,
             ),
-            call(["uv", "tool", "uninstall", "ucode"], check=True),
-            call(["uv", "tool", "install", "--force", self.git_url], env=self._UV_ENV, check=True),
             call(
                 ["/tools/ug", "--help"],
                 check=False,
@@ -578,68 +643,25 @@ class TestUpgrade:
         ]
         assert "Migrated to `unity-gateway`" in result.output
 
-    def test_from_git_unrelated_legacy_failure_does_not_uninstall_ucode(self):
+    def test_from_git_unrelated_failure_does_not_uninstall_ucode(self):
         failure = subprocess.CompletedProcess(
             [], 7, stdout="", stderr="Could not resolve host: github.com"
         )
         with (
-            patch("ucode.cli._installed_cli_distribution", return_value="ucode"),
+            patch("ucode.cli._installed_cli_distribution", return_value="unity-gateway"),
             patch("ucode.cli.subprocess_cross_os.run", return_value=failure) as run,
         ):
             result = runner.invoke(app, ["upgrade", "--from-git"])
 
         assert result.exit_code == 1
         run.assert_called_once_with(
-            ["uv", "tool", "install", "--reinstall", f"ucode @ {self.git_url}"],
+            ["uv", "tool", "install", "--reinstall", f"unity-gateway @ {self.git_url}"],
             env=self._UV_ENV,
             check=False,
             capture_output=True,
             text=True,
         )
         assert "left unchanged" in result.output
-        assert "ERROR 1" not in result.output
-
-    def test_from_git_cutover_install_failure_has_recovery_command(self):
-        rename_failure = subprocess.CompletedProcess(
-            [],
-            1,
-            stdout="",
-            stderr=("Package metadata name `unity-gateway` does not match given name `ucode`"),
-        )
-        with (
-            patch("ucode.cli._installed_cli_distribution", return_value="ucode"),
-            patch("ucode.cli.subprocess_cross_os.run") as run,
-        ):
-            run.side_effect = [
-                rename_failure,
-                self._ok(),
-                subprocess.CalledProcessError(7, ["uv", "tool", "install"]),
-            ]
-            result = runner.invoke(app, ["upgrade", "--from-git"])
-
-        assert result.exit_code == 1
-        assert "legacy `ucode` tool was removed" in result.output
-        assert f"uv tool install --force {self.git_url}" in re.sub(r"\s+", " ", result.output)
-
-    def test_from_git_post_migration_verification_failure_is_actionable(self):
-        rename_failure = subprocess.CompletedProcess(
-            [],
-            1,
-            stdout="",
-            stderr=("Package metadata name `unity-gateway` does not match given name `ucode`"),
-        )
-        with (
-            patch("ucode.cli._installed_cli_distribution", return_value="ucode"),
-            patch("ucode.cli.shutil.which", return_value=None),
-            patch(
-                "ucode.cli.subprocess_cross_os.run",
-                side_effect=[rename_failure, self._ok(), self._ok()],
-            ),
-        ):
-            result = runner.invoke(app, ["upgrade", "--from-git"])
-
-        assert result.exit_code == 1
-        assert "`ug` is not available on PATH" in result.output
 
     def test_missing_uv_is_actionable(self):
         with (
@@ -650,6 +672,66 @@ class TestUpgrade:
 
         assert result.exit_code == 1
         assert "uv" in result.output.lower()
+
+    def test_real_uv_migration_ordering_with_local_wheels(self, tmp_path):
+        # Prove the migration ordering against real uv: uninstall the legacy tool
+        # first, then --force --reinstall the current distribution, and the ug shim
+        # keeps working. Skipped when uv is unavailable; never touches the network.
+        if shutil.which("uv") is None:
+            pytest.skip("uv is not available")
+
+        def build_wheel(name: str, version: str, module: str) -> Path:
+            dist_info = f"{name}-{version}.dist-info"
+            wheel = tmp_path / f"{name}-{version}-py3-none-any.whl"
+            with zipfile.ZipFile(wheel, "w") as archive:
+                archive.writestr(f"{module}/__init__.py", "def main():\n    print('ok')\n")
+                archive.writestr(
+                    f"{dist_info}/METADATA",
+                    f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\nSummary: test\n",
+                )
+                archive.writestr(
+                    f"{dist_info}/WHEEL",
+                    "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+                )
+                archive.writestr(
+                    f"{dist_info}/entry_points.txt", f"[console_scripts]\nug = {module}:main\n"
+                )
+                archive.writestr(
+                    f"{dist_info}/RECORD",
+                    f"{module}/__init__.py,,\n{dist_info}/METADATA,,\n{dist_info}/WHEEL,,\n"
+                    f"{dist_info}/entry_points.txt,,\n{dist_info}/RECORD,,\n",
+                )
+            return wheel
+
+        legacy_wheel = build_wheel("uglegacy", "0.0.1", "uglegacy")
+        current_wheel = build_wheel("ugcurrent", "0.0.2", "ugcurrent")
+        tools = tmp_path / "tools"
+        bin_dir = tmp_path / "bin"
+        tools.mkdir()
+        bin_dir.mkdir()
+        env = {
+            **os.environ,
+            "UV_TOOL_DIR": str(tools),
+            "UV_TOOL_BIN_DIR": str(bin_dir),
+        }
+
+        def uv(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["uv", *args], env=env, capture_output=True, text=True, timeout=120, check=True
+            )
+
+        uv("tool", "install", "--reinstall", str(legacy_wheel))
+        assert (bin_dir / "ug").exists()
+        # The migration ordering ug upgrade uses: legacy tool first, then the
+        # current distribution with --force --reinstall.
+        uv("tool", "uninstall", "uglegacy")
+        uv("tool", "install", "--force", "--reinstall", str(current_wheel))
+        assert (bin_dir / "ug").exists()
+        shim = subprocess.run(
+            [str(bin_dir / "ug")], env=env, capture_output=True, text=True, timeout=60
+        )
+        assert shim.returncode == 0, shim.stderr
+        assert "ok" in shim.stdout
 
     def test_installed_distribution_prefers_unity_gateway(self):
         with patch("ucode.cli.metadata.version", return_value="1.0.0") as package_version:

@@ -82,6 +82,10 @@ NODE_SHA256_ARM64=8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdb
 UG_REPO=https://github.com/databricks/unity-gateway
 UG_VERSION="${UG_VERSION:-}"
 UG_REF="${UG_REF:-}"
+if [ -n "$UG_VERSION" ] && [ -n "$UG_REF" ]; then
+  echo "Set either UG_VERSION or UG_REF, not both." >&2
+  exit 1
+fi
 UV_URL=https://astral.sh/uv/install.sh
 CLI_URL=https://raw.githubusercontent.com
 CLI_URL="$CLI_URL/databricks/setup-cli/main/install.sh"
@@ -117,14 +121,12 @@ if ! command -v uv >/dev/null; then
   curl -LsSf "$UV_URL" \
     | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
 fi
-# Latest PyPI release by default; UG_VERSION pins a release, UG_REF installs
-# a git ref (tag or commit) instead.
 if [ -n "$UG_REF" ]; then
-  uv tool install --force "git+$UG_REPO@$UG_REF"
+  uv tool install --force --reinstall "git+$UG_REPO@$UG_REF"
 elif [ -n "$UG_VERSION" ]; then
-  uv tool install --force "unity-gateway==$UG_VERSION"
+  uv tool install --force --reinstall "unity-gateway==$UG_VERSION"
 else
-  uv tool install --force unity-gateway
+  uv tool install --force --reinstall unity-gateway
 fi
 
 if [ ! -x /usr/local/bin/databricks ]; then

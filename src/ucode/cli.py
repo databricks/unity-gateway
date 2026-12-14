@@ -7239,6 +7239,68 @@ def web_cmd() -> None:
         print_note("Could not open a browser. Open the URL above manually.")
 
 
+def _install_tool(requirement: str, *, force: bool) -> subprocess.CompletedProcess[str]:
+    """Install a tool distribution, re-resolving even when it is already installed.
+
+    ``--reinstall`` guarantees re-provisioning moves to the latest (or pinned)
+    release; ``--force`` takes over the entry-point shims when the tool that owns
+    them is being replaced.
+    """
+    command = ["uv", "tool", "install", *(["--force"] if force else []), "--reinstall", requirement]
+    return subprocess_cross_os.run(
+        command,
+        env=tls.uv_environment(),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _uninstall_tool(distribution: str) -> subprocess.CompletedProcess[str]:
+    return subprocess_cross_os.run(
+        ["uv", "tool", "uninstall", distribution],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _migrate_legacy_tool(legacy_distribution: str, requirement: str) -> tuple[bool, str | None]:
+    """Replace a legacy-named install with the current distribution.
+
+    The legacy tool owns the ``ug``/``ucode`` shims, so it is uninstalled before the
+    new install takes them over; the install runs with ``--force --reinstall`` for
+    the same reason. Returns ``(removed, warning)``: ``removed`` is False when the
+    legacy tool could not be uninstalled, in which case ``warning`` carries the
+    failure detail and the caller reports it instead of a clean migration.
+    """
+    removal = _uninstall_tool(legacy_distribution)
+    removed = removal.returncode == 0
+    warning = None
+    if not removed:
+        detail = _upgrade_failure_detail(removal)
+        warning = (
+            f"Removing the legacy `{legacy_distribution}` tool failed"
+            f"{f': {detail}' if detail else '.'} "
+            f"Remove it with `uv tool uninstall {legacy_distribution}`."
+        )
+    # --force takes over the shims even when the uninstall failed; the warning
+    # tells the caller the legacy entry is still installed.
+    result = _install_tool(requirement, force=True)
+    if result.returncode != 0:
+        detail = _upgrade_failure_detail(result)
+        print_err(
+            f"Upgrade failed (exit code {result.returncode}){f': {detail}' if detail else '.'}"
+        )
+        if removed:
+            print_err(f"The legacy `{legacy_distribution}` tool was removed.")
+            print_note("Recover by running `uv tool install --force --reinstall unity-gateway`.")
+        else:
+            print_note("The existing installation was left unchanged.")
+        raise typer.Exit(1)
+    return removed, warning
+
+
 @app.command("upgrade", rich_help_panel="Manage")
 def upgrade_cmd(
     from_git: bool = typer.Option(
@@ -7255,44 +7317,21 @@ def upgrade_cmd(
     # Installing the PyPI distribution replaces an existing install from any source
     # (uv keys tools by package name), so a git-based install migrates in place;
     # `uv tool upgrade` would re-resolve from the install's original git source.
-    source = f"{installed_distribution} @ {git_url}" if from_git else current_distribution
-    migrated = False
-    legacy_removed = False
-    legacy_cleaned = False
+    source = f"{current_distribution} @ {git_url}" if from_git else current_distribution
+    legacy = installed_distribution == legacy_distribution
+    legacy_warning = None
 
     print_section("Upgrade")
     print_kv("Source", git_url if from_git else "PyPI (latest release)")
     print_kv("Installed distribution", installed_distribution)
     try:
-        result = subprocess_cross_os.run(
-            ["uv", "tool", "install", "--reinstall", source],
-            env=tls.uv_environment(),
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            if (
-                from_git
-                and installed_distribution == legacy_distribution
-                and _is_distribution_cutover(result)
-            ):
-                print_note(
-                    "The package is now distributed as `unity-gateway`; migrating this installation."
-                )
-                subprocess_cross_os.run(
-                    ["uv", "tool", "uninstall", legacy_distribution],
-                    check=True,
-                )
-                legacy_removed = True
-                subprocess_cross_os.run(
-                    ["uv", "tool", "install", "--force", git_url],
-                    env=tls.uv_environment(),
-                    check=True,
-                )
-                migrated = True
-                installed_distribution = current_distribution
-            else:
+        if legacy:
+            # Shared by both sources: the legacy tool owns the shims, so it is
+            # uninstalled first and the new install runs with --force --reinstall.
+            migrated, legacy_warning = _migrate_legacy_tool(legacy_distribution, source)
+        else:
+            result = _install_tool(source, force=False)
+            if result.returncode != 0:
                 detail = _upgrade_failure_detail(result)
                 print_err(
                     f"Upgrade failed (exit code {result.returncode})"
@@ -7300,39 +7339,28 @@ def upgrade_cmd(
                 )
                 print_note("The existing installation was left unchanged.")
                 raise typer.Exit(1)
-
+            migrated = True
         if migrated:
-            _verify_upgraded_commands()
-        elif not from_git and installed_distribution == legacy_distribution:
-            # The PyPI install replaced the legacy install's commands; drop the
-            # stale legacy tool entry, best-effort.
-            subprocess_cross_os.run(["uv", "tool", "uninstall", legacy_distribution], check=False)
-            legacy_cleaned = True
             _verify_upgraded_commands()
     except typer.Exit:
         raise
     except FileNotFoundError:
         print_err("`uv` was not found on PATH. Install uv to upgrade ug.")
         raise typer.Exit(1) from None
-    except subprocess.CalledProcessError as exc:
-        if legacy_removed:
-            print_err(
-                "The legacy `ucode` tool was removed, but installing `unity-gateway` failed "
-                f"(exit code {exc.returncode})."
-            )
-            print_note(f"Recover by running `uv tool install --force {git_url}`.")
-        else:
-            print_err(f"Upgrade failed (exit code {exc.returncode}); `ucode` was not removed.")
-        raise typer.Exit(1) from None
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
         raise typer.Exit(1) from None
 
-    if migrated or legacy_cleaned:
+    if legacy_warning:
+        print_note(legacy_warning)
+    if legacy and migrated:
         print_success("Migrated to `unity-gateway`; both `ug` and `ucode` are working")
     else:
-        print_success(f"{installed_distribution} upgraded; both `ug` and `ucode` are working")
+        print_success(
+            f"{installed_distribution if not legacy else current_distribution} upgraded; "
+            "both `ug` and `ucode` are working"
+        )
 
 
 def _installed_cli_distribution() -> str:
@@ -7346,20 +7374,6 @@ def _installed_cli_distribution() -> str:
     # Source checkouts and unusual installers may expose neither distribution.
     # Use the current distribution name and let uv report an actionable error.
     return "unity-gateway"
-
-
-def _is_distribution_cutover(result: subprocess.CompletedProcess[str]) -> bool:
-    """Recognize uv's specific error when source metadata changes distribution name."""
-    output = f"{result.stdout or ''}\n{result.stderr or ''}".lower()
-    return all(
-        marker in output
-        for marker in (
-            "metadata name",
-            "unity-gateway",
-            "does not match given name",
-            "ucode",
-        )
-    )
 
 
 def _upgrade_failure_detail(result: subprocess.CompletedProcess[str]) -> str:

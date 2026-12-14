@@ -213,7 +213,7 @@ try {
   $ugPackage = 'unity-gateway'
   if ($UgRef) { $ugPackage = "git+$UgRepo@$UgRef" }
   elseif ($UgVersion) { $ugPackage = "unity-gateway==$UgVersion" }
-  & $uv tool install --force --python cpython-3.13-windows-x86_64-none $ugPackage
+  & $uv tool install --force --reinstall --python cpython-3.13-windows-x86_64-none $ugPackage
   if ($LASTEXITCODE -ne 0) { throw "uv tool install failed: $LASTEXITCODE" }
 
   # Install the Databricks CLI
