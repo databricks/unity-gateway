@@ -16,7 +16,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Databricks" }]
 keywords = ["databricks", "unity-gateway", "coding-agents", "ai-gateway", "mcp", "cli"]
 classifiers = [
-  "Development Status :: 4 - Beta",
+  "Development Status :: 5 - Production/Stable",
   "Environment :: Console",
   "Intended Audience :: Developers",
   "Operating System :: OS Independent",
