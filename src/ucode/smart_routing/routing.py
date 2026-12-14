@@ -151,7 +151,7 @@ class RouteOptionEvidence:
 
 @dataclass(frozen=True)
 class RoutingCandidateEvidence:
-    """Validated eligible and ineligible options returned for one decision."""
+    """Validated eligible and excluded options for one decision."""
 
     eligible: tuple[RouteOptionEvidence, ...]
     ineligible: tuple[RouteOptionEvidence, ...]
@@ -650,7 +650,7 @@ def _parse_routing_candidates(
     selected_option: tuple[str, str | None] | None,
     offered_routes: tuple[tuple[str, str | None], ...],
 ) -> RoutingCandidateEvidence | None:
-    """Validate the router's optional, complete eligible/ineligible option partition."""
+    """Validate eligible options and derive exclusions from the offered inventory."""
     if not isinstance(value, str):
         return None
     try:
@@ -660,13 +660,13 @@ def _parse_routing_candidates(
         metadata = json.loads(value, object_pairs_hook=_json_object_without_duplicate_keys)
     except (UnicodeEncodeError, ValueError, RecursionError):
         return None
-    if not isinstance(metadata, dict) or set(metadata) != {
-        "eligible_route_options",
-        "ineligible_route_options",
-    }:
+    if not isinstance(metadata, dict) or set(metadata) not in (
+        {"eligible_route_options"},
+        {"eligible_route_options", "ineligible_route_options"},
+    ):
         return None
     eligible = metadata["eligible_route_options"]
-    ineligible = metadata["ineligible_route_options"]
+    ineligible = metadata.get("ineligible_route_options", [])
     if (
         not isinstance(eligible, list)
         or not eligible
@@ -704,11 +704,18 @@ def _parse_routing_candidates(
     eligible_pairs = {
         (option.model, option.harness) for option in normalized["eligible_route_options"]
     }
-    if seen_options != expected_options or selected_option not in eligible_pairs:
+    if selected_option not in eligible_pairs:
         return None
+    if "ineligible_route_options" in metadata and seen_options != expected_options:
+        return None
+    excluded = tuple(
+        RouteOptionEvidence(*pair)
+        for pair in dict.fromkeys(offered_routes)
+        if pair not in eligible_pairs
+    )
     return RoutingCandidateEvidence(
         eligible=tuple(normalized["eligible_route_options"]),
-        ineligible=tuple(normalized["ineligible_route_options"]),
+        ineligible=excluded,
         source="backend_metadata",
     )
 

@@ -616,7 +616,6 @@ def test_codex_hook_saves_candidate_partition_for_log_detail(tmp_path, monkeypat
                 {"model": selected, "harness": "codex"},
                 {"model": offered[1], "harness": "codex"},
             ],
-            "ineligible_route_options": [{"model": offered[2], "harness": "codex"}],
         }
     )
     monkeypatch.setattr(

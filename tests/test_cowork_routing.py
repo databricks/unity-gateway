@@ -785,7 +785,6 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
     candidate_metadata = json.dumps(
         {
             "eligible_route_options": [{"model": SONNET, "harness": "claude"}],
-            "ineligible_route_options": [{"model": HAIKU, "harness": "claude"}],
         }
     )
     opener, _ = transport(

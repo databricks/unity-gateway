@@ -220,10 +220,6 @@ def test_backend_candidate_partition_reaches_saved_claude_logs_and_detail(tmp_pa
                 {"model": selected, "harness": "claude"},
                 {"model": other_eligible, "harness": "claude"},
             ],
-            "ineligible_route_options": [
-                {"model": later_alias, "harness": "claude"},
-                {"model": ineligible, "harness": "claude"},
-            ],
         }
     )
     explanation = {
@@ -329,6 +325,35 @@ def test_backend_candidate_partition_reaches_saved_claude_logs_and_detail(tmp_pa
     [
         pytest.param(None, id="not-a-json-string"),
         pytest.param("{", id="invalid-json"),
+        pytest.param(json.dumps({"eligible_route_options": []}), id="eligible-only-empty"),
+        pytest.param(
+            json.dumps(
+                {"eligible_route_options": [{"model": "system.ai.model-b", "harness": "codex"}]}
+            ),
+            id="eligible-only-wrong-harness",
+        ),
+        pytest.param(
+            json.dumps(
+                {
+                    "eligible_route_options": [
+                        {"model": "system.ai.model-b", "harness": "claude"},
+                        {"model": "system.ai.model-b", "harness": "claude"},
+                    ]
+                }
+            ),
+            id="eligible-only-duplicate",
+        ),
+        pytest.param(
+            json.dumps(
+                {
+                    "eligible_route_options": [
+                        {"model": "system.ai.model-b", "harness": "claude"},
+                        {"model": "not-offered", "harness": "claude"},
+                    ]
+                }
+            ),
+            id="eligible-only-unoffered",
+        ),
         pytest.param(
             json.dumps({"eligible_route_options": [], "ineligible_route_options": []}),
             id="empty-eligible",
@@ -510,6 +535,19 @@ def test_backend_candidate_partition_preserves_distinct_raw_alias_pairs():
         (later_alias, "codex"),
         (wrapped_alias, "codex"),
     ]
+
+
+def test_eligible_only_candidates_derive_exclusions_by_exact_offered_pair():
+    offered = (("model-a", "codex"), ("model-a", "claude"), ("model-b", "codex"))
+    metadata = json.dumps({"eligible_route_options": [{"model": "model-a", "harness": "codex"}]})
+
+    evidence = routing._parse_routing_candidates(metadata, offered[0], offered)
+
+    assert evidence is not None
+    assert [(option.model, option.harness) for option in evidence.eligible] == [offered[0]]
+    assert [(option.model, option.harness) for option in evidence.ineligible] == list(offered[1:])
+    assert routing._parse_routing_candidates(metadata, offered[1], offered) is None
+    assert routing._parse_routing_candidates(None, offered[0], offered) is None
 
 
 def test_explanation_fallback_rejects_distinct_raw_alias_pairs():

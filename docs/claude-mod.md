@@ -187,9 +187,9 @@ cost, and scoring estimates; these are not measured outcomes or billed costs. Mi
 invalid explanation data leaves the selected route and its original rationale visible.
 
 The router may return `route_selection[0].params.routing_candidates` as a JSON string
-with `eligible_route_options` and `ineligible_route_options`. It must partition distinct
-offered model/harness pairs, include the selected pair in the eligible list, and fit within
-16 KiB. The client validates and saves this evidence with the decision. If it is absent or
+with `eligible_route_options`. These must be distinct offered model/harness pairs, include
+the selected pair, and fit within 16 KiB. The client derives excluded options from the
+saved offered pairs and accepts the earlier two-list format. If this evidence is absent or
 invalid, a validated `routing_explanation` with `models[].considered` can classify the
 saved offers. Invalid optional metadata never changes route selection; legacy logs without
 classification remain explicitly unknown. Opening a detail uses saved evidence and never

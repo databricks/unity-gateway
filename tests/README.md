@@ -66,7 +66,7 @@ invalid arguments, plus literal Markdown/HTML/math characters in recorded text a
 details without internal diagnostics. Generated-reader arguments and authentication
 guards are checked in the existing component journeys. Native-host checks retain
 lookup errors and show retry guidance for failed, truncated or timed-out reads.
-A saved routes:select response's validated candidate partition drives Claude, Codex, and
+A saved routes:select response's validated eligible candidates and offered inventory drive Claude, Codex, and
 Cowork detail views. When that metadata is absent or invalid, a validated explanation's
 `considered` flags can classify the saved offers; legacy records without either source show
 the offered inventory with eligibility marked unknown. Component tests cover partition
