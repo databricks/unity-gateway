@@ -42,6 +42,7 @@ CHATGPT_CODEX_CLI = CHATGPT_APP / "Contents/Resources/codex-cli/bin/codex"
 PINNED_APP_VERSION = os.environ.get("CHATGPT_APP_VERSION") or None
 # The managed_workspace_default fixture's Codex default model.
 MANAGED_CODEX_MODEL = "system.ai.gpt-5-6-sol"
+DESKTOP_V1_PARENT_MODEL = "system.ai.glm-5-3-flash"
 
 
 def select_engineering_onboarding(app: MacApp) -> None:
@@ -133,12 +134,26 @@ def assert_child_task_model(session, task: FileTask, expected: str) -> None:
     assert models == {expected}, models
 
 
+def assert_desktop_v1_parent(session) -> None:
+    contexts = [
+        row["payload"]
+        for path, records in agent_sessions(session, "codex").items()
+        if not is_child_session("codex", path, records)
+        for row in records
+        if row.get("type") == "turn_context"
+    ]
+    session.record("desktop-v1-parent-contexts.json", contexts)
+    assert contexts and all(context.get("multi_agent_version") == "v1" for context in contexts), (
+        contexts
+    )
+
+
 def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace):
     """Scenario: configure managed Codex, then route and preserve native Desktop children.
 
     Expected: the app completes a gateway turn, approves only UG's owned PreToolUse handler through
     Codex's native hooks browser, routes one fresh child without an explicit model, and keeps the
-    parent on the managed model. The routed child's visible assignment names the selected native
+    parent on the v1 GLM model. The routed child's visible assignment names the selected native
     model, completes a real file read, and matches the recorded decision and native child model.
     An explicit child model bypasses routing, and turning Desktop routing off preserves another
     native child without a new decision. Onboarding, prompts, Send, hook trust, and any read-only
@@ -149,7 +164,7 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
     """
     session = live_session
     marker = fresh_id()
-    use_managed_config_fixture(session, "managed_workspace_default")
+    use_managed_config_fixture(session, "codex_desktop_v1")
     profile = configure_databricks_token_profile(session, workspace)
     session.run(
         "configure",
@@ -194,7 +209,8 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         assert origins == [("Codex Desktop", "Databricks")], origins
         answers = [answer for records in sessions for answer in assistant_answers("codex", records)]
         assert [answer.strip() for answer in answers] == [marker], answers
-        assert_completed_task_model(session, "codex", marker, MANAGED_CODEX_MODEL)
+        assert_completed_task_model(session, "codex", marker, DESKTOP_V1_PARENT_MODEL)
+        assert_desktop_v1_parent(session)
 
         routed_task = FileTask(session)
         decisions_before = routing_decisions(session)
@@ -205,7 +221,7 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         assert len(new_decisions) == 1, new_decisions
         decision = new_decisions[0]
         assert visible_model == decision["requested_model"], (visible_model, decision)
-        assert_completed_task_model(session, "codex", routed_task.value, MANAGED_CODEX_MODEL)
+        assert_completed_task_model(session, "codex", routed_task.value, DESKTOP_V1_PARENT_MODEL)
         assert_subagent_routed(
             session,
             "codex",
@@ -220,16 +236,16 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
             app,
             session,
             explicit_task,
-            desktop_child_prompt(explicit_task, MANAGED_CODEX_MODEL),
+            desktop_child_prompt(explicit_task, DESKTOP_V1_PARENT_MODEL),
         )
-        assert_child_task_model(session, explicit_task, MANAGED_CODEX_MODEL)
+        assert_child_task_model(session, explicit_task, DESKTOP_V1_PARENT_MODEL)
         assert routing_decisions(session)[len(decisions_before) :] == []
 
         session.run("codex-desktop-smart-routing", "off", "--user")
         off_task = FileTask(session)
         decisions_before = routing_decisions(session)
         run_desktop_child_task(app, session, off_task, desktop_child_prompt(off_task))
-        assert_child_task_model(session, off_task, MANAGED_CODEX_MODEL)
+        assert_child_task_model(session, off_task, DESKTOP_V1_PARENT_MODEL)
         assert routing_decisions(session)[len(decisions_before) :] == []
 
         missing_click = session.run(
