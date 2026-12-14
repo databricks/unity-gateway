@@ -312,11 +312,10 @@ def test_warm_shared_backend_answers_initialize_through_the_profile_connector(tm
     assert set(record) == {"warmup", "returncode", "pathStatus", "defaultEnvironment"}
     assert record["pathStatus"] == "available"
     assert record["returncode"] == 0
-    for name in ("defaultEnvironment",):
-        assert record[name]["initialized"] is True
-        assert record[name]["status"] == "initialized"
-        assert record[name]["returncode"] == 0
-        assert record[name]["shutdown"] == "graceful"
+    assert record["defaultEnvironment"]["initialized"] is True
+    assert record["defaultEnvironment"]["status"] == "initialized"
+    assert record["defaultEnvironment"]["returncode"] == 0
+    assert record["defaultEnvironment"]["shutdown"] == "graceful"
     # Only allowlisted status is persisted, never raw connector output or argv.
     assert str(responder) not in artifact
 

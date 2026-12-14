@@ -71,14 +71,10 @@ def connected_backends(root_pid, home, *, deadline=None):
         )
         if result.returncode not in (0, 1):
             return {"status": "unavailable", "backends": [], "retryable": True}
-        clients_by_port = {}
-        current_pid = None
+        ports = set()
         for line in result.stdout.splitlines():
-            if line.startswith("p") and line[1:].isdecimal():
-                current_pid = int(line[1:])
-            elif line.startswith("n") and (match := REMOTE_LOOPBACK.search(line)):
-                clients_by_port.setdefault(int(match.group(1)), set()).add(current_pid)
-        ports = set(clients_by_port)
+            if line.startswith("n") and (match := REMOTE_LOOPBACK.search(line)):
+                ports.add(int(match.group(1)))
         root = Path(home) / ".ucode/mcp-proxy"
         endpoints = list(itertools.islice(root.glob("*/endpoint.json"), MAX_ENDPOINTS + 1))
         if len(endpoints) > MAX_ENDPOINTS:
