@@ -885,8 +885,9 @@ $elevatedRevertOk = (-not $SkipRevert) -and (-not $fallback)
 # GitHub Copilot's device managed settings, where `ug configure` points copilotInferenceUrl at the user's
 # login service. Every Copilot client on the device sends its built-in model turns there, so the key must
 # go before the service does. Only the exact URL ug wrote (the user's port and path secret) is removed.
-$copilotManagedSettings = Join-Path $ProgramFilesDir 'GitHubCopilot\managed-settings.json'
 function Remove-UgCopilotInferenceUrl([string]$ProfilePath) {
+  if (-not $ProfilePath -or -not $ProgramFilesDir) { return }
+  $copilotManagedSettings = Join-Path $ProgramFilesDir 'GitHubCopilot\managed-settings.json'
   $config = Join-Path $ProfilePath '.ucode\login-service.json'
   if (-not (Test-Path -LiteralPath $copilotManagedSettings -PathType Leaf)) { return }
   if (-not (Test-Path -LiteralPath $config -PathType Leaf)) { return }
