@@ -51,7 +51,7 @@ agent configuration instead of fetching it.
 | `models.unity_catalog_location` | Adds the `Databricks-Model-Service-Parent-Schema` header. Models are resolved per developer by `ug claude` | Resolved per developer by `ug codex` |
 | `models.model_provider_service` | Adds the `Databricks-Model-Provider-Service` header. Family pins become `env.ANTHROPIC_DEFAULT_<FAMILY>_MODEL` | Resolved per developer by `ug codex` |
 | `http_headers` | Added to `env.ANTHROPIC_CUSTOM_HEADERS` | Added to the provider's `http_headers` |
-| `tracing` | Seven OTEL `env` keys and `otelHeadersHelper` | Set per launch by `ug codex` |
+| `tracing` | Seven OTEL `env` keys and `otelHeadersHelper` | Set per launch by `ug codex`. On Codex 0.172.0 or newer, `otel.trace_exporter` and `otel.headers_helper` in `requirements.toml` when `codex` is set |
 | `smart_routing` | The model is chosen per launch by `ug claude` | The model is chosen per launch by `ug codex` |
 | `mcp_servers` | `managedMcpServers` | `mcp_servers` in `config.toml`. Added to an allowlist that `codex.requirements` sets |
 
@@ -239,7 +239,10 @@ Check the tables for the `ug` version that your fleet runs.
 | `model_catalog_json` | Reserved |  | No |  | Use `models.sources`. Unity Gateway names its model catalog in managed_config.toml. |
 | `models.new_thread` | Reserved |  | No |  | The default model comes from `default_models.default_model`. |
 | `config_server` | Reserved |  | No |  | It would let another server outrank Unity Gateway's requirements. |
-| `otel.trace_exporter` | Reserved while a feature is on | `tracing` | No |  | It would replace the exporter `ug codex` points at its tracing proxy. |
+| `otel.trace_exporter` | Reserved while a feature is on | `tracing` | Yes |  | It would replace the exporter Unity Gateway points at the gateway, through `ug codex`'s tracing proxy or `headers_helper` in requirements.toml. |
+| `otel.exporter` | Reserved while a feature is on | `tracing` | No |  | Codex would send it the Databricks credential that `otel.headers_helper` mints. |
+| `otel.metrics_exporter` | Reserved while a feature is on | `tracing` | No |  | Codex would send it the Databricks credential that `otel.headers_helper` mints. |
+| `otel.headers_helper` | Reserved while a feature is on | `tracing` | Yes |  | Codex applies this helper to every OTEL header, so your exporters would get Unity Gateway's headers. |
 | `allow_managed_hooks_only` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. |
 | `features.hooks` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. |
 | `mcp_servers` | Shared table |  | Yes |  | When you set an allowlist, Unity Gateway adds its MCP servers to it. |

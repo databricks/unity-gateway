@@ -19,6 +19,7 @@ from enum import StrEnum
 from importlib import metadata
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlparse
 
 import typer
 from rich.panel import Panel
@@ -295,6 +296,7 @@ from ucode.workspace import (
     split_workspace_key,
     split_workspace_url,
     state_workspace_key,
+    workspace_headers,
     workspace_id_args,
     workspace_key,
 )
@@ -3754,6 +3756,58 @@ def otel_headers_cmd(
     sys.stdout.write(
         json.dumps({"Authorization": f"Bearer {token}", **selector_headers(workspace_id)}) + "\n"
     )
+
+
+def _codex_requirements_otel_host() -> str | None:
+    """The origin of the trace endpoint in Codex's machine-wide ``requirements.toml``, if set."""
+    if current_os() in (OS.LINUX, OS.MACOS):
+        path = managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
+    else:
+        path = codex_agent.codex_managed_config_path()
+        if path is None or path.name != managed_files.CODEX_REQUIREMENTS_FILE:
+            return None
+    try:
+        text = managed_files.read_managed_file(path)
+        doc = codex_agent._parse_managed_config(text) if text else {}
+    except RuntimeError:
+        return None
+    exporter = (doc.get("otel") or {}).get("trace_exporter") or {}
+    endpoint = (exporter.get("otlp-http") or {}).get("endpoint")
+    if not isinstance(endpoint, str):
+        return None
+    parsed = urlparse(endpoint)
+    return f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else None
+
+
+@app.command("codex-otel-headers", hidden=True)
+def codex_otel_headers_cmd() -> None:
+    """Print OTLP export headers for Codex's `[otel] headers_helper`; it takes no arguments.
+
+    Codex runs this from requirements.toml, so it mints for the workspace that file's exporter
+    points at, with the saved sign-in only when that is the same workspace."""
+    import json
+    import sys
+
+    state = load_state()
+    saved = state.get("workspace")
+    host = _codex_requirements_otel_host() or (split_workspace_key(saved)[0] if saved else None)
+    if not host:
+        print_err("No workspace configured. Run `ug configure` first.")
+        raise typer.Exit(1)
+    same = bool(saved) and split_workspace_key(saved)[0] == host
+    try:
+        with redirect_stdout(sys.stderr):
+            if same:
+                apply_pat_environment(state)
+                token = codex_agent._otel_token_provider(state, host)(False)
+            else:
+                token = get_databricks_token(host, None)
+    except RuntimeError as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc)
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+    headers = workspace_headers(host) if same else {}
+    sys.stdout.write(json.dumps({"Authorization": f"Bearer {token}", **headers}) + "\n")
 
 
 def _oauth_token_is_fresh(token: str, buffer_seconds: float = 120) -> bool:

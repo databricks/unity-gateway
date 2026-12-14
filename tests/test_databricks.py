@@ -2952,6 +2952,30 @@ class TestUgBinary:
         assert db_mod.ug_binary() == "ug"
 
 
+class TestOtelHeadersBinary:
+    def test_path_entry_is_resolved_to_an_absolute_path(self, monkeypatch, tmp_path):
+        real = tmp_path / "bin" / "ug-otel-headers"
+        real.parent.mkdir()
+        real.write_text("")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(db_mod.shutil, "which", lambda command: f"bin/{command}")
+        monkeypatch.setattr("sys.argv", [str(tmp_path / "pytest")])
+        assert db_mod.otel_headers_binary() == str(real.resolve())
+
+    @pytest.mark.parametrize("name", ["ug-otel-headers", "ug-otel-headers.exe"])
+    def test_running_launcher_sibling_wins_over_path(self, monkeypatch, tmp_path, name):
+        (tmp_path / "ug").write_text("")
+        (tmp_path / name).write_text("")
+        monkeypatch.setattr(db_mod.shutil, "which", lambda command: "/home/me/bin/ug-otel-headers")
+        monkeypatch.setattr("sys.argv", [str(tmp_path / "ug")])
+        assert db_mod.otel_headers_binary() == str(tmp_path / name)
+
+    def test_not_found_is_none_never_a_bare_name(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(db_mod.shutil, "which", lambda command: None)
+        monkeypatch.setattr("sys.argv", [str(tmp_path / "pytest")])
+        assert db_mod.otel_headers_binary() is None
+
+
 class TestBuildAuthTokenArgv:
     def test_basic_argv(self, monkeypatch):
         monkeypatch.setattr(db_mod.shutil, "which", lambda command: f"/tools/{command}")

@@ -36,7 +36,12 @@ from ucode.agents import claude as claude_agent
 from ucode.agents import codex as codex_agent
 from ucode.agents.codex_catalog import prepare_codex_catalog
 from ucode.config_io import is_dry_run
-from ucode.databricks import get_databricks_token, get_model_provider_service
+from ucode.databricks import (
+    build_otel_traces_endpoint,
+    get_databricks_token,
+    get_model_provider_service,
+    otel_headers_binary,
+)
 from ucode.managed_config import (
     ManagedConfigTargetError,
     _is_feature_disabled,
@@ -265,7 +270,9 @@ def codex_requirements_ug_values(
     parent_schema: str | None = None,
     custom_oauth: codex_agent.CustomOAuthConfig | None = None,
     include_provider: bool = True,
+    warnings: list[str] | None = None,
 ) -> dict:
+    """The requirements UG writes. Why tracing couldn't be written is appended to ``warnings``."""
     values: dict = {}
     if include_provider:
         overlay = codex_agent.render_overlay(
@@ -305,6 +312,35 @@ def codex_requirements_ug_values(
             ug_mcp[codex_statusline.SERVER_NAME] = {"identity": {"command": sys.executable}}
         if ug_mcp:
             values["mcp_servers"] = ug_mcp
+    tracing_warnings: list[str] = []
+    if isinstance(_agent_entry(manifest, "codex").get("codex"), dict) and "tracing" in (
+        agent_features(manifest, "codex")
+    ):
+        version = agent_version(codex_agent.SPEC["binary"])
+        if not codex_agent._otel_headers_helper_supported(version):
+            found = (
+                f"found {version}"
+                if codex_agent._parse_version(version)
+                else "could not determine the installed version"
+            )
+            tracing_warnings.append(
+                "Codex tracing through requirements.toml needs Codex "
+                f"{codex_agent.MINIMUM_OTEL_HEADERS_HELPER_CODEX_VERSION_TEXT} or newer; {found}. "
+                "Upgrade Codex, then run `ug configure` again."
+            )
+        elif helper := otel_headers_binary():
+            # Codex runs the helper for fresh headers; the exporter goes straight to the gateway.
+            values["otel"] = {
+                "headers_helper": helper,
+                **codex_agent._otel_proxy_overlay(build_otel_traces_endpoint(workspace))["otel"],
+            }
+        else:
+            tracing_warnings.append(
+                "Codex tracing needs the `ug-otel-headers` executable, which was not found. "
+                "Reinstall Unity Gateway."
+            )
+    if warnings is not None:
+        warnings.extend(tracing_warnings)
     return values
 
 
@@ -320,6 +356,7 @@ def build_codex(
     custom_oauth: codex_agent.CustomOAuthConfig | None = None,
     include_provider: bool = True,
     include_mcp_servers: bool = True,
+    warnings: list[str] | None = None,
 ) -> tuple[ownership.Composed, ownership.Composed]:
     table = ownership.load_table("codex")
     entry = _agent_entry(manifest, "codex")
@@ -343,6 +380,7 @@ def build_codex(
             parent_schema=parent_schema,
             custom_oauth=custom_oauth,
             include_provider=include_provider,
+            warnings=warnings,
         ),
         features=features,
         ug_table_names={("mcp_servers",): req_mcp_names},
@@ -398,6 +436,7 @@ def _compose_codex_native(
             entries = resolved.get("codex")
         except RuntimeError as exc:
             print_warning(f"Could not resolve managed Codex MCP servers: {exc}")
+    tracing_warnings: list[str] = []
     requirements, settings = build_codex(
         manifest,
         host,
@@ -409,7 +448,11 @@ def _compose_codex_native(
         custom_oauth=state.get("custom_oauth"),
         include_provider=include_provider,
         include_mcp_servers=False,
+        warnings=tracing_warnings,
     )
+    if "requirements" in sections:  # A config-only call throws the requirements away.
+        for warning in tracing_warnings:
+            print_warning(warning)
     composed = {"requirements": requirements, "config": settings}
     for name in sections:
         for item in composed[name].items:
@@ -847,7 +890,9 @@ def plan_agents(
         else:
             codex_mcp = mcp_entries.get("codex") or {}
             plan.mcp_servers = sorted(codex_mcp)
-            requirements, settings = build_codex(manifest, workspace, codex_mcp)
+            requirements, settings = build_codex(
+                manifest, workspace, codex_mcp, warnings=plan.warnings
+            )
             is_windows = managed_files.current_os() is managed_files.OS.WINDOWS
             req_path = (
                 managed_files.windows_codex_managed_settings_path()

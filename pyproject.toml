@@ -50,6 +50,7 @@ dependencies = [
 [project.scripts]
 ug = "ucode.entrypoint:main"
 ucode = "ucode.entrypoint:main"
+ug-otel-headers = "ucode.entrypoint:otel_headers_main"
 
 [project.urls]
 Homepage = "https://github.com/databricks/unity-gateway"

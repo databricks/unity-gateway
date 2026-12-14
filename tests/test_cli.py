@@ -3845,6 +3845,96 @@ class TestOtelHeadersCommand:
         assert result.stdout == ""
 
 
+class TestCodexOtelHeadersCommand:
+    HOST = "https://ws.example.com"
+    OTHER = "https://other.example.com"
+
+    @pytest.fixture
+    def requirements(self, monkeypatch, tmp_path):
+        path = tmp_path / "requirements.toml"
+        monkeypatch.setattr(managed_files, "CODEX_SYSTEM_REQUIREMENTS_PATH", path)
+        monkeypatch.setattr("ucode.cli.current_os", lambda: managed_files.OS.LINUX)
+
+        def write(host):
+            path.write_text(
+                "[otel]\n"
+                'headers_helper = "/usr/bin/ug-otel-headers"\n'
+                f'trace_exporter = {{ otlp-http = {{ endpoint = "{host}/ai-gateway/otel/v1/traces", '
+                'protocol = "binary" } }\n'
+            )
+
+        return write
+
+    @staticmethod
+    def run(state, *, selector=None):
+        with (
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.workspace_headers", return_value=selector or {}),
+            patch("ucode.cli.get_databricks_token", return_value="tok-plain") as plain,
+            patch("ucode.agents.codex.launch_token", return_value="tok-launch") as launch,
+        ):
+            result = runner.invoke(app, ["codex-otel-headers"])
+        return result, plain, launch
+
+    def test_pins_the_requirements_endpoint_host_not_the_saved_workspace(self, requirements):
+        requirements(self.HOST)
+        result, plain, launch = self.run({"workspace": self.OTHER, "profile": "mine"})
+        assert result.exit_code == 0
+        assert json.loads(result.stdout) == {"Authorization": "Bearer tok-plain"}
+        plain.assert_called_once_with(self.HOST, None)
+        launch.assert_not_called()
+
+    def test_saved_workspace_match_uses_launch_auth_and_selector(self, requirements):
+        requirements(self.HOST)
+        selector = {"x-databricks-org-id": "42"}
+        result, plain, launch = self.run(
+            {"workspace": f"{self.HOST}?w=42", "profile": "mine"}, selector=selector
+        )
+        assert json.loads(result.stdout) == {"Authorization": "Bearer tok-launch", **selector}
+        launch.assert_called_once()
+        assert launch.call_args.args[1] == self.HOST
+        plain.assert_not_called()
+
+    def test_custom_oauth_in_saved_state_is_used(self, requirements):
+        requirements(self.HOST)
+        oauth = {"client_id": "c", "redirect_url": "http://localhost", "scopes": ["all-apis"]}
+        with (
+            patch(
+                "ucode.cli.load_state", return_value={"workspace": self.HOST, "custom_oauth": oauth}
+            ),
+            patch("ucode.custom_oauth.get_custom_client_token", return_value="tok-oauth") as fetch,
+        ):
+            result = runner.invoke(app, ["codex-otel-headers"])
+        assert json.loads(result.stdout)["Authorization"] == "Bearer tok-oauth"
+        assert fetch.call_args.args[:3] == (self.HOST, "c", "http://localhost")
+
+    def test_without_requirements_file_falls_back_to_the_saved_workspace(self, requirements):
+        result, _plain, launch = self.run({"workspace": self.HOST})
+        assert json.loads(result.stdout) == {"Authorization": "Bearer tok-launch"}
+        assert launch.call_args.args[1] == self.HOST
+
+    def test_errors_without_any_workspace(self, requirements):
+        result, plain, launch = self.run({})
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        plain.assert_not_called()
+        launch.assert_not_called()
+
+    def test_console_script_runs_the_command(self, requirements, monkeypatch, capsys):
+        from ucode import entrypoint
+
+        requirements(self.HOST)
+        monkeypatch.setattr("sys.argv", ["/venv/bin/ug-otel-headers"])
+        with (
+            patch("ucode.cli.load_state", return_value={}),
+            patch("ucode.cli.get_databricks_token", return_value="tok-plain"),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            entrypoint.otel_headers_main()
+        assert exit_info.value.code == 0
+        assert capsys.readouterr().out == '{"Authorization": "Bearer tok-plain"}\n'
+
+
 class TestStatus:
     @pytest.fixture(autouse=True)
     def _live_model_state(self):
