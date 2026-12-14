@@ -11,6 +11,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -5105,8 +5106,9 @@ def test_mcp_task_waits_for_vm_and_connector_before_preparing_or_opening_task(
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
 @pytest.mark.parametrize("second_launch_connects", [True, False])
+@pytest.mark.parametrize("second_backend", ["matched", "not_observed", "unavailable", "timeout"])
 def test_mcp_retry_uses_connector_evidence_from_the_ready_launch_only(
-    harness, tasks, monkeypatch, second_launch_connects
+    harness, tasks, monkeypatch, second_launch_connects, second_backend
 ):
     private = harness.root / "private"
     private.mkdir()
@@ -5121,6 +5123,70 @@ def test_mcp_retry_uses_connector_evidence_from_the_ready_launch_only(
     saved_checkpoints = []
     warmups = []
     submissions = []
+    samplers = []
+    stopped_samples = []
+    state = {}
+    backends = [{"pid": 23456 + i, "port": 45678 + i} for i in range(2)]
+    for i, backend in enumerate(backends):
+        endpoint = harness.root / f".ucode/mcp-proxy/backend-{i}/endpoint.json"
+        endpoint.parent.mkdir(parents=True)
+        endpoint.write_text(json.dumps(backend))
+
+    def observation(backend):
+        return {"status": "observed", "backends": [backend]}
+
+    class WarmupCheck:
+        returncode = 0
+
+        def communicate(self, **_kwargs):
+            attempt = len(launches)
+            if attempt == 1 and second_backend in {"unavailable", "timeout"}:
+                return json.dumps({"pathStatus": second_backend}), ""
+            return json.dumps(
+                {
+                    "pathStatus": "available",
+                    "defaultEnvironment": {
+                        "initialized": True,
+                        "returncode": 0,
+                        "backend": observation(backends[attempt]),
+                    },
+                    "fullEnvironment": {
+                        "initialized": True,
+                        "returncode": 0,
+                        "backend": observation({"pid": 99999, "port": 59999}),
+                    },
+                }
+            ), ""
+
+    sampler_class = tasks.StartupBackendSampler
+
+    def record_sampler(*args, **kwargs):
+        sampler = sampler_class(*args, **kwargs)
+        samplers.append(sampler)
+        stop = sampler.stop
+
+        def record_stop():
+            snapshot = stop()
+            stopped_samples.append(snapshot)
+            return snapshot
+
+        # Observe lifecycle calls; sampling, comparison and stop behavior stay real.
+        monkeypatch.setattr(sampler, "stop", record_stop)
+        return sampler
+
+    def inspect_process(args, **_kwargs):
+        if args[0].endswith("ps"):
+            output = f"{launches[-1].pid} 1\n"
+        else:
+            pid = int(args[args.index("-p") + 1])
+            attempt = pid - 12345
+            backend = backends[attempt]
+            output = (
+                f"p{pid}\nn127.0.0.1:30000->127.0.0.1:{backend['port']}\n"
+                if attempt == 0 or second_backend == "matched"
+                else ""
+            )
+        return subprocess.CompletedProcess(args, 0, stdout=output)
 
     class App:
         stopped = False
@@ -5138,7 +5204,11 @@ def test_mcp_retry_uses_connector_evidence_from_the_ready_launch_only(
             return 0
 
     def launch(*_args, **_kwargs):
+        if launches:
+            assert launches[-1].stopped
+            assert stopped_samples == [samplers[0].snapshot()]
         app = App()
+        app.pid = 12345 + len(launches)
         launches.append(app)
         return app
 
@@ -5150,6 +5220,20 @@ def test_mcp_retry_uses_connector_evidence_from_the_ready_launch_only(
             return "[]"
         attempt = len(launches)
         warmups.append(attempt)
+        if attempt == 1 or second_backend in {"matched", "not_observed"}:
+            assert len(samplers) == attempt
+            deadline = time.monotonic() + 3
+            while samplers[-1].snapshot()["samples"] == 0 and time.monotonic() < deadline:
+                threading.Event().wait(0.005)
+            observed = samplers[-1].snapshot()
+            expected_status = "matched" if attempt == 1 else second_backend
+            assert observed["status"] == expected_status
+            assert observed["desktopPid"] == launches[-1].pid
+            if expected_status == "matched":
+                assert observed["backend"] == backends[attempt - 1]
+                assert observed["warmEnvironment"] == "defaultEnvironment"
+        else:
+            assert len(samplers) == 1
         marker = "Startup failed" if attempt == 1 else "Startup complete"
         with vm_log.open("a") as output:
             output.write(f"2026-12-10 01:0{attempt}:00 [info] [VM:start] {marker}\n")
@@ -5178,6 +5262,21 @@ def test_mcp_retry_uses_connector_evidence_from_the_ready_launch_only(
         report["responseAsserted"] = True
 
     monkeypatch.setattr(harness.probe, "VM_STARTUP_ATTEMPTS", 2)
+    monkeypatch.setattr(harness.probe, "MCP_SERVICE", "web_search")
+    monkeypatch.setitem(
+        tasks.warm_shared_backend.__globals__,
+        "process",
+        SimpleNamespace(popen=lambda *_args, **_kwargs: WarmupCheck()),
+    )
+    monkeypatch.setitem(
+        tasks.connected_backends.__globals__, "process", SimpleNamespace(run=inspect_process)
+    )
+    monkeypatch.setitem(
+        tasks.connected_backends.__globals__,
+        "shutil",
+        SimpleNamespace(which=lambda name: "/bin/" + name),
+    )
+    monkeypatch.setattr(tasks, "StartupBackendSampler", record_sampler)
     monkeypatch.setattr(
         harness.probe,
         "sys",
@@ -5203,7 +5302,7 @@ def test_mcp_retry_uses_connector_evidence_from_the_ready_launch_only(
     monkeypatch.setattr(tasks, "capture_sessions", lambda *_args: None)
     monkeypatch.setattr(tasks.time, "sleep", lambda _seconds: None)
 
-    result = harness.probe.main(private, "mcp")
+    result = harness.probe.main(private, "mcp", mcp_state=state)
 
     report = json.loads((evidence / "mcp/result.json").read_text())
     assert len(launches) == 2
@@ -5215,6 +5314,28 @@ def test_mcp_retry_uses_connector_evidence_from_the_ready_launch_only(
     assert report["responseAsserted"] is second_launch_connects
     if not second_launch_connects:
         assert report["error"].startswith("web_search connector did not connect")
+
+    assert len(stopped_samples) == len(samplers)
+    assert stopped_samples[0]["desktopPid"] == launches[0].pid
+    assert samplers[0].snapshot() == stopped_samples[0]
+    warmup = json.loads((evidence / "mcp/mcp-warmup.json").read_text())
+    if second_backend in {"unavailable", "timeout"}:
+        assert warmup["pathStatus"] == second_backend
+        assert state["warmBackends"] == {}
+        assert "earlyBackendReuse" not in state
+    else:
+        assert state["warmBackends"] == {"defaultEnvironment": observation(backends[1])}
+        assert stopped_samples[-1]["desktopPid"] == launches[1].pid
+    if second_launch_connects:
+        early = json.loads((evidence / "mcp/mcp-backend-reuse-early.json").read_text())
+        reuse = json.loads((evidence / "mcp/mcp-backend-reuse.json").read_text())
+        assert reuse == report["mcpBackendReuse"]
+        expected_status = "unavailable" if second_backend == "timeout" else second_backend
+        assert early["status"] == reuse["status"] == expected_status
+        if second_backend == "matched":
+            assert reuse["desktopPid"] == launches[1].pid
+            assert reuse["backend"] == backends[1]
+            assert reuse["warmEnvironment"] == "defaultEnvironment"
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")

@@ -8,6 +8,10 @@ Connector component tests check bounded login-shell PATH construction, override 
 cleanup, and a real MCP initialize response before stdin closes. They also
 match a subsequent relay's backend using process/socket metadata. Native Desktop backend
 reuse still requires a macOS CI run; missing metadata does not establish reuse.
+Sampler component tests cover transient inspection recovery, the fixed deadline, terminal
+prerequisites and stop safety. Owned-launch cases exercise default-environment mapping,
+sampler shutdown on relaunch and current-launch-only evidence. Unsupported empty/relative
+PATH components skip warm-up; unavailable/timed-out warm-up still permits the functional task.
 Recognized native startup failures permit five launch attempts within a 1,500-second budget;
 functional failures are never retried. Component coverage checks recovery, exhaustion,
 cleanup failures, stale readiness, MCP gate ordering and onboarding appearing after a

@@ -583,6 +583,28 @@ def test_desktop_warmup_path_order_and_server_override(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="account shell requires POSIX")
+@pytest.mark.parametrize("source", ["caller", "login-shell"])
+@pytest.mark.parametrize("unsupported_path", ["/bin:", "relative:/bin", "/bin:relative"])
+def test_desktop_warmup_path_rejects_empty_or_relative_components(
+    tmp_path, monkeypatch, source, unsupported_path
+):
+    import pwd
+    from types import SimpleNamespace
+
+    login_path = unsupported_path if source == "login-shell" else "/bin"
+    shell = tmp_path / "account-shell"
+    shell.write_text(
+        f"#!/bin/sh\ncommand printf '\\036UG-COWORK-PATH\\037%s\\000' '{login_path}'\n"
+    )
+    shell.chmod(0o700)
+    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_shell=str(shell)))
+    environment = {"PATH": unsupported_path if source == "caller" else "/bin"}
+    original = dict(environment)
+    assert warmup_path["desktop_warmup_path"](environment) == (None, "unavailable")
+    assert environment == original
+
+
+@pytest.mark.skipif(os.name != "posix", reason="account shell requires POSIX")
 def test_desktop_warmup_path_timeout_kills_shell_descendants(tmp_path, monkeypatch):
     import pwd
     from types import SimpleNamespace

@@ -17,15 +17,29 @@ MAX_ENDPOINTS = 256
 REMOTE_LOOPBACK = re.compile(r"->(?:127\.0\.0\.1|\[::1\]):(\d+)(?:\s|$)")
 
 
-def connected_backends(root_pid, home):
+def _run_inspection(command, deadline):
+    timeout = 2 if deadline is None else min(2, deadline - time.monotonic())
+    if timeout <= 0:
+        raise subprocess.TimeoutExpired(command, 0)
+    return process.run(command, capture_output=True, text=True, timeout=timeout)
+
+
+def connected_backends(root_pid, home, *, deadline=None):
     lsof = shutil.which("lsof")
     ps = shutil.which("ps")
-    if os.name != "posix" or not lsof or not ps or not home or type(root_pid) is not int:
+    if (
+        os.name != "posix"
+        or not lsof
+        or not ps
+        or not home
+        or type(root_pid) is not int
+        or root_pid <= 1
+    ):
         return {"status": "unavailable", "backends": []}
     try:
-        result = process.run([ps, "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=2)
+        result = _run_inspection([ps, "-axo", "pid=,ppid="], deadline)
         if result.returncode:
-            return {"status": "unavailable", "backends": []}
+            return {"status": "unavailable", "backends": [], "retryable": True}
         children = {}
         for line in result.stdout.splitlines():
             fields = line.split()
@@ -42,7 +56,7 @@ def connected_backends(root_pid, home):
             if len(pids) > MAX_PROCESSES:
                 return {"status": "incomplete", "backends": []}
             pending.extend(children.get(pid, []))
-        result = process.run(
+        result = _run_inspection(
             [
                 lsof,
                 "-nP",
@@ -53,12 +67,10 @@ def connected_backends(root_pid, home):
                 "-sTCP:ESTABLISHED",
                 "-Fn",
             ],
-            capture_output=True,
-            text=True,
-            timeout=2,
+            deadline,
         )
         if result.returncode not in (0, 1):
-            return {"status": "unavailable", "backends": []}
+            return {"status": "unavailable", "backends": [], "retryable": True}
         clients_by_port = {}
         current_pid = None
         for line in result.stdout.splitlines():
@@ -85,9 +97,11 @@ def connected_backends(root_pid, home):
                 backends.append({"pid": pid, "port": port})
         observation = {"status": "observed", "backends": sorted(backends, key=lambda x: x["pid"])}
         return observation
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         if type(exc).__name__ == "ProbeStopped":
             raise
+        return {"status": "unavailable", "backends": [], "retryable": True}
+    except (TypeError, ValueError):
         return {"status": "unavailable", "backends": []}
 
 
@@ -129,10 +143,16 @@ class StartupBackendSampler:
 
         def sample():
             started = time.monotonic()
+            deadline = started + timeout
             samples = 0
-            while not self._stop.is_set() and time.monotonic() - started < timeout:
+            if (
+                compare_backends(warmups, {"status": "observed", "backends": []})["status"]
+                == "unavailable"
+            ):
+                return
+            while not self._stop.is_set() and time.monotonic() < deadline:
                 try:
-                    observation = connected_backends(root_pid, home)
+                    observation = connected_backends(root_pid, home, deadline=deadline)
                     result = compare_backends(warmups, observation)
                 except Exception:
                     observation = {}
@@ -155,11 +175,12 @@ class StartupBackendSampler:
                     else:
                         self._result["samples"] = samples
                 if (
-                    result.get("status") in {"matched", "unavailable"}
+                    result.get("status") == "matched"
+                    or (result.get("status") == "unavailable" and not observation.get("retryable"))
                     or observation.get("status") == "incomplete"
                 ):
                     return
-                self._stop.wait(interval)
+                self._stop.wait(max(0, min(interval, deadline - time.monotonic())))
 
         threading.Thread(target=sample, daemon=True).start()
 
