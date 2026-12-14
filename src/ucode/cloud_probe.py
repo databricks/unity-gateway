@@ -20,6 +20,7 @@ from ucode.managed_config import (
     applied_policy_receipt,
 )
 from ucode.state import load_state
+from ucode.ui import normalize_workspace_url
 
 # Bump when the JSON shape changes incompatibly. The launcher reads it before choosing a startup.
 PROBE_PROTOCOL = 2
@@ -30,7 +31,10 @@ CAC_PROTOCOL = 2
 
 
 def _same_host(left: str, right: str) -> bool:
-    return left.strip().rstrip("/").lower() == right.strip().rstrip("/").lower()
+    """Whether two workspace hosts name the same URL, whatever scheme or trailing slash they carry."""
+    if not left.strip() or not right.strip():
+        return False
+    return normalize_workspace_url(left).lower() == normalize_workspace_url(right).lower()
 
 
 def _default_profile_has_token(host: str) -> bool:

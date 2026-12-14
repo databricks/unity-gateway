@@ -19,7 +19,7 @@ to the agent unchanged. Two flags therefore mean different things by position:
 
 - `--profile` before `claude` or `codex` selects the Databricks profile. After the agent name it
   is the agent's own profile option.
-- `--resume` before the agent name is deprecated; use `ug cloud resume`. After the agent name it is
+- `--resume` before the agent name is rejected; use `ug cloud resume`. After the agent name it is
   always the agent's native resume option.
 
 `ug cloud` alone, with or without `--profile`, `--workspace`, `--id` or `--directory`, starts the
@@ -49,9 +49,8 @@ terminal, `ug cloud` prints its help and creates nothing.
 | `ug cloud shell ID` | Open a login shell in the Sandbox, in the agent's working directory |
 | `ug cloud delete ID` | Delete; ug asks for confirmation, `--yes` skips it |
 
-Deprecated spellings still work with a warning: `--sandbox` for `--id`, `ug cloud --resume AGENT`
-for `ug cloud resume AGENT`, and `ug cloud ssh` for `ug cloud shell`. `--sandbox` after the agent
-name is always the agent's option (for Codex, its sandbox policy).
+Use `--id` to select a Sandbox and `ug cloud shell` to open one. `--sandbox` after the agent name is
+always the agent's option (for Codex, its sandbox policy).
 
 Use `--directory /absolute/remote/path` to select a remote project, for the agent and for
 `ug cloud shell`. Codex global options may precede its command, for example

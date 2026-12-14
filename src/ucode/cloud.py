@@ -43,7 +43,7 @@ from ucode.managed_config import (
     stale_saved_workspace,
     stale_selection_note,
 )
-from ucode.managed_files import OS, current_os
+from ucode.managed_files import OS, SKIP_OS_SETTINGS_ENV, current_os
 from ucode.managed_resolve import (
     managed_enabled_tools,
     recommended_agent,
@@ -97,13 +97,6 @@ HOST_KEY_GUIDANCE = (
 _NESTED_LAUNCH_FLAGS = frozenset({"--bg", "--background", "--cloud", "--remote"})
 _OPTIONS_KEY = "ug_cloud_options"
 _checked_clis: set[str] = set()
-_warned_deprecations: set[str] = set()
-
-
-def _deprecated(key: str, message: str) -> None:
-    if key not in _warned_deprecations:
-        _warned_deprecations.add(key)
-        typer.echo(f"Warning: {message}", err=True)
 
 
 class _Terminated(BaseException):
@@ -188,6 +181,11 @@ def target(
         if not entry:
             raise RuntimeError(
                 f"Databricks profile {profile!r} not found. Run databricks auth login first."
+            )
+        if not isinstance(entry.get("host"), str) or not entry["host"].strip():
+            raise RuntimeError(
+                f"Databricks profile {profile!r} has no host. Set its host in ~/.databrickscfg, "
+                "then retry."
             )
         profile_host = resolve_workspace(
             entry["host"],
@@ -477,7 +475,6 @@ def options(
     sandbox: str | None = typer.Option(
         None, "--id", help="Reuse an existing Sandbox ID; otherwise create one."
     ),
-    legacy_sandbox: str | None = typer.Option(None, "--sandbox", hidden=True),
     directory: str = typer.Option(
         DEFAULT_DIRECTORY,
         help="Remote working directory. Local files are not uploaded.",
@@ -491,21 +488,8 @@ def options(
             "Sandbox image's ug), an exact release such as 0.2.1, or git:<branch, tag or commit>."
         ),
     ),
-    legacy_resume: bool = typer.Option(False, "--resume", hidden=True),
 ) -> None:
     _experimental_warning()
-    if legacy_sandbox:
-        _deprecated("--sandbox", "ug cloud --sandbox is deprecated; use --id.")
-        if sandbox and sandbox != legacy_sandbox:
-            raise typer.BadParameter("Use --id once; --sandbox is its deprecated spelling.")
-        sandbox = legacy_sandbox
-    if legacy_resume:
-        if ctx.invoked_subcommand not in {"claude", "codex"}:
-            raise typer.BadParameter("--resume is only supported with claude or codex.")
-        _deprecated(
-            "--resume",
-            f"ug cloud --resume is deprecated; use ug cloud resume {ctx.invoked_subcommand}.",
-        )
     # A bare `ug cloud` launches the default agent, so it takes the setting too.
     launches = ctx.invoked_subcommand in {None, "claude", "codex", "resume"}
     if launches:
@@ -514,13 +498,14 @@ def options(
             cloud_version.parse_spec(ug_version)
         except cloud_version.VersionSpecError as exc:
             raise typer.BadParameter(str(exc), param_hint="--ug-version") from None
-    # Resolve only when executing, so all help paths work offline.
+    # Resolve only when executing, so all help paths work offline. The resume command sets the
+    # fifth slot itself.
     ctx.obj = (
         workspace,
         profile,
         sandbox,
         directory,
-        legacy_resume,
+        False,
         ug_version if launches else cloud_version.LOCAL_SPEC,
     )
     if ctx.invoked_subcommand is None:
@@ -1220,13 +1205,17 @@ def remote_status(t: Target, endpoint: SSHEndpoint, *, managed: bool = False) ->
             )
         return _status(payload)
     if cloud_compat.is_legacy_image(result.stderr or ""):
-        payload = _parse_probe(
-            remote_checked(
-                t,
-                endpoint,
-                login_shell(shlex.join(cloud_compat.legacy_probe_argv(t.host)), managed=managed),
-            )
+        legacy = remote_run(
+            t,
+            endpoint,
+            login_shell(shlex.join(cloud_compat.legacy_probe_argv(t.host)), managed=managed),
         )
+        if legacy.returncode and cloud_compat.lacks_ucode(legacy.stderr or ""):
+            raise RuntimeError(
+                "The Sandbox image's python3 cannot import ucode, so its ug cannot report its "
+                "status. Use --ug-version local to install a matching ug, then retry."
+            )
+        payload = _parse_probe(_remote_output(endpoint, legacy))
         if payload is None:
             raise RuntimeError("The Sandbox's compatibility startup check returned no status.")
         return _status(payload, default_protocol=cloud_compat.LEGACY_PROTOCOL)
@@ -1300,11 +1289,14 @@ def ensure_remote_auth(
             "login. Open the Sandbox with ug cloud shell <sandbox-id> and reconfigure ug inside "
             "it, or use a Sandbox configured with its service-mounted credential."
         )
+    # UG_SKIP_OS_SETTINGS keeps the repair from running ug's sudo step, which a non-tty ssh cannot
+    # answer. Unlike `--user`, it does not refuse a workspace that publishes a managed config.
     configure = login_shell(
         shlex.join(
             [
                 "env",
                 "_UCODE_DISPATCH_ACTIVE=1",
+                f"{SKIP_OS_SETTINGS_ENV}=1",
                 "ug",
                 "configure",
                 "--profile",
@@ -2038,13 +2030,6 @@ def shell(ctx: typer.Context, sandbox_id: str) -> None:
         f'cd -- {directory} 2>/dev/null || cd --; exec "${{SHELL:-/bin/bash}}" -l'
     )
     exec_or_spawn(endpoint.argv(command, tty=True))
-
-
-@app.command("ssh", hidden=True)
-def ssh(ctx: typer.Context, sandbox_id: str) -> None:
-    """Deprecated spelling of ug cloud shell."""
-    _deprecated("ssh", "ug cloud ssh is deprecated; use ug cloud shell.")
-    shell(ctx, sandbox_id)
 
 
 @app.command()

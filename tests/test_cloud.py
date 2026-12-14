@@ -520,7 +520,7 @@ def test_terminal_type_fallback(monkeypatch):
     assert "TERM=xterm-256color" in command
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the ProxyCommand runs through POSIX sh")
+@_POSIX_ONLY
 def test_tunnel_stderr_is_redirected_into_the_run_log_by_the_shell(tmp_path):
     """Scenario: the CLI tunnel's progress lines land in the run log, and its stdout still flows."""
     tunnel = tmp_path / "bin dir" / "tunnel"
@@ -556,7 +556,7 @@ def test_proxy_command_with_shell_syntax_is_left_unredirected(tmp_path, command)
     assert cloud._log_proxy_stderr(command, tmp_path / "run.log") == command
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+@_POSIX_ONLY
 def test_run_logs_are_private_and_only_the_newest_twenty_are_kept(fake):
     cloud.CLOUD_LOG_DIR.mkdir(parents=True)
     for day in range(1, 26):
@@ -1047,14 +1047,12 @@ def _save_claude_pointer(fake, *, sandbox="existing", directory="/tmp/project"):
     [
         ["resume", "claude"],
         ["resume"],
-        ["--resume", "claude"],
     ],
-    ids=["resume-command", "bare-resume", "deprecated-flag"],
+    ids=["resume-command", "bare-resume"],
 )
 def test_claude_resume_sends_only_the_saved_session_id(fake, monkeypatch, argv):
     """B1: a fresh --session-id alongside --resume is rejected by claude, so never add one."""
     interactive(monkeypatch)
-    monkeypatch.setattr(cloud, "_warned_deprecations", set())
     target, session = _save_claude_pointer(fake)
     result = invoke("--profile", "test", "--directory", "/tmp/project", *argv)
     assert result.exit_code == 0, result.output
@@ -1397,45 +1395,33 @@ def test_resume_subcommand_forwards_remaining_arguments_to_the_agent(fake, monke
     assert "resume --last --model m" in fake.session_argv[-1]
 
 
-# Deprecated spellings keep working with one warning.
-
-
-def test_deprecated_sandbox_flag_selects_the_sandbox_with_a_warning(fake, monkeypatch):
-    interactive(monkeypatch, False)
-    monkeypatch.setattr(cloud, "_warned_deprecations", set())
-    result = invoke("--profile", "test", "--sandbox", "existing", "claude", "-p", "hi")
-    assert result.exit_code == 0, result.output
-    assert "--sandbox is deprecated; use --id" in result.output
-    assert fake.created_names == []
-    assert fake.deleted == []
+# Spellings that never shipped are refused; --sandbox after the agent name is the agent's option.
 
 
 def test_sandbox_after_agent_name_goes_to_the_agent(fake, monkeypatch):
     interactive(monkeypatch, False)
-    monkeypatch.setattr(cloud, "_warned_deprecations", set())
     result = invoke("--profile", "test", "codex", "--sandbox", "read-only", "exec", "hi")
     assert result.exit_code == 0, result.output
-    assert "deprecated" not in result.output
     assert len(fake.created_names) == 1
     assert "--sandbox read-only exec hi" in fake.child_commands[-1]
 
 
-def test_deprecated_resume_flag_still_resumes_with_a_warning(fake, monkeypatch):
-    interactive(monkeypatch)
-    monkeypatch.setattr(cloud, "_warned_deprecations", set())
-    target = fake.target()
-    cloud.atomic_write_json(cloud.session_path(target, "codex"), {"sandbox": "existing"})
-    fake.rows = [{"name": "sandboxes/existing"}]
-    result = invoke("--profile", "test", "--resume", "codex")
-    assert result.exit_code == 0, result.output
-    assert "use ug cloud resume codex" in result.output
-    assert fake.created_names == []
-
-
-def test_cloud_resume_is_not_silently_ignored_by_list(fake):
-    result = invoke("--profile", "test", "--resume", "list")
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--sandbox", "existing", "claude", "-p", "hi"],
+        ["--resume", "codex"],
+        ["--resume", "list"],
+        ["ssh", "test-sbx"],
+    ],
+    ids=["sandbox-flag", "resume-flag", "resume-flag-before-list", "ssh-command"],
+)
+def test_unshipped_spellings_are_refused_before_any_sandbox_work(fake, monkeypatch, argv):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", *argv)
     assert result.exit_code != 0
-    assert "only supported with claude or codex" in result.output
+    assert fake.created_names == [] and fake.child_commands == []
+    assert fake.session_argv is None and fake.exec_argv is None
 
 
 def test_shell_opens_in_the_agent_directory_with_login_shell(fake, monkeypatch):
@@ -1449,18 +1435,6 @@ def test_shell_opens_in_the_agent_directory_with_login_shell(fake, monkeypatch):
     script = shlex.split(argv[-1])[2]
     assert script.startswith("cd -- '/custom project' 2>/dev/null || cd --; exec")
     assert '"${SHELL:-/bin/bash}" -l' in script
-
-
-def test_deprecated_ssh_command_opens_a_shell_with_a_warning(fake, monkeypatch):
-    handoff = Mock()
-    monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
-    monkeypatch.setattr(cloud, "_warned_deprecations", set())
-    result = invoke("--profile", "test", "ssh", "test-sbx")
-    assert result.exit_code == 0, result.output
-    assert "use ug cloud shell" in result.output
-    argv = handoff.call_args.args[0]
-    assert argv[0] == SSH
-    assert f"sandbox-agent@sandbox-{SANDBOX_ALIAS}" in " ".join(argv)
 
 
 def test_detached_launch_not_misclassified(fake):
@@ -1583,7 +1557,7 @@ def test_codex_terminal_hint_is_actionable_for_ambiguous_options(fake):
     assert "ug cannot tell whether an unknown option" in result.output
 
 
-def test_codex_fork_does_not_overwrite_saved_resume_pointer(fake, monkeypatch):
+def test_claude_fork_does_not_overwrite_saved_resume_pointer(fake, monkeypatch):
     interactive(monkeypatch)
     target = fake.target()
     previous = {"sandbox": "previous", "session": "12345678-1234-1234-1234-123456789abc"}
@@ -1638,6 +1612,18 @@ def test_remote_auth_repairs_only_an_unconfigured_sandbox(fake, configured):
         assert "--profile DEFAULT --agents claude --use-pat" in fake.configure_commands[0]
         assert "local-user" not in fake.configure_commands[0]
         assert "auth login" not in fake.configure_commands[0]
+
+
+def test_sandbox_auth_repair_skips_machine_wide_writes(fake):
+    """A non-tty ssh cannot answer sudo, so the repair must never reach ug's machine-wide step."""
+    fake.probe = dict(MODERN_PAYLOAD, configured=False, workspace=None)
+    fake.probe_after_configure = dict(MODERN_PAYLOAD)
+    target = fake.target()
+    endpoint = cloud.ssh_endpoint(target, "test-sbx")
+    status = cloud.remote_status(target, endpoint)
+    cloud.ensure_remote_auth(target, endpoint, "claude", status)
+    assert len(fake.configure_commands) == 1
+    assert "UG_SKIP_OS_SETTINGS=1" in fake.configure_commands[0]
 
 
 def test_missing_remote_credential_blocks_agent_launch(fake):
@@ -1789,6 +1775,47 @@ def test_legacy_probe_reports_saved_workspace_and_tolerates_null(
     }
 
 
+@_POSIX_ONLY
+def test_legacy_probe_matches_a_scheme_less_host_like_the_modern_probe(
+    monkeypatch, tmp_path, capsys
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".databrickscfg").write_text(
+        "[DEFAULT]\nhost = test.cloud.databricks.com/\ntoken = dapi-secret-value-0123456789\n"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(
+        "ucode.state.load_state",
+        lambda: {"workspace": "test.cloud.databricks.com", "profile": "DEFAULT", "use_pat": True},
+    )
+    argv = cloud_compat.legacy_probe_argv("https://test.cloud.databricks.com")
+    monkeypatch.setattr(sys, "argv", ["-c", *argv[3:]])
+    exec(compile(argv[2], "<legacy-probe>", "exec"), {})
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["credential_available"] is True
+    assert payload["configured"] is True
+
+
+def test_legacy_probe_without_ucode_on_python3_points_at_a_local_ug(fake, monkeypatch):
+    """A legacy image's python3 that cannot import ucode gets an actionable message, not a traceback."""
+    target = fake.target()
+    endpoint = cloud.ssh_endpoint(target, "test-sbx")
+    real_run = fake.run
+
+    def run(args, **kwargs):
+        if args[0] == SSH and "python3 -c" in args[-1]:
+            return _ok(returncode=1, stderr="ModuleNotFoundError: No module named 'ucode'\n")
+        if args[0] == SSH and "cloud-probe" in args[-1]:
+            return _ok(returncode=2, stderr="Error: No such command 'cloud-probe'.\n")
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(cloud, "run", run)
+    with pytest.raises(RuntimeError, match="--ug-version local") as error:
+        cloud.remote_status(target, endpoint)
+    assert "Traceback" not in str(error.value)
+
+
 def test_unreadable_probe_output_is_reported_as_version_skew(fake, monkeypatch):
     target = fake.target()
     endpoint = cloud.ssh_endpoint(target, "test-sbx")
@@ -1827,6 +1854,28 @@ def test_cloud_probe_reports_readiness_without_credentials(monkeypatch, tmp_path
     assert payload["credential_available"] is True
     assert payload["protocol"] == cloud_probe.PROBE_PROTOCOL
     assert "dapi-secret-value" not in json.dumps(payload)
+
+
+@_POSIX_ONLY
+def test_cloud_probe_matches_a_scheme_less_profile_host(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".databrickscfg").write_text(
+        "[DEFAULT]\nhost = test.cloud.databricks.com\ntoken = dapi-secret-value-0123456789\n"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(
+        cloud_probe,
+        "load_state",
+        lambda: {
+            "workspace": "https://test.cloud.databricks.com/",
+            "profile": "DEFAULT",
+            "use_pat": True,
+        },
+    )
+    payload = cloud_probe.status("https://test.cloud.databricks.com")
+    assert payload["credential_available"] is True
+    assert payload["configured"] is True
 
 
 def test_legacy_detection_only_matches_unknown_cloud_probe(fake):
@@ -2032,7 +2081,7 @@ def run_trust_snippet(home: Path, directory: Path, *, config_dir: Path | None = 
 TRUSTED_PROJECT = {"hasTrustDialogAccepted": True}
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the Sandbox snippet runs on a POSIX image")
+@_POSIX_ONLY
 def test_trust_snippet_creates_the_config_when_missing(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
@@ -2046,7 +2095,7 @@ def test_trust_snippet_creates_the_config_when_missing(tmp_path):
     }
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the Sandbox snippet runs on a POSIX image")
+@_POSIX_ONLY
 def test_trust_snippet_keeps_every_other_setting_and_project(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
@@ -2073,7 +2122,7 @@ def test_trust_snippet_keeps_every_other_setting_and_project(tmp_path):
     }
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the Sandbox snippet runs on a POSIX image")
+@_POSIX_ONLY
 def test_trust_snippet_honours_claude_config_dir_and_writes_privately(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
@@ -2093,7 +2142,7 @@ def test_trust_snippet_honours_claude_config_dir_and_writes_privately(tmp_path):
     assert sorted(path.name for path in config_dir.iterdir()) == [".claude.json"]
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the Sandbox snippet runs on a POSIX image")
+@_POSIX_ONLY
 @pytest.mark.parametrize("contents", ["[1, 2]", '"just a string"', "not json", '{"projects": []}'])
 def test_trust_snippet_leaves_a_config_it_cannot_safely_extend_untouched(tmp_path, contents):
     home = tmp_path / "home"
@@ -2107,6 +2156,7 @@ def test_trust_snippet_leaves_a_config_it_cannot_safely_extend_untouched(tmp_pat
     assert sorted(path.name for path in home.iterdir()) == [".claude.json"]
 
 
+@_POSIX_ONLY
 @pytest.mark.skipif(not _PROTECTED_FILES_ENFORCED, reason="needs a non-root POSIX user")
 def test_trust_snippet_leaves_an_unreadable_config_untouched(tmp_path):
     home = tmp_path / "home"
@@ -2125,7 +2175,7 @@ def test_trust_snippet_leaves_an_unreadable_config_untouched(tmp_path):
     assert json.loads(config.read_text()) == {}
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the Sandbox snippet runs on a POSIX image")
+@_POSIX_ONLY
 def test_trust_prelude_runs_in_the_sandbox_shell_before_the_launch(tmp_path):
     """Scenario: the single remote command trusts the directory, then the launch runs in it."""
     recorded = tmp_path / "launched.json"
@@ -2346,7 +2396,15 @@ def test_invalid_sandbox_id_is_rejected_before_any_call(fake):
         cloud.target("https://test.cloud.databricks.com", "test", "bad id", "/tmp/project")
 
 
-def test_list_and_shell_stay_on_the_profile(monkeypatch, fake):
+def test_profile_without_a_host_is_a_clear_error_not_a_crash(fake, monkeypatch):
+    monkeypatch.setattr(cloud, "list_profile_entries", lambda: [{"name": "nohost"}])
+    result = invoke("--profile", "nohost", "claude")
+    assert result.exit_code == 1
+    assert "has no host" in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def test_list_stays_on_the_profile(monkeypatch, fake):
     handoff = Mock()
     monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
     assert invoke("--profile", "test", "list").exit_code == 0
