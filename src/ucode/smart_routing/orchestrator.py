@@ -1416,6 +1416,19 @@ def _mark_session(payload: dict, flag: str) -> bool:
     return True
 
 
+def orchestrated_environment(agent: str) -> dict[str, str] | None:
+    """The effective environment of a session with the orchestrator on, or None.
+
+    None covers the orchestrator off at launch or in the session controls and an
+    environment that cannot be read; the routing decision stays with the caller.
+    """
+    try:
+        environment = effective_environment(agent=agent)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        return None
+    return environment if environment.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) == "1" else None
+
+
 def prompt_route_active(agent: str) -> bool:
     """Whether this session's prompts get the prompt-time routing decision.
 
@@ -1426,13 +1439,8 @@ def prompt_route_active(agent: str) -> bool:
     """
     from ucode.smart_routing.config import first_prompt_routing_enabled
 
-    try:
-        environment = effective_environment(agent=agent)
-    except (OSError, RuntimeError, UnicodeError, ValueError):
-        return False
-    if environment.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) != "1":
-        return False
-    return first_prompt_routing_enabled(environment, agent=agent)
+    environment = orchestrated_environment(agent)
+    return environment is not None and first_prompt_routing_enabled(environment, agent=agent)
 
 
 def _record_codex_prompt_root(payload: dict, agent: str) -> None:
@@ -1613,17 +1621,42 @@ def prompt_route_output(
     }
 
 
+def unrouted_delegate_output() -> dict | None:
+    """The forced delegation instruction for a Codex prompt that never routes.
+
+    A subagent-only session publishes no pick and pins no spawn, so the instruction
+    carries no route of its own: the owner's model is chosen when the root spawns,
+    and the standing workflow rides along exactly as a routed delegate turn's does,
+    so the root can brief the owner with the contract. An unreadable or corrupt
+    skill never activates a half-trusted workflow, so the turn falls back to the
+    standing hook's own answer.
+    """
+    workflow = active_context(AGENT_CODEX)
+    if workflow is None:
+        return None
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": "\n\n".join(
+                (PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] + CODEX_ONE_OWNER_NOTE, workflow)
+            ),
+        }
+    }
+
+
 def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> dict | None:
     """The prompt-time route's hook output for this event, or None when this prompt does not route.
 
     A completion notice keeps the current turn, held Claude sessions route nothing
     here (their launch's first-prompt hold owns prompt-time routing), sessions
-    without V2 prompt routing never call the router, the claim drops duplicate hooks
-    for one event, the reset clears the last turn's publication before any step that
-    can fail and again when one breaks, and a turn the user's installed skill or the
-    caller's own agents direct makes no router call at all. A route that fails —
-    token, network, a broken check, or a missing root model or price cache — emits
-    no instruction: the standing delegation context answers the turn.
+    without V2 prompt routing never call the router — a subagent-only Codex session
+    still gets the forced delegation instruction, with no route of its own — the
+    claim drops duplicate hooks for one event, the reset clears the last turn's
+    publication before any step that can fail and again when one breaks, and a turn
+    the user's installed skill or the caller's own agents direct makes no router call
+    at all. A route that fails — token, network, a broken check, or a missing root
+    model or price cache — emits no instruction: the standing delegation context
+    answers the turn.
     """
     if launch is None:
         return None
@@ -1637,9 +1670,15 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     if synthetic_prompt(payload):
         return None
     if not prompt_route_active(agent):
-        # Sessions without V2 prompt routing (subagent-only, or the orchestrator off)
-        # never route the root's prompt, so they make no router call here; the
-        # orchestrator hook supplies the standing context instead.
+        if agent == AGENT_CODEX and orchestrated_environment(agent) is not None:
+            # A subagent-only session runs the orchestrator without routing its
+            # root's prompt: no router call, no claim, no pinned pick. The root
+            # still needs the forced delegation instruction a routed delegate turn
+            # delivers — the standing workflow alone reads as optional guidance,
+            # and the root often does the whole task itself.
+            return unrouted_delegate_output()
+        # The orchestrator is off, so this prompt never routes and makes no router
+        # call here; the orchestrator hook supplies the standing context instead.
         return None
     try:
         if not prompt_route_claim(payload):
