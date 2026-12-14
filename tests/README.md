@@ -1136,6 +1136,12 @@ Claude 2.1.314+; description-only component checks do not prove continuation.
 
 CUJ3 expects GPT Luna in both agents' catalogs and pickers, including Claude's gateway alias,
 and covers an explicit Claude headless task on that model.
+Claude and Copilot share all five advertised Anthropic-route services, including Gemini;
+Codex still excludes Gemini. Claude's existing explicit-model parametrization also requires a
+completed Gemini file task with exact model usage, output tokens, paired HTTP 200 and no routing.
+Offline catalog coverage preserves the exact underscore Gemini alias and display metadata;
+Copilot component cases retain all five registry entries with raw or aliased Gemini IDs and
+Gemini backing metadata. Direct native-wire exclusions remain unchanged.
 Its Claude decoy catalog includes both Claude and Codex decoys; neither belongs in the scoped picker.
 The managed Claude parent-schema journey expects numbered GPT models to carry `[1m]` in the
 picker while retaining the catalog's display label.
@@ -3224,6 +3230,11 @@ CUJ3 checks numeric custom-service IDs in the complete generated Desktop profile
 retaining legacy CLI catalog/picker expectations. Shared CLI alias behavior remains covered
 separately. New native custom-service GUI coverage
 has not been executed; installed-CLI ordinary/streamed inference is a separate journey.
+
+Offline CUJ Desktop setup cases preserve personal and managed profile bytes, existing metadata
+entries and the selected profile when reusing a configured library. They also add a missing
+personal fixture without resetting that library. These are local filesystem checks, not live
+Desktop or gateway validation.
 
 Custom Desktop alias ordering coverage includes a static list with a duplicate Claude-named
 custom service before and after a different schema first advertises support. Every duplicate

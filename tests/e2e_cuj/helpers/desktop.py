@@ -31,7 +31,16 @@ def enable_claude_desktop(session, workspace: str) -> Path:
     config_library = desktop_root / "configLibrary"
     config_library.mkdir(exist_ok=True)
     for name, contents in PERSONAL_DESKTOP_FILES.items():
-        (config_library / name).write_bytes(contents)
+        path = config_library / name
+        if path.exists():
+            if name != "_meta.json":
+                continue
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+            if any(entry["id"] == PERSONAL_PROFILE_ID for entry in metadata["entries"]):
+                continue
+            metadata["entries"].insert(0, {"id": PERSONAL_PROFILE_ID, "name": "Personal"})
+            contents = json.dumps(metadata).encode()
+        path.write_bytes(contents)
     return config_library
 
 

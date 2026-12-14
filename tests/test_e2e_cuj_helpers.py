@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.e2e_cuj import catalog_discovery_expectations as catalog_expectations
 from tests.e2e_cuj import test_cuj2_mps_mcp as cuj2
 from tests.e2e_cuj import test_cuj3_mcp as mcp_registration
 from tests.e2e_cuj import test_cuj9_model_sources as cuj9
@@ -22,7 +23,12 @@ from tests.e2e_cuj.helpers.constants import (
     INFERENCE_PATHS,
     CodingAgent,
 )
-from tests.e2e_cuj.helpers.desktop import PERSONAL_DESKTOP_FILES, enable_claude_desktop
+from tests.e2e_cuj.helpers.desktop import (
+    PERSONAL_DESKTOP_FILES,
+    PERSONAL_PROFILE_ID,
+    PROFILE_ID,
+    enable_claude_desktop,
+)
 from tests.e2e_cuj.helpers.evidence import (
     assert_inference_evidence,
     assert_models,
@@ -42,6 +48,7 @@ from tests.e2e_cuj.helpers.skills import codex_exec_final_answer
 from tests.e2e_cuj.helpers.terminal import Terminal
 from tests.e2e_cuj.helpers.workspace import Workspace
 from tests.e2e_cuj.test_cuj3_models import _catalog_display_names
+from tests.integration.utils.model_discovery import claude_discovery_model_id
 
 
 def _client(headers):
@@ -93,6 +100,56 @@ def test_desktop_setup_can_repeat_in_a_shared_cuj_home(tmp_path):
     assert Path(session.env["DATABRICKS_CONFIG_FILE"]).read_text() == (
         f"[cuj-managed]\nhost = {workspace}\nauth_type = databricks-cli\n"
     )
+
+
+@pytest.mark.parametrize("personal_profile_exists", [False, True])
+def test_enable_claude_desktop_preserves_an_existing_configured_library(
+    tmp_path, personal_profile_exists
+):
+    session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "token")
+    config_library = Path(session.env["XDG_CONFIG_HOME"]) / "Claude-3p/configLibrary"
+    config_library.mkdir(parents=True)
+    managed_profile = config_library / f"{PROFILE_ID}.json"
+    managed_profile.write_bytes(b'{"inferenceProvider":"gateway","userSetting":"keep"}')
+    metadata = {
+        "entries": [{"id": PROFILE_ID, "name": "Unity Gateway - cuj-managed"}],
+        "appliedId": PROFILE_ID,
+        "userSetting": "keep",
+    }
+    if personal_profile_exists:
+        metadata["entries"].insert(0, {"id": PERSONAL_PROFILE_ID, "name": "Personal"})
+        (config_library / f"{PERSONAL_PROFILE_ID}.json").write_bytes(
+            b'{"inferenceProvider": "anthropic", "userSetting": "edited"}\n'
+        )
+    metadata_path = config_library / "_meta.json"
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    original_managed = managed_profile.read_bytes()
+    original_metadata = metadata_path.read_bytes()
+    personal_name = f"{PERSONAL_PROFILE_ID}.json"
+    original_personal = (
+        (config_library / personal_name).read_bytes()
+        if personal_profile_exists
+        else PERSONAL_DESKTOP_FILES[personal_name]
+    )
+
+    assert enable_claude_desktop(session, "https://example.databricks.com") == config_library
+
+    assert managed_profile.read_bytes() == original_managed
+    assert json.loads(metadata_path.read_text(encoding="utf-8")) == {
+        **metadata,
+        "entries": [
+            {"id": PERSONAL_PROFILE_ID, "name": "Personal"},
+            {"id": PROFILE_ID, "name": "Unity Gateway - cuj-managed"},
+        ],
+    }
+    if personal_profile_exists:
+        assert metadata_path.read_bytes() == original_metadata
+    assert (config_library / personal_name).read_bytes() == original_personal
+    configured_files = {path.name: path.read_bytes() for path in config_library.iterdir()}
+
+    enable_claude_desktop(session, "https://example.databricks.com")
+
+    assert {path.name: path.read_bytes() for path in config_library.iterdir()} == configured_files
 
 
 @pytest.mark.parametrize("conflict", ["Claude-3p", "Claude-3p/configLibrary"])
@@ -568,6 +625,36 @@ def test_catalog_display_names_follows_the_anthropic_cursor():
         {"limit": "1000", "after_id": "a"},
     ]
     assert calls[0][1]["Anthropic-Version"] == "2023-06-01"
+
+
+def test_catalog_discovery_claude_inventory_keeps_advertised_gemini_metadata():
+    gemini_alias = "anthropic-aigw-e7b25ac7-ug_e2e.models.gemini_flash"
+    display_names = {
+        "ug_e2e.models.claude_haiku": "Claude Haiku 4.5",
+        "ug_e2e.models.claude_sonnet": "Claude Sonnet 5",
+        gemini_alias: "Gemini 3.5 Flash",
+        "anthropic-aigw-dafcf0c4-ug_e2e.models.gpt_luna": "GPT-6 Luna",
+        "anthropic-aigw-7bf7897e-ug_e2e.models.kimi": "Kimi",
+    }
+    workspace, _ = _catalog_workspace(
+        [
+            {
+                "data": [
+                    {"id": model, "display_name": label} for model, label in display_names.items()
+                ],
+                "has_more": False,
+            }
+        ]
+    )
+
+    catalog = _catalog_display_names(workspace, CLAUDE, "ug_e2e.models")
+
+    assert catalog == display_names
+    assert claude_discovery_model_id(catalog_expectations.GEMINI_MODEL) == gemini_alias
+    assert set(catalog) == {
+        claude_discovery_model_id(model) for model in catalog_expectations.CLAUDE_MODELS
+    }
+    assert catalog_expectations.GEMINI_MODEL not in catalog_expectations.CODEX_MODELS
 
 
 @pytest.mark.parametrize(

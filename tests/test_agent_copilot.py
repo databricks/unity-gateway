@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tests.e2e_cuj import catalog_discovery_expectations
 from ucode import custom_oauth
 from ucode.agents import copilot, model_sources
 from ucode.databricks import (
@@ -869,6 +870,43 @@ class TestLocationCatalog:
             ("main.ucode.gpt-5-6-luna", "responses"),
         ]
         assert seen["parent_schema"] == "main.ucode"
+
+    @pytest.mark.parametrize(
+        "gemini_id",
+        [
+            "ug_e2e.models.gemini_flash",
+            "anthropic-aigw-e7b25ac7-ug_e2e.models.gemini_flash",
+        ],
+    )
+    def test_scoped_registry_keeps_advertised_gemini_with_its_backing_metadata(
+        self, monkeypatch, gemini_id
+    ):
+        schema = "ug_e2e.models"
+        backing_models = {
+            f"{schema}.claude_sonnet": "system.ai.databricks-claude-sonnet-4-6",
+            f"{schema}.claude_haiku": "system.ai.databricks-claude-haiku-4-5",
+            f"{schema}.gpt_luna": "system.ai.databricks-gpt-6-luna",
+            f"{schema}.kimi": "system.ai.databricks-kimi-k2-5",
+            f"{schema}.gemini_flash": "system.ai.databricks-gemini-3-flash",
+        }
+        _stub_location(
+            monkeypatch,
+            [gemini_id if model == f"{schema}.gemini_flash" else model for model in backing_models],
+            services={model: _model_service(backing) for model, backing in backing_models.items()},
+        )
+
+        models = copilot.location_catalog({"workspace": WS}, schema)
+        registry = copilot.render_providers_config(models, PROXY, "secret")
+
+        assert {model.id for model in models} == catalog_discovery_expectations.CLAUDE_MODELS
+        assert {model.id: model.wire for model in models} == dict.fromkeys(
+            backing_models, "anthropic"
+        )
+        assert {
+            entry["wireModel"]: entry["provider"] for entry in registry["models"]
+        } == dict.fromkeys(backing_models, "databricks")
+        gemini = next(model for model in models if model.id == f"{schema}.gemini_flash")
+        assert gemini.served_model is None
 
     def test_a_service_named_like_no_model_takes_its_claude_settings_from_the_model_behind_it(
         self, monkeypatch

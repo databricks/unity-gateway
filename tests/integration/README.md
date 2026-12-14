@@ -883,6 +883,12 @@ see `../e2e_cuj/README.md` for the evidence requirements.
 The [catalog discovery journey](../e2e_cuj/README.md) uses the CUJ3 workspace to check
 agent-compatible pickers (including GPT Luna for both agents), schema exclusions, configured
 defaults, and real inference, including an explicit Claude headless task on GPT Luna.
+Claude's existing explicit-model cases also require a completed Gemini task with exact model
+usage, output tokens, paired HTTP 200 and no routing. Claude and Copilot share the gateway's
+five advertised Anthropic-route services; Codex still excludes Gemini. Offline component
+coverage preserves the Gemini alias/display metadata, all five Copilot registry entries with
+Gemini backing metadata, and configured Desktop profile/metadata bytes during repeated setup.
+Direct native-wire exclusions are unchanged; offline checks do not establish live inference.
 Claude's decoy catalog includes both decoys while the scoped picker excludes both.
 CI collects it through the shared `dedicated-cuj` job. Its request checks accept the known
 Claude thinking-display 400 only with a successful, otherwise identical native retry.

@@ -6,13 +6,13 @@ and Sonnet-family model are `claude_sonnet`, Codex defaults to `gpt_luna`, and C
 `claude_sonnet`. Smart routing
 and tracing are disabled. Tests neither provision nor validate fixture definitions.
 
-| Service under `ug_e2e.models` | Claude Code | Codex |
-| --- | --- | --- |
-| `gpt_luna` | Included | Included; default |
-| `claude_haiku` | Included | Excluded |
-| `claude_sonnet` | Included; default | Excluded |
-| `kimi` | Included | Included |
-| `gemini_flash` | Included | Excluded |
+| Service under `ug_e2e.models` | Claude Code | Codex | Copilot |
+| --- | --- | --- | --- |
+| `gpt_luna` | Included | Included; default | Included |
+| `claude_haiku` | Included | Excluded | Included |
+| `claude_sonnet` | Included; default | Excluded | Included; default |
+| `kimi` | Included | Included | Included |
+| `gemini_flash` | Included | Excluded | Included |
 
 Independent gateway catalogs, Codex's native model/list, and exact TUI picker inventories must agree.
 Claude's built-in Default action is not a catalog entry; banners use catalog display names,
@@ -22,7 +22,7 @@ own schema but absent from the scoped picker. Claude's decoy catalog includes bo
 Claude discovery aliases must be enabled;
 Kimi, GPT Luna and Gemini use `anthropic-aigw-<8-character SHA-256 prefix>-<service FQN>`.
 
-Twelve independently configured model cases cover picker discovery, default launches, and explicit models.
+Thirteen independently configured model cases cover picker discovery, default launches, and explicit models.
 Picker cases dismiss the menu without changing selection, then complete a task on the default.
 Separate cases cover bare `ug`, `ug claude`, and `ug codex` TUI first tasks and Claude print/Codex
 exec defaults. Each additional compatible model gets its own headless task case.
@@ -152,10 +152,19 @@ They do not launch Desktop or execute the credential helper.
 
 CUJ3's existing Claude picker journey also configures beside a personal Desktop profile and
 compares the complete generated profile and metadata after configure. It checks scoped custom
-numeric Desktop service IDs, including `ug_e2e.models.claude_haiku` and `ug_e2e.models.gpt_luna`,
+numeric Desktop service IDs, including `ug_e2e.models.claude_haiku`, `ug_e2e.models.gpt_luna`
+and `ug_e2e.models.gemini_flash`,
 with full entity names as labels and the existing MCP registrations. Claude Code's gateway
 catalog/picker still uses its existing discovery IDs. The personal profile is preserved;
 these checks do not launch Desktop's native GUI.
+
+Offline Desktop helper cases cover repeated setup after configuration, preserving personal and
+managed profile bytes, metadata entries and the selected profile, including when the personal
+fixture must be added to an existing library. Catalog-helper coverage preserves the exact
+`anthropic-aigw-e7b25ac7-ug_e2e.models.gemini_flash` alias and `Gemini 3.5 Flash` display name.
+Copilot component cases keep all five advertised services in its Anthropic-route registry with
+raw or aliased Gemini IDs and Gemini backing metadata. Direct native-wire exclusions remain
+unchanged. These offline checks do not establish live catalog, inference or Desktop GUI coverage.
 
 CUJ2's Claude and Codex MPS inference cases ask for a short greeting. Each requires a completed
 native parent turn matching that prompt, a nonempty answer, the expected provider/model and

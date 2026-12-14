@@ -340,7 +340,7 @@ class TestCatalogDiscovery(BaseCujTest):
     def test_catalog_discovery_claude_explicit_model_completes_task(self, cuj, model):
         """Scenario: configure, then run a Claude print task with another compatible scoped model.
 
-        Expected: each Haiku/Kimi/GPT Luna task completes with the explicitly requested model.
+        Expected: each Haiku/Kimi/GPT Luna/Gemini task completes with the requested model.
         """
         session, _, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
