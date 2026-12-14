@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import typer
+from rich.panel import Panel
 from typer import _click
 from typer.core import TyperCommand, TyperGroup
 
@@ -491,6 +492,7 @@ def options(
     ),
     legacy_resume: bool = typer.Option(False, "--resume", hidden=True),
 ) -> None:
+    _experimental_warning()
     if legacy_sandbox:
         _deprecated("--sandbox", "ug cloud --sandbox is deprecated; use --id.")
         if sandbox and sandbox != legacy_sandbox:
@@ -522,6 +524,17 @@ def options(
     )
     if ctx.invoked_subcommand is None:
         _launch_default_agent(ctx)
+
+
+EXPERIMENTAL_WARNING = (
+    "EXPERIMENTAL: ug cloud (Cloud Agents preview) is a work in progress. Commands, flags and "
+    "behaviour can change or break without notice."
+)
+
+
+def _experimental_warning() -> None:
+    # stderr: a headless run's stdout belongs to the agent's output alone.
+    ui.err_console.print(Panel(f"⚠  {EXPERIMENTAL_WARNING}", style="bold yellow", expand=False))
 
 
 def _launch_default_agent(ctx: typer.Context) -> None:

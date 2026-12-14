@@ -2903,3 +2903,20 @@ def test_resume_keeps_the_ug_version_choice(fake, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "@v0.2.1" in fake.install_commands[0]
     assert ug_line(result) == "Sandbox ug 0.2.1 (installed 0.2.1)"
+
+
+def test_every_command_warns_that_ug_cloud_is_experimental(fake, monkeypatch):
+    handoff = Mock()
+    monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
+    result = invoke("--profile", "test", "list")
+    assert result.exit_code == 0, result.output
+    # Rich boxes and wraps the warning to the terminal; compare the words, not the layout.
+    text = " ".join(re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─]", " ", result.output).split())
+    assert "EXPERIMENTAL" in text and "can change or break" in text
+
+
+def test_experimental_warning_stays_off_stdout(capsys):
+    cloud._experimental_warning()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "EXPERIMENTAL" in captured.err
