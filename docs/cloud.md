@@ -194,10 +194,22 @@ local launches do. The `ug cloud` check also asks the workspace for the config o
 refuse a config the Sandbox's ug cannot read. Skills are downloaded only by `ug configure`; a launch refreshes skills already downloaded,
 at most once per update interval.
 
+## Claude onboarding and folder trust
+
+Only in a Sandbox, and only for an interactive `ug cloud claude` run, ug writes Claude's onboarding
+flag and folder-trust flag before Claude starts. It trusts the launch directory (`--directory`, by
+default `/home/sandbox-agent/project`) and no other: not your home directory, not `/`, and no other
+project. The edit goes to `$CLAUDE_CONFIG_DIR/.claude.json`, or `~/.claude.json`, inside the
+Sandbox, and keeps every other key and project. Headless runs, Codex and your local Claude are
+unaffected. If the file cannot be read or is not a JSON object, it is left unchanged and the launch
+continues.
+
 ## Terminal and limits
 
 Terminal type, color variables and initial dimensions are forwarded; credentials and other local
-environment variables are not. Native onboarding and trust prompts remain. Quota rejections stop
+environment variables are not. Claude's onboarding and folder-trust prompts are pre-accepted for the
+launch directory only (see [Claude onboarding and folder trust](#claude-onboarding-and-folder-trust)).
+Quota rejections stop
 with the service's configured limit. Debug output from the Databricks CLI is inspected in memory
 and never printed.
 

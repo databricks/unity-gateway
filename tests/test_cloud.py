@@ -1681,8 +1681,7 @@ def test_modern_sandbox_starts_with_quiet_startup_and_absolute_ug(fake, monkeypa
     invoke("--profile", "test", "claude")
     script = fake.session_argv[-1]
     assert "UCODE_QUIET_STARTUP=1" in script
-    assert "/usr/local/bin/ug" in script
-    assert "python3" not in script
+    assert "/usr/local/bin/ug claude --workspace" in script
 
 
 def test_headless_stdout_holds_only_the_agent_output(fake, monkeypatch, capsys):
@@ -1995,6 +1994,184 @@ def test_status_spinner_is_interactive_only(fake, monkeypatch):
     invoke("--profile", "test", "claude")
     messages = [call.args[0] for call in spinner.call_args_list]
     assert "Creating Sandbox..." in messages
+
+
+# Claude's first-run onboarding and folder trust, pre-accepted for the launch directory only.
+
+# Root reads a file whatever its mode, so the unreadable-file case only means something otherwise.
+_PROTECTED_FILES_ENFORCED = os.name != "nt" and os.geteuid() != 0
+
+
+def run_trust_snippet(home: Path, directory: Path, *, config_dir: Path | None = None):
+    """Run the Sandbox snippet with this interpreter, as the Sandbox's python3 would."""
+    env = {**os.environ, "HOME": str(home)}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    if config_dir is not None:
+        env["CLAUDE_CONFIG_DIR"] = str(config_dir)
+    env["PATH"] = os.pathsep.join([os.path.dirname(sys.executable), env.get("PATH", "")])
+    return subprocess.run(
+        [sys.executable, "-c", cloud.CLAUDE_TRUST_SNIPPET, str(directory)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+TRUSTED_PROJECT = {"hasTrustDialogAccepted": True}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the Sandbox snippet runs on a POSIX image")
+def test_trust_snippet_creates_the_config_when_missing(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "my project"
+    project.mkdir()
+    result = run_trust_snippet(home, project)
+    assert result.returncode == 0, result.stderr
+    assert json.loads((home / ".claude.json").read_text()) == {
+        "hasCompletedOnboarding": True,
+        "projects": {os.path.realpath(project): TRUSTED_PROJECT},
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the Sandbox snippet runs on a POSIX image")
+def test_trust_snippet_keeps_every_other_setting_and_project(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "my project"
+    project.mkdir()
+    existing = {
+        "theme": "dark",
+        "numStartups": 4,
+        "projects": {
+            "/elsewhere": {"allowedTools": ["Bash"]},
+            os.path.realpath(project): {"allowedTools": ["Read"]},
+        },
+    }
+    (home / ".claude.json").write_text(json.dumps(existing))
+    result = run_trust_snippet(home, project)
+    assert result.returncode == 0, result.stderr
+    config = json.loads((home / ".claude.json").read_text())
+    assert config["theme"] == "dark" and config["numStartups"] == 4
+    assert config["hasCompletedOnboarding"] is True
+    assert config["projects"]["/elsewhere"] == {"allowedTools": ["Bash"]}
+    assert config["projects"][os.path.realpath(project)] == {
+        "allowedTools": ["Read"],
+        "hasTrustDialogAccepted": True,
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the Sandbox snippet runs on a POSIX image")
+def test_trust_snippet_honours_claude_config_dir_and_writes_privately(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    config_dir = tmp_path / "claude config"
+    config_dir.mkdir()
+    (config_dir / ".claude.json").write_text("{}")
+    (config_dir / ".claude.json").chmod(0o644)
+    project = tmp_path / "project"
+    project.mkdir()
+    result = run_trust_snippet(home, project, config_dir=config_dir)
+    assert result.returncode == 0, result.stderr
+    assert not (home / ".claude.json").exists()
+    config = json.loads((config_dir / ".claude.json").read_text())
+    assert config["hasCompletedOnboarding"] is True
+    if os.name != "nt":
+        assert stat.S_IMODE((config_dir / ".claude.json").stat().st_mode) == 0o600
+    assert sorted(path.name for path in config_dir.iterdir()) == [".claude.json"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the Sandbox snippet runs on a POSIX image")
+@pytest.mark.parametrize("contents", ["[1, 2]", '"just a string"', "not json", '{"projects": []}'])
+def test_trust_snippet_leaves_a_config_it_cannot_safely_extend_untouched(tmp_path, contents):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    (home / ".claude.json").write_text(contents)
+    result = run_trust_snippet(home, project)
+    assert result.returncode == 0, result.stderr
+    assert (home / ".claude.json").read_text() == contents
+    assert sorted(path.name for path in home.iterdir()) == [".claude.json"]
+
+
+@pytest.mark.skipif(not _PROTECTED_FILES_ENFORCED, reason="needs a non-root POSIX user")
+def test_trust_snippet_leaves_an_unreadable_config_untouched(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    config = home / ".claude.json"
+    config.write_text("{}")
+    config.chmod(0)
+    try:
+        result = run_trust_snippet(home, project)
+        assert result.returncode == 0, result.stderr
+        assert stat.S_IMODE(config.stat().st_mode) == 0
+    finally:
+        config.chmod(0o600)
+    assert json.loads(config.read_text()) == {}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the Sandbox snippet runs on a POSIX image")
+def test_trust_prelude_runs_in_the_sandbox_shell_before_the_launch(tmp_path):
+    """Scenario: the single remote command trusts the directory, then the launch runs in it."""
+    recorded = tmp_path / "launched.json"
+    fake_ug = tmp_path / "ug"
+    fake_ug.write_text(
+        f"#!{sys.executable} -I\n"
+        "import json, sys\n"
+        f"open({str(recorded)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+    )
+    fake_ug.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".claude.json").write_text('{"theme": "dark"}')
+    project = tmp_path / "my project"
+    t = cloud.Target(WORKSPACE, None, None, str(project))
+    command = cloud.remote_command(
+        t,
+        cloud.modern_launch_argv("claude", ["-p", "hi"], t.host, str(fake_ug)),
+        prelude=cloud.claude_trust_prelude(str(project)),
+    )
+    argv = fake_endpoint(command)
+    joined = " ".join(argv[argv.index("sandbox-agent@sandbox-x") + 1 :])
+    env = {**os.environ, "HOME": str(home)}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    env["PATH"] = os.pathsep.join([os.path.dirname(sys.executable), env.get("PATH", "")])
+    result = subprocess.run(
+        ["sh", "-c", joined], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(recorded.read_text()) == ["claude", "--workspace", t.host, "-p", "hi"]
+    config = json.loads((home / ".claude.json").read_text())
+    assert config["theme"] == "dark" and config["hasCompletedOnboarding"] is True
+    assert config["projects"][os.path.realpath(project)] == TRUSTED_PROJECT
+
+
+def test_interactive_claude_runs_the_trust_prelude_before_the_launch(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    script = shlex.split(fake.session_argv[-1])[2]
+    assert "python3 -c" in script
+    assert script.index("python3 -c") < script.index("exec ")
+    assert shlex.quote("/home/sandbox-agent/project") in script
+
+
+def test_interactive_codex_skips_the_trust_prelude(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "codex")
+    assert result.exit_code == 0, result.output
+    assert "python3 -c" not in shlex.split(fake.session_argv[-1])[2]
+
+
+def test_headless_claude_skips_the_trust_prelude(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert "python3 -c" not in fake.child_commands[0]
 
 
 # Sandbox creation, CLI support and error surfaces.

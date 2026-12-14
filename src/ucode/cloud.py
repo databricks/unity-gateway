@@ -820,10 +820,61 @@ def modern_launch_argv(
     ]
 
 
+# Pre-accepts Claude's first-run onboarding and folder-trust prompt for one directory. It is
+# standalone python3, so it works on any image whatever ug version the Sandbox has. Its failures
+# are ignored: a prompt that shows is better than a launch that does not start.
+CLAUDE_TRUST_SNIPPET = """
+import json, os, sys, tempfile
+try:
+    directory = os.path.realpath(sys.argv[1])
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
+    path = os.path.join(config_dir, ".claude.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        data = {}
+    if not isinstance(data, dict):
+        raise SystemExit(0)
+    projects = data.setdefault("projects", {})
+    if not isinstance(projects, dict):
+        raise SystemExit(0)
+    project = projects.setdefault(directory, {})
+    if not isinstance(project, dict):
+        raise SystemExit(0)
+    if data.get("hasCompletedOnboarding") is True and project.get("hasTrustDialogAccepted") is True:
+        raise SystemExit(0)
+    data["hasCompletedOnboarding"] = True
+    project["hasTrustDialogAccepted"] = True
+    fd, tmp = tempfile.mkstemp(dir=config_dir, prefix=".claude.json.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except OSError:
+        os.unlink(tmp)
+        raise
+except (OSError, ValueError):
+    pass
+"""
+
+
+def claude_trust_prelude(directory: str) -> str:
+    """One shell step that trusts only ``directory`` for Claude and never fails the launch."""
+    snippet = shlex.quote(CLAUDE_TRUST_SNIPPET)
+    return f"{{ python3 -c {snippet} {shlex.quote(directory)} 2>/dev/null || true; }}"
+
+
 def remote_command(
-    t: Target, launch_argv: list[str], *, tty: bool = False, managed: bool = False
+    t: Target,
+    launch_argv: list[str],
+    *,
+    tty: bool = False,
+    managed: bool = False,
+    prelude: str | None = None,
 ) -> str:
-    """The single remote command: enter the directory, then exec the launch argv.
+    """The single remote command: enter the directory, run ``prelude`` if any, then exec the launch.
 
     The Sandbox image's agent wrappers would dispatch back into ug and configure twice, so the
     launch argv carries _UCODE_DISPATCH_ACTIVE=1 as the image's own recursion guard.
@@ -851,9 +902,11 @@ def remote_command(
             ]
         )
     directory = shlex.quote(t.directory)
-    return login_shell(
-        f"mkdir -p -- {directory} && cd -- {directory} && exec {launch}", managed=managed
-    )
+    steps = [f"mkdir -p -- {directory}", f"cd -- {directory}"]
+    if prelude:
+        steps.append(prelude)
+    steps.append(f"exec {launch}")
+    return login_shell(" && ".join(steps), managed=managed)
 
 
 SESSION_DIR = APP_DIR / "cloud-sessions"
@@ -1735,6 +1788,10 @@ def _run(
             )
         # The CLI reads the selected workspace from the environment for list, delete and ssh.
         apply_environment(t)
+        # Interactive Claude only: a headless run has no prompt to skip, and Codex has its own.
+        onboarding = (
+            claude_trust_prelude(t.directory) if agent == "claude" and not headless else None
+        )
         if status.protocol >= cloud_probe.MODERN_LAUNCH_PROTOCOL:
             # A headless run's stderr is a pipe, so the remote Rich output would wrap at 80 columns.
             # Interactive sessions already size the remote terminal with stty.
@@ -1749,10 +1806,14 @@ def _run(
                 ),
                 tty=not headless,
                 managed=managed,
+                prelude=onboarding,
             )
         else:
             remote = remote_command(
-                t, cloud_compat.legacy_launch_argv(agent, args, t.host), tty=not headless
+                t,
+                cloud_compat.legacy_launch_argv(agent, args, t.host),
+                tty=not headless,
+                prelude=onboarding,
             )
         if headless:
             handed_off = True
