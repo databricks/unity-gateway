@@ -12,6 +12,7 @@ import shlex
 import signal
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -24,12 +25,14 @@ from ucode.managed_files import OS
 
 SSH = "/usr/bin/ssh"
 SANDBOX_ALIAS = "5f2c1a9e" * 8
+# `ssh -G` prints an absolute local path; a POSIX-looking one is relative on a Windows runner.
+IDENTITY_FILE = Path("/home/u/.ssh/sandbox/id_ed25519").absolute()
 # Matches real `ssh -G` output for the CLI's settings: booleans print as true/false, and no
 # controlpath line appears once the CLI sets ControlPath=none.
 G_CONFIG = f"""user sandbox-agent
 hostname sandbox-{SANDBOX_ALIAS}
 port 22
-identityfile /home/u/.ssh/sandbox/id_ed25519
+identityfile {IDENTITY_FILE}
 userknownhostsfile /home/u/.ssh/sandbox/known_hosts
 hostkeyalias sandbox-{SANDBOX_ALIAS}
 proxycommand databricks sandbox ssh test-sbx --proxy --profile test
