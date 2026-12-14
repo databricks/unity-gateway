@@ -51,8 +51,14 @@ from ucode.os_compatibility import subprocess_cross_os
 MARKER = "# Managed by unity-gateway; do not edit."
 
 
-# Settings a service started by the OS doesn't inherit from the configuring shell.
+# Settings a service started by the OS doesn't inherit from the configuring shell. The home and
+# config folders keep it reading the ug state configure wrote, even from another HOME.
 SERVICE_ENV = (
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "COPILOT_HOME",
     "DATABRICKS_CONFIG_FILE",
     "DATABRICKS_AUTH_STORAGE",
     CUSTOM_OAUTH_CLI_ENV_VAR,
