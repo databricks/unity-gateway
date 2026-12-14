@@ -24,22 +24,45 @@ from pathlib import Path
 from typing import Any
 
 import typer
-from typer.core import TyperCommand
+from typer import _click
+from typer.core import TyperCommand, TyperGroup
 
 from ucode import cloud_compat, cloud_probe, ui
 from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import databricks_cli_path, list_profile_entries
 from ucode.launcher import exec_or_spawn
+from ucode.managed_config import load_managed_state
 from ucode.managed_files import OS, current_os
+from ucode.managed_resolve import managed_enabled_tools, recommended_agent
 from ucode.os_compatibility.subprocess_cross_os import popen, run
 from ucode.state import load_state
 from ucode.workspace import resolve_workspace, split_workspace_key
 
+AGENT_ARGUMENTS_HINT = 'Put agent arguments after the agent name: ug cloud claude -p "task"'
+
+
+class _CloudGroup(TyperGroup):
+    """`ug cloud` alone launches an agent, so an option it does not know is an agent argument."""
+
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        try:
+            return super().parse_args(ctx, args)
+        except _click.exceptions.NoSuchOption as exc:
+            raise _click.exceptions.UsageError(
+                f"No such option: {exc.option_name}. {AGENT_ARGUMENTS_HINT}", ctx=ctx
+            ) from None
+
+
 app = typer.Typer(
+    cls=_CloudGroup,
     help="Cloud Agents: run coding agents in a Databricks Sandbox (preview).",
-    epilog="Options before the agent name belong to ug cloud; everything after it goes to the agent.",
-    no_args_is_help=True,
+    epilog=(
+        "ug cloud alone starts the default agent (Claude unless your workspace's agent "
+        "configuration names Codex). Options before the agent name belong to ug cloud; "
+        "everything after it goes to the agent."
+    ),
+    invoke_without_command=True,
 )
 
 SANDBOX_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
@@ -401,7 +424,7 @@ class _ForwardCommand(TyperCommand):
         return super().parse_args(ctx, args)
 
 
-@app.callback()
+@app.callback(cls=_CloudGroup, invoke_without_command=True)
 def options(
     ctx: typer.Context,
     workspace: str | None = typer.Option(None, help="Databricks workspace URL."),
@@ -430,6 +453,18 @@ def options(
         )
     # Resolve only when executing, so all help paths work offline.
     ctx.obj = (workspace, profile, sandbox, directory, legacy_resume)
+    if ctx.invoked_subcommand is None:
+        _launch_default_agent(ctx)
+
+
+def _launch_default_agent(ctx: typer.Context) -> None:
+    """Bare `ug cloud`: the same launch as `ug cloud <agent>` with no agent arguments."""
+    if not _terminal_attached():
+        # Scripts and CI get the help, not a Sandbox they cannot talk to.
+        typer.echo(ctx.get_help())
+        raise typer.Exit()
+    t = resolve(ctx)
+    launch(ctx, _default_agent(t), t)
 
 
 def resolve(ctx: typer.Context) -> Target:
@@ -1116,8 +1151,8 @@ def _terminal_hint(agent: str, region: list[str]) -> str:
     return 'Interactive launch needs a terminal. For headless Codex work use: ug cloud codex exec "task".'
 
 
-def launch(ctx: typer.Context, agent: str) -> None:
-    t = resolve(ctx)
+def launch(ctx: typer.Context, agent: str, t: Target | None = None) -> None:
+    t = t or resolve(ctx)
     args = list(ctx.args)
     if args[:1] == ["--"]:
         args.pop(0)
@@ -1359,6 +1394,19 @@ def codex(ctx: typer.Context) -> None:
 
 
 _AGENTS = ("claude", "codex")
+
+
+def _default_agent(t: Target) -> str:
+    """The agent bare `ug cloud` starts: what plain `ug` would pick, when `ug cloud` runs it.
+
+    Plain `ug` launches the managed config's `default_agent`, else its first enabled agent (a
+    budget tier can override both, which needs a local token fetch that `ug cloud` does not make).
+    Without a saved config for this workspace, or when it names an agent `ug cloud` cannot run,
+    the answer is Claude.
+    """
+    managed = load_managed_state(t.key) or {}
+    agent = recommended_agent(None, managed) or next(iter(managed_enabled_tools(managed)), None)
+    return agent if agent in _AGENTS else "claude"
 
 
 def _most_recent_agent(t: Target) -> str:

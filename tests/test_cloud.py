@@ -938,6 +938,84 @@ def test_agent_help_explains_the_option_boundary(fake, agent):
     assert fake.child_commands == []
 
 
+def _remote_agent(fake):
+    """The agent the remote `ug` was asked to run in the interactive session."""
+    return re.search(r"/ug (claude|codex) --workspace", fake.session_argv[-1])[1]
+
+
+def _managed_default(monkeypatch, agent):
+    """The workspace's saved managed config, read from the same place plain `ug` reads it."""
+    config = {"default_agent": agent, "enabled_agents": {agent: {}}} if agent else None
+    monkeypatch.setattr(cloud, "load_managed_state", lambda _workspace: config)
+
+
+@pytest.mark.parametrize("args", [(), ("--profile", "test")])
+def test_bare_cloud_launches_claude_like_the_claude_command(fake, monkeypatch, args):
+    """Scenario: `ug cloud` alone starts Claude, as `ug cloud claude` does."""
+    interactive(monkeypatch)
+    _managed_default(monkeypatch, None)
+    fake.state = {"workspace": "https://test.cloud.databricks.com", "profile": "test"}
+    result = invoke(*args)
+    assert result.exit_code == 0, result.output
+    assert len(fake.created_names) == 1
+    assert fake.created_names[0].startswith("ug-cloud-claude")
+    assert fake.session_argv is not None and "-tt" in fake.session_argv
+    assert _remote_agent(fake) == "claude"
+
+
+def test_bare_cloud_without_a_terminal_prints_help_and_creates_nothing(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test")
+    assert result.exit_code == 0, result.output
+    assert "Usage" in result.output and "claude" in result.output
+    assert fake.created_names == [] and fake.child_commands == []
+    assert fake.session_argv is None and fake.exec_argv is None
+
+
+@pytest.mark.parametrize(
+    "args", [("-p", "hi"), ("--model", "x"), ("--profile", "test", "-p", "hi")]
+)
+def test_agent_arguments_without_an_agent_name_get_a_clear_error(fake, monkeypatch, args):
+    interactive(monkeypatch)
+    result = invoke(*args)
+    assert result.exit_code == 2
+    text = " ".join(re.sub(r"[│╭╮╰╯─]", " ", result.output).split())
+    assert 'Put agent arguments after the agent name: ug cloud claude -p "task"' in text
+    assert fake.created_names == [] and fake.session_argv is None
+
+
+def test_bare_cloud_honours_the_managed_default_agent(fake, monkeypatch):
+    interactive(monkeypatch)
+    _managed_default(monkeypatch, "codex")
+    result = invoke("--profile", "test")
+    assert result.exit_code == 0, result.output
+    assert fake.created_names[0].startswith("ug-cloud-codex")
+    assert _remote_agent(fake) == "codex"
+
+
+def test_bare_cloud_without_a_default_agent_uses_the_first_enabled_one(fake, monkeypatch):
+    """Plain `ug` does the same when the managed config names no default agent."""
+    interactive(monkeypatch)
+    config = {"enabled_agents": {"codex": {}, "claude": {}}}
+    monkeypatch.setattr(cloud, "load_managed_state", lambda _workspace: config)
+    assert invoke("--profile", "test").exit_code == 0
+    assert _remote_agent(fake) == "codex"
+
+
+@pytest.mark.parametrize("agent", ["gemini", "cursor", ""])
+def test_bare_cloud_falls_back_to_claude_for_an_agent_cloud_cannot_run(fake, monkeypatch, agent):
+    interactive(monkeypatch)
+    _managed_default(monkeypatch, agent)
+    result = invoke("--profile", "test")
+    assert result.exit_code == 0, result.output
+    assert _remote_agent(fake) == "claude"
+
+
+def test_group_help_says_bare_cloud_starts_an_agent(fake):
+    text = " ".join(re.sub(r"[│╭╮╰╯─]", " ", invoke("--help").output).split())
+    assert "ug cloud alone starts the default agent" in text
+
+
 def test_help_after_the_separator_reaches_the_agent(fake, monkeypatch):
     """U3: `--help` after `--` is the agent's own flag, not ug's."""
     interactive(monkeypatch)
