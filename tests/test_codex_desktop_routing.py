@@ -435,12 +435,13 @@ def test_normal_configure_releases_disabled_backup_after_workspace_change(
     monkeypatch.setattr(codex, "agent_version", lambda *a, **k: "0.177.1")
     monkeypatch.setattr(codex, "_explicit_configure", True)
     codex.write_tool_config(copy.deepcopy(device.state))
-    assert missing_catalog.target.read_bytes() == installed
+    configured = missing_catalog.target.read_bytes()
+    assert json.loads(configured) == json.loads(installed)
     assert "catalog_restore" not in desktop._record()
     result = command("on")
     assert result.exit_code == 0, result.output
     assert command("off").exit_code == 0
-    assert missing_catalog.target.read_bytes() == installed
+    assert missing_catalog.target.read_bytes() == configured
 
 
 def test_policy_change_during_catalog_preparation_preserves_files(

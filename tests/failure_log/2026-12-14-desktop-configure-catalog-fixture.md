@@ -13,3 +13,8 @@ The workspace-switch case also began with a user-owned native provider. Ordinary
 configure correctly preserved its old URL, so the new workspace was ineligible.
 Select the matching provider URL as scenario input before configure; keep the
 runtime provider guard and preservation behavior unchanged.
+
+Windows CI found the workspace-switch case comparing bytes across two different
+catalog writers: Desktop writes LF, while normal configure uses Windows CRLF.
+Compare their parsed catalog contents, then snapshot normal configure's actual
+bytes and require the subsequent on/off cycle to preserve those exact bytes.
