@@ -114,6 +114,7 @@ class TestClaudeFile:
         assert "enforceAvailableModels" not in doc
 
     def test_admin_allow_list_passes_through_with_model_sources(self):
+        admin_allow_list = ["system.ai.claude-sonnet-5", "system.ai.claude-opus-5"]
         manifest = _manifest(
             _raw_config(
                 claude_config={
@@ -121,7 +122,7 @@ class TestClaudeFile:
                     "agent_native_config": {
                         "claude_code": {
                             "managed_settings": {
-                                "availableModels": ["system.ai.claude-sonnet-5"],
+                                "availableModels": admin_allow_list,
                                 "enforceAvailableModels": True,
                             }
                         }
@@ -133,7 +134,7 @@ class TestClaudeFile:
         assert [o["model"] for o in composed.doc["modelPicker"]["options"]] == [
             "system.ai.claude-sonnet-5"
         ]
-        assert composed.doc["availableModels"] == ["system.ai.claude-sonnet-5"]
+        assert composed.doc["availableModels"] == admin_allow_list
         assert composed.doc["enforceAvailableModels"] is True
         outcomes = {item.path: item.outcome for item in composed.items}
         assert outcomes["availableModels"] == "applied"

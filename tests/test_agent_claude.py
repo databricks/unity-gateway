@@ -3810,19 +3810,20 @@ class TestWriteToolConfigManagedSettings:
     ):
         managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
         static_models = ["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-4-6"]
+        admin_allow_list = [*static_models, "system.ai.claude-haiku-4-5"]
         state = {
             "workspace": WS,
             "codex_models": [],
             "claude_static_models": static_models,
             claude.SETTINGS_PASSTHROUGH_STATE_KEY: {
-                "availableModels": static_models,
+                "availableModels": admin_allow_list,
                 "enforceAvailableModels": True,
             },
         }
         claude.write_tool_config(state, "system.ai.claude-opus-4-8")
         written = json.loads(managed_path.read_text())
         assert [o["model"] for o in written["modelPicker"]["options"]] == static_models
-        assert written["availableModels"] == static_models
+        assert written["availableModels"] == admin_allow_list
         assert written["enforceAvailableModels"] is True
         out = capsys.readouterr().out
         assert "availableModels" not in out

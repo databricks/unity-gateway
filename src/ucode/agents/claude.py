@@ -358,6 +358,7 @@ CLAUDE_BLANKED_ENV_KEYS = CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS + CLAUDE_BLANKED_PR
 CLAUDE_BLANKED_ENV_PATHS = [["env", key] for key in CLAUDE_BLANKED_ENV_KEYS]
 CLAUDE_MANAGED_PICKER_KEYS = ("modelPicker",)
 _LEGACY_ALLOW_LIST_KEYS = ("availableModels", "enforceAvailableModels")
+_LEGACY_ALLOW_LIST_PATHS = [[key] for key in _LEGACY_ALLOW_LIST_KEYS]
 CLAUDE_PERMISSIONS_DENY_PATH = ["permissions", "deny"]
 CLAUDE_ALLOWED_MCP_SERVERS_KEY = "allowedMcpServers"
 # The managed config's harness-native settings (resolved from the manifest), and the leaves last
@@ -2240,7 +2241,7 @@ def write_tool_config(
                 for path in managed_file_keys
                 if path[0] != "hooks"
                 and path != CLAUDE_PERMISSIONS_DENY_PATH
-                and path not in ([key] for key in _LEGACY_ALLOW_LIST_KEYS)
+                and path not in _LEGACY_ALLOW_LIST_PATHS
             ),
             *(
                 [[key] for key in CLAUDE_MANAGED_PICKER_KEYS]
