@@ -66,8 +66,8 @@ Write-Output 'PASS: Principal and Group default from the environment and Get-Ove
 
 Assert-Equal ($provisionText.Contains('$UgVersion = $UgVersion.Trim()')) $true
 Assert-Equal ($provisionText.Contains('if ($UgVersion -and $UgRef) { throw ''Set either UgVersion or UgRef, not both.'' }')) $true
-Assert-Equal ($provisionText.Contains("if (\$UgVersion -and \$UgVersion -notmatch '^[0-9]+\\.[0-9]+\\.[0-9]+((a|b|rc)[0-9]+)?$') {")) $true
-Assert-Equal ($provisionText.Contains("throw \"UgVersion '\$UgVersion' is not a release or pre-release version (e.g. 0.2.3, 0.2.3rc1).\"")) $true
+Assert-Equal ($provisionText.Contains('if ($UgVersion -and $UgVersion -notmatch ''^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$'') {')) $true
+Assert-Equal ($provisionText.Contains('throw "UgVersion ''$UgVersion'' is not a release or pre-release version (e.g. 0.2.3, 0.2.3rc1)."')) $true
 Assert-Equal ($provisionText.Contains('$ugPackage = ''unity-gateway''')) $true
 Assert-Equal ($provisionText.Contains('if ($UgRef) { $ugPackage = "git+$UgRepo@$UgRef" }')) $true
 Assert-Equal ($provisionText.Contains('elseif ($UgVersion) { $ugPackage = "unity-gateway==$UgVersion" }')) $true
