@@ -1,6 +1,7 @@
 import type { On, PluginOptions } from 'claude-code'
 import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
 import { isRoutingEnabled } from './routing-state.ts'
+import { agentTree } from './agent-tree-state.ts'
 
 type NumericDetails = Record<string, number>
 export type ExplanationModel = {
@@ -577,6 +578,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
     }
     pending.set(tool_use_id, undefined)
     pending.set(tool_use_id, await now($))
+    try { agentTree.routeStarted(tool_use_id, names.get(tool_use_id)!, input.description || input.subagent_type || tool, e.agentId, pending.get(tool_use_id) ?? 0) } catch { /* observation only */ }
     // Mods have no global timers; $.clock redraws the spinner while the router answers.
     // The frame comes from the clock, so parallel calls do not speed it up.
     try {
@@ -618,6 +620,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   const seconds = tool_use_id ? await secondsSince($, pending.get(tool_use_id)) : undefined
   if (tool_use_id) {
     pending.delete(tool_use_id)
+    try { agentTree.routeFinished(tool_use_id, route ? { ...route, seconds } : undefined, (await now($)) ?? 0) } catch { /* observation only */ }
     if (route) {
       const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, await $.readTask()) : undefined
       records.set(tool_use_id, {
@@ -778,6 +781,7 @@ export const registerSubagentRouting = (
 
   on('agent.spawn', async ($, e, next) => {
     const route = e.resume ? undefined : records.get(e.tool_use_id)
+    try { agentTree.spawnStarted(e, (await now($)) ?? 0) } catch { /* observation only */ }
     // The task shows the spawn description, so the routed label is set here — after the
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
@@ -789,9 +793,15 @@ export const registerSubagentRouting = (
     let result
     try {
       result = await next(route ? { ...e, model: route.model, ...effort, ...(label ? { description: label } : {}) } : e)
+    } catch (error) {
+      try { agentTree.spawnFinished(e, { deny: 'Spawn failed' }, (await now($)) ?? 0) } catch { /* observation only */ }
+      $.ui.invalidate('ui.render')
+      throw error
     } finally {
       discardBrief(route)
     }
+    try { agentTree.spawnFinished(e, result, (await now($)) ?? 0) } catch { /* observation only */ }
+    $.ui.invalidate('ui.render')
     if (route && result.agentId && !result.deny) {
       route.spawned = {
         agentId: result.agentId,
