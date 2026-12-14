@@ -816,6 +816,13 @@ def configure_copilot_app(state: dict, *, provider: str | None, parent_schema: s
     desktop_setup.configure_copilot_app(state, provider=provider, location=parent_schema)
 
 
+def configure_antigravity_app(state: dict) -> None:
+    """Point the Antigravity desktop app at the AI Gateway when it is installed."""
+    from ucode.agents.desktop import antigravity_app
+
+    antigravity_app.configure_if_installed(state)
+
+
 def configure_single_tool(
     tool: str,
     state: dict,
@@ -843,6 +850,10 @@ def configure_single_tool(
     if with_vscode and tool == AGENT_COPILOT:
         configure_vscode(state, provider=provider, parent_schema=parent_schema)
         configure_copilot_app(state, provider=provider, parent_schema=parent_schema)
+    # Only an explicit configure: a first `ug antigravity` launch auto-configures the CLI and must
+    # not install a background service or rewrite the app's settings.
+    if with_vscode and tool == "antigravity":
+        configure_antigravity_app(state)
     available_tools = list(set((state.get("available_tools") or []) + [tool]))
     state["available_tools"] = available_tools
     save_state(state)
@@ -949,6 +960,8 @@ def configure_selected_tools(
             if tool == AGENT_COPILOT:
                 configure_vscode(state, provider=provider, parent_schema=parent_schema)
                 configure_copilot_app(state, provider=provider, parent_schema=parent_schema)
+            if tool == "antigravity":
+                configure_antigravity_app(state)
 
     existing = state.get("available_tools") or []
     state["available_tools"] = sorted(set(existing) | set(configured))

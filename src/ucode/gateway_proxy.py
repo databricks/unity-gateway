@@ -1298,6 +1298,7 @@ def start_gateway_auth_proxy(
     discarded_paths: Iterable[str] = (),
     early_headers_after_s: float = 0.0,
     early_keepalive_s: float = 15.0,
+    port: int = 0,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start a per-session proxy for agents that only hold a static credential.
 
@@ -1312,12 +1313,13 @@ def start_gateway_auth_proxy(
     with an empty 200 and never forwarded. With ``early_headers_after_s`` > 0, a Gemini
     ``:streamGenerateContent?alt=sse`` request whose upstream headers take longer than that gets
     a synthetic ``200 text/event-stream`` plus an SSE comment every ``early_keepalive_s``, and a
-    later upstream failure is sent as an in-stream error event. Binds an OS-assigned port, read from ``server.server_address[1]``.
+    later upstream failure is sent as an in-stream error event. Binds ``port`` (0, the default, is an
+    OS-assigned port), read from ``server.server_address[1]``; a fixed port that is taken raises.
     """
     return _start_proxy(
         workspace,
         token_provider,
-        0,
+        port,
         upstream_path="",
         token_header=AUTHORIZATION_HEADER,
         handler_type=_GatewayAuthProxyHandler,

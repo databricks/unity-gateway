@@ -401,11 +401,13 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     from ucode.agents import codex as codex_mod
     from ucode.agents import copilot as copilot_mod
     from ucode.agents import vscode as vscode_mod
+    from ucode.agents.desktop import antigravity_app as antigravity_app_mod
     from ucode.agents.desktop import claude as desktop_mod
     from ucode.agents.desktop import copilot_app as copilot_app_mod
     from ucode.agents.desktop import copilot_app_plugin as copilot_app_plugin_mod
     from ucode.agents.desktop import copilot_app_tracing as copilot_app_tracing_mod
     from ucode.agents.desktop import cowork as cowork_mod
+    from ucode.agents.desktop import login_service as login_service_mod
     from ucode.agents.desktop import mdm as mdm_mod
     from ucode.agents.desktop import setup as desktop_setup_mod
     from ucode.smart_routing import session_log as session_log_mod
@@ -481,6 +483,19 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.setitem(
         antigravity_mod.SPEC, "backup_path", state_dir / "antigravity-skills.created"
     )
+    # Nor may a test find the developer's Antigravity app, change its settings, or install or stop
+    # a background service; service managers (launchctl, systemctl, schtasks) never run.
+    monkeypatch.setattr(antigravity_app_mod, "app_location", lambda: None)
+    monkeypatch.setattr(
+        antigravity_app_mod, "settings_path", lambda: tmp_path / ".antigravity" / "settings.json"
+    )
+    monkeypatch.setattr(
+        antigravity_app_mod, "RELAY_CONFIG_PATH", state_dir / "antigravity-app-relay.json"
+    )
+    monkeypatch.setattr(
+        login_service_mod, "unit_path", lambda spec: state_dir / f"{spec.label}.unit"
+    )
+    monkeypatch.setattr(login_service_mod, "_run", lambda argv, *, check=True: True)
     # The workspace policy lives outside APP_DIR; rebind it, and its user-owned refresh stamps,
     # so no test reads or installs the machine-wide copy.
     monkeypatch.setattr(

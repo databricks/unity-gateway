@@ -2247,6 +2247,11 @@ def status() -> int:
                     print_warning(warning)
                 for note in app_status.notes:
                     print_note(note)
+        if tool == "antigravity":
+            from ucode.agents.desktop import antigravity_app
+
+            if app_row := antigravity_app.status(effective_state):
+                rows.append(("Antigravity app", app_row))
         if tool in MCP_CLIENTS:
             # High-level overview: just a count per agent. `ug mcp list` (see the note below) shows
             # the per-server detail and live connection status, so status stays scannable. The shared
@@ -2377,6 +2382,14 @@ def revert() -> int:
         print_warning(f"Could not revert the GitHub Copilot app: {exc}. Run ug revert again.")
         copilot_app_result = "failed"
 
+    from ucode.agents.desktop import antigravity_app
+
+    try:
+        antigravity_app_result = antigravity_app.revert()
+    except (OSError, RuntimeError) as exc:
+        print_warning(f"Could not revert the Antigravity app: {exc}. Run ug revert again.")
+        antigravity_app_result = "failed"
+
     results: dict[str, bool] = {
         # Antigravity's skills.json is shared with its app and IDE extensions, so revert
         # removes only ug's entry rather than restoring a snapshot.
@@ -2411,6 +2424,7 @@ def revert() -> int:
     print_kv("Pi settings", "restored" if pi_settings_restored else "unchanged")
     print_kv("VS Code extension", vscode_result)
     print_kv("GitHub Copilot app", copilot_app_result)
+    print_kv("Antigravity app", antigravity_app_result)
     for client, spec in MCP_CLIENTS.items():
         print_kv(
             f"{spec['display']} MCP config",
@@ -3692,6 +3706,29 @@ def otel_proxy_cmd(
             threading.Thread(target=relay.serve_forever, daemon=True).start()
         # systemd stops this with SIGTERM, which exits without cleanup, and nothing needs it.
         server.serve_forever()
+    except (OSError, RuntimeError) as exc:
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+
+
+@app.command("antigravity-app-relay", hidden=True)
+def antigravity_app_relay_cmd(
+    host: Annotated[str, typer.Option("--host")],
+    port: Annotated[int, typer.Option("--port", min=1, max=65535)],
+    workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+) -> None:
+    """Run the loopback relay the Antigravity desktop app's gateway settings point at."""
+    from ucode.agents.desktop import antigravity_app
+
+    try:
+        key = workspace_key(host, workspace_id)
+        state = load_full_state().get("workspaces", {}).get(key)
+        if workspace_id:
+            pin(host, workspace_id)
+        if not state:
+            raise RuntimeError(f"No saved configuration for {host}. Run `ug configure` first.")
+        apply_pat_environment(state)
+        antigravity_app.run_relay(state, host, port)
     except (OSError, RuntimeError) as exc:
         print_err(str(exc))
         raise typer.Exit(1) from None

@@ -261,6 +261,36 @@ class TestHelperArgv:
         argv = db_mod.build_otel_headers_argv(SHARED, "p")
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
+    def test_antigravity_app_relay_service_and_command(self, selected):
+        from typer.testing import CliRunner
+
+        from ucode import cli
+        from ucode.agents.desktop import antigravity_app
+
+        argv = antigravity_app.relay_argv(SHARED, 9)
+        assert argv[argv.index("--workspace-id") + 1] == WSID
+
+        # The service starts the relay with that argv, and the command pins the workspace first.
+        activate(None, None)
+        seen = []
+        state = {"workspace": SHARED}
+        with (
+            patch.object(
+                cli, "load_full_state", return_value={"workspaces": {f"{SHARED}?w={WSID}": state}}
+            ),
+            patch.object(cli, "apply_pat_environment"),
+            patch.object(
+                antigravity_app,
+                "run_relay",
+                lambda *a: seen.append(workspace_mod.workspace_headers(f"{SHARED}/x")),
+            ),
+        ):
+            result = CliRunner().invoke(cli.app, ["antigravity-app-relay", *argv[1:]])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [SELECTOR]
+        activate(None, None)
+
     def test_copilot_seat_runtime(self, selected):
         from ucode.agents import vscode
 
