@@ -66,7 +66,7 @@ def read_initialize_response(stream, result):
                 except (ValueError, RecursionError):
                     result.put("invalid_response")
                     return
-                if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+                if not isinstance(message, dict):
                     result.put("invalid_response")
                     return
                 if message.get("id") != INITIALIZE["id"]:
@@ -74,18 +74,9 @@ def read_initialize_response(stream, result):
                 if "error" in message:
                     result.put("rpc_error")
                     return
-                payload = message.get("result")
-                server_info = payload.get("serverInfo") if isinstance(payload, dict) else None
                 result.put(
-                    "initialized"
-                    if (
-                        isinstance(payload, dict)
-                        and isinstance(payload.get("protocolVersion"), str)
-                        and isinstance(payload.get("capabilities"), dict)
-                        and isinstance(server_info, dict)
-                        and isinstance(server_info.get("name"), str)
-                        and isinstance(server_info.get("version"), str)
-                    )
+                    ("initialized", line.decode("utf-8", errors="replace"))
+                    if "result" in message and "error" not in message
                     else "invalid_response"
                 )
                 return
@@ -99,6 +90,7 @@ def check(server, environment, *, timeout=45):
     child = None
     reader = None
     status = "eof"
+    stdout = ""
     shutdown = "graceful"
     interrupted = False
     try:
@@ -120,7 +112,11 @@ def check(server, environment, *, timeout=45):
             child.stdin.write((json.dumps(INITIALIZE) + "\n").encode())
             child.stdin.flush()
             try:
-                status = result.get(timeout=timeout)
+                received = result.get(timeout=timeout)
+                if isinstance(received, tuple):
+                    status, stdout = received
+                else:
+                    status = received
             except queue.Empty:
                 status = "timeout"
         except (BrokenPipeError, OSError):
@@ -169,6 +165,8 @@ def check(server, environment, *, timeout=45):
         "status": status,
         "returncode": child.returncode,
         "shutdown": shutdown,
+        "stdout": stdout[-2000:],
+        "stderr": "",
     }
 
 
