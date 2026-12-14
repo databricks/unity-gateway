@@ -169,6 +169,7 @@ def prepare_task(capability, desktop):
             task.update(
                 folder=str(folder),
                 expectedFile=str(path),
+                prompt=task["prompt"].replace("{file}", str(path)),
             )
         else:
             enabled = capability == "routing-on"
