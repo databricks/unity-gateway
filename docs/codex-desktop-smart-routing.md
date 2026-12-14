@@ -104,6 +104,17 @@ do not press `t` at the top-level hook list, which trusts every hook.
 
 ### Native verification journey
 
+If a file-read answer has no corresponding decision, do not infer that a child or routing hook
+ran. The read-only `scripts/diagnose_codex_desktop_routing.py` can be run with the installed UG
+tool's Python, passing the test file and exact parent model as positional arguments. It reports
+installation paths/version, current guard checks, catalog/code-mode metadata, saved hook trust,
+recorded spawn/hook events, and decision timestamps relative to the file's current mtime.
+It does not read the test file's contents, authenticate, run inference, modify hook trust, or
+print assignments, credentials, complete configs, or hook commands. Saved trust and reconstructed
+guard checks are not proof that the native hook ran. Code-mode source containing a spawn name
+is only a hint; correlated native child records provide stronger evidence. A decision predating
+the file's current mtime may explain a verifier cutoff false negative.
+
 This is the manual macOS procedure. The repository's macOS integration journey automates native
 handler approval, routed child completion, explicit-model bypass, and off fallback; this section
 adds the user-level controlled router-failure check.

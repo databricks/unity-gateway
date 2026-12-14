@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import re
+import runpy
 import shlex
 import stat
 import subprocess
@@ -27,6 +28,151 @@ from ucode.smart_routing import codex_routing as routing
 WS = "https://workspace.example"
 PARENT = "system.ai.glm-5-3-flash"
 CHILD = "system.ai.kimi-k3-1-pro"
+
+
+def diagnostic_report(device, test_file, parent=PARENT):
+    script = Path(__file__).resolve().parents[1] / "scripts" / "diagnose_codex_desktop_routing.py"
+    return runpy.run_path(str(script))["build_report"](test_file, parent, device.state)
+
+
+def test_read_only_diagnostic_reports_spawn_timing_and_redacts_content(device, routed):
+    payload = transcript(device, version="v2")
+    path = Path(payload["transcript_path"])
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows[0]["payload"]["cwd"] = str(device.work)
+    test_file = device.work / "input.txt"
+    test_file.write_text("SECRET FILE CONTENTS")
+    secret = "SECRET PROMPT TOKEN"
+    rows.extend(
+        [
+            {
+                "type": "response_item",
+                "payload": {"type": "message", "content": f"{test_file} {secret}"},
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-12-14T22:00:00Z",
+                "payload": {
+                    "type": "function_call",
+                    "name": "spawn_agent",
+                    "arguments": json.dumps(
+                        {"message": secret, "model": CHILD, "task_name": "read"}
+                    ),
+                    "encrypted_function_args": ["message"],
+                },
+            },
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "custom_tool_call",
+                    "name": "exec",
+                    "input": f"spawn_agent({secret})",
+                },
+            },
+            {
+                "type": "event_msg",
+                "payload": {
+                    "type": "hook_completed",
+                    "run": {
+                        "event_name": "PreToolUse",
+                        "status": "failed",
+                        "status_message": "Routing subagent model",
+                        "entries": [{"kind": "error", "text": f"ImportError {secret}"}],
+                    },
+                },
+            },
+        ]
+    )
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    routing.DECISIONS_PATH.write_text(
+        json.dumps(
+            {
+                "session_id": "s",
+                "at": test_file.stat().st_mtime - 20,
+                "task_name": secret,
+                "requested_model": CHILD,
+                "rationale": secret,
+            }
+        )
+        + "\n"
+    )
+    watched = [desktop.RECORD_PATH, desktop.hooks_path(), path, test_file, routing.DECISIONS_PATH]
+    before = [(file.read_bytes(), file.stat().st_mtime_ns) for file in watched]
+    report = diagnostic_report(device, test_file)
+    rendered = json.dumps(report)
+    assert secret not in rendered
+    assert "SECRET FILE CONTENTS" not in rendered
+    assert report["session"]["mentions_test_file_in_read_window"]
+    events = report["session"]["events"]
+    spawn = next(event for event in events if event.get("name") == "spawn_agent")
+    assert spawn["explicit_model"] == CHILD
+    assert spawn["argument_keys"] == ["message", "model", "task_name"]
+    assert spawn["encrypted_function_args_present"]
+    assert next(event for event in events if event.get("name") == "exec")[
+        "code_contains_spawn_agent"
+    ]
+    assert events[-1]["failure_signals"] == ["ImportError"]
+    assert report["decisions"]["matching_session"][0]["before_test_file_mtime"] is True
+    assert report["guards_now"]["installed_runtime_accepts_reconstructed_payload"] is True
+    assert before == [(file.read_bytes(), file.stat().st_mtime_ns) for file in watched]
+
+
+def test_read_only_diagnostic_reports_stale_thread_and_absent_spawns(device, routed):
+    payload = transcript(device, created_at=datetime.now(UTC) - timedelta(days=1))
+    test_file = device.work / "input.txt"
+    test_file.write_text("not read by diagnostic")
+    report = diagnostic_report(device, test_file)
+    assert report["session"]["id"] == payload["session_id"]
+    assert report["session"]["tool_call_counts"] == {}
+    assert "session_after_enable" in report["guards_now"]["blocked_checks"]
+    assert report["guards_now"]["installed_runtime_accepts_reconstructed_payload"] is False
+    assert report["recorded_children"] == []
+
+
+def test_read_only_diagnostic_reports_custom_parent_managed_catalog_and_saved_trust(device, routed):
+    parent = "ai_devtools_prod.default.gpt-6-1-sol"
+    write_config(device.home, models=[parent, CHILD])
+    device.state["codex_models"] = [CHILD]
+    desktop.configure(device.state)
+    payload = transcript(device, model=parent, version="v2")
+    path = Path(payload["transcript_path"])
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows[0]["payload"]["cwd"] = str(device.work)
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    catalog = device.home / "models.json"
+    document = json.loads(catalog.read_bytes())
+    document["models"][0].update(
+        multi_agent_version="v2",
+        tool_mode="code_mode_only",
+        multi_agent_tools_in_code_mode=False,
+    )
+    catalog.write_text(json.dumps(document))
+    key = f"{desktop.hooks_path()}:pre_tool_use:0:0"
+    (device.root / "managed.toml").write_text(
+        tomlkit.dumps(
+            {
+                "model_catalog_json": str(catalog),
+                "hooks": {"state": {key: {"enabled": False, "trusted_hash": "not-a-secret"}}},
+            }
+        )
+    )
+    report = diagnostic_report(device, device.work / "absent.txt", parent)
+    assert report["session"]["latest_context_model"] == parent
+    assert report["catalog_parent_rows"][0]["multi_agent_tools_in_code_mode"] is False
+    assert report["configuration"]["catalog_layers"][-1]["scope"] == "managed"
+    assert report["configuration"]["hook_state"][0]["enabled"] is False
+    assert report["guards_now"]["installed_runtime_accepts_reconstructed_payload"] is True
+    assert "not-a-secret" not in json.dumps(report)
+
+
+def test_read_only_diagnostic_preserves_evidence_when_catalog_is_malformed(device, routed):
+    transcript(device)
+    (device.home / "models.json").write_text("invalid json")
+    report = diagnostic_report(device, device.work / "absent.txt")
+    assert report["installed"]["python"]
+    assert report["session"]["found"]
+    assert report["configuration"]["native_catalog_read_error"] == "NativeConfigError"
+    assert report["catalog_read_error"] == "JSONDecodeError"
 
 
 def write_config(home, workspace=WS, models=None):
