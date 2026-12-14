@@ -7239,6 +7239,22 @@ def web_cmd() -> None:
         print_note("Could not open a browser. Open the URL above manually.")
 
 
+def _prefetch_tool(requirement: str) -> subprocess.CompletedProcess[str]:
+    """Resolve, fetch and cache a requirement without touching the installed tools.
+
+    ``uv tool run`` fetches and builds the requirement into uv's cache through the
+    same index and certificate settings as the install, so a network, proxy, TLS or
+    missing-release failure is caught before the legacy tool is removed.
+    """
+    return subprocess_cross_os.run(
+        ["uv", "tool", "run", "--from", requirement, "ug", "--version"],
+        env=tls.uv_environment(),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
 def _install_tool(requirement: str, *, force: bool) -> subprocess.CompletedProcess[str]:
     """Install a tool distribution, re-resolving even when it is already installed.
 
@@ -7265,32 +7281,44 @@ def _uninstall_tool(distribution: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _migrate_legacy_tool(legacy_distribution: str, requirement: str) -> tuple[bool, str | None]:
+def _migrate_legacy_tool(legacy_distribution: str, requirement: str) -> bool:
     """Replace a legacy-named install with the current distribution.
 
-    The legacy tool owns the ``ug``/``ucode`` shims, so it is uninstalled before the
-    new install takes them over; the install runs with ``--force --reinstall`` for
-    the same reason. Returns ``(removed, warning)``: ``removed`` is False when the
-    legacy tool could not be uninstalled — the caller must not then suggest
-    ``uv tool uninstall`` for the legacy name, since that would remove the shims the
-    new install owns — and ``warning`` carries the detail for the caller to surface.
+    The requirement is fetched into uv's cache first (without touching the installed
+    tools), so a network, proxy, TLS or missing-release failure aborts before
+    anything changes. The legacy tool owns the ``ug``/``ucode`` shims, so it is then
+    uninstalled before the new install takes them over; the install runs with
+    ``--force --reinstall`` for the same reason. Returns True when the legacy tool
+    was removed -- a clean migration. False means the uninstall failed, in which
+    case the guidance is printed immediately (before the install and verification,
+    so it shows even when a later step fails) and the caller must not suggest
+    ``uv tool uninstall`` for the legacy name: that would remove the shims the new
+    install owns. Re-running the same ``--force --reinstall`` install is always safe.
     """
+    prefetch = _prefetch_tool(requirement)
+    if prefetch.returncode != 0:
+        detail = _upgrade_failure_detail(prefetch)
+        print_err(
+            f"Upgrade failed: could not fetch {requirement}{f': {detail}' if detail else '.'}"
+        )
+        print_note("The existing installation was left unchanged.")
+        raise typer.Exit(1)
     removal = _uninstall_tool(legacy_distribution)
     removed = removal.returncode == 0
-    warning = None
     if not removed:
         detail = _upgrade_failure_detail(removal)
-        # print_note lines are cropped to the console width, so keep each line short.
-        warning = (
+        # Printed before the install and verification so the guidance shows even
+        # when a later step fails; each line short (print_note crops to width).
+        print_note(
             f"Removing the legacy `{legacy_distribution}` tool failed"
-            f"{f': {detail}' if detail else '.'}\n"
-            "The legacy tool record remains installed alongside the new release.\n"
-            f"Do not run `uv tool uninstall {legacy_distribution}` now: that would\n"
-            "remove the shims the new install owns. Re-running\n"
-            f"`uv tool install --force --reinstall {requirement}` is always safe."
+            f"{f': {detail}' if detail else '.'}"
         )
-    # --force takes over the shims even when the uninstall failed; the warning
-    # tells the caller the legacy entry is still installed.
+        print_note("The legacy tool record remains installed alongside the new release.")
+        print_note(f"Do not run `uv tool uninstall {legacy_distribution}` now: that would remove")
+        print_note("the shims the new install owns. Re-running")
+        print_note(f"`uv tool install --force --reinstall {requirement}` is always safe.")
+    # --force takes over the shims even when the uninstall failed; the notes above
+    # tell the caller the legacy entry is still installed.
     result = _install_tool(requirement, force=True)
     if result.returncode != 0:
         detail = _upgrade_failure_detail(result)
@@ -7303,7 +7331,7 @@ def _migrate_legacy_tool(legacy_distribution: str, requirement: str) -> tuple[bo
         else:
             print_note("The existing installation was left unchanged.")
         raise typer.Exit(1)
-    return removed, warning
+    return removed
 
 
 @app.command("upgrade", rich_help_panel="Manage")
@@ -7324,10 +7352,9 @@ def upgrade_cmd(
     # `uv tool upgrade` would re-resolve from the install's original git source.
     source = f"{current_distribution} @ {git_url}" if from_git else current_distribution
     legacy = installed_distribution == legacy_distribution
-    legacy_warning = None
     # Verification runs only when the migration replaced the tool that owns the
     # ug/ucode shims; a plain upgrade of an already-current install can't break them.
-    shims_replaced = False
+    legacy_removed = False
 
     print_section("Upgrade")
     print_kv("Source", git_url if from_git else "PyPI (latest release)")
@@ -7336,7 +7363,7 @@ def upgrade_cmd(
         if legacy:
             # Shared by both sources: the legacy tool owns the shims, so it is
             # uninstalled first and the new install runs with --force --reinstall.
-            shims_replaced, legacy_warning = _migrate_legacy_tool(legacy_distribution, source)
+            legacy_removed = _migrate_legacy_tool(legacy_distribution, source)
             # The shims were replaced whether or not the uninstall succeeded; only
             # claim success once ug and ucode are verified on PATH.
             _verify_upgraded_commands()
@@ -7360,9 +7387,7 @@ def upgrade_cmd(
         print_err(str(exc))
         raise typer.Exit(1) from None
 
-    if legacy_warning:
-        print_note(legacy_warning)
-    if legacy and shims_replaced:
+    if legacy and legacy_removed:
         print_success("Migrated to `unity-gateway`; both `ug` and `ucode` are working")
     else:
         print_success(

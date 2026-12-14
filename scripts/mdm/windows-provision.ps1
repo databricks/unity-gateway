@@ -53,6 +53,9 @@ if (-not $Uninstall) {
   $UgVersion = $UgVersion.Trim()
   $UgRef = $UgRef.Trim()
   if ($UgVersion -and $UgRef) { throw 'Set either UgVersion or UgRef, not both.' }
+  if ($UgVersion -and $UgVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$') {
+    throw "UgVersion '$UgVersion' is not a release or pre-release version (e.g. 0.2.3, 0.2.3rc1)."
+  }
   $Workspace = $Workspace.TrimEnd('/')
 }
 $nativeArch = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
@@ -185,8 +188,8 @@ Set-MachinePath $NpmDir
 $Tmp = Join-Path $Prefix ".tmp-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $Tmp | Out-Null
 try {
-  # Install Git
-  if (-not (Get-Command git.exe -ErrorAction SilentlyContinue)) {
+  # Install Git: only the git override path (-UgRef) needs it.
+  if ($UgRef -and -not (Get-Command git.exe -ErrorAction SilentlyContinue)) {
     $suffix = if ($Arm) { 'arm64' } else { '64-bit' }
     $name = "Git-2.56.0.4-$suffix.exe"
     $setup = Join-Path $Tmp $name

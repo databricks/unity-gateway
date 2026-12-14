@@ -67,6 +67,7 @@ def provision(tmp_path):
     )
     _executable(
         bin_dir / "ug",
+        'if [ "$1" = --version ]; then echo "9.9.9"; exit 0; fi\n'
         'printf "%s\\n" "$*" > "$TEST_ROOT/configure-args"\n'
         'printf "%s\\n" "$npm_config_prefix" "$HOME" "$DATABRICKS_BEARER" '
         '> "$TEST_ROOT/configure-env"\n'
@@ -137,6 +138,7 @@ def test_provision_delegates_agents_and_marks_mdm(provision):
         "test-token",
     ]
     assert (root / "node-install").read_text() == "installed\n"
+    assert "Installed Unity Gateway version: 9.9.9" in result.stdout
     assert list((root / "downloads").iterdir()) == []
     for name in ("zshrc", "bashrc"):
         content = (root / "etc" / name).read_text()

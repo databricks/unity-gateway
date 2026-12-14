@@ -76,6 +76,12 @@ if [ -n "$UG_VERSION" ] && [ -n "$UG_REF" ]; then
   echo "Set either UG_VERSION or UG_REF, not both." >&2
   exit 1
 fi
+if [ -n "$UG_VERSION" ] && \
+  ! [[ "$UG_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]; then
+  echo "UG_VERSION '$UG_VERSION' is not a release or pre-release version " >&2
+  echo "(e.g. 0.2.3, 0.2.3rc1)." >&2
+  exit 1
+fi
 UV_URL=https://astral.sh/uv/install.sh
 CLI_URL=https://raw.githubusercontent.com
 CLI_URL="$CLI_URL/databricks/setup-cli/main/install.sh"
@@ -92,7 +98,8 @@ export UV_PYTHON_PREFERENCE=only-managed
 export npm_config_prefix=/usr/local
 mkdir -p /usr/local/bin
 
-if ! xcode-select -p >/dev/null 2>&1; then
+# The Command Line Tools are only needed for the git install path (they provide git).
+if [ -n "$UG_REF" ] && ! xcode-select -p >/dev/null 2>&1; then
   touch "$CLT_MARKER"
   clt="$(softwareupdate -l 2>/dev/null \
     | sed -n 's/^\* Label: \(Command Line Tools.*\)$/\1/p' \
@@ -112,6 +119,11 @@ elif [ -n "$UG_VERSION" ]; then
 else
   uv tool install --force --reinstall unity-gateway
 fi
+
+# Log the resolved installed version so fleet logs show it on every OS. Never
+# fails provisioning over a parse problem.
+ug_version_output="$(ug --version 2>/dev/null || true)"
+echo "Installed Unity Gateway version: ${ug_version_output:-unknown}"
 
 if [ ! -x /usr/local/bin/databricks ]; then
   curl -fsSL "$CLI_URL" | sh
