@@ -56,9 +56,12 @@ Tests live in `tests/`.
 
 ## Releasing
 
-Releases are cut by the [Release workflow](.github/workflows/release.yml): run it manually
-from `main` with the version (e.g. `0.2.2`). It runs the full CI gate, proves the tag
-builds (`uv build --no-sources --build-constraint build-constraints.txt --require-hashes`,
+Releases are cut by the [Release workflow](.github/workflows/release.yml). It runs on a
+schedule weekdays at 15:00 UTC: it bumps the patch version of the newest stable tag
+(0.2.3 → 0.2.4 → …), skipping itself when `main` has no new commits since that tag. A
+manual dispatch from `main` also works, with an explicit version (pre-release tags such
+as `0.2.2rc1` are tagged and marked as pre-releases). It runs the full CI gate, proves
+the tag builds (`uv build --no-sources --build-constraint build-constraints.txt --require-hashes`,
 `twine check --strict`, and wheel/sdist smoke tests; the build environment is hash-pinned by
 `build-constraints.txt` — regenerate it when the build-system requirements in
 `pyproject.toml` change; see the file's header), and only then tags `v<version>` and

@@ -5473,3 +5473,25 @@ def test_release_api_jobs_run_on_the_protected_runner_group():
     build = release.split("\n  build:\n", 1)[1].split("\n  github-release:\n", 1)[0]
     assert "runs-on: ubuntu-latest" in build
     assert "databricks-protected-runner-group" not in build
+
+
+def test_release_schedule_auto_bumps_the_patch_version():
+    # The scheduled weekday run auto-bumps the patch of the newest stable tag and
+    # skips itself when main has no new commits; manual dispatch keeps an explicit
+    # version (including pre-releases). Downstream jobs read the resolved version
+    # from validate's outputs and all stay off when the run is skipped.
+    release = _workflow("release.yml")
+    trigger = release.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+    assert "cron: '0 15 * * 1-5'" in trigger
+    assert "required: false" in trigger
+    assert "required: true" not in trigger
+    validate = release.split("\n  validate:\n", 1)[1].split("\n  ci:\n", 1)[0]
+    assert "version: ${{ steps.resolve.outputs.version }}" in validate
+    assert "skip: ${{ steps.resolve.outputs.skip }}" in validate
+    rest = release.split("\n  validate:\n", 1)[1]
+    for name, version_expected in (("ci:", False), ("build:", True), ("github-release:", True)):
+        job = re.split(r"\n  [a-z][a-z0-9-]*:\n", rest.split(f"\n  {name}", 1)[1], maxsplit=1)[0]
+        assert "if: needs.validate.outputs.skip != 'true'" in job
+        assert ("needs.validate.outputs.version" in job) is version_expected
+        assert "inputs.version" not in job
+    assert release.count("inputs.version") == 1  # only validate's VERSION_INPUT env
