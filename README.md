@@ -1264,3 +1264,7 @@ authentication and UC permissions, add this step to your workflow:
 The [setup guide](actions/publish-skills/README.md) includes complete OIDC and OAuth
 workflows, custom folder mappings, sharing permissions, and verification steps.
 Use `@main` for automatic updates or pin a reviewed commit for reproducible runs.
+
+### Cloud Agents (preview)
+
+Run `ug cloud` (Claude by default), `ug cloud claude` or `ug cloud codex` to run the agent in a new Databricks Sandbox while you use your local terminal. Requires Databricks CLI 1.29.0 or newer and OpenSSH; Linux and macOS only. Use `ug cloud resume claude` or `ug cloud resume codex` to return to the last conversation without a picker. See [commands, lifecycle and limits](docs/cloud.md).

@@ -12716,6 +12716,26 @@ class TestChildStdoutLaunch:
         assert calls["launch"].call_args.args[0] == tool
         assert calls["launch"].call_args.args[2] == tool_args
 
+    def test_quiet_startup_keeps_fail_open_notes(self, monkeypatch, capfd):
+        """S5b: a Sandbox launch hides routine status but must still show fail-open fallbacks."""
+        monkeypatch.setenv("UCODE_QUIET_STARTUP", "1")
+
+        def bootstrap_status(*_args, **_kwargs):
+            cli_mod.print_note("Checking agent dependencies")
+
+        with (
+            _launch_policy_patches(None) as calls,
+            patch("ucode.cli.ensure_bootstrap_dependencies", side_effect=bootstrap_status),
+        ):
+            calls["launch"].side_effect = lambda *_args, **_kwargs: None
+            result = runner.invoke(app, ["claude", "-p", "hello"])
+
+        assert result.exception is None, result.output
+        assert result.exit_code == 0
+        stderr = _strip_ansi(result.stderr)
+        assert "Checking agent dependencies" not in stderr
+        assert "No managed coding agent config found" in stderr
+
     @pytest.mark.parametrize("separator", [[], ["--"]], ids=["direct", "separator"])
     @pytest.mark.parametrize(
         ("tool", "tool_args"),

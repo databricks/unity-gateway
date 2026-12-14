@@ -3269,3 +3269,19 @@ failures remain fatal. PAT tests cover safe phase diagnostics, the parent timeou
 DNS-only creation retries; quarantine/workflow contracts distinguish unavailable lists from
 valid empty lists and bound independent cleanup steps. These Linux component checks do not
 establish native macOS recovery or identify the observed PAT timeout's network cause.
+
+## Cloud Sandbox launcher
+
+`tests/test_cloud.py` is component coverage for `ug cloud` and does not establish live inference.
+It drives a fake Databricks CLI, OpenSSH argv and remote ug in-process. The transport test
+simulates OpenSSH joining argv with spaces and runs the remote command through a shell, so quoting
+of prompts with spaces, quotes, `$` and newlines is checked by behavior. Covered: lifecycle (headless
+Sandboxes created by a run are deleted on success, failure, Ctrl-C and SIGTERM/SIGHUP; reused
+Sandboxes are never deleted; interactive setup failures before handoff delete only what the run
+created); create timeouts reconciled by unique name; quota and redacted create errors; the Databricks
+CLI version gate; SSH settings from `ssh -G` (ProxyCommand, host-key alias and strict checking kept,
+host-key changes explained); remote auth repair limited to unconfigured Sandboxes; quiet remote
+startup and the compatibility path for older images; resume scope and pointers (forks do not
+overwrite them); normalized workspace comparisons in saved state and hints; and the option boundary
+around `--` and nested-launch flags. `tests/cloud_live.py` is the opt-in live driver. It is not run
+by the unit suite.

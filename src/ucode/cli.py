@@ -64,6 +64,8 @@ from ucode.agents import (
 from ucode.agents.args import has_explicit_model_arg
 from ucode.agents.codex import revert_legacy_shared_config
 from ucode.agents.pi import PI_SETTINGS_BACKUP_PATH, PI_SETTINGS_PATH
+from ucode.cloud import app as cloud_app
+from ucode.cloud_probe import probe_json as cloud_probe_json
 from ucode.codex_config import is_codex_app_server_launch, is_codex_interactive_launch
 from ucode.config_io import is_dry_run, restore_file, set_dry_run
 from ucode.constants import (
@@ -269,8 +271,10 @@ from ucode.ug_headers import CODING_AGENT_HEADER, parse_header_line, without_hea
 from ucode.ui import (
     console,
     heading,
+    is_quiet_startup,
     print_err,
     print_heading,
+    print_important,
     print_kv,
     print_note,
     print_section,
@@ -2524,6 +2528,20 @@ app = typer.Typer(
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
     cls=_HelpOrderedGroup,
 )
+app.add_typer(
+    cloud_app,
+    name="cloud",
+    rich_help_panel="Launch",
+    help="Cloud Agents: run coding agents in a Databricks Sandbox (preview).",
+)
+
+
+@app.command("cloud-probe", hidden=True)
+def cloud_probe_command(host: str = typer.Argument(..., help="Workspace host.")) -> None:
+    """Print this ug's cloud startup status as JSON. Used by ug cloud on a Sandbox."""
+    typer.echo(cloud_probe_json(host))
+
+
 configure_app = typer.Typer(add_completion=False, no_args_is_help=False)
 app.add_typer(
     configure_app,
@@ -4614,8 +4632,13 @@ def _print_budget_panel(recommendation: dict, tool: str, managed: dict | None = 
         extra_lines=[line] if line else None,
         managed=managed,
     )
-    if panel is not None:
+    if panel is None:
+        return
+    if not is_quiet_startup():
         console.print(panel)
+    elif line:
+        # Quiet startup still explains why the launch picked a model other than the usual one.
+        console.print(line)
 
 
 def _configure_managed_mcp_servers(managed: dict | None) -> list[dict] | None:
@@ -5215,12 +5238,12 @@ def _launch_tool(
                     f"models ({', '.join(unservable)}); using your discovered models instead."
                 )
         elif self_managed_launch:
-            print_note(
+            print_important(
                 f"{TOOL_SPECS[tool]['display']} is self-managed on this machine; "
                 "your workspace's managed config isn't applied to it."
             )
         elif not coding_agent_config_feature_disabled:
-            print_note("No managed coding agent config found; using your own settings")
+            print_important("No managed coding agent config found; using your own settings")
         if family_defaults is not None:
             # Launch on the picker owner's models; the overlay keeps the cached ones in state.json.
             state.setdefault(MANAGED_OVERLAY_KEY, {}).setdefault(
@@ -7236,7 +7259,7 @@ def web_cmd() -> None:
     url = f"{normalize_workspace_url(workspace)}/ml/ai-gateway"
     print_kv("Unity Gateway", url)
     if not open_in_browser(url):
-        print_note("Could not open a browser. Open the URL above manually.")
+        print_important("Could not open a browser. Open the URL above manually.")
 
 
 def _prefetch_tool(requirement: str) -> subprocess.CompletedProcess[str]:
