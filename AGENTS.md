@@ -60,6 +60,7 @@ Use `from ucode import metrics` for instrumentation. The recorder and helpers li
 `src/ucode/metrics/__init__.py`; `metrics/exporter.py` aggregates observations with the
 OTel SDK and uploads OTLP to `/api/2.0/ai-gateway/ug-cli/otel/v1/metrics` in a detached process.
 Recording is enabled only by `UG_ENABLE_METRICS_EXPORT=1` and defaults off.
+`interactive_wait` is true only when a user is waiting to give input.
 
 - Keep `begin`/`finish` at the CLI lifecycle boundary and `start_agent`/`agent_handoff`
   around agent startup. The Typer callback uses `set_command()` to attribute observations
@@ -110,7 +111,7 @@ Startup instrumentation uses these constants (all in `metrics`):
 | `DEPENDENCY_SETUP_DURATION_MS` | `timed()` around the complete bootstrap dependency check, with `agent` and `cli_version_check_skipped`; prompts mark `interactive_wait`. |
 | `DEPENDENCY_INSTALL_DURATION_MS` | `timed()` around one dependency installer, or `measure()` around an install/update/downgrade subprocess with `dependency` and `action`. |
 | `DEPENDENCY_INSTALL_OPERATION` | The matching error operation for a dependency-install `measure()` block; the duration constant is derived from it. |
-| `AGENT_CONFIGURATION_DURATION_MS` | `timed()` around `configure_tool()`, with the selected `agent`, `config_scope`, and `interactive_wait`; includes user wait time. Terminal sudo marks a possible wait when its cached password probe says a password is needed. |
+| `AGENT_CONFIGURATION_DURATION_MS` | `timed()` around `configure_tool()`, with the selected `agent`, `config_scope`, and `interactive_wait`; includes user wait time. |
 | `SKILLS_REFRESH_DURATION_MS` | `measure()` around checks and updates for existing downloaded skills, after no-work returns; annotate `deadline_reached` after the bounded refresh. |
 | `SKILLS_REFRESH_OPERATION` | `failure()` for a handled refresh error that lets launch continue; the duration constant is derived from it. |
 | `COMMAND_OPERATION` | `failure()` in CLI exception handlers resolves this to the parsed command name and ignores cancellation and propagated agent exit codes. |

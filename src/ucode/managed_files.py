@@ -456,7 +456,7 @@ def remove_privileged_tree(root: Path, *, empty_only: bool = False) -> None:
         return
     if root.exists():
         command = ("rmdir", "--", str(root)) if empty_only else ("rm", "-rf", "--", str(root))
-        subprocess_cross_os.run(_sudo_command(*command), capture_output=True, text=True, check=True)
+        _run_privileged_command(_sudo_command(*command), capture_output=True, text=True, check=True)
 
 
 def windows_claude_managed_settings_path() -> Path:
@@ -571,9 +571,8 @@ _sudo_needs_password_cache: bool | None = None
 
 
 def _sudo_needs_password() -> bool:
-    """False when sudo is passwordless, so the "Enter password" note would be misleading.
+    """Check sudo authorization for the password note and interactive-wait metrics.
 
-    Informs that note and interactive-wait metrics; whether and how writes happen is unchanged.
     Skips the probe (and assumes a prompt) on Windows and in dry-run mode, where no sudo is run."""
     global _sudo_needs_password_cache
     if current_os() is OS.WINDOWS or is_dry_run():
@@ -1882,7 +1881,7 @@ def update_workspace_policy(
                     desired_text.encode("utf-8") if desired_text is not None else path.read_bytes()
                 )
                 source.flush()
-                subprocess_cross_os.run(
+                _run_privileged_command(
                     _sudo_replace_command(
                         "once" if desired_text is not None else "remove",
                         source.name,
@@ -1926,6 +1925,7 @@ class _SudoReplaceWorker:
 
     def __init__(self) -> None:
         self.command = _sudo_replace_command("session")
+        needs_input = _sudo_command_needs_input(self.command)
         self.process = subprocess_cross_os.popen(
             self.command,
             stdin=subprocess.PIPE,
@@ -1934,6 +1934,8 @@ class _SudoReplaceWorker:
             text=True,
             bufsize=1,
         )
+        if needs_input:
+            metrics.mark_interactive_wait()
         stdin = self.process.stdin
         stdout = self.process.stdout
         if stdin is None or stdout is None:
@@ -2177,7 +2179,7 @@ def _windows_replace(path: Path, desired_text: str) -> None:
 def _sudo_remove(path: Path) -> None:
     original_flags = _clear_immutable(path)
     try:
-        subprocess_cross_os.run(
+        _run_privileged_command(
             _sudo_command("rm", "-f", str(path)), capture_output=True, text=True, check=True
         )
     finally:
@@ -2200,7 +2202,7 @@ def _sudo_replace(path: Path, desired_text: str) -> None:
         if _managed_write_session_depth and not non_interactive:
             _session_worker().replace(path, tmp_path)
         else:
-            subprocess_cross_os.run(
+            _run_privileged_command(
                 _sudo_replace_command(
                     "once",
                     tmp_path,
@@ -2231,14 +2233,14 @@ def _clear_immutable(path: Path) -> tuple[str, ...]:
         supported = {"schg", "uchg", "sappnd", "uappnd"}
         flags = tuple(flag for flag in result.stdout.strip().split(",") if flag in supported)
         if flags:
-            subprocess_cross_os.run(
+            _run_privileged_command(
                 _sudo_command("chflags", ",".join(f"no{flag}" for flag in flags), str(path)),
                 capture_output=True,
                 text=True,
                 check=True,
             )
         return flags
-    result = subprocess_cross_os.run(
+    result = _run_privileged_command(
         _sudo_command("lsattr", "-d", str(path)), capture_output=True, text=True, check=False
     )
     if result.returncode != 0 or not result.stdout.strip():
@@ -2246,7 +2248,7 @@ def _clear_immutable(path: Path) -> tuple[str, ...]:
     attributes = result.stdout.split()[0]
     flags = tuple(flag for flag in ("i", "a") if flag in attributes)
     if flags:
-        subprocess_cross_os.run(
+        _run_privileged_command(
             _sudo_command("chattr", f"-{''.join(flags)}", str(path)),
             capture_output=True,
             text=True,
@@ -2263,7 +2265,7 @@ def _restore_immutable(path: Path, flags: tuple[str, ...]) -> None:
         command = _sudo_command("chflags", ",".join(flags), str(path))
     else:
         command = _sudo_command("chattr", f"+{''.join(flags)}", str(path))
-    result = subprocess_cross_os.run(command, capture_output=True, text=True, check=False)
+    result = _run_privileged_command(command, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         print_warning(f"Could not restore the immutable flag on {path}.")
 
@@ -2304,10 +2306,30 @@ def _running_as_root() -> bool:
 
 
 def _sudo_command(*args: str) -> list[str]:
-    """Run a privileged command: directly as root, otherwise through sudo, which never prompts
-    when no terminal is available."""
+    """Build a privileged command, using non-prompting sudo without a terminal."""
     if _running_as_root():
         return list(args)
-    if _sudo_may_prompt() and not is_dry_run() and _sudo_needs_password():
-        metrics.mark_interactive_wait()
     return [_SUDO, *([] if _sudo_may_prompt() else ["-n"]), *args]
+
+
+def _sudo_command_needs_input(command: list[str]) -> bool:
+    return (
+        command[:1] == [_SUDO]
+        and command[1:2] != ["-n"]
+        and _sudo_may_prompt()
+        and not is_dry_run()
+        and _sudo_needs_password()
+    )
+
+
+def _run_privileged_command(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+    needs_input = _sudo_command_needs_input(command)
+    try:
+        result = subprocess_cross_os.run(command, **kwargs)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        if needs_input:
+            metrics.mark_interactive_wait()
+        raise
+    if needs_input:
+        metrics.mark_interactive_wait()
+    return result

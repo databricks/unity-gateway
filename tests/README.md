@@ -1776,10 +1776,11 @@ including blank/non-string names, whitespace normalization, and an entirely inva
 
 `test_metrics.py` covers interactive prompt labels on nested configuration/dependency timings
 and startup handoff/finish, non-interactive input, terminal sudo with and without a password,
-and unmarked nonterminal, root, and dry-run sudo paths. `test_interactive_picker.py` drives the
-real Questionary checkbox with space/Enter input and checks startup/configuration wait labels, nonterminal input,
-and unmarked construction/skipped questions. These component checks do not verify live
-telemetry uploads.
+and unmarked nonterminal, root, dry-run, command construction, and failed-spawn paths.
+`test_managed_files.py` covers the sudo session and explicitly noninteractive workspace updates.
+`test_interactive_picker.py` drives the real Questionary checkbox with space/Enter input and checks
+startup/configuration wait labels, nonterminal input, and unmarked construction/skipped questions.
+These component checks do not verify live sudo prompts or telemetry uploads.
 
 `test_agent_claude.py`, `test_agent_codex.py`, and `test_managed_files.py` cover headless repair of
 conflicting managed settings, compatible/absent no-ops, policy and backup preservation, denied
