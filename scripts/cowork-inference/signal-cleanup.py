@@ -19,7 +19,8 @@ def defer_stop_signals():
     try:
         for name in ("SIGTERM", "SIGALRM", "SIGINT"):
             signum = getattr(signal, name, None)
-            if signum is not None and callable(handler := signal.getsignal(signum)):
+            handler = signal.getsignal(signum) if signum is not None else None
+            if signum is not None and callable(handler):
                 handlers[signum] = cast(Callable[[int, FrameType | None], Any], handler)
                 signal.signal(signum, defer)
         yield

@@ -1,4 +1,9 @@
-"""Check a Desktop connector's MCP initialization in two launch environments."""
+"""Diagnose a Desktop MCP connector by starting its command the way Desktop would.
+
+Runs the connector from Desktop's profile twice, with the full job environment and with only
+the basic system variables an MCP client passes by default, and reports whether each answers an
+MCP `initialize` request. Prints a JSON report; it never fails the task by itself.
+"""
 
 import argparse
 import json
@@ -13,6 +18,7 @@ from pathlib import Path
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
+# The MCP SDK's default stdio environment, which desktop MCP clients start servers with.
 DEFAULT_KEYS = (
     ("APPDATA", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH", "PROCESSOR_ARCHITECTURE")
     + ("SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "USERNAME", "USERPROFILE", "PROGRAMFILES")
@@ -30,7 +36,6 @@ INITIALIZE = {
     },
 }
 MAX_RESPONSE_BYTES = 256 * 1024
-backend_observer = runpy.run_path(str(Path(__file__).parent / "mcp-backend-observer.py"))
 defer_stop_signals = runpy.run_path(str(Path(__file__).parent / "signal-cleanup.py"))[
     "defer_stop_signals"
 ]
@@ -64,24 +69,25 @@ def read_initialize_response(stream, result):
                 if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
                     result.put("invalid_response")
                     return
-                if type(message.get("id")) is not int or message["id"] != INITIALIZE["id"]:
+                if message.get("id") != INITIALIZE["id"]:
                     continue
                 if "error" in message:
                     result.put("rpc_error")
                     return
                 payload = message.get("result")
-                info = payload.get("serverInfo") if isinstance(payload, dict) else None
-                if (
-                    isinstance(payload, dict)
-                    and isinstance(payload.get("protocolVersion"), str)
-                    and isinstance(payload.get("capabilities"), dict)
-                    and isinstance(info, dict)
-                    and isinstance(info.get("name"), str)
-                    and isinstance(info.get("version"), str)
-                ):
-                    result.put("initialized")
-                else:
-                    result.put("invalid_response")
+                server_info = payload.get("serverInfo") if isinstance(payload, dict) else None
+                result.put(
+                    "initialized"
+                    if (
+                        isinstance(payload, dict)
+                        and isinstance(payload.get("protocolVersion"), str)
+                        and isinstance(payload.get("capabilities"), dict)
+                        and isinstance(server_info, dict)
+                        and isinstance(server_info.get("name"), str)
+                        and isinstance(server_info.get("version"), str)
+                    )
+                    else "invalid_response"
+                )
                 return
         result.put("invalid_response" if pending else "eof")
     except OSError:
@@ -90,13 +96,11 @@ def read_initialize_response(stream, result):
 
 def check(server, environment, *, timeout=45):
     command = [server["command"], *server.get("args", [])]
-    env = {**environment, **(server.get("env") or {})}
     child = None
     reader = None
     status = "eof"
-    backend = {"status": "unavailable"}
     shutdown = "graceful"
-    stopping = False
+    interrupted = False
     try:
         with defer_stop_signals():
             child = process.popen(
@@ -104,7 +108,7 @@ def check(server, environment, *, timeout=45):
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                env=env,
+                env={**environment, **(server.get("env") or {})},
             )
         assert child.stdin is not None and child.stdout is not None
         result = queue.Queue(maxsize=1)
@@ -119,12 +123,10 @@ def check(server, environment, *, timeout=45):
                 status = result.get(timeout=timeout)
             except queue.Empty:
                 status = "timeout"
-            if status == "initialized":
-                backend = backend_observer["connected_backends"](child.pid, env.get("HOME", ""))
         except (BrokenPipeError, OSError):
             status = "eof"
     except BaseException:
-        stopping = True
+        interrupted = True
         raise
     finally:
         if child is not None:
@@ -134,7 +136,7 @@ def check(server, environment, *, timeout=45):
                         child.stdin.close()
                     except OSError:
                         pass
-                if stopping:
+                if interrupted:
                     try:
                         child.terminate()
                     except ProcessLookupError:
@@ -151,7 +153,10 @@ def check(server, environment, *, timeout=45):
                         child.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         shutdown = "killed"
-                        child.kill()
+                        try:
+                            child.kill()
+                        except ProcessLookupError:
+                            pass
                         child.wait(timeout=2)
                 if reader is not None and reader.ident is not None:
                     reader.join(timeout=1)
@@ -164,7 +169,6 @@ def check(server, environment, *, timeout=45):
         "status": status,
         "returncode": child.returncode,
         "shutdown": shutdown,
-        "backend": backend,
     }
 
 
@@ -172,31 +176,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--server", required=True)
-    parser.add_argument("--desktop-warmup", action="store_true")
     args = parser.parse_args()
-    try:
-        profile = json.loads(args.profile.read_text(encoding="utf-8-sig"))
-        server = next(s for s in profile["managedMcpServers"] if s.get("name") == args.server)
-        minimal = {key: os.environ[key] for key in DEFAULT_KEYS if key in os.environ}
-        if args.desktop_warmup:
-            derive_path = runpy.run_path(str(Path(__file__).parent / "macos/warmup-path.py"))[
-                "desktop_warmup_path"
-            ]
-            path, path_status = derive_path(dict(os.environ))
-            report = {"pathStatus": path_status}
-            if path is not None:
-                minimal["PATH"] = path
-                report["defaultEnvironment"] = check(server, minimal)
-        else:
-            report = {
+    profile = json.loads(args.profile.read_text(encoding="utf-8-sig"))
+    server = next(s for s in profile["managedMcpServers"] if s.get("name") == args.server)
+    minimal = {key: os.environ[key] for key in DEFAULT_KEYS if key in os.environ}
+    print(
+        json.dumps(
+            {
+                "command": [server["command"], *server.get("args", [])],
+                "configuredEnvKeys": sorted(server.get("env") or {}),
                 "fullEnvironment": check(server, dict(os.environ)),
                 "defaultEnvironment": check(server, minimal),
             }
-    except (OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError) as exc:
-        print(json.dumps({"status": "unavailable", "errorType": type(exc).__name__}))
-        return 1
-    print(json.dumps(report))
-    return 0
+        )
+    )
 
 
 if __name__ == "__main__":
