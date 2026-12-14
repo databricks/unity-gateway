@@ -10,12 +10,14 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from functools import wraps
 from typing import Any
 from urllib.parse import urlsplit
+
+from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
 
 UG_STARTUP_DURATION_MS = "ug_startup_duration_ms"
 CLI_IMPORT_DURATION_MS = "cli_import_duration_ms"
@@ -109,6 +111,7 @@ STRING_LABELS = frozenset(
         "phase",
         "operation",
         "error_code",
+        "launcher",
     }
 )
 BOOL_LABELS = frozenset(
@@ -265,6 +268,8 @@ class Recorder:
                     attrs["command"] = self.common["command"]
                 if "agent" in labels and attrs.get("agent") in (None, "unknown"):
                     attrs["agent"] = self.common["agent"]
+                if "launcher" in labels:
+                    attrs["launcher"] = self.common["launcher"]
             self.dirty = True
             self._handoff_locked()
         finally:
@@ -630,6 +635,24 @@ def timed(
 def mark_login() -> None:
     if _runtime is not None:
         _runtime.startup_labels["interactive_login"] = True
+
+
+@_best_effort
+def set_launcher(headers: Mapping[str, str]) -> None:
+    """Label startup by who launched ug: `omni`, `isaac` or `ug` (neither).
+
+    Omnigent re-invokes `isaac`, so the Isaac header alone can't tell the two apart.
+    """
+    surfaces = next(
+        (v for k, v in headers.items() if k.casefold() == "databricks-custom-client-surfaces"), ""
+    )
+    if "isaac" not in (surface.strip().casefold() for surface in surfaces.split(",")):
+        launcher = "ug"
+    elif os.environ.get(ISAAC_LAUNCH_MODE_ENV_VAR, "").strip().casefold() == ISAAC_OMNI_LAUNCH_MODE:
+        launcher = "omni"
+    else:
+        launcher = "isaac"
+    set_context(launcher=launcher)
 
 
 @_best_effort

@@ -94,6 +94,15 @@ class ExportBuffer:
         self.wake = threading.Event()
         self.closed = threading.Event()
 
+    def _apply_context(self, attrs: dict) -> None:
+        context = self.context
+        if "command" in context:
+            attrs["command"] = context["command"]
+        if "agent" in context and attrs.get("agent") in (None, "unknown"):
+            attrs["agent"] = context["agent"]
+        if "launcher" in context:
+            attrs["launcher"] = context["launcher"]
+
     def receive(self, message: dict) -> None:
         diagnostics_enabled = bool(os.environ.get("UG_TEST_METRICS_DIAGNOSTICS"))
         with self.lock:
@@ -107,13 +116,14 @@ class ExportBuffer:
                 )
             context = message.get("context", {})
             if context != self.context:
-                for _, _, _, attrs in self.pending:
-                    if "command" in context:
-                        attrs["command"] = context["command"]
-                    if "agent" in context and attrs.get("agent") in (None, "unknown"):
-                        attrs["agent"] = context["agent"]
                 self.context = context
+                for _, _, _, attrs in self.pending:
+                    self._apply_context(attrs)
             for workspace, name, value, labels in message.get("observations", []):
+                # Recorded before the launcher was known, but received after it; not `command`,
+                # which an observation sets for itself.
+                if "launcher" in self.context:
+                    labels.setdefault("launcher", self.context["launcher"])
                 self.pending.append((workspace or self.workspace, name, value, labels))
             if diagnostics_enabled:
                 pending_count = len(self.pending)

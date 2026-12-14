@@ -265,7 +265,7 @@ from ucode.state import (
 )
 from ucode.string_utils import is_valid_catalog_schema, is_valid_catalog_schema_name
 from ucode.telemetry import ug_version
-from ucode.ug_headers import CODING_AGENT_HEADER, parse_header_line, without_header
+from ucode.ug_headers import CODING_AGENT_HEADER, parse_header_line, ug_headers, without_header
 from ucode.ui import (
     console,
     heading,
@@ -5732,6 +5732,12 @@ def default(
         metrics.start_agent(TOOL_ALIASES[command])
     elif command == "cursor":
         metrics.start_agent("cursor")
+    # Before the validation exit, so a failed startup is labeled too; invalid lines are skipped.
+    metrics.set_launcher(
+        ug_headers(
+            "\n".join(filter(None, [os.environ.get(UG_HEADERS_ENV_VAR, ""), *(header or [])]))
+        )
+    )
     for number, line in enumerate(header or [], 1):
         if parse_header_line(line) is None:
             # Name only the flag's position: the value may be a token.
