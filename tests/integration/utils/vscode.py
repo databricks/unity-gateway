@@ -537,6 +537,33 @@ class VSCode:
             return lambda: True
         return lambda: not handle.is_visible() or self.screen()["dropdown"]
 
+    def pick_effort(self, label: str, effort: str) -> None:
+        """Set the chat model ``label``'s effort level to ``effort``, as the picker names it
+        (``High``), in the picker's details card, and close the picker."""
+        page = self.page
+        self._click(
+            "model picker: open",
+            page.locator(".interactive-input-part .model-picker-split").first,
+        )
+        details = page.locator(
+            f'.chat-model-picker-widget:visible a.action-label[aria-label^="{label} Details"]'
+        ).first
+        self._click(f"model picker: {label} details", details)
+        level = page.locator(f'[role="radiogroup"] a[role="radio"][aria-label^="{effort},"]').first
+        self._click(f"effort: {effort}", level)
+        self._wait(
+            lambda: level.get_attribute("aria-checked") == "true",
+            STEP_TIMEOUT_S,
+            f"the {effort} effort level",
+        )
+        self.shot(f"effort-{effort}")
+        for _ in range(3):
+            if self.screen()["picker"] is None:
+                return
+            self._act("model picker: Escape", lambda: page.keyboard.press("Escape"))
+            time.sleep(SETTLE_S / 3)
+        raise AssertionError(f"The model picker didn't close; last screen {self.screen()}")
+
     def _search_picker(self, label: str) -> None:
         # Keys go to the search box itself, not to whatever has focus: a picker that closes
         # itself mid-search hands focus to the chat input, and the rest would land in the prompt.

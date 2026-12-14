@@ -285,7 +285,7 @@ describe("DatabricksModels", () => {
     const schemas = models.map((model) => (model as { configurationSchema?: { properties: Record<string, Record<string, unknown>> } }).configurationSchema);
     assert.deepEqual(schemas[0]?.properties.reasoningEffort, {
       type: "string",
-      title: "Thinking Effort",
+      title: "Effort Level",
       enum: ["low", "medium", "high", "xhigh", "max"],
       enumItemLabels: ["Low", "Medium", "High", "Extra High", "Max"],
       default: "medium",

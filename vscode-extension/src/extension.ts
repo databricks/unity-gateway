@@ -70,7 +70,7 @@ export const reasoningEffortSchema = (efforts: readonly string[]) => ({
   properties: {
     reasoningEffort: {
       type: "string",
-      title: "Thinking Effort",
+      title: "Effort Level",
       enum: [...efforts],
       enumItemLabels: efforts.map((effort) => EFFORT_LABELS[effort] ?? effort.charAt(0).toUpperCase() + effort.slice(1)),
       default: efforts.includes("medium") ? "medium" : efforts[0],
