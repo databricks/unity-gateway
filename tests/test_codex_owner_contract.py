@@ -494,8 +494,14 @@ def test_subagent_only_codex_prompt_gets_the_delegate_instruction(monkeypatch):
         payload, agent=AGENT_CODEX, launch=_routing_launch(AGENT_CODEX)
     )
     additional = output["hookSpecificOutput"]["additionalContext"]
-    assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] in additional
+    assert orchestrator.UNROUTED_DELEGATE_CONTEXT in additional
+    # No route ran, so the instruction is the unrouted variant: the owner's model
+    # is chosen at spawn time, never "already picked" like the routed one.
+    assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] not in additional
     assert orchestrator.CODEX_ONE_OWNER_NOTE.strip() in additional
+    # The easy-task escape still lets the root answer a trivial prompt directly.
+    for case in ("a greeting", "a one-line factual answer", "an explicit no-subagent request"):
+        assert case in additional
     # The instruction rides over the standing workflow, never instead of it.
     assert "Smart Router Orchestrator is on for this session" in additional
     # No route ran for this prompt, so the turn claims and pins nothing.
@@ -503,6 +509,34 @@ def test_subagent_only_codex_prompt_gets_the_delegate_instruction(monkeypatch):
     assert not orchestrator._session_file(payload, "pick").exists()
     assert not orchestrator._prompt_route_claimed(payload)
     assert not orchestrator._delegation_marker(payload).exists()
+
+
+def test_routing_disabled_with_the_orchestrator_flag_gets_no_instruction(monkeypatch):
+    """A session whose routing is off entirely gets no instruction, flag or not.
+
+    The instruction follows the standing context's own gate, so the orchestrator
+    flag alone — with first-prompt and subagent routing both disabled — never
+    activates the delegation workflow, and the off notice answers the prompt.
+    """
+    from ucode.smart_routing import v2
+
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
+    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "0")
+    monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "0")
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn1",
+        "prompt": "fix the parser",
+    }
+    output = orchestrator.hook_output(
+        payload, agent=AGENT_CODEX, launch=_routing_launch(AGENT_CODEX)
+    )
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    assert orchestrator.UNROUTED_DELEGATE_CONTEXT not in additional
+    assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] not in additional
 
 
 def test_orchestrator_off_codex_prompt_gets_no_instruction(monkeypatch):

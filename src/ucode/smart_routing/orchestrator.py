@@ -207,6 +207,19 @@ PROMPT_FULL_BRIEF_CONTEXT = {
         "and in full."
     ),
 }
+# The unrouted Codex variant: no route has run for this prompt, so the owner's model
+# is not already picked — Smart Router chooses it when the root spawns the owner — and
+# the skill's easy-task rule keeps a direct answer for prompts that need no owner.
+UNROUTED_DELEGATE_CONTEXT = (
+    "Smart Router: delegate this whole task now. Your first action is one spawn_agent call "
+    'with agent_type "reviewer" for a code review, otherwise "worker". Smart Router chooses '
+    "the owner's model when you spawn it, and this launch never edits a spawned brief, so "
+    "write the owner's message yourself in full, starting from the user's request "
+    "preserved in your own prompt. Do not read files first. When it returns, confirm any "
+    "required output file exists, then relay the owner's result to the user faithfully and "
+    "in full. Answer directly, without spawning, when the prompt is a greeting, a one-line "
+    "factual answer you already know, or an explicit no-subagent request."
+)
 # A native prompt verdict supersedes the standing delegation guidance for its turn only;
 # the standing owner contract stays so later turns brief owners as before.
 NATIVE_TURN_INSTRUCTION = (
@@ -1416,19 +1429,6 @@ def _mark_session(payload: dict, flag: str) -> bool:
     return True
 
 
-def orchestrated_environment(agent: str) -> dict[str, str] | None:
-    """The effective environment of a session with the orchestrator on, or None.
-
-    None covers the orchestrator off at launch or in the session controls and an
-    environment that cannot be read; the routing decision stays with the caller.
-    """
-    try:
-        environment = effective_environment(agent=agent)
-    except (OSError, RuntimeError, UnicodeError, ValueError):
-        return None
-    return environment if environment.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) == "1" else None
-
-
 def prompt_route_active(agent: str) -> bool:
     """Whether this session's prompts get the prompt-time routing decision.
 
@@ -1439,8 +1439,13 @@ def prompt_route_active(agent: str) -> bool:
     """
     from ucode.smart_routing.config import first_prompt_routing_enabled
 
-    environment = orchestrated_environment(agent)
-    return environment is not None and first_prompt_routing_enabled(environment, agent=agent)
+    try:
+        environment = effective_environment(agent=agent)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        return False
+    if environment.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) != "1":
+        return False
+    return first_prompt_routing_enabled(environment, agent=agent)
 
 
 def _record_codex_prompt_root(payload: dict, agent: str) -> None:
@@ -1638,7 +1643,7 @@ def unrouted_delegate_output() -> dict | None:
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": "\n\n".join(
-                (PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] + CODEX_ONE_OWNER_NOTE, workflow)
+                (UNROUTED_DELEGATE_CONTEXT + CODEX_ONE_OWNER_NOTE, workflow)
             ),
         }
     }
@@ -1670,15 +1675,18 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     if synthetic_prompt(payload):
         return None
     if not prompt_route_active(agent):
-        if agent == AGENT_CODEX and orchestrated_environment(agent) is not None:
+        if agent == AGENT_CODEX and enabled(agent=agent):
             # A subagent-only session runs the orchestrator without routing its
             # root's prompt: no router call, no claim, no pinned pick. The root
             # still needs the forced delegation instruction a routed delegate turn
             # delivers — the standing workflow alone reads as optional guidance,
-            # and the root often does the whole task itself.
+            # and the root often does the whole task itself. The same gate as the
+            # standing context's, so a session whose routing is off entirely —
+            # flag or not — never activates it.
             return unrouted_delegate_output()
-        # The orchestrator is off, so this prompt never routes and makes no router
-        # call here; the orchestrator hook supplies the standing context instead.
+        # Everywhere else — the orchestrator or the session's routing off, or a
+        # Claude root — this prompt never routes and makes no router call here;
+        # the orchestrator hook supplies the standing context instead.
         return None
     try:
         if not prompt_route_claim(payload):
