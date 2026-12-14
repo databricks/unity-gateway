@@ -102,9 +102,8 @@ def desktop_child_prompt(task: FileTask, model: str | None = None) -> str:
     return (
         "Keep your own model unchanged. Delegate to one fresh native child. "
         f"{model_clause}"
-        f"Ask the child to read the local file {task.filename} in the current directory using a tool "
-        "and return only its contents. Do not read the file yourself. Wait for the child, then "
-        "reply only with its result."
+        f"Ask the child: {task.prompt_with_path} Do not read the file yourself. Wait for the "
+        "child, then reply only with its result."
     )
 
 
