@@ -201,11 +201,11 @@ class TestRoute:
         with pytest.raises(RuntimeError, match="unreadable"):
             copilot_seat_relay.route({"secret": "x"}, 24680)
 
-    def test_its_listener_serves_its_prefix_and_github_mcp_at_the_root(self):
+    def test_its_listener_serves_only_its_prefix(self):
         config = copilot_seat_relay.new_config("https://a.cloud.databricks.com", None, MPS)
         listener = config.listener()
         assert listener.prefix == "/copilot-seat-relay/"
-        assert listener.exact_paths == ["/mcp/readonly"]
+        assert listener.exact_paths == []
         assert not listener.strip_prefix
 
     def test_an_earlier_relays_path_secret_is_kept_for_its_managed_url(self):
@@ -342,8 +342,9 @@ class TestLaunchUrl:
 
 
 def test_the_login_service_routes_every_call_and_github_mcp_to_the_relay(gateway, tmp_path):
-    """The relay behind ug's real login-service router: its base path, and GitHub MCP at the root,
-    both reach it; the router turns away another OS user before the relay sees anything."""
+    """The relay behind ug's real login-service router: every call below its base path reaches it,
+    GitHub MCP below `/github-mcp/` included; nothing is served at the root; the router turns away
+    another OS user before the relay sees anything."""
     from unittest import mock
 
     config = _config(gateway)
@@ -375,11 +376,17 @@ def test_the_login_service_routes_every_call_and_github_mcp_to_the_relay(gateway
         with httpx.Client(trust_env=False) as client:
             assert client.get(f"{base}/copilot-seat-relay/models", headers=auth).status_code == 200
             assert (
-                client.post(f"{base}/mcp/readonly", headers=auth, content=b"{}").status_code == 200
+                client.post(
+                    f"{base}/copilot-seat-relay/github-mcp/readonly", headers=auth, content=b"{}"
+                ).status_code
+                == 200
+            )
+            assert (
+                client.post(f"{base}/mcp/readonly", headers=auth, content=b"{}").status_code == 404
             )
             callers["allowed"] = False
             refused = client.post(
-                f"{base}/copilot-seat-relay/responses", headers=auth, content=b"{}"
+                f"{base}/copilot-seat-relay/responses", headers=auth, content=b"x" * 200_000
             )
     finally:
         host.shutdown()

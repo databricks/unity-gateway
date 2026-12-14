@@ -562,3 +562,35 @@ def test_describe_uses_each_listeners_display_name(units, monkeypatch):
     )
     monkeypatch.setattr(login_service, "probe", lambda **_: ("ours", frozenset({"alpha"})))
     assert [row[0] for row in login_service.describe()] == ["Alpha relay"]
+
+
+def test_the_windows_task_sets_the_configuring_profile_before_ug_loads(monkeypatch, tmp_path):
+    _os(monkeypatch, managed_files.OS.WINDOWS)
+    monkeypatch.setenv("USERPROFILE", r"D:\case\home")
+    argv = login_service.ug_argv(["login-service"])
+    assert argv[1] == "-c"
+    namespace: dict = {}
+    code = argv[2].replace("from ucode.cli import main; main()", "")
+    monkeypatch.setattr(login_service.sys, "argv", list(login_service.sys.argv))
+    exec(code, namespace)  # noqa: S102 - the bootstrap ug writes into the task
+    assert os.environ["USERPROFILE"] == r"D:\case\home"
+    assert login_service.sys.argv == ["ug", "login-service"]
+
+
+def test_systemctl_finds_the_user_manager_without_a_login_session(monkeypatch, tmp_path):
+    _os(monkeypatch, managed_files.OS.LINUX)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "unset")
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    runtime = tmp_path / "run"
+    (runtime / "bus").mkdir(parents=True)
+    monkeypatch.setattr(
+        login_service, "Path", lambda p: runtime if p.startswith("/run/user/") else Path(p)
+    )
+    seen = {}
+    monkeypatch.setattr(
+        login_service.subprocess_cross_os,
+        "run",
+        lambda argv, **kwargs: seen.update(kwargs),
+    )
+    login_service._run(["systemctl", "--user", "daemon-reload"])
+    assert seen["env"]["XDG_RUNTIME_DIR"] == str(runtime)

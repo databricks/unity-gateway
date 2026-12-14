@@ -2324,20 +2324,19 @@ class TestSeatRelay:
         monkeypatch.setenv("COPILOT_PROVIDER_API_KEY", "byok")
         monkeypatch.setenv("GITHUB_MCP_URL_OVERRIDE", "https://elsewhere/mcp")
 
-        env = copilot.seat_relay_env("http://127.0.0.1:9/s", mcp_host="api.githubcopilot.com")
+        env = copilot.seat_relay_env("http://127.0.0.1:9/s")
 
         assert env["COPILOT_API_URL"] == "http://127.0.0.1:9/s"
         assert env["COPILOT_CLI_DISABLE_WEBSOCKET_RESPONSES"] == "true"
-        assert env["GITHUB_MCP_URL_OVERRIDE"] == "https://api.githubcopilot.com/mcp/readonly"
+        assert env["GITHUB_MCP_URL_OVERRIDE"] == "http://127.0.0.1:9/s/github-mcp/"
         for key in ("COPILOT_OFFLINE", "COPILOT_MODEL", "COPILOT_PROVIDERS_CONFIG"):
             assert key not in env
         assert "COPILOT_PROVIDER_API_KEY" not in env
-        assert "GITHUB_MCP_URL_OVERRIDE" not in copilot.seat_relay_env("u", mcp_host=None)
 
     def test_env_keeps_a_proxy_away_from_the_loopback_relay(self, monkeypatch):
         monkeypatch.delenv("NO_PROXY", raising=False)
         monkeypatch.delenv("no_proxy", raising=False)
-        env = copilot.seat_relay_env("http://127.0.0.1:9/s", mcp_host=None)
+        env = copilot.seat_relay_env("http://127.0.0.1:9/s")
         assert env["NO_PROXY"] == env["no_proxy"] == "127.0.0.1,localhost"
 
         monkeypatch.setenv("NO_PROXY", "internal.example, .corp.example")
@@ -2346,7 +2345,7 @@ class TestSeatRelay:
             # Windows has one case-insensitive variable, so this would replace NO_PROXY.
             monkeypatch.setenv("no_proxy", "localhost")
             expected = "internal.example,.corp.example,localhost,127.0.0.1"
-        env = copilot.seat_relay_env("http://127.0.0.1:9/s", mcp_host=None)
+        env = copilot.seat_relay_env("http://127.0.0.1:9/s")
         assert env["NO_PROXY"] == env["no_proxy"] == expected
 
     def test_a_service_lookup_error_is_raised_not_read_as_no_seat_relay(self, monkeypatch):
@@ -2370,9 +2369,7 @@ class TestSeatRelay:
         env = seen["env"]
         assert env["COPILOT_API_URL"].startswith("http://127.0.0.1:")
         assert "COPILOT_OFFLINE" not in env and "COPILOT_PROVIDERS_CONFIG" not in env
-        assert (
-            env["GITHUB_MCP_URL_OVERRIDE"] == "https://api.business.githubcopilot.com/mcp/readonly"
-        )
+        assert env["GITHUB_MCP_URL_OVERRIDE"] == f"{env['COPILOT_API_URL']}/github-mcp/"
         assert "dbx-token" not in env.values()
         assert seen["argv"][:2] == [copilot.SPEC["binary"], *copilot.MCP_LAUNCH_ARGS]
         assert seen["argv"][2] == "--session-id"
@@ -2385,8 +2382,8 @@ class TestSeatRelay:
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer other")
         monkeypatch.setenv("COPILOT_OTEL_FILE_EXPORTER_PATH", "/tmp/spans")
 
-        traced = copilot.seat_relay_env("http://127.0.0.1:9/s", mcp_host=None, tracing=True)
-        untraced = copilot.seat_relay_env("http://127.0.0.1:9/s", mcp_host=None)
+        traced = copilot.seat_relay_env("http://127.0.0.1:9/s", tracing=True)
+        untraced = copilot.seat_relay_env("http://127.0.0.1:9/s")
 
         assert traced["COPILOT_OTEL_ENABLED"] == "true"
         assert traced["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://127.0.0.1:9/s/ai-gateway/otel"
@@ -2399,7 +2396,7 @@ class TestSeatRelay:
 
     def test_keep_inherited_otel_is_exclusive_with_tracing(self):
         with pytest.raises(ValueError):
-            copilot.seat_relay_env("u", mcp_host=None, tracing=True, keep_inherited_otel=True)
+            copilot.seat_relay_env("u", tracing=True, keep_inherited_otel=True)
 
     def test_relay_serves_copilots_otel_path(self):
         from ucode import copilot_relay

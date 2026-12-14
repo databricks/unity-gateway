@@ -12,8 +12,8 @@ ug's Copilot seat relay (:mod:`ucode.copilot_relay`) runs as one listener of ug'
 The login service starts it at login, so it is up before the first turn: Copilot doesn't fall back
 to GitHub when nothing answers. The login service serves only connections addressed to it, from no
 browser origin, by processes of the user who runs it; another local user's Copilot gets a 400
-that says so, never this user's Databricks token. GitHub MCP arrives at the root
-(``/mcp/readonly``): Copilot joins it to the bare host and port, dropping the base path.
+that says so, never this user's Databricks token. GitHub MCP arrives below ``/github-mcp/``
+(``GITHUB_MCP_URL_OVERRIDE``), and goes straight to the caller's GitHub Copilot API host.
 """
 
 from __future__ import annotations
@@ -41,9 +41,6 @@ PREFIX = "/copilot-seat-relay/"
 _MODELS_CALL = ("GET", "/v1/models")
 # The saved state a relay's token and headers come from.
 STATE_KEYS = ("workspace_id", "use_pat", "custom_oauth", "copilot_http_headers", "launch_headers")
-# Copilot joins GitHub MCP to the bare host and port, dropping the whole base path, so the relay
-# also serves it at the root.
-_SECRETLESS_PATHS = ["/mcp/readonly"]
 
 
 def status_path() -> Path:
@@ -70,7 +67,6 @@ class RelayConfig:
             asdict(self),
             host=self.workspace,
             workspace_id=workspace_id if isinstance(workspace_id, str) else None,
-            exact_paths=list(_SECRETLESS_PATHS),
             display=DISPLAY,
         )
 

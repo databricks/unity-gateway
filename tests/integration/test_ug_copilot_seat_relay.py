@@ -90,7 +90,7 @@ def test_ug_copilot_seat_relay_headless_task(
         proxy.shutdown()
         proxy.server_close()
         # `ug configure` started ug's login service for the seat relay; revert stops it.
-        session.run("revert", ok=False)
+        session.run("revert")
 
     task.assert_headless_answer("copilot", result)
     session.record("seat-relay-proxy-requests.json", list(_Recorder.requests))

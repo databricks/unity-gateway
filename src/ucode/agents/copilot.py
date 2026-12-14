@@ -1435,13 +1435,12 @@ def _with_loopback_exceptions(*values: str | None) -> str:
 def seat_relay_env(
     api_url: str,
     *,
-    mcp_host: str | None,
     tracing: bool = False,
     keep_inherited_otel: bool = False,
 ) -> dict[str, str]:
     """Copilot's environment for a session on a GitHub Copilot seat relay: signed in to GitHub,
-    with every Copilot API call sent to the relay at ``api_url``, and GitHub MCP sent straight to
-    ``mcp_host`` (the caller's Copilot API host) when it's known. With ``tracing``, Copilot exports
+    with every Copilot API call, GitHub MCP included, sent to the relay at ``api_url``. With
+    ``tracing``, Copilot exports
     OTLP to the same relay. Inherited exporter settings are dropped, so traces go only where ug
     configures them, unless ``keep_inherited_otel`` keeps them: VS Code's runtime gets its
     exporter settings from VS Code's own configuration, not the user's shell, and VS Code exports
@@ -1463,8 +1462,10 @@ def seat_relay_env(
     # Copilot opens /responses as a WebSocket first, which the relay refuses; only `true` (not
     # `1`) turns that off.
     env["COPILOT_CLI_DISABLE_WEBSOCKET_RESPONSES"] = "true"
-    if mcp_host:
-        env["GITHUB_MCP_URL_OVERRIDE"] = f"https://{mcp_host}/mcp/readonly"
+    from ucode.copilot_relay import GITHUB_MCP_PATH
+
+    # Copilot appends `readonly`; without the override it would send GitHub MCP to the bare host.
+    env["GITHUB_MCP_URL_OVERRIDE"] = f"{api_url}{GITHUB_MCP_PATH}"
     if tracing:
         env.update(otel_env(api_url))
     return env
@@ -1513,7 +1514,7 @@ def _launch_seat_relay(
             f"Copilot's `copilotUrl` setting ({url}) in {_copilot_settings_path()} may send its "
             f"calls past Unity Gateway, around {provider_service}. Remove it to use the relay."
         )
-    from ucode import copilot_relay, copilot_seat_relay
+    from ucode import copilot_seat_relay
 
     relay, refusal = copilot_seat_relay.launch_url()
     if refusal or relay is None:
@@ -1524,7 +1525,6 @@ def _launch_seat_relay(
         tool_args = ["--model", launch_model, *tool_args]
     env = seat_relay_env(
         relay,
-        mcp_host=copilot_relay.cached_copilot_api_host(),
         tracing=bool(state.get("copilot_otel_tracing")),
     )
     metrics.agent_handoff()
@@ -1580,16 +1580,14 @@ def run_seat_runtime(
 
     VS Code starts this in place of the runtime and talks to it over stdio, so nothing may be
     written to stdout. Its OTLP settings are VS Code's, so they're kept."""
-    from ucode import copilot_relay, copilot_seat_relay
+    from ucode import copilot_seat_relay
 
     api_url, refusal = copilot_seat_relay.launch_url()
     if refusal or api_url is None:
         sys.stderr.write(f"[ucode] {refusal}\n")
         return 1
     try:
-        env = seat_relay_env(
-            api_url, mcp_host=copilot_relay.cached_copilot_api_host(), keep_inherited_otel=True
-        )
+        env = seat_relay_env(api_url, keep_inherited_otel=True)
         proc = subprocess_cross_os.popen([runtime, *runtime_args], env=env)
         _stop_with_wrapper(proc)
         if not hasattr(signal, "SIGTERM"):

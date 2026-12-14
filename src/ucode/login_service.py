@@ -35,6 +35,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from subprocess import CalledProcessError, list2cmdline
@@ -95,14 +96,19 @@ def service_path(service: LoginService) -> Path:
 def ug_argv(subcommand: list[str]) -> list[str]:
     """How the service starts ``ug <subcommand>``."""
     if current_os() is OS.WINDOWS:
-        # pythonw runs it without a console window that closing would kill.
+        # pythonw runs it without a console window that closing would kill. A logon task carries no
+        # environment, so the profile folders configure used are set before ug's modules load.
         pythonw = Path(sys.executable).with_name("pythonw.exe")
-        return [
-            str(pythonw if pythonw.is_file() else sys.executable),
-            "-m",
-            "ucode.cli",
-            *subcommand,
-        ]
+        folders = {
+            name: os.environ[name]
+            for name in ("USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "COPILOT_HOME")
+            if os.environ.get(name)
+        }
+        bootstrap = (
+            f"import os, sys; os.environ.update({folders!r}); "
+            f"sys.argv = ['ug', *{subcommand!r}]; from ucode.cli import main; main()"
+        )
+        return [str(pythonw if pythonw.is_file() else sys.executable), "-c", bootstrap]
     from ucode.databricks import ug_binary
 
     ug_path = ug_binary()
@@ -123,9 +129,21 @@ def service_env() -> dict[str, str]:
     return env
 
 
+def _systemctl_env() -> dict[str, str] | None:
+    """This environment, with the user manager's runtime folder when a shell without a login
+    session (e.g. ``sudo -u``, a CI runner) didn't set it."""
+    if current_os() is not OS.LINUX or os.environ.get("XDG_RUNTIME_DIR"):
+        return None
+    runtime = Path(f"/run/user/{os.getuid()}")
+    return {**os.environ, "XDG_RUNTIME_DIR": str(runtime)} if (runtime / "bus").exists() else None
+
+
 def _run(argv: list[str], *, check: bool = True) -> bool:
     try:
-        subprocess_cross_os.run(argv, check=True, capture_output=True, text=True)
+        env = _systemctl_env() if argv[:1] == ["systemctl"] else None
+        subprocess_cross_os.run(
+            argv, check=True, capture_output=True, text=True, **({"env": env} if env else {})
+        )
     except CalledProcessError as exc:
         if not check:
             return False
@@ -199,9 +217,25 @@ def _plist_text(service: LoginService, argv: list[str], env: dict[str, str]) -> 
     return plist.replace("<plist", f"<!-- {MARKER} -->\n<plist", 1)
 
 
+def _windows_account() -> str:
+    """This process's account as ``DOMAIN\\user``: from the environment, else from Windows, so an
+    environment without USERNAME (e.g. a test harness) still installs the task."""
+    user = "\\".join(filter(None, (os.environ.get("USERDOMAIN"), os.environ.get("USERNAME"))))
+    if sys.platform != "win32" or user:
+        return user
+    import ctypes
+
+    size = ctypes.c_ulong(512)
+    buffer = ctypes.create_unicode_buffer(size.value)
+    name_sam_compatible = 2
+    if ctypes.WinDLL("secur32").GetUserNameExW(name_sam_compatible, buffer, ctypes.byref(size)):
+        return buffer.value
+    return ""
+
+
 def _task_text(argv: list[str]) -> str:
     # A non-admin may only register a logon trigger for their own account.
-    user = "\\".join(filter(None, (os.environ.get("USERDOMAIN"), os.environ.get("USERNAME"))))
+    user = _windows_account()
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>{MARKER}</Description></RegistrationInfo>
@@ -879,12 +913,23 @@ def _refuse(request: socket.socket, status: int, message: str) -> None:
         {"type": "error", "error": {"type": "invalid_request_error", "message": message}}
     )
     head = (
-        f"HTTP/1.1 {status} Bad Request\r\nContent-Type: application/json\r\n"
+        f"HTTP/1.1 {status} {HTTPStatus(status).phrase}\r\nContent-Type: application/json\r\n"
         f"Content-Length: {len(body.encode())}\r\nConnection: close\r\n\r\n"
     )
     try:
         request.settimeout(_PEEK_TIMEOUT_S)
         request.sendall(head.encode() + body.encode())
+        # Closing with the request unread would reset the connection before the client reads the
+        # answer; drain a bounded amount first.
+        request.shutdown(socket.SHUT_WR)
+        deadline = time.monotonic() + 1.0
+        remaining = 256 * 1024
+        while remaining and (wait := deadline - time.monotonic()) > 0:
+            request.settimeout(wait)
+            data = request.recv(min(65536, remaining))
+            if not data:
+                break
+            remaining -= len(data)
     except OSError:
         pass
 

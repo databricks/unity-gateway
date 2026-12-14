@@ -16,11 +16,10 @@ Security invariants:
   - The login service passes it only connections addressed to ``127.0.0.1:<port>``, from no
     browser origin, by processes of the user it runs as. The relay checks the address and origin
     again, and serves only paths below its base path segment (``session_secret``, a fixed name,
-    not a secret: the managed settings file that names it is readable by every local user). GitHub
-    MCP, which Copilot sends without the base path, is the one exception and only ever goes direct.
+    not a secret: the managed settings file that names it is readable by every local user).
   - A Databricks token is added only on the exact gateway routes and the OTel trace route. A
-    direct call carries no Databricks header and goes only to a GitHub Copilot API host, without
-    following redirects.
+    direct call, GitHub MCP below ``/github-mcp/`` included, carries no Databricks header and goes
+    only to a GitHub Copilot API host, without following redirects.
   - Never logs header values or bodies.
 """
 
@@ -89,8 +88,9 @@ _RESERVED_ADDED_HEADERS = frozenset(
         GITHUB_COPILOT_API_HOST_HEADER,
     )
 )
-# Copilot joins GitHub MCP to the bare host and port, dropping the session secret.
-_SECRETLESS_DIRECT_CALLS = frozenset({("POST", "/mcp/readonly")})
+# Below the base path: GitHub MCP, which Copilot reaches here through GITHUB_MCP_URL_OVERRIDE and
+# the relay sends straight to the caller's Copilot API host below `/mcp/`.
+GITHUB_MCP_PATH = "/github-mcp/"
 
 _GITHUB_TOKEN_PREFIXES = ("gho_", "ghu_", "github_pat_", "tid=")
 _COPILOT_API_HOST = re.compile(
@@ -476,11 +476,10 @@ class _CopilotRelayHandler(_ProxyHandler):
         if host is None:
             self._reject(400, _NO_COPILOT_HOST_MESSAGE)
             return
-        gateway_path = (
-            None
-            if (self.command, call) in _SECRETLESS_DIRECT_CALLS
-            else GATEWAY_ROUTES.get((self.command, call))
-        )
+        if call.startswith(GITHUB_MCP_PATH):
+            self._forward_direct(host, "/mcp/" + call.removeprefix(GITHUB_MCP_PATH) + suffix)
+            return
+        gateway_path = GATEWAY_ROUTES.get((self.command, call))
         if gateway_path is None:
             self._forward_direct(host, call + suffix)
             return
@@ -509,8 +508,6 @@ class _CopilotRelayHandler(_ProxyHandler):
 
     def _relay_path(self, path: str) -> str | None:
         """The Copilot API path below the session secret, or None when the secret is missing."""
-        if (self.command, path) in _SECRETLESS_DIRECT_CALLS:
-            return path
         secret, sep, rest = path[1:].partition("/")
         if not sep or not hmac.compare_digest(secret.encode(), self.session_secret.encode()):
             return None
