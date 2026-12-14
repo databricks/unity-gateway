@@ -816,7 +816,7 @@ def configure_copilot_seat_relay(state: dict, *, provider: str | None) -> None:
         return
     try:
         seat = provider is not None and copilot.uses_seat_relay(state, provider)
-    except RuntimeError as exc:
+    except (OSError, RuntimeError) as exc:
         print_warning(f"Skipped ug's GitHub Copilot seat relay: {exc}")
         return
     if provider is not None and seat:

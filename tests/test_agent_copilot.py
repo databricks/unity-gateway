@@ -2617,7 +2617,7 @@ class TestSeatRelay:
             copilot.launch(state, [], options=copilot.LaunchOptions())
 
         assert exit_info.value.code == 1
-        assert "Another program holds" in " ".join(capsys.readouterr().out.split())
+        assert "Another program holds" in " ".join(capsys.readouterr().err.split())
         assert started == []
 
 
