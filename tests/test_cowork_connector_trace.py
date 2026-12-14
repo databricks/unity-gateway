@@ -176,9 +176,16 @@ def test_connector_timeout_is_a_distinct_runtime_error(tmp_path):
 def test_warm_shared_backend_answers_initialize_through_the_profile_connector(tmp_path):
     responder = tmp_path / "responder.py"
     responder.write_text(
-        "import select, sys\n"
+        "import sys, threading\n"
         "sys.stdin.readline()\n"
-        "if select.select([sys.stdin], [], [], 0)[0]:\n"
+        "eof = threading.Event()\n"
+        "def detect_eof():\n"
+        "    if sys.stdin.buffer.read(1) == b'':\n"
+        "        eof.set()\n"
+        "thread = threading.Thread(target=detect_eof, daemon=True)\n"
+        "thread.start()\n"
+        "thread.join(0.2)\n"
+        "if eof.is_set():\n"
         "    sys.exit(2)\n"
         'sys.stdout.write(\'{"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "test", "version": "1"}}}\\n\')\n'
         "sys.stdout.flush()\n"
