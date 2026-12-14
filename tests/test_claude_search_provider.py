@@ -483,13 +483,13 @@ def test_invalid_selection_fails_before_configuration(search_config, monkeypatch
 
 
 @pytest.mark.parametrize("quiet", [False, True])
-def test_preserved_web_search_is_a_warning_locally_and_a_quiet_note_in_a_sandbox(
+def test_preserved_web_search_is_a_warning_locally_and_hidden_in_a_sandbox(
     search_config, monkeypatch, capsys, quiet
 ):
     """Scenario: Claude's config already has a web_search entry this ug has no record of installing,
     as in a Sandbox image that registered it before ug's own state existed.
 
-    Expected: the entry is preserved either way; a quiet-startup launch hides the notice."""
+    Expected: the entry is preserved either way; a quiet-startup launch hides the message."""
     if quiet:
         monkeypatch.setenv(QUIET_STARTUP_ENV, "1")
     before = claude.claude_code_config_path().read_bytes()

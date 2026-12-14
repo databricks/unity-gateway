@@ -14318,6 +14318,19 @@ class TestLaunchReceipt:
         assert "Coding agent config" not in result.output
         assert "No managed coding agent config found" in result.output
 
+    def test_launch_without_a_workspace_key_skips_the_receipt(self, monkeypatch):
+        """Scenario: the launch's workspace key cannot be computed (nothing is selected), while a
+        workspace config applies. Expected: no receipt line and an undisturbed launch — the old
+        fallback read the raw workspace and raised when the key was absent."""
+        managed = {"update_time": "2026-12-01T09:00:00Z", "enabled_agents": {"claude": {}}}
+        monkeypatch.setattr(cli_mod, "state_workspace_key", lambda state: None)
+        # Nothing installed on the machine, so the launch keeps the patched state's workspace.
+        monkeypatch.setattr("ucode.managed_config.managed_state_workspace", lambda: None)
+        with _launch_policy_patches(managed):
+            result = runner.invoke(app, ["claude"])
+        assert result.exit_code == 0, result.output
+        assert "Coding agent config" not in result.output
+
     def test_quiet_startup_hides_the_receipt_but_normal_launch_shows_it(self, monkeypatch):
         """Scenario: a workspace config applies, once in a Sandbox's quiet ug and once locally.
         Expected: only the local launch prints the receipt; the cloud launcher prints its own."""

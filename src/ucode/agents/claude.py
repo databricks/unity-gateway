@@ -1578,8 +1578,9 @@ def _register_web_search_mcp(
             "an unchanged ug-generated registration. Review it before reconfiguring search."
         )
         # In a Sandbox nobody is there to review it, and the image's own registration is the
-        # expected cause, so a quiet-startup launch notes it instead of warning.
-        (print_note if is_quiet_startup() else print_warning)(message)
+        # expected cause, so a quiet-startup launch hides the message instead of warning.
+        if not is_quiet_startup():
+            print_warning(message)
         return False
     if existing is not None:
         try:

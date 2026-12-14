@@ -721,14 +721,18 @@ def ssh_endpoint(t: Target, sid: str) -> SSHEndpoint:
     )
 
 
-def login_shell(script: str, *, managed: bool = False) -> str:
+def login_shell(script: str, *, managed: bool = False, image: bool = False) -> str:
     """One remote command string that loads the image's login PATH, then runs `script`.
 
     `managed` puts the ug that ug cloud installed (`~/.local/bin`) ahead of the image's: a login
     shell does not have that directory on PATH, so without it every `ug` would be the image's.
+    `image` removes the directory instead: Debian's `~/.profile` puts it back on PATH once it
+    exists, so a reused Sandbox would otherwise run a managed ug in image mode.
     """
     if managed:
         script = f'export PATH="{cloud_version.MANAGED_BIN_DIR}:$PATH"; {script}'
+    elif image:
+        script = f"{cloud_version.STRIP_MANAGED_PATH}; {script}"
     return shlex.join(["bash", "-lc", script])
 
 
@@ -1187,6 +1191,7 @@ def _probe_command(host: str, *, managed: bool = False) -> str:
         "command -v ug >/dev/null || { echo 'Sandbox image must provide ug on PATH.' >&2; exit 127; }; "
         f"exec {probe}",
         managed=managed,
+        image=not managed,
     )
 
 
@@ -1208,7 +1213,11 @@ def remote_status(t: Target, endpoint: SSHEndpoint, *, managed: bool = False) ->
         legacy = remote_run(
             t,
             endpoint,
-            login_shell(shlex.join(cloud_compat.legacy_probe_argv(t.host)), managed=managed),
+            login_shell(
+                shlex.join(cloud_compat.legacy_probe_argv(t.host)),
+                managed=managed,
+                image=not managed,
+            ),
         )
         if legacy.returncode and cloud_compat.lacks_ucode(legacy.stderr or ""):
             raise RuntimeError(
@@ -1308,6 +1317,7 @@ def ensure_remote_auth(
             ]
         ),
         managed=managed,
+        image=not managed,
     )
     remote_checked(t, endpoint, configure)
     repaired = remote_status(t, endpoint, managed=managed)
@@ -1765,6 +1775,14 @@ def _run(
                 "The Sandbox still resolves ug to the image's copy after installing one for this "
                 "launch. Launch refused before the agent started. Pass --ug-version image to use "
                 "the image's ug."
+            )
+        if not managed and status.executable.endswith(cloud_version.MANAGED_UG_SUFFIX):
+            # Unreachable while the probe strips ~/.local/bin, but kept so an image that puts it
+            # on PATH another way cannot quietly run a managed ug as the image's.
+            raise RuntimeError(
+                "The Sandbox resolves ug to a copy under ~/.local/bin, not the image's. Launch "
+                "refused before the agent started. Use the default --ug-version local, or remove "
+                "~/.local/bin/ug inside the Sandbox (ug cloud shell) and retry."
             )
         if not managed:
             typer.echo(f"Sandbox ug {status.version or 'unknown'} (from image)", err=True)
