@@ -297,6 +297,11 @@ class TuiRequestRecorder:
                 self._condition.wait(remaining)
             return self._responses[request.sequence]
 
+    def recorded_response(self, request: RecordedRequest) -> RecordedResponse | None:
+        """The response already sent for a request; None while it is in flight or abandoned."""
+        with self._condition:
+            return self._responses.get(request.sequence)
+
     def _claude_response_protocol(self) -> list[dict]:
         with self._condition:
             responses = [
@@ -689,24 +694,21 @@ def assert_served(recorder, request, model):
 
 
 def _served_native_retry(recorder, requests, request):
-    """The later request that resent `request`'s conversation to its model and got HTTP 200."""
+    """The later request that resent `request` unchanged and already has a non-empty HTTP 200."""
     for candidate in requests[requests.index(request) + 1 :]:
         if (
             candidate.method == request.method
             and candidate.path == request.path
-            and all(
-                candidate.payload.get(field) == request.payload.get(field)
-                for field in ("model", "input", "tools")
-            )
+            and candidate.payload == request.payload
         ):
-            response = recorder.response_for(candidate, timeout=240)
-            if response.status_code == 200 and response.body:
+            response = recorder.recorded_response(candidate)
+            if response and response.status_code == 200 and response.body:
                 return candidate
     return None
 
 
 def served_inference_request(recorder, requests, request, agent):
-    """Require HTTP 200 or a verified native retry: Claude/Copilot compatibility, Codex after 5xx."""
+    """Require HTTP 200 or a verified native retry (Claude/Copilot compatibility, Codex 5xx)."""
     model = request.payload["model"]
     # Claude 2.1.290 may remove display, then safeguards after separate Bedrock
     # validation errors. Inspect recorded traffic only; never replay or edit it.

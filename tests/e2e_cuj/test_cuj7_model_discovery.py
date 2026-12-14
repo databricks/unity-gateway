@@ -322,9 +322,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         assert session.workspace_state()["provider_services"][CODEX] == provider
         request_recorder.prepare_launch()
         task = FileTask(session)
-        # ug already tells the root to delegate. The root quotes the user's request into the
-        # owner's brief, and a quoted "Delegate this task to one subagent" made the child try
-        # to delegate again through `codex exec`, stalling at an approval dialog.
+        # No delegate_prompt: ug delegates, and a quoted instruction makes the child re-delegate.
         checkpoint = request_recorder.checkpoint()
         # TODO: remove once the latest recipe supports codex
         session.env["SMART_ROUTER_NAME"] = "m2-r315-quality-20260929"

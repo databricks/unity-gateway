@@ -990,9 +990,14 @@ def test_cuj_inference_rejects_unverified_safeguards_recovery(
 
 
 def _codex_5xx_exchange(*statuses):
-    """One Codex request per status, each resending the same conversation to the same model."""
-    model = "system.ai.gpt-6-luna"
-    payload = {"model": model, "input": [{"role": "user"}], "tools": [{"name": "exec_command"}]}
+    """One Codex request per status, each resending the same request to the same model."""
+    payload = {
+        "model": "system.ai.gpt-6-luna",
+        "instructions": "base instructions",
+        "input": [{"role": "user"}],
+        "tools": [{"name": "exec_command"}],
+        "reasoning": {"effort": "medium"},
+    }
     requests = [
         SimpleNamespace(
             sequence=number, method="POST", path=INFERENCE_PATHS[CODEX], payload=dict(payload)
@@ -1010,6 +1015,7 @@ def _codex_5xx_exchange(*statuses):
     recorder = SimpleNamespace(
         requests_after=lambda checkpoint: requests,
         response_for=lambda request, timeout: responses[requests.index(request)],
+        recorded_response=lambda request: responses[requests.index(request)],
     )
     return recorder, requests, responses
 
@@ -1021,7 +1027,7 @@ def test_served_inference_accepts_codex_retry_after_gateway_5xx(status):
 
 
 def test_served_inference_accepts_codex_retry_after_repeated_5xx_and_interleaved_traffic():
-    recorder, requests, responses = _codex_5xx_exchange(502, 200, 502, 200)
+    recorder, requests, _ = _codex_5xx_exchange(502, 200, 502, 200)
     # Parent traffic on the same endpoint between the attempts is not the retry.
     requests[1].payload["input"] = [{"role": "user", "content": "parent turn"}]
     assert served_inference_request(recorder, requests, requests[0], CODEX) is requests[3]
@@ -1034,9 +1040,12 @@ def test_served_inference_accepts_codex_retry_after_repeated_5xx_and_interleaved
         "no_retry",
         "retry_still_5xx",
         "empty_retry",
+        "retry_in_flight",
         "changed_input",
         "changed_model",
         "changed_tools",
+        "changed_instructions",
+        "changed_effort",
         "other_path",
         "not_a_5xx",
         "claude",
@@ -1051,12 +1060,18 @@ def test_served_inference_rejects_unverified_codex_5xx_recovery(failure):
         responses[1].status_code = 502
     elif failure == "empty_retry":
         responses[1].body = b""
+    elif failure == "retry_in_flight":
+        recorder.recorded_response = lambda request: None
     elif failure == "changed_input":
         requests[1].payload["input"] = [{"role": "user", "content": "different task"}]
     elif failure == "changed_model":
         requests[1].payload["model"] = "system.ai.gpt-6-sol"
     elif failure == "changed_tools":
         requests[1].payload["tools"] = []
+    elif failure == "changed_instructions":
+        requests[1].payload["instructions"] = "different instructions"
+    elif failure == "changed_effort":
+        requests[1].payload["reasoning"] = {"effort": "low"}
     elif failure == "other_path":
         requests[1].path = "/other"
     elif failure == "not_a_5xx":
@@ -1064,7 +1079,7 @@ def test_served_inference_rejects_unverified_codex_5xx_recovery(failure):
     elif failure == "claude":
         # Only Codex's native retry is evidenced; another agent's 5xx still fails.
         agent = CLAUDE
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="status"):
         served_inference_request(recorder, requests, requests[0], agent)
 
 
