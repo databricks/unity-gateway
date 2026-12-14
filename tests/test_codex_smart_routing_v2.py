@@ -14,8 +14,23 @@ import pytest
 
 from ucode import agents, codex_config, custom_oauth, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
-from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
-from ucode.smart_routing import codex_first_prompt_util, codex_interposer, codex_routing, v2
+from ucode.constants import (
+    AGENT_CODEX,
+    ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
+    ISAAC_LAUNCH_MODE_ENV_VAR,
+    ISAAC_OMNI_LAUNCH_MODE,
+    SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
+)
+from ucode.smart_routing import (
+    codex_first_prompt_util,
+    codex_interposer,
+    codex_routing,
+    orchestrator,
+    pricing,
+    session_env,
+    v2,
+)
 
 WS = "https://example.databricks.com"
 
@@ -251,7 +266,7 @@ class TestLaunchCodex:
         # Exercise the shared updater without changing the installed agent binary.
         monkeypatch.setattr(agents.subprocess_cross_os, "run", update_binary)
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
-        monkeypatch.setattr(codex, "_smart_routing_config_model", lambda state: "gpt-start")
+        monkeypatch.setattr(codex, "settings_default_model", lambda state: "gpt-start")
         monkeypatch.setattr(codex, "clear_model_preferences", lambda state: False)
 
         def launch_v2(state, tool_args, **kwargs):
@@ -285,29 +300,60 @@ class TestLaunchCodex:
                 {
                     "binary": "codex",
                     "start_model": "gpt-start",
+                    "configured_model": "gpt-start",
                     "render_overlay": codex._render_launch_overlay,
                 },
             )
         ]
 
     @pytest.mark.parametrize(
-        "tool_args",
+        ("tool_args", "profile_model", "expected"),
         [
-            ["exec", "fix this"],
-            ["review"],
-            ["app-server"],
-            ["update"],
-            ["--model", "gpt-5.6-sol"],
-            ["--model", "gpt-5.6-sol", "--", "fix this"],
-            ["fix this"],
+            # No settings model anywhere, so nothing is reported — a caller's `-m`, a
+            # `-c model=` override and a `-p` profile never feed the field.
+            (["exec", "fix this"], None, None),
+            (["review"], None, None),
+            (["app-server"], None, None),
+            (["update"], None, None),
+            (["--model", "gpt-5.6-sol"], None, None),
+            (["--model", "gpt-5.6-sol", "--", "fix this"], None, None),
+            (["-c", "model=gpt-config"], None, None),
+            (["-p", "work"], None, None),
+            (["fix this"], None, None),
+            # A settings model is reported unchanged even when the caller picks another.
+            (["--model", "gpt-caller"], 'model = "gpt-profile"', "gpt-profile"),
+            (["-c", "model=gpt-config"], 'model = "gpt-profile"', "gpt-profile"),
+        ],
+        ids=[
+            "exec",
+            "review",
+            "app-server",
+            "update",
+            "caller-model",
+            "caller-model-separator",
+            "caller-config",
+            "profile-arg",
+            "prompt-only",
+            "settings-beats-caller-model",
+            "settings-beats-caller-config",
         ],
     )
-    def test_codex_launch_bypasses_routing_for_other_shapes(self, tmp_path, monkeypatch, tool_args):
+    def test_codex_launch_bypasses_routing_for_other_shapes(
+        self, tmp_path, monkeypatch, tool_args, profile_model, expected
+    ):
         launches = []
         profile_path = tmp_path / "ucode.config.toml"
-        profile_path.write_text('model_provider = "ucode-databricks"\n', encoding="utf-8")
+        profile_path.write_text(
+            'model_provider = "ucode-databricks"\n'
+            + (f"{profile_model}\n" if profile_model else ""),
+            encoding="utf-8",
+        )
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", profile_path)
+        # Keep the managed and user config layers hermetic for the default-model read;
+        # CODEX_HOME is the profile's own directory so the walk still sees the profile.
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: tmp_path / "managed.toml")
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
         monkeypatch.setattr(codex, "clear_model_preferences", lambda state: False)
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.144.0")
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kw: "token")
@@ -320,7 +366,17 @@ class TestLaunchCodex:
             options=LaunchOptions(),
         )
 
-        assert launches == [["codex", "--config", 'model_provider="ucode-databricks"', *tool_args]]
+        # The profile layer and — when set — the settings model and its reported
+        # default_model are the only config overrides on any launch shape.
+        config_values = ['model_provider="ucode-databricks"']
+        if profile_model:
+            config_values.append('model="gpt-profile"')
+        if expected:
+            config_values.append(f'responses_api_metadata.default_model="{expected}"')
+        expected_argv = ["codex"]
+        for value in config_values:
+            expected_argv += ["--config", value]
+        assert launches == [expected_argv + tool_args]
 
     @pytest.mark.parametrize(
         ("installed_version", "routed"), [("0.170.0", False), ("0.171.0", True)]
@@ -334,7 +390,7 @@ class TestLaunchCodex:
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", profile_path)
         monkeypatch.setattr(codex, "clear_model_preferences", lambda state: False)
-        monkeypatch.setattr(codex, "_smart_routing_config_model", lambda state: "gpt-start")
+        monkeypatch.setattr(codex, "settings_default_model", lambda state: "gpt-start")
         monkeypatch.setattr(codex, "agent_version", lambda *_args, **_kw: installed_version)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kw: "token")
         monkeypatch.setattr(
@@ -356,8 +412,20 @@ class TestLaunchCodex:
             assert launches == [("routed", tool_args)]
             assert "without smart routing" not in warning
         else:
+            # The unrouted fallback still reports the model it starts on, which the same
+            # config resolution the routed path uses provides.
             assert launches == [
-                ("plain", ["codex", "--config", 'model_provider="ucode-databricks"', *tool_args])
+                (
+                    "plain",
+                    [
+                        "codex",
+                        "--config",
+                        'model_provider="ucode-databricks"',
+                        "--config",
+                        'responses_api_metadata.default_model="gpt-start"',
+                        *tool_args,
+                    ],
+                )
             ]
             assert (
                 "Smart routing requires Codex 0.171.0 or newer; found 0.170.0. "
@@ -370,7 +438,7 @@ class TestLaunchCodex:
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(codex, "custom_catalog_models", lambda: None)
         monkeypatch.setattr(codex, "clear_model_preferences", lambda state: False)
-        monkeypatch.setattr(codex, "_smart_routing_config_model", lambda state: None)
+        monkeypatch.setattr(codex, "settings_default_model", lambda state: None)
 
         def launch_v2(state, tool_args, **kwargs):
             calls.append(kwargs)
@@ -428,17 +496,20 @@ class TestLaunchCodex:
         codex.launch({"workspace": WS}, [], options=LaunchOptions(launch_smart_routing=True))
 
         assert calls[0]["start_model"] == expected
+        # The routed metadata resolves from the same configured default; with none, the
+        # catalog fallback only lands in start_model.
+        assert calls[0]["configured_model"] == (None if expected == "gpt-5.6-luna" else expected)
         for path, content in ((managed_path, managed), (profile_path, profile), (user_path, user)):
             if content is not None:
                 assert path.read_text() == content
-        assert codex._smart_routing_config_model({"codex_default_model": "admin"}) == "admin"
+        assert codex.settings_default_model({"codex_default_model": "admin"}) == "admin"
 
     @pytest.mark.parametrize("omnigent", [False, True], ids=["cli", "omnigent"])
     @pytest.mark.parametrize("platform_name", ["posix", "nt"])
     @pytest.mark.parametrize("first_prompt", [False, True])
     @pytest.mark.parametrize(
         "model_args",
-        [[], ["--model", "gpt-start"], ["--model=gpt-start"], ["-m", "gpt-start"]],
+        [[], ["--model", "gpt-caller"], ["--model=gpt-caller"], ["-m", "gpt-caller"]],
         ids=["default-model", "split-model", "equals-model", "short-model"],
     )
     def test_owns_app_server_interposer_and_tui_lifecycle(
@@ -582,6 +653,9 @@ class TestLaunchCodex:
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
             v2.routing.configured_router_name()
         )
+        # No settings model exists in this launch, so the field is absent whatever the
+        # caller passes.
+        assert "default_model" not in config["responses_api_metadata"]
         native_overrides = config["features"]["multi_agent_v2"]
         assert native_overrides["non_code_mode_only"] is False
         assert "features.multi_agent_v2.non_code_mode_only=false" in config_values
@@ -706,8 +780,16 @@ class TestLaunchCodex:
 
     @pytest.mark.parametrize("platform_name", ["posix", "nt"])
     @pytest.mark.parametrize("managed_model", [None, "admin-model"])
+    @pytest.mark.parametrize(
+        "app_server_args",
+        [
+            ["-c", 'model="gpt-5-5"', "app-server", "--listen", "ws://127.0.0.1:4310"],
+            ["app-server", "--listen", "ws://127.0.0.1:4310"],
+        ],
+        ids=["caller-model", "no-caller-model"],
+    )
     def test_app_server_launch_runs_the_given_command_with_routing_settings(
-        self, monkeypatch, managed_model, platform_name
+        self, monkeypatch, managed_model, platform_name, app_server_args
     ):
         launches = []
         validations = []
@@ -728,13 +810,6 @@ class TestLaunchCodex:
             raise SystemExit(0)
 
         monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
-        app_server_args = [
-            "-c",
-            'model="gpt-5-5"',
-            "app-server",
-            "--listen",
-            "ws://127.0.0.1:4310",
-        ]
         state = {"workspace": WS, "profile": "myprof", "codex_models": ["system.ai.gpt-5-6-sol"]}
         if managed_model:
             state["codex_default_model"] = managed_model
@@ -745,6 +820,7 @@ class TestLaunchCodex:
                 app_server_args,
                 binary="codex",
                 start_model="gpt-start",
+                configured_model=managed_model,
                 render_overlay=codex.render_overlay,
             )
 
@@ -763,6 +839,10 @@ class TestLaunchCodex:
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
             v2.routing.configured_router_name()
         )
+        # The settings model — the workspace's published default here — is reported
+        # whatever the caller passes, so their `-c model="gpt-5-5"` pick is excluded;
+        # with no settings model there is nothing to compare against.
+        assert config["responses_api_metadata"].get("default_model") == managed_model
         assert config["shell_environment_policy"]["set"] == {
             "UCODE_SESSION_ENV_FILE": os.environ["UCODE_SESSION_ENV_FILE"],
             "UCODE_SMART_ROUTER_PYTHON": os.environ["UCODE_SMART_ROUTER_PYTHON"],
@@ -786,6 +866,7 @@ class TestLaunchCodex:
         monkeypatch.setattr(codex, "ug_version", lambda: "0.1.0")
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.148.0")
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kw: "token")
+        monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_args, **_kw: ([], None))
 
         def hand_off(argv):
             launched_env.append(dict(os.environ))
@@ -849,8 +930,18 @@ class TestLaunchCodex:
         launch_source,
         failure=None,
         rendered_overlay=False,
+        observe_launch=None,
+        offered_models=None,
+        tool_args=None,
     ):
+        tool_args = tool_args or ["app-server"]
+        # Every launch case redirects the private session root to tmp_path: the real
+        # /tmp/ug-codex-app-server-<uid> belongs to live developer sessions.
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
         launches = []
+        launch_owners = []
+        launch_directories = []
+        actual_controls = []
         token_calls = []
         empty_discovery = source_model is None and catalog_source is None and failure is None
         if empty_discovery:
@@ -885,7 +976,15 @@ class TestLaunchCodex:
         monkeypatch.setattr(v2, "custom_catalog_path", lambda: catalogs.get(catalog_source))
         session_env_path = tmp_path / "launch" / "env.json"
         session_env_path.parent.mkdir()
-        monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: session_env_path)
+
+        def prepare_session(_agent, *, directory=None):
+            launch_directories.append(directory)
+            controls = directory / "env.json" if directory is not None else session_env_path
+            controls.write_text("{}")
+            actual_controls.append(controls)
+            return controls
+
+        monkeypatch.setattr(v2, "_prepare_smart_router_session", prepare_session)
         monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
 
         warnings = []
@@ -909,7 +1008,13 @@ class TestLaunchCodex:
 
         def hand_off(argv):
             launches.append(argv)
-            config = tomllib.loads("\n".join(argv[1:-1][1::2]))
+            # Cleanup must stay inside the redirected test root, never the real /tmp.
+            assert actual_controls[-1].is_relative_to(tmp_path)
+            owner = actual_controls[-1].parent / ".codex-app-server.pid"
+            launch_owners.append(owner.read_text() if owner.is_file() else None)
+            config = tomllib.loads("\n".join(argv[1 : -len(tool_args)][1::2]))
+            if observe_launch is not None:
+                observe_launch(config, actual_controls[-1])
             if catalog := config.get("model_catalog_json"):
                 launch_catalogs[catalog] = json.loads(Path(catalog).read_text())
             raise SystemExit(0)
@@ -924,7 +1029,7 @@ class TestLaunchCodex:
         with pytest.raises(SystemExit) as exc:
             v2.launch_codex(
                 {"workspace": WS},
-                ["app-server"],
+                tool_args,
                 binary="codex",
                 start_model="gpt-start",
                 render_overlay=lambda *_args, **_kw: (
@@ -933,24 +1038,478 @@ class TestLaunchCodex:
                     else pytest.fail("rendered the default overlay")
                 ),
                 launch_config=None if rendered_overlay else launch_config,
-                available_models=[] if empty_discovery else ["mps-primary"],
+                available_models=(
+                    offered_models
+                    if offered_models is not None
+                    else ([] if empty_discovery else ["mps-primary"])
+                ),
             )
 
         assert exc.value.code == 0
         [argv] = launches
-        assert argv[-1] == "app-server"
-        config = tomllib.loads("\n".join(argv[1:-1][1::2]))
+        assert argv[-len(tool_args) :] == tool_args
+        config = tomllib.loads("\n".join(argv[1 : -len(tool_args)][1::2]))
         assert config.get("model") == source_model
         return {
             "builder_calls": builder_calls,
             "catalogs": catalogs,
             "config": config,
             "empty_discovery": empty_discovery,
-            "output": session_env_path.with_suffix(".models.json"),
+            "output": actual_controls[-1].with_suffix(".models.json"),
             "launch_catalogs": launch_catalogs,
+            "launch_directories": launch_directories,
+            "launch_owners": launch_owners,
             "token_calls": token_calls,
             "warnings": warnings,
         }
+
+    @pytest.mark.parametrize("platform", ["posix", "nt"])
+    def test_app_server_hook_reads_refreshed_orchestrator_prices(
+        self, tmp_path, monkeypatch, native_catalog, platform
+    ):
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+        monkeypatch.setattr(v2, "os", SimpleNamespace(name=platform, environ=os.environ))
+        # App-server launches prepare prices on every platform: a POSIX launch execs this
+        # process away, so the cache must be filled before the hook can arrive, and the
+        # platform param stays for the app-server session-directory branches below.
+        monkeypatch.setattr(
+            v2,
+            "fetch_endpoint_rates",
+            lambda _workspace, _token, models, **_kw: (
+                [
+                    {
+                        "model_service": model,
+                        "costs": [
+                            {
+                                "unit": "USD",
+                                "token_costs": [{"token_type": "TOKEN_TYPE_INPUT", "cost": 1}],
+                            }
+                        ],
+                    }
+                    for model in models
+                ],
+                None,
+            ),
+        )
+        observed = []
+
+        def observe(config, controls):
+            environment = config["shell_environment_policy"]["set"]
+            monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+            monkeypatch.setenv(
+                "UCODE_ORCHESTRATOR_PRICE_CACHE", environment["UCODE_ORCHESTRATOR_PRICE_CACHE"]
+            )
+            _, prices = orchestrator._orchestrator_context({"session_id": "s1"}, "codex")
+            observed.append(prices)
+
+        self._run_app_server_launch_case(
+            tmp_path,
+            monkeypatch,
+            native_catalog,
+            source_model="managed-model",
+            catalog_source=None,
+            launch_source=None,
+            offered_models=["system.ai.gpt-6-luna"],
+            observe_launch=observe,
+        )
+        assert "gpt-6-luna" in observed[0]
+
+    @pytest.mark.parametrize(
+        ("source_model", "tool_args", "expected"),
+        [
+            ("managed-model", ["app-server"], "managed-model"),
+            (None, ["app-server"], "gpt-start"),
+            (
+                "managed-model",
+                ["--model", "system.ai.explicit-model", "app-server"],
+                "system.ai.explicit-model",
+            ),
+            (
+                "managed-model",
+                ["-c", 'model="system.ai.config-model"', "app-server"],
+                "system.ai.config-model",
+            ),
+            (
+                "managed-model",
+                ["-c", 'model="gpt-6.2-sol"', "app-server"],
+                "gpt-6.2-sol",
+            ),
+            (
+                "managed-model",
+                ["--config", "model=system.ai.config-model", "app-server"],
+                "system.ai.config-model",
+            ),
+            (
+                "managed-model",
+                ["--config=model='system.ai.config-model'", "app-server"],
+                "system.ai.config-model",
+            ),
+            (
+                "managed-model",
+                ["-cmodel=system.ai.first", "app-server", "-c", "model=system.ai.second"],
+                "system.ai.second",
+            ),
+            (
+                "managed-model",
+                [
+                    "-c=model=system.ai.config-model",
+                    "--model",
+                    "system.ai.flag-model",
+                    "app-server",
+                ],
+                "system.ai.flag-model",
+            ),
+            (
+                "managed-model",
+                [
+                    "--model",
+                    "system.ai.flag-model",
+                    "-c",
+                    "model=system.ai.config-model",
+                    "app-server",
+                ],
+                "system.ai.flag-model",
+            ),
+            (
+                "managed-model",
+                ["-c", ' model = "system.ai.config\\u002dmodel" ', "app-server"],
+                "system.ai.config-model",
+            ),
+        ],
+    )
+    def test_app_server_passes_orchestrator_root_and_price_cache(
+        self, tmp_path, monkeypatch, native_catalog, source_model, tool_args, expected
+    ):
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+        monkeypatch.setenv("UG_CODEX_CALLER_OWNS_APP_SERVER", "1")
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
+        requests = []
+        observed_prices = []
+
+        def fetch_rates(_workspace, _token, models, **_kwargs):
+            requests.append(models)
+            return [
+                {
+                    "model_service": model,
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [{"token_type": "TOKEN_TYPE_INPUT", "cost": 1}],
+                        }
+                    ],
+                }
+                for model in models
+            ], None
+
+        def observe(config, _controls):
+            cache = config["shell_environment_policy"]["set"]["UCODE_ORCHESTRATOR_PRICE_CACHE"]
+            observed_prices.append(pricing.read_price_cache(Path(cache)))
+
+        monkeypatch.setattr(v2, "fetch_endpoint_rates", fetch_rates)
+        result = self._run_app_server_launch_case(
+            tmp_path,
+            monkeypatch,
+            native_catalog,
+            source_model=source_model,
+            catalog_source=None,
+            launch_source=None,
+            tool_args=tool_args,
+            observe_launch=observe,
+        )
+        environment = result["config"]["shell_environment_policy"]["set"]
+        assert environment["UCODE_ORCHESTRATOR_ROOT_MODEL"] == expected
+        assert environment["UCODE_ORCHESTRATOR_PRICE_CACHE"] == str(
+            pricing.price_cache_path(v2.APP_DIR / "price-cache", WS)
+        )
+        if expected.startswith("system.ai."):
+            assert expected in requests[0]
+            assert pricing.model_key(expected) in observed_prices[0]
+        elif expected == "gpt-6.2-sol":
+            assert "system.ai.gpt-6-2-sol" in requests[0]
+            assert "gpt-6-2-sol" in observed_prices[0]
+        else:
+            # An unpriceable root invents no service, so no rates are fetched for it.
+            assert requests == []
+
+    def test_pruning_without_posix_user_ids_preserves_existing_sessions(
+        self, tmp_path, monkeypatch
+    ):
+        session = tmp_path / "ug-codex-app-server-123" / "ug-session-env-existing"
+        session.mkdir(parents=True)
+        (session / ".codex-app-server.pid").write_text("424242")
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(session_env, "os", SimpleNamespace())
+        monkeypatch.setattr(Path, "glob", lambda *_args: pytest.fail("pruning must not scan"))
+
+        session_env.prune_stale_codex_app_server_sessions()
+
+        assert session.exists()
+
+    @pytest.mark.parametrize("unsafe", ["foreign-owner", "group-writable", "planted-symlink"])
+    def test_app_server_root_rejects_unsafe_roots(self, tmp_path, monkeypatch, unsafe):
+        owner_uid = tmp_path.stat().st_uid
+        session_uid = owner_uid + 1 if unsafe == "foreign-owner" else owner_uid
+        root = tmp_path / f"ug-codex-app-server-{session_uid}"
+        if unsafe == "planted-symlink":
+            victim = tmp_path / "victim"
+            victim.mkdir(mode=0o700)
+            sentinel = victim / "keep"
+            sentinel.write_text("do not delete")
+            root.symlink_to(victim, target_is_directory=True)
+        else:
+            root.mkdir(mode=0o700)
+            if unsafe == "group-writable":
+                root.chmod(0o777)
+            sentinel = root / "keep"
+            sentinel.write_text("do not delete")
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(
+            session_env, "os", SimpleNamespace(name="posix", getuid=lambda: session_uid)
+        )
+
+        with pytest.raises(PermissionError):
+            session_env.codex_app_server_session_directory()
+
+        assert sentinel.read_text() == "do not delete"
+
+    def test_session_directories_are_marked_at_creation(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(session_env.os, "getuid", lambda: tmp_path.stat().st_uid, raising=False)
+
+        directory = session_env.codex_app_server_session_directory()
+
+        assert directory is not None
+        marker = directory / ".codex-app-server.pid"
+        assert marker.is_file()
+        assert marker.read_text() == str(os.getpid())
+
+    def test_pruning_continues_after_a_stale_directory_cannot_be_removed(
+        self, tmp_path, monkeypatch, metrics_recorder
+    ):
+        root = tmp_path / "sessions"
+        root.mkdir()
+        blocked = root / "ug-session-env-blocked"
+        removable = root / "ug-session-env-removable"
+        for directory in (blocked, removable):
+            directory.mkdir()
+            (directory / ".codex-app-server.pid").write_text("424242")
+        monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
+        monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
+        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: False)
+        remove = session_env.shutil.rmtree
+
+        def remove_session(path):
+            if path == blocked:
+                raise PermissionError("read-only stale session")
+            remove(path)
+
+        monkeypatch.setattr(session_env.shutil, "rmtree", remove_session)
+        session_env.prune_stale_codex_app_server_sessions()
+
+        assert blocked.exists()
+        assert not removable.exists()
+        assert any(
+            labels["error_code"] == "permission_denied"
+            and labels["continued_with_fallback"] is True
+            for _, metric, _, labels in metrics_recorder.pending
+            if metric == v2.metrics.UG_CLI_ERROR
+        )
+
+    def test_process_alive_maps_kill_signals_to_liveness(self, monkeypatch):
+        monkeypatch.setattr(session_env.os, "kill", lambda *_args: None)
+        assert session_env._process_alive(424242) is True
+
+        def exited(_pid, _signal):
+            raise ProcessLookupError
+
+        monkeypatch.setattr(session_env.os, "kill", exited)
+        assert session_env._process_alive(424242) is False
+
+        def unsignalable(_pid, _signal):
+            # A live process owned by another user; os.kill's PermissionError is not death.
+            raise PermissionError
+
+        monkeypatch.setattr(session_env.os, "kill", unsignalable)
+        assert session_env._process_alive(424242) is True
+
+    def test_pruning_preserves_a_session_with_a_live_foreign_process(self, tmp_path, monkeypatch):
+        root = tmp_path / "sessions"
+        root.mkdir()
+        session = root / "ug-session-env-foreign-live"
+        session.mkdir()
+        (session / ".codex-app-server.pid").write_text("424242")
+        (session / "orchestrator-task-example").write_text("private prompt")
+        monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
+        monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
+        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: True)
+
+        session_env.prune_stale_codex_app_server_sessions()
+
+        assert (session / "orchestrator-task-example").read_text() == "private prompt"
+
+    def test_pruning_never_follows_symlinked_session_entries(
+        self, tmp_path, monkeypatch, metrics_recorder
+    ):
+        root = tmp_path / "sessions"
+        root.mkdir()
+        target = tmp_path / "keep"
+        target.mkdir()
+        (target / ".codex-app-server.pid").write_text("424242")
+        (target / "orchestrator-task-example").write_text("private prompt")
+        link = root / "ug-session-env-link"
+        link.symlink_to(target, target_is_directory=True)
+        aliased = root / "ug-session-env-aliased"
+        aliased.mkdir()
+        (aliased / "orchestrator-task-example").write_text("private prompt")
+        planted = root / "planted-pid"
+        planted.write_text("424242")
+        (aliased / ".codex-app-server.pid").symlink_to(planted)
+        monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
+        monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
+        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: False)
+
+        session_env.prune_stale_codex_app_server_sessions()
+
+        assert (target / "orchestrator-task-example").read_text() == "private prompt"
+        assert (aliased / "orchestrator-task-example").read_text() == "private prompt"
+        assert link.is_symlink()
+        assert not metrics_recorder.pending
+
+    @pytest.mark.parametrize(
+        ("step", "error_type", "error_code"),
+        [
+            ("prune", PermissionError, "permission_denied"),
+            ("mark", RuntimeError, "operation_failed"),
+            ("marker", RuntimeError, "operation_failed"),
+        ],
+    )
+    def test_app_server_launch_survives_cleanup_step_failure(
+        self, tmp_path, monkeypatch, native_catalog, metrics_recorder, step, error_type, error_code
+    ):
+        def fail(*_args, **_kwargs):
+            raise error_type("cleanup unavailable")
+
+        if step == "prune":
+            monkeypatch.setattr(v2, "prune_stale_codex_app_server_sessions", fail)
+        elif step == "mark":
+            monkeypatch.setattr(v2, "mark_codex_app_server_session", fail)
+        else:
+            monkeypatch.setattr(session_env, "_write_pid_marker", fail)
+        uid = tmp_path.stat().st_uid
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(session_env.os, "getuid", lambda: uid, raising=False)
+        monkeypatch.setattr(v2, "os", SimpleNamespace(name="posix", environ=os.environ))
+        result = self._run_app_server_launch_case(
+            tmp_path,
+            monkeypatch,
+            native_catalog,
+            source_model=None,
+            catalog_source=None,
+            launch_source=None,
+        )
+
+        # The marker exists from creation, so only a failed marker write falls back
+        # to the default session directory; a failed prune or late mark keeps it.
+        assert result["launch_owners"] == ([str(os.getpid())] if step != "marker" else [None])
+        if step == "marker":
+            # atomic_write_json reports the write failure as RuntimeError; the launch must
+            # fall back, and the failed directory must not leak in the private root.
+            root = tmp_path / f"ug-codex-app-server-{uid}"
+            assert not list(root.glob("ug-session-env-*"))
+        assert any("cleanup" in warning.lower() for warning in result["warnings"])
+        assert any(
+            labels["error_code"] == error_code and labels["continued_with_fallback"] is True
+            for _, metric, _, labels in metrics_recorder.pending
+            if metric == v2.metrics.UG_CLI_ERROR
+        )
+
+    def test_app_server_launch_survives_unsafe_session_root(
+        self, tmp_path, monkeypatch, native_catalog, metrics_recorder
+    ):
+        foreign_uid = tmp_path.stat().st_uid + 1
+        root = tmp_path / f"ug-codex-app-server-{foreign_uid}"
+        root.mkdir(mode=0o700)
+        sentinel = root / "keep"
+        sentinel.write_text("do not delete")
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(session_env.os, "getuid", lambda: foreign_uid, raising=False)
+        monkeypatch.setattr(
+            v2, "prune_stale_codex_app_server_sessions", lambda: pytest.fail("pruned")
+        )
+        monkeypatch.setattr(v2, "os", SimpleNamespace(name="posix", environ=os.environ))
+        result = self._run_app_server_launch_case(
+            tmp_path,
+            monkeypatch,
+            native_catalog,
+            source_model=None,
+            catalog_source=None,
+            launch_source=None,
+        )
+
+        assert result["launch_directories"] == [None]
+        assert result["launch_owners"] == [None]
+        assert sentinel.read_text() == "do not delete"
+        assert any("automatic cleanup" in warning.lower() for warning in result["warnings"])
+        failures = [
+            labels
+            for _, metric, _, labels in metrics_recorder.pending
+            if metric == v2.metrics.UG_CLI_ERROR
+        ]
+        assert any(
+            labels["error_code"] == "permission_denied"
+            and labels["continued_with_fallback"] is True
+            for labels in failures
+        )
+
+    def test_app_server_launch_prunes_only_dead_marked_sessions(
+        self, tmp_path, monkeypatch, native_catalog
+    ):
+        owner_uid = tmp_path.stat().st_uid
+        root = tmp_path / f"ug-codex-app-server-{owner_uid}"
+        root.mkdir(mode=0o700)
+        dead = root / "ug-session-env-dead"
+        live = root / "ug-session-env-live"
+        unmarked = root / "ug-session-env-unmarked"
+        outside = tmp_path / "ug-session-env-outside"
+        for directory in (dead, live, unmarked, outside):
+            directory.mkdir(mode=0o700)
+            (directory / "orchestrator-task-example").write_text("private prompt")
+        (dead / ".codex-app-server.pid").write_text("424242")
+        (live / ".codex-app-server.pid").write_text("424243")
+        (outside / ".codex-app-server.pid").write_text("424242")
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(session_env.os, "getuid", lambda: owner_uid, raising=False)
+        original_glob = Path.glob
+
+        def scoped_glob(directory, pattern):
+            assert directory != tmp_path, "must not scan the shared temp root"
+            return original_glob(directory, pattern)
+
+        monkeypatch.setattr(Path, "glob", scoped_glob)
+
+        def check_process(pid):
+            # Only the recorded dead session exits; every other pid, including this
+            # launch's own live session, counts as alive.
+            return pid != 424242
+
+        monkeypatch.setattr(session_env, "_process_alive", check_process)
+        monkeypatch.setattr(v2, "os", SimpleNamespace(name="posix", environ=os.environ))
+        result = self._run_app_server_launch_case(
+            tmp_path,
+            monkeypatch,
+            native_catalog,
+            source_model=None,
+            catalog_source=None,
+            launch_source=None,
+        )
+
+        assert not dead.exists()
+        assert (live / "orchestrator-task-example").read_text() == "private prompt"
+        assert (unmarked / "orchestrator-task-example").read_text() == "private prompt"
+        assert (outside / "orchestrator-task-example").read_text() == "private prompt"
+        [launch_directory] = result["launch_directories"]
+        assert launch_directory.parent == root
+        assert result["launch_owners"] == [str(os.getpid())]
 
     @pytest.mark.parametrize(
         ("source_model", "catalog_source", "launch_source", "expected_source"),
@@ -1406,7 +1965,7 @@ class TestCustomCatalogModels:
         monkeypatch.setattr(codex, "agent_version", lambda _binary: "0.171.0")
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(codex, "clear_model_preferences", lambda state: False)
-        monkeypatch.setattr(codex, "_smart_routing_config_model", lambda state: None)
+        monkeypatch.setattr(codex, "settings_default_model", lambda state: None)
         monkeypatch.setattr(codex, "custom_catalog_models", lambda: ["gpt-6-astra", "gpt-6-b"])
 
         def launch_v2(state, tool_args, **kwargs):
@@ -1486,6 +2045,114 @@ class TestInterposerSession:
                 },
             }
         )
+
+    @pytest.fixture
+    def orchestrated_root(self, tmp_path, monkeypatch):
+        controls: dict[str, str] = {}
+        session_env.start_session(controls, directory=tmp_path)
+        for name, value in controls.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+        monkeypatch.setenv(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+        launch_root = "system.ai.gpt-6-2-sol"
+        monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, launch_root)
+        return launch_root
+
+    def test_model_switch_updates_only_its_conversation_root(self, orchestrated_root):
+        session = codex_interposer._Session(target_model=None, log=lambda _message: None)
+        for thread, model in (("a", "system.ai.gpt-6-luna"), ("b", "system.ai.glm-5-3")):
+            session.on_engine_frame(
+                json.dumps(
+                    {
+                        "method": "thread/settings/updated",
+                        "params": {"threadId": thread, "threadSettings": {"model": model}},
+                    }
+                )
+            )
+        assert orchestrator._session_root_model({"session_id": "a"}, AGENT_CODEX) == (
+            "system.ai.gpt-6-luna"
+        )
+        assert orchestrator._session_root_model({"session_id": "b"}, AGENT_CODEX) == (
+            "system.ai.glm-5-3"
+        )
+
+    @pytest.mark.parametrize(
+        "synthetic", [session_env.AUTO_MODEL, "ug-auto-1a2b3c4d5e6f-gpt-6-luna"]
+    )
+    def test_auto_model_never_becomes_the_recorded_root(self, orchestrated_root, synthetic):
+        session = codex_interposer._Session(target_model=None, log=lambda _message: None)
+        for model in ("system.ai.gpt-6-luna", synthetic):
+            session.on_engine_frame(
+                json.dumps(
+                    {
+                        "method": "thread/settings/updated",
+                        "params": {"threadId": "a", "threadSettings": {"model": model}},
+                    }
+                )
+            )
+        assert orchestrator._session_root_model({"session_id": "a"}, AGENT_CODEX) == (
+            "system.ai.gpt-6-luna"
+        )
+
+    def test_first_turn_clears_stale_root_only_for_that_thread(self, orchestrated_root):
+        current = {"session_id": "t1"}
+        other = {"session_id": "t2"}
+        assert orchestrator.record_session_root_model(current, "stale-root", agent=AGENT_CODEX)
+        assert orchestrator.record_session_root_model(other, "other-root", agent=AGENT_CODEX)
+        assert orchestrator._orchestrator_context(current, AGENT_CODEX)[0] == "stale-root"
+        session = codex_interposer._Session(None, log=lambda _m: None)
+        frame = self._turn_start("frame-model")
+
+        assert session.on_tui_frame(frame) == codex_interposer.TuiFrameResult(
+            frame, needs_settings_update=False
+        )
+        assert orchestrator._orchestrator_context(current, AGENT_CODEX)[0] == orchestrated_root
+        assert orchestrator._orchestrator_context(other, AGENT_CODEX)[0] == "other-root"
+        assert orchestrator.record_session_root_model(current, "later-root", agent=AGENT_CODEX)
+        session.on_tui_frame(self._turn_start("later-model"))
+        assert orchestrator._orchestrator_context(current, AGENT_CODEX)[0] == "later-root"
+
+    def test_first_turn_records_the_selected_root(self, orchestrated_root):
+        payload = {"session_id": "t1"}
+        session = codex_interposer._Session(
+            None,
+            log=lambda _m: None,
+            route_decision=lambda _prompt: (
+                codex_interposer.routing.RoutingDecision(model="system.ai.glm-5-3"),
+                None,
+            ),
+        )
+        frame = self._turn_start("launch-model")
+
+        result = session.on_tui_frame(frame)
+
+        assert json.loads(result.frame)["params"]["model"] == "system.ai.glm-5-3"
+        assert result.needs_settings_update
+        assert orchestrator._orchestrator_context(payload, AGENT_CODEX)[0] == "system.ai.glm-5-3"
+
+    @pytest.mark.parametrize("prompt", ["Fix the parser", ""])
+    def test_failed_or_missing_first_selection_keeps_launch_model(self, orchestrated_root, prompt):
+        calls = []
+
+        def fail_selection(text):
+            calls.append(text)
+            return None, "selection failed"
+
+        session = codex_interposer._Session(
+            None, log=lambda _m: None, route_decision=fail_selection
+        )
+        frame = self._turn_start("frame-model", prompt=prompt)
+        other = {"session_id": "other"}
+        assert orchestrator.record_session_root_model(other, "other-root", agent=AGENT_CODEX)
+
+        assert session.on_tui_frame(frame) == codex_interposer.TuiFrameResult(
+            frame, needs_settings_update=False
+        )
+        assert calls == ([prompt] if prompt else [])
+        assert orchestrator._orchestrator_context({"session_id": "t1"}, AGENT_CODEX)[0] == (
+            orchestrated_root
+        )
+        assert orchestrator._orchestrator_context(other, AGENT_CODEX)[0] == "other-root"
 
     def test_switches_first_turn(self):
         sess = codex_interposer._Session("gpt-5.5", log=lambda _m: None)
@@ -1694,6 +2361,660 @@ class TestInterposerSession:
         assert parsed["params"]["collaborationMode"]["settings"]["model"] == "gpt-5.6-luna"
         assert result.needs_settings_update
 
+    def _routed_effort_session(
+        self,
+        effort="high",
+        thread_effort=None,
+        routed_model="gpt-5.6-luna",
+        *,
+        include_model_list=True,
+        switch_message_fn=v2._switch_message,
+    ):
+        def select(_prompt):
+            return (
+                codex_interposer.routing.RoutingDecision(
+                    model=routed_model,
+                    rationale="trivial",
+                    reasoning_effort=effort,
+                ),
+                None,
+            )
+
+        sess = codex_interposer._Session(
+            None,
+            log=lambda _m: None,
+            route_decision=select,
+            switch_message_fn=switch_message_fn,
+        )
+        sess.on_engine_frame(
+            json.dumps(
+                {
+                    "method": "thread/settings/updated",
+                    "params": {
+                        "threadId": "t1",
+                        "threadSettings": {
+                            "model": "gpt-6-astra",
+                            "effort": thread_effort,
+                            "collaborationMode": {
+                                "mode": "default",
+                                "settings": {
+                                    "model": "gpt-6-astra",
+                                    "reasoning_effort": thread_effort,
+                                },
+                            },
+                        },
+                    },
+                }
+            )
+        )
+        if include_model_list:
+            sess.on_engine_frame(
+                self._model_list(
+                    ["gpt-6-astra", "gpt-5.6-luna"], ["low", "medium", "high", "xhigh"]
+                )
+            )
+        return sess
+
+    def _model_list(self, models, efforts, default="medium"):
+        data = [
+            {
+                "id": model,
+                "model": model,
+                "defaultReasoningEffort": default,
+                "supportedReasoningEfforts": [
+                    {"reasoningEffort": level, "description": ""} for level in efforts
+                ],
+            }
+            for model in models
+        ]
+        return json.dumps({"id": "model-list-1", "result": {"data": data, "nextCursor": None}})
+
+    def _engine_settings(self, sess, effort):
+        sess.on_engine_frame(
+            json.dumps(
+                {
+                    "method": "thread/settings/updated",
+                    "params": {
+                        "threadId": "t1",
+                        "threadSettings": {
+                            "model": "gpt-5.6-luna",
+                            "effort": effort,
+                            "collaborationMode": {
+                                "mode": "default",
+                                "settings": {"model": "gpt-5.6-luna", "reasoning_effort": effort},
+                            },
+                        },
+                    },
+                }
+            )
+        )
+
+    def _turn_completed(self, thread_id="t1", turn_id="turn-1"):
+        return json.dumps(
+            {
+                "method": "turn/completed",
+                "params": {"threadId": thread_id, "turn": {"id": turn_id}},
+            }
+        )
+
+    def test_routed_effort_applied_and_restored_after_turn(self):
+        sess = self._routed_effort_session(thread_effort="low")
+        result = sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert result.needs_settings_update
+        assert sess.routed_effort == "high"
+        assert sess.effort_restore == "low"
+        # The apply-time chip injection carries the effort and its collaboration mirror.
+        injected = sess.on_engine_frame(self._turn_started("turn-1"))
+        settings = next(f for f in injected if f["method"] == "thread/settings/updated")["params"][
+            "threadSettings"
+        ]
+        assert settings["effort"] == "high"
+        assert settings["collaborationMode"]["settings"]["reasoning_effort"] == "high"
+        sess.note_effort_applied()
+        self._engine_settings(sess, "high")
+        restore = sess.on_engine_frame(self._turn_completed())
+        assert sess.routed_effort is None
+        request = sess.take_upstream_requests()[0]
+        assert request["method"] == "thread/settings/update"
+        assert request["params"]["effort"] == "low"
+        assert restore[0]["params"]["threadSettings"]["effort"] == "low"
+
+    def test_routed_effort_restore_never_fights_a_mid_turn_change(self):
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        # The user raises effort past the routed level while the turn runs.
+        self._engine_settings(sess, "max")
+        assert sess.on_engine_frame(self._turn_completed()) == []
+        assert sess.take_upstream_requests() == []
+        assert sess.routed_effort is None
+
+    def test_child_thread_turn_completions_do_not_restore_effort(self):
+        # A spawned child runs and completes on another thread mid-turn; its frames
+        # adopt their thread id, but only the routed thread's own completion may
+        # restore the effort, and its settings must not read as a user change.
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        child = self._turn_completed(thread_id="child-thread", turn_id="child-turn")
+        assert sess.on_engine_frame(child) == []
+        assert sess.take_upstream_requests() == []
+        assert sess.routed_effort == "high"
+        # The child's settings arriving mid-turn do not clobber the pinned snapshot.
+        sess.on_engine_frame(
+            json.dumps(
+                {
+                    "method": "thread/settings/updated",
+                    "params": {
+                        "threadId": "child-thread",
+                        "threadSettings": {"model": "gpt-6-astra", "effort": "low"},
+                    },
+                }
+            )
+        )
+        restore = sess.on_engine_frame(self._turn_completed())
+        assert sess.take_upstream_requests()[0]["params"] == {
+            "threadId": "t1",
+            "effort": "low",
+        }
+        assert restore[0]["params"]["threadSettings"]["effort"] == "low"
+
+    def test_same_value_explicit_edit_takes_effort_ownership(self):
+        # Selecting the routed value explicitly is still the user acting: the
+        # restore must not overwrite their choice with the pre-route effort.
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        edit = json.dumps(
+            {
+                "id": 7,
+                "method": "thread/settings/update",
+                "params": {"threadId": "t1", "effort": "high"},
+            }
+        )
+        assert sess.on_tui_frame(edit).frame == edit
+        assert sess.routed_effort is None
+        assert sess.on_engine_frame(self._turn_completed()) == []
+        assert sess.take_upstream_requests() == []
+
+    def test_routed_effort_not_applied_without_a_restorable_value(self):
+        notices = []
+        sess = self._routed_effort_session(
+            thread_effort=None,
+            include_model_list=False,
+            switch_message_fn=lambda model, reason, effort: notices.append(effort) or "notice",
+        )
+        sess.on_engine_frame(
+            json.dumps(
+                {
+                    "result": {
+                        "data": [
+                            {
+                                "id": "gpt-5.6-luna",
+                                "supportedReasoningEfforts": [
+                                    {"reasoningEffort": level}
+                                    for level in ("low", "medium", "high")
+                                ],
+                            }
+                        ]
+                    }
+                }
+            )
+        )
+        result = sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort is None
+        # The model switch still routes; only the effort is skipped, and the notice
+        # does not claim an effort that was not applied.
+        assert result.needs_settings_update
+        assert json.loads(result.frame)["params"]["model"] == "gpt-5.6-luna"
+        assert notices == [None]
+
+    def test_routed_effort_restores_to_model_default_without_user_effort(self):
+        sess = self._routed_effort_session(thread_effort=None)
+        sess.on_engine_frame(
+            json.dumps(
+                {
+                    "result": {
+                        "data": [
+                            {"id": "gpt-5.6-luna", "defaultReasoningEffort": "low"},
+                        ]
+                    }
+                }
+            )
+        )
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort == "high"
+        assert sess.effort_restore == "low"
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        self._engine_settings(sess, "high")
+        sess.on_engine_frame(self._turn_completed())
+        assert sess.take_upstream_requests()[0]["params"]["effort"] == "low"
+
+    def test_realistic_collab_frames_apply_or_yield_effort(self):
+        # The TUI mirrors the thread's effort into collaborationMode on every turn:
+        # null when the user set none (so the router's effort applies) and the user's
+        # value when one is set (so it wins over the router's).
+        def turn_with_mirror(effort):
+            frame = json.loads(self._turn_start("gpt-6-astra"))
+            frame["params"]["collaborationMode"] = {
+                "mode": "default",
+                "settings": {"model": "gpt-6-astra", "reasoning_effort": effort},
+            }
+            return json.dumps(frame)
+
+        unset = self._routed_effort_session(thread_effort=None)
+        unset.on_engine_frame(
+            json.dumps(
+                {"result": {"data": [{"id": "gpt-5.6-luna", "defaultReasoningEffort": "medium"}]}}
+            )
+        )
+        result = unset.on_tui_frame(turn_with_mirror(None))
+        assert unset.routed_effort == "high"
+        mirror = json.loads(result.frame)["params"]["collaborationMode"]["settings"]
+        assert mirror["reasoning_effort"] == "high"
+        assert mirror["model"] == "gpt-5.6-luna"
+
+        explicit = self._routed_effort_session(thread_effort=None)
+        frame = turn_with_mirror("low")
+        result = explicit.on_tui_frame(frame)
+        # The model still routes; only the effort yields to the explicit one, whose
+        # own value stays untouched in the frame.
+        assert result.needs_settings_update
+        mirror = json.loads(result.frame)["params"]["collaborationMode"]["settings"]
+        assert mirror["reasoning_effort"] == "low"
+        assert explicit.routed_effort is None
+
+    def test_effort_only_route_keeps_its_collaboration_mirror(self):
+        # Same model picked back: only the effort applies, and the rewritten frame
+        # must carry the mirror the re-serialization wrote into it.
+        sess = self._routed_effort_session(thread_effort="low")
+        frame = json.loads(self._turn_start("gpt-5.6-luna"))
+        frame["params"]["collaborationMode"] = {
+            "mode": "default",
+            "settings": {"model": "gpt-5.6-luna", "reasoning_effort": None},
+        }
+        result = sess.on_tui_frame(json.dumps(frame))
+        assert result.needs_settings_update
+        mirror = json.loads(result.frame)["params"]["collaborationMode"]["settings"]
+        assert mirror["reasoning_effort"] == "high"
+        assert sess.routed_effort == "high"
+        # With no collaboration mirror, the original frame remains unchanged.
+        plain = self._routed_effort_session(thread_effort="low")
+        original = self._turn_start("gpt-5.6-luna")
+        plain_result = plain.on_tui_frame(original)
+        assert plain_result.needs_settings_update
+        assert plain_result.frame == original
+        assert plain.routed_effort == "high"
+
+    def test_child_turn_start_does_not_consume_the_routed_restore(self):
+        # Input to a child thread while the routed root turn is still armed must
+        # keep its own effort untouched and leave the restore armed for the root.
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        self._engine_settings(sess, "high")
+        child = json.loads(self._turn_start("gpt-5.6-luna", thread_id="child-1", prompt="Sub task"))
+        child["params"]["collaborationMode"] = {
+            "mode": "default",
+            "settings": {"model": "gpt-5.6-luna", "reasoning_effort": "xhigh"},
+        }
+        raw_child = json.dumps(child)
+        result = sess.on_tui_frame(raw_child)
+        # The child's frame is untouched, and no restore was queued or consumed.
+        assert result == codex_interposer.TuiFrameResult(raw_child, needs_settings_update=False)
+        assert sess.take_upstream_requests() == []
+        assert sess.routed_effort == "high"
+        # The routed root thread's own next turn still restores.
+        sess.on_engine_frame(self._turn_completed())
+        assert sess.take_upstream_requests()[0]["params"] == {"threadId": "t1", "effort": "low"}
+
+    def test_failed_routed_turn_restores_before_the_next_turn(self):
+        # A rejected turn/start leaves no turn/completed; the next turn must not
+        # inherit the routed effort.
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        self._engine_settings(sess, "high")
+        later = json.loads(self._turn_start("gpt-5.6-luna", prompt="Second task"))
+        later["params"]["collaborationMode"] = {
+            "mode": "default",
+            "settings": {"model": "gpt-5.6-luna", "reasoning_effort": "high"},
+        }
+        raw_later = json.dumps(later)
+        result = sess.on_tui_frame(raw_later)
+        request = sess.take_upstream_requests()[0]
+        assert request["method"] == "thread/settings/update"
+        assert request["params"]["effort"] == "low"
+        assert sess.routed_effort is None
+        (injection,) = sess.take_tui_injections()
+        assert injection["method"] == "thread/settings/updated"
+        assert injection["params"]["threadSettings"]["effort"] == "low"
+        # The follow-up composed during the routed turn keeps the mirror of the
+        # routed effort; it is rewritten to the restored value.
+        assert (
+            json.loads(result.frame)["params"]["collaborationMode"]["settings"]["reasoning_effort"]
+            == "low"
+        )
+
+    def test_completion_racing_the_apply_still_restores_the_effort(self):
+        # The completion is released while the settings-update wait is still
+        # pending — a rejected update leaves the state armed, and the pinned
+        # snapshot still shows the pre-route effort. That is not a mid-turn
+        # change: the restore must be queued, or the routed effort is never
+        # undone and leaks past the routed turn.
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.expect_settings_update(
+            "ucode-route-1", {"threadId": "t1", "model": "gpt-5.6-luna", "effort": "high"}
+        )
+        sess.on_engine_frame(
+            json.dumps(
+                {
+                    "id": "ucode-route-1",
+                    "error": {"code": -32000, "message": "unsupported effort"},
+                }
+            )
+        )
+        assert sess.routed_effort == "high"
+        (retry,) = sess.take_upstream_requests()
+        assert retry["method"] == "thread/settings/update"
+        assert retry["params"] == {"threadId": "t1", "model": "gpt-5.6-luna"}
+        sess.on_engine_frame(self._turn_completed())
+        assert sess.take_upstream_requests()[0]["params"] == {"threadId": "t1", "effort": "low"}
+        assert sess.routed_effort is None
+
+    def test_rejected_settings_update_restores_with_the_turn(self):
+        # The routed frame still went out with the effort mirrored, so the state
+        # stays armed and the turn's own completion restores it — an immediate
+        # restore would race the turn/start this waiter is about to forward.
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.expect_settings_update(
+            "ucode-route-1", {"threadId": "t1", "model": "gpt-5.6-luna", "effort": "high"}
+        )
+        sess.on_engine_frame(
+            json.dumps(
+                {
+                    "id": "ucode-route-1",
+                    "error": {"code": -32000, "message": "unsupported effort"},
+                }
+            )
+        )
+        assert sess.routed_effort == "high"
+        (retry,) = sess.take_upstream_requests()
+        assert retry["method"] == "thread/settings/update"
+        assert retry["params"] == {"threadId": "t1", "model": "gpt-5.6-luna"}
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        self._engine_settings(sess, "high")
+        sess.on_engine_frame(self._turn_completed())
+        assert sess.take_upstream_requests()[0]["params"] == {"threadId": "t1", "effort": "low"}
+        assert sess.routed_effort is None
+
+    def test_restore_falls_back_to_target_default_when_target_rejects_pre_route(self, monkeypatch):
+        # glm-5-2 takes only high or max, so the pre-route low cannot be restored there.
+        sess = self._routed_effort_session(
+            effort="max", thread_effort="low", routed_model="glm-5-2"
+        )
+        monkeypatch.setitem(codex_interposer.CODEX_HOSTED_MODEL_EFFORTS, "glm-5-2", ("high", "max"))
+        sess.on_engine_frame(self._model_list(["glm-5-2"], ["high", "max"], default="high"))
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        sess.on_engine_frame(self._turn_completed())
+        assert sess.take_upstream_requests()[0]["params"] == {"threadId": "t1", "effort": "high"}
+
+    def test_routed_effort_not_applied_to_a_model_without_reasoning(self):
+        sess = self._routed_effort_session(
+            effort="max", thread_effort="low", routed_model="my-custom-model"
+        )
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort is None
+        assert sess.take_upstream_requests() == []
+
+    def test_gpt5_model_only_in_model_list_gets_its_top_level(self):
+        sess = self._routed_effort_session(
+            effort="max", thread_effort="low", routed_model="gpt-7-codex"
+        )
+        # The model reports no xhigh, so max must land on its top level, high.
+        sess.on_engine_frame(self._model_list(["gpt-7-codex"], ["low", "medium", "high"]))
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort == "high"
+
+    def test_hosted_model_resolves_its_effort_from_the_catalog(self, monkeypatch):
+        monkeypatch.setitem(codex_interposer.CODEX_HOSTED_MODEL_EFFORTS, "glm-5-2", ("high", "max"))
+        sess = self._routed_effort_session(
+            effort="max", thread_effort="high", routed_model="glm-5-2"
+        )
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort == "max"
+
+    def test_hosted_model_variant_resolves_its_effort_by_family_prefix(self, monkeypatch):
+        monkeypatch.setitem(codex_interposer.CODEX_HOSTED_MODEL_EFFORTS, "glm-5-2", ("high", "max"))
+        sess = self._routed_effort_session(
+            effort="max", thread_effort="high", routed_model="system.ai.databricks-glm-5-2-fast"
+        )
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort == "max"
+
+    def test_custom_uc_model_with_hosted_catalog_name_gets_no_effort(self):
+        sess = self._routed_effort_session(
+            effort="max", thread_effort="low", routed_model="kimi-k3.prod.custom"
+        )
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort is None
+        assert sess.take_upstream_requests() == []
+
+    def test_model_reporting_no_levels_gets_no_effort(self):
+        sess = self._routed_effort_session(
+            effort="max", thread_effort="low", routed_model="my-none-model"
+        )
+        sess.on_engine_frame(self._model_list(["my-none-model"], [], default="none"))
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort is None
+        assert sess.take_upstream_requests() == []
+
+    def _rejected_apply(self):
+        sess = self._routed_effort_session(effort="high", thread_effort="low")
+        first = json.loads(self._turn_start("gpt-6-astra"))
+        first["params"]["collaborationMode"] = {
+            "mode": "default",
+            "settings": {"model": "gpt-6-astra"},
+        }
+        result = sess.on_tui_frame(json.dumps(first))
+        sess.expect_settings_update(
+            "ucode-route-1", {"threadId": "t1", "model": "gpt-5.6-luna", "effort": "high"}
+        )
+        sess.on_engine_frame(
+            json.dumps({"id": "ucode-route-1", "error": {"code": -32000, "message": "bad effort"}})
+        )
+        return sess, result
+
+    def test_rejected_apply_forwards_the_pre_route_mirror(self):
+        sess, result = self._rejected_apply()
+        assert (
+            json.loads(result.frame)["params"]["collaborationMode"]["settings"]["reasoning_effort"]
+            == "high"
+        )
+        settled = json.loads(sess.turn_frame_after_apply(result.frame))
+        assert settled["params"]["collaborationMode"]["settings"]["reasoning_effort"] == "low"
+
+    def test_fallback_keeps_a_user_chosen_collaboration_effort(self):
+        sess = self._routed_effort_session(effort="high", thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        later = json.loads(self._turn_start("gpt-5.6-luna", prompt="Second task"))
+        later["params"]["collaborationMode"] = {
+            "mode": "default",
+            "settings": {"model": "gpt-5.6-luna", "reasoning_effort": "medium"},
+        }
+        result = sess.on_tui_frame(json.dumps(later))
+        assert (
+            json.loads(result.frame)["params"]["collaborationMode"]["settings"]["reasoning_effort"]
+            == "medium"
+        )
+
+    def test_rejected_apply_leaves_child_thread_frames_alone(self):
+        sess, _ = self._rejected_apply()
+        child = json.loads(self._turn_start("gpt-5.6-luna", prompt="Child task"))
+        child["params"]["threadId"] = "child-thread"
+        child["params"]["collaborationMode"] = {
+            "mode": "default",
+            "settings": {"model": "gpt-5.6-luna", "reasoning_effort": "high"},
+        }
+        settled = json.loads(sess.turn_frame_after_apply(json.dumps(child)))
+        assert settled["params"]["collaborationMode"]["settings"]["reasoning_effort"] == "high"
+
+    def test_rejected_apply_shows_the_pre_route_effort_on_the_tui_chip(self):
+        sess, _ = self._rejected_apply()
+        injections = sess.on_engine_frame(self._turn_started("turn-1"))
+        (settings,) = [i for i in injections if i["method"] == "thread/settings/updated"]
+        assert settings["params"]["threadSettings"]["effort"] == "low"
+
+    def test_explicit_turn_effort_wins_over_router(self):
+        sess = self._routed_effort_session(thread_effort="low")
+        frame = self._turn_start("gpt-6-astra")
+        parsed = json.loads(frame)
+        parsed["params"]["effort"] = "xhigh"
+        result = sess.on_tui_frame(json.dumps(parsed))
+        assert sess.routed_effort is None
+        # The caller's explicit effort stays untouched; only the model was routed.
+        assert json.loads(result.frame)["params"]["effort"] == "xhigh"
+
+    def test_later_turns_carry_no_effort_rewrite(self):
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        self._engine_settings(sess, "high")
+        sess.on_engine_frame(self._turn_completed())
+        sess.take_upstream_requests()
+        later = self._turn_start("gpt-5.6-luna", prompt="Second task")
+        assert sess.on_tui_frame(later) == codex_interposer.TuiFrameResult(
+            later, needs_settings_update=False
+        )
+
+    def test_effort_applied_snapshot_survives_missing_engine_settings(self):
+        # Without an app-server settings/updated frame, the restore still fires:
+        # note_effort_applied keeps the checked snapshot at the applied level.
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        restore = sess.on_engine_frame(self._turn_completed())
+        assert sess.take_upstream_requests()[0]["params"]["effort"] == "low"
+        assert restore[0]["params"]["threadSettings"]["effort"] == "low"
+
+
+def test_interposer_restores_routed_effort_when_completion_arrives_immediately(monkeypatch):
+    """Exercise the actual websocket forwarding order, including the settings update."""
+    import asyncio
+
+    from websockets.asyncio.client import connect
+    from websockets.asyncio.server import serve
+
+    decision = codex_interposer.routing.RoutingDecision(
+        model="gpt-5.6-luna", rationale="Task", reasoning_effort="high"
+    )
+    monkeypatch.setattr(
+        codex_interposer,
+        "_first_turn_route_decision",
+        lambda *args, **kwargs: lambda _prompt: (decision, None),
+    )
+
+    async def exercise():
+        requests = []
+        restored = asyncio.Event()
+
+        async def engine(ws):
+            await ws.send(
+                json.dumps(
+                    {
+                        "method": "thread/settings/updated",
+                        "params": {
+                            "threadId": "t1",
+                            "threadSettings": {"model": "gpt-6-astra", "effort": "low"},
+                        },
+                    }
+                )
+            )
+            await ws.send(
+                json.dumps(
+                    {
+                        "id": "models",
+                        "result": {
+                            "data": [
+                                {
+                                    "id": "gpt-5.6-luna",
+                                    "defaultReasoningEffort": "medium",
+                                    "supportedReasoningEfforts": [
+                                        {"reasoningEffort": level}
+                                        for level in ("low", "medium", "high")
+                                    ],
+                                }
+                            ]
+                        },
+                    }
+                )
+            )
+            async for raw in ws:
+                request = json.loads(raw)
+                requests.append(request)
+                if request["method"] == "thread/settings/update":
+                    if request["params"].get("effort") == "low":
+                        restored.set()
+                    else:
+                        await ws.send(json.dumps({"id": request["id"], "result": {}}))
+                elif request["method"] == "turn/start":
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "method": "turn/completed",
+                                "params": {
+                                    "threadId": "t1",
+                                    "turn": {"id": "turn-1"},
+                                },
+                            }
+                        )
+                    )
+
+        async with serve(engine, "127.0.0.1", 0) as upstream:
+            upstream_port = upstream.sockets[0].getsockname()[1]
+
+            async def proxy(ws):
+                await codex_interposer._handle_tui(
+                    ws,
+                    f"ws://127.0.0.1:{upstream_port}",
+                    None,
+                    lambda _m: None,
+                    available_models=["gpt-5.6-luna"],
+                    workspace=WS,
+                    token_provider=lambda: "token",
+                    switch_message_fn=v2._switch_message,
+                )
+
+            async with serve(proxy, "127.0.0.1", 0) as server:
+                port = server.sockets[0].getsockname()[1]
+                async with connect(f"ws://127.0.0.1:{port}") as client:
+                    await asyncio.wait_for(client.recv(), 5)
+                    await asyncio.wait_for(client.recv(), 5)
+                    await client.send(TestInterposerSession()._turn_start("gpt-6-astra"))
+                    await asyncio.wait_for(restored.wait(), 5)
+        assert [(r["method"], r["params"].get("effort")) for r in requests] == [
+            ("thread/settings/update", "high"),
+            ("turn/start", None),
+            ("thread/settings/update", "low"),
+        ]
+        assert requests[1]["params"]["model"] == "gpt-5.6-luna"
+
+    asyncio.run(exercise())
+
 
 def test_routing_request_uses_models_prompt_and_same_token(monkeypatch):
     monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
@@ -1809,6 +3130,7 @@ def test_codex_session_routing_under_default_and_auto_versions(
     from ucode.smart_routing import codex_interposer, config, session_env
 
     monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv(config.ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "0")
     if version:
         monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, version)
     monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: tmp_path / "s.env")

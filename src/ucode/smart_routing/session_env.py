@@ -6,6 +6,8 @@ import errno
 import json
 import logging
 import os
+import shutil
+import stat
 import sys
 import tempfile
 import threading
@@ -15,6 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from ucode import metrics
 from ucode.config_io import atomic_write_json
 from ucode.constants import (
     CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
@@ -64,6 +67,97 @@ def start_session(
     # The skill uses this interpreter with -m ucode.cli, independent of the tool's PATH.
     target[SESSION_PYTHON_ENV_VAR] = sys.executable
     return path
+
+
+_CODEX_APP_SERVER_PID_FILE = ".codex-app-server.pid"
+
+
+def _codex_app_server_root(*, create: bool) -> Path | None:
+    if not hasattr(os, "getuid"):
+        return None
+    uid = os.getuid()
+    root = Path(tempfile.gettempdir()) / f"ug-codex-app-server-{uid}"
+    if create:
+        root.mkdir(mode=0o700, exist_ok=True)
+    try:
+        info = root.lstat()
+    except FileNotFoundError:
+        return None
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != uid
+        or (os.name != "nt" and info.st_mode & 0o077)
+    ):
+        raise PermissionError(f"Unsafe app-server session directory: {root}")
+    return root
+
+
+def _process_alive(pid: int) -> bool:
+    """True while the recorded process exists; a foreign live process also counts as alive."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _write_pid_marker(directory: Path) -> None:
+    atomic_write_json(directory / _CODEX_APP_SERVER_PID_FILE, os.getpid())
+
+
+def mark_codex_app_server_session(controls: Path) -> None:
+    """Record the PID that survives the app-server exec.
+
+    Writing the marker is idempotent: the directory is already marked at
+    creation, and this re-record keeps any later ownership claim harmless.
+    """
+    _write_pid_marker(controls.parent)
+
+
+def codex_app_server_session_directory() -> Path | None:
+    """Create one private app-server launch directory when POSIX ownership is available."""
+    root = _codex_app_server_root(create=True)
+    if root is None:
+        return None
+    directory = Path(tempfile.mkdtemp(prefix="ug-session-env-", dir=root))
+    # The marker must exist from creation on: prune only removes marked directories, so a
+    # launch that fails after this point would otherwise leak its directory forever.
+    try:
+        _write_pid_marker(directory)
+    except (OSError, RuntimeError):
+        # An unmarked directory can never be pruned, so undo the creation instead of leaking.
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    return directory
+
+
+def prune_stale_codex_app_server_sessions() -> None:
+    """Remove only owned exec-session directories whose recorded process has exited."""
+    root = _codex_app_server_root(create=False)
+    if root is None:
+        return
+    for directory in root.glob("ug-session-env-*"):
+        marker = directory / _CODEX_APP_SERVER_PID_FILE
+        try:
+            if directory.is_symlink() or marker.is_symlink():
+                continue
+            info = directory.stat()
+            if info.st_uid != os.getuid():
+                continue
+            pid = int(marker.read_text(encoding="utf-8"))
+            if pid <= 1 or _process_alive(pid):
+                continue
+        except (OSError, ValueError, OverflowError):
+            continue
+        try:
+            shutil.rmtree(directory)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+            logging.getLogger(__name__).warning("Could not remove a stale app-server session")
 
 
 def session_env_path(env: Mapping[str, str] | None = None) -> Path:

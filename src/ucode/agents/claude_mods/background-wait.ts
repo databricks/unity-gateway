@@ -64,6 +64,13 @@ export class WaitState {
   }
 }
 
+export function carriesInspectionText(text: unknown, inspection: string | undefined): boolean {
+  // Any prompt carrying the watchdog's inspection text is that inspection turn, so it
+  // is never a user request. Containment matches how the inspection is bound to its
+  // authenticated append: wrapped or merged text still carries it.
+  return inspection !== undefined && typeof text === 'string' && text.includes(inspection);
+}
+
 export function registerBackgroundWait(on: On, state: WaitState): void {
   on('session.append', { door: 'prompt' }, ($, e, next) => {
     if ((state.active || state.inspectionText) && !e.agentId) {
@@ -71,7 +78,7 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
       const text = Array.isArray(content) ? content.filter(b => b.type === 'text').map(b => b.text).join('\n') : '';
       // Native wraps plugin prompts before turn.start. Bind the inspection to
       // its authenticated append, so copied text in a person's turn is untouched.
-      const carries = state.inspectionText !== undefined && text.includes(state.inspectionText);
+      const carries = carriesInspectionText(text, state.inspectionText);
       const admitted = carries && e.origin?.kind === 'plugin' && 'name' in e.origin && e.origin.name === PLUGIN_NAME;
       // An append that does not carry the inspection text cannot be a copy of
       // it, so unrelated queued prompts keep the admission until the
@@ -109,7 +116,7 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
       state.idleSince = undefined;
       state.stoppingInspection = false;
       try {
-        state.inspection = state.inspectionAdmitted && state.inspectionText && e.text?.includes(state.inspectionText)
+        state.inspection = state.inspectionAdmitted && carriesInspectionText(e.text, state.inspectionText)
           ? { turnId: e.turnId, started: 0, steps: 0 }
           : undefined;
         if (state.inspection) {

@@ -78,8 +78,11 @@ The same entry point routes Agent/Task calls in a native `tool.call` hook. It pi
 call as JSON to `ug claude-router-hook route-subagent-mod`, whose argument list arrives in
 the `routeCommand` plugin option, and continues with the original input. The matching
 `agent.spawn` hook applies the selected model, preserving the agent's type, prompt,
-name and permissions. The routing response contains only `model` and `rationale`;
-the model retains Claude's `[1m]` context hint for eligible GPT models.
+name and permissions. The routing response carries `model` and `rationale`, and may add
+an `effort`, a `requires_exact_launch` flag and an orchestrator brief as `prompt`; the model
+retains Claude's `[1m]` context hint for eligible GPT models. A brief is used only when it
+ends with the parent's exact assignment and fits the size cap; otherwise the spawn keeps
+its own prompt.
 New native launches offer task roles without generated model-specific agent types.
 Smart Router chooses the execution model independently of the requested role or name.
 
@@ -87,9 +90,13 @@ Claude may review an Agent call server-side before a mod sees its streamed respo
 Claude's local auto-mode fallback check is on — the default, with
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY` and `DO_NOT_TRACK` unset —
 a native `turn.step` hook holds a reply that contains Agent calls until the router has
-answered for each one, then replaces only that `description` with
+answered for each one, then replaces that `description` with
 `<animal> · <model> · <task>` before the call is recorded, so the collapsed parallel-agent
-header and the task list show the routed label. The rewrite voids the server-side verdict,
+header and the task list show the routed label. When the router also returned a brief, the
+same rewrite replaces the `prompt` only if Claude's permission check returns `ask` for both
+the original and the rewritten call, so the local review still covers the exact prompt the
+child receives. If either check returns `allow` or `deny`, or fails, the brief is omitted and the
+original prompt is kept. The rewrite voids the server-side verdict,
 so the local fallback check re-approves the rewritten call; that is one extra local
 auto-mode check per routed launch. When the fallback check is off — any of those variables
 set, with Claude's own read: any non-empty value for the first two, 1/true/yes/on for
@@ -113,8 +120,8 @@ Known gap: Anthropic can turn the fallback check off server-side (the
 `tengu_bright_dragonfly` flag) with no environment variable, and the mod cannot detect that;
 those sessions still take the rewrite path and would see auto mode block the rewritten call.
 A host that reports no launch model is logged and its labels are not saved. Session-scoped
-display files keep the receipts across resume. Native task descriptions, full prompts, agent
-addresses and permissions are unchanged.
+display files keep the receipts across resume. Native task descriptions, agent addresses and
+permissions are unchanged, and prompts change only through the reviewed brief rewrite above.
 In subagent-only mode, the native tool description explains that a requested model
 outside the built-in choices does not prevent a general-purpose launch; the router
 selects an available execution model.
@@ -323,6 +330,17 @@ A failed write attempts to restore prior values and reports failure; the native 
 
 The launch and explicit toggles replace any existing `smart_router_recipe_name` body field.
 The gateway must support body-recipe parsing.
+
+A ug-launched session gets a root `default_model` in its request body, routed or not. `ug`
+resolves it into the `UG_CLAUDE_DEFAULT_MODEL` marker, and the recipe mod copies a non-empty
+marker into `CLAUDE_CODE_EXTRA_BODY`:
+
+- The workspace's managed default (`state["claude_default_model"]`), if set.
+- Otherwise the first `env.ANTHROPIC_MODEL` across Claude's settings tiers (managed tier — `managed-settings.d` drop-ins over the base `managed-settings.json` — then project-local, project, user), then the first `model` across the same tiers. The managed `env.ANTHROPIC_MODEL` that ug itself last applied is skipped. `ucode-settings.json` is never read as a model source. Shell-exported `ANTHROPIC_MODEL` is not read either: only settings files are, as with `--model`.
+- An Auto alias reports its target from `modelOverrides` (managed, then `ucode-settings.json`) or ug's Auto configuration. An unverifiable target reports nothing and never falls through to a lower tier.
+- `--model`, budget recommendations, and ug's own picks never feed it. A non-empty marker replaces any existing `default_model` in the body. An empty marker sets nothing and keeps the caller's `default_model`; the mod never removes one. A nested `ug claude` with no default of its own, however, clears the parent ug session's inherited `default_model` at launch (only when it matches the parent's marker), so one workspace's default is never attributed to another; caller-set fields stay untouched.
+
+Relayed launches send it too.
 
 The baseline comes from native plugin options and survives `/clear`, `/compact`, and
 plugin reloads. Toggles affect future requests and newly spawned hooks; already running

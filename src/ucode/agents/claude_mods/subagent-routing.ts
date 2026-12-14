@@ -1,5 +1,5 @@
 import type { On, PluginOptions } from 'claude-code'
-import { matchesAutoModel } from './auto-model.ts'
+import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
 import { isRoutingEnabled } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
@@ -14,13 +14,141 @@ export type RoutingExplanation = {
 }
 type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
-  spawned?: { agentId: string; model?: string; background: boolean }
+  sessionId?: string; effort?: string
+  prompt?: string
+  spawned?: { agentId: string; model?: string; background: boolean; effort?: string }
   exactLaunch?: true
 }
 
+function discardBrief(record: RoutingRecord | undefined): void {
+  if (!record) return
+  delete record.prompt
+}
+
 const MAX_EXPLANATION_BYTES = 64 * 1024
+// Effort levels Claude's Agent input accepts; a router value outside this set is
+// dropped rather than risking the child launch with an unknown level.
+const CLAUDE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
+const ROUTED_SPAWN_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+export const claudeEffort = (value: unknown): string | undefined =>
+  typeof value === 'string' && CLAUDE_EFFORT_LEVELS.includes(value) ? value : undefined
+const MAX_BRIEF_CHARS = 200_000
+export const VERBATIM_BRIEF_NOTE = 'Parent note:'
+// The task must be the user's own request as recorded by this session's prompt events.
+// The task file's UserPromptSubmit runs when the model takes the prompt, never
+// mid-turn, so submissions queue in the order the engine will take them and each
+// main turn begins by taking the next one: a completion notice or the watchdog's
+// inspection holds the queue's place without displacing the request, and a user
+// request becomes the remembered request on the turn that takes it.
+type SessionSubmission = { request: boolean; text?: string }
+let sessionUserPrompt: string | undefined
+let queuedSubmissions: SessionSubmission[] = []
+let activeMainTurn: string | undefined
+let mainTurnActive = false
+export function resetSessionUserPrompt(): void {
+  sessionUserPrompt = undefined
+  queuedSubmissions = []
+  mainTurnActive = false
+  activeMainTurn = undefined
+}
+// A whole, well-formed notification envelope whose tool-use id names a spawn this
+// session routed, matching the task file's synthetic_prompt rule: it answers an
+// earlier request rather than starting one, so it never becomes the remembered
+// request. Text a person types or pastes never matches a routed spawn.
+const ROUTED_TASK_NOTIFICATION = /^\s*<task-notification>\s*<task-id>[^<]+<\/task-id>\s*<tool-use-id>([A-Za-z0-9_-]+)<\/tool-use-id>[\s\S]*<\/task-notification>\s*$/
+// Every main-thread orchestrated spawn's tool-use id, noted before routing decides
+// anything, matching the task file's note_spawn: a fork or resume spawn, or one the
+// routing gates skip, still has its completion notice recognised.
+const spawnedToolUses = new Set<string>()
+export function noteSpawnedToolUse(toolUseId: unknown): void {
+  if (typeof toolUseId !== 'string' || !toolUseId) return
+  spawnedToolUses.delete(toolUseId)
+  spawnedToolUses.add(toolUseId)
+  if (spawnedToolUses.size > 256) spawnedToolUses.delete(spawnedToolUses.values().next().value!)
+}
+export function isRoutedTaskNotification(text: unknown): boolean {
+  if (typeof text !== 'string') return false
+  const routed = ROUTED_TASK_NOTIFICATION.exec(text)
+  return routed !== null && spawnedToolUses.has(routed[1])
+}
+export function rememberSessionUserPrompt(text: unknown): void {
+  const clean = typeof text === 'string' ? text.trim() : ''
+  if (!clean) return
+  if (mainTurnActive) queuedSubmissions.push({ request: true, text: clean })
+  else {
+    // A submission with no running turn starts its own; queued entries were never
+    // taken by a turn, so the fresh request replaces them rather than going stale.
+    sessionUserPrompt = clean
+    queuedSubmissions.length = 0
+  }
+}
+export function rememberSessionAuxPrompt(): void {
+  // A completion notice or the watchdog's inspection turn runs between user turns;
+  // it never becomes the request, but mid-turn it still holds the queue's order.
+  if (mainTurnActive) queuedSubmissions.push({ request: false })
+}
+export function beginSessionUserTurn(turnId: string | undefined, agentId?: string): void {
+  if (agentId) return
+  if (mainTurnActive && activeMainTurn === turnId) return
+  activeMainTurn = turnId
+  mainTurnActive = true
+  const next = queuedSubmissions.shift()
+  if (next?.request && next.text !== undefined) sessionUserPrompt = next.text
+}
+export async function readSessionUserTask(io: {
+  sessionId: () => Promise<string>; controls: () => Promise<string | undefined>; read: (path: string) => Promise<string>
+}): Promise<string | undefined> {
+  try {
+    const sessionId = await io.sessionId()
+    const controls = await io.controls()
+    if (!controls || !sessionId) return undefined
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionId))
+    const suffix = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 32)
+    const parent = controls.slice(0, Math.max(controls.lastIndexOf('/'), controls.lastIndexOf('\\')) + 1)
+    return (await io.read(`${parent}orchestrator-task-${suffix}`)).trim()
+  } catch {
+    return undefined
+  }
+}
+const routedBrief = (brief: unknown, original: unknown, task: unknown): string | undefined => {
+  if (typeof brief !== 'string' || brief.length > MAX_BRIEF_CHARS
+      || typeof original !== 'string' || !original.trim() || typeof task !== 'string' || !task.trim()) return undefined
+  const suffix = `\n\n${VERBATIM_BRIEF_NOTE} ${original.trim()}`
+  return brief.endsWith(suffix) && brief.slice(0, -suffix.length).trim() === task.trim() ? brief : undefined
+}
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
+function hasLegacyRoutingHook(settings: unknown, tool: string): boolean {
+  if (!isObject(settings) || settings.disableAllHooks === true || !isObject(settings.hooks)) return false
+  const groups = settings.hooks.PreToolUse
+  return Array.isArray(groups) && groups.some(group => {
+    if (!isObject(group) || !Array.isArray(group.hooks)) return false
+    if (typeof group.matcher === 'string' && group.matcher && group.matcher !== '*') {
+      try { if (!new RegExp(group.matcher).test(tool)) return false } catch { return false }
+    }
+    return group.hooks.some((hook: unknown) => isObject(hook) && hook.type === 'command'
+      && typeof hook.command === 'string'
+      && /(?:^|\s)['"]?claude-router-hook['"]?\s+['"]?route-subagent['"]?(?=\s|$)/.test(hook.command))
+  })
+}
+
+async function legacyHookMayBeRegistered($: any, tool: string): Promise<boolean> {
+  let timer: { cancel: () => void } | undefined
+  try {
+    if (typeof $.settings?.read !== 'function') return true
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = $.clock.after(5000, () => resolve(undefined))
+    })
+    const read = Promise.resolve().then(() => $.settings.read())
+    const settings = await Promise.race([read, deadline])
+    return isObject(settings) ? hasLegacyRoutingHook(settings, tool) : true
+  } catch {
+    return true
+  } finally {
+    timer?.cancel()
+  }
+}
+
 export const safeText = (value: unknown, limit: number): string | undefined => {
   if (typeof value !== 'string') return undefined
   const clean = value
@@ -288,6 +416,16 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
       ]),
     ],
   })]
+  // Show an effort only after it was passed to a successful spawn.
+  if (record.spawned?.effort) {
+    lines.push(Box({
+      paddingLeft: reasonPadding,
+      children: [Text({ children: [
+        Text({ dimColor: true, children: ['Effort: '] }),
+        record.spawned.effort,
+      ] })],
+    }))
+  }
   if (record.spawned) {
     const launched = record.spawned.model
     lines.push(Box({ paddingLeft: reasonPadding, children: [Text({
@@ -319,7 +457,7 @@ const card = ($: any, e: any, record: RoutingRecord) => {
   })
 }
 
-const routing: { options?: PluginOptions; autoModels?: readonly string[] } = {}
+const routing: { options?: PluginOptions; autoModels?: readonly string[]; auto?: AutoPicker; waitForRoot?: ($: any) => Promise<void> | undefined } = {}
 const names = new Map<string, string>()
 const unusedNames = [...ANIMALS]
 // Calls waiting on the router, by when routing started, shown with a spinner and timer.
@@ -329,6 +467,21 @@ const pending = new Map<string, number | undefined>()
 // A lone call keeps its decision under its own row.
 const grouped = new Set<string>()
 const records = new Map<string, RoutingRecord>()
+type SpawnEffortLookup =
+  | { kind: 'unknown' }
+  | { kind: 'none' }
+  | { kind: 'spawned'; effort?: string }
+export const routedSpawnEffort = (sessionId: string, toolUseId: string): SpawnEffortLookup => {
+  const record = records.get(toolUseId)
+  if (record?.sessionId !== sessionId) return { kind: 'unknown' }
+  return record.spawned?.effort
+    ? { kind: 'spawned', effort: record.spawned.effort }
+    : { kind: 'none' }
+}
+export const routedSessionDir = (root: string, sessionId: string): string =>
+  `${root}/${encodeURIComponent(sessionId)}`
+export const effortReceiptPath = (root: string, sessionId: string, toolUseId: string): string =>
+  `${routedSessionDir(root, sessionId)}/effort-${encodeURIComponent(toolUseId)}.json`
 // Calls the router has already been asked about, so a failed answer is not asked for again.
 const attempted = new Set<string>()
 // Refusals by tool_use_id, so a call the stream rewrite routed is still refused at tool.call;
@@ -355,8 +508,25 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
     denials.delete(id)
     attempted.delete(id)
   }
+  if (!agentId) {
+    // A queued submission can still run after an abort, but the interrupted
+    // request must not carry into a later turn.
+    mainTurnActive = false
+    activeMainTurn = undefined
+    if (aborted) sessionUserPrompt = undefined
+  }
   if (!aborted) return
   cards.unplaced = []
+}
+
+const hasExplicitEffort = (input: Record<string, unknown>): boolean =>
+  [input.effort, input.reasoning_effort].some(value => typeof value === 'string' && Boolean(value.trim()))
+
+export function servingRootModel(selected: string, auto?: AutoPicker): string | null {
+  if (!selected) return null
+  const target = auto ? autoTarget(auto, selected) : undefined
+  if (target) return target
+  return selected.startsWith('ug-auto-') ? null : selected
 }
 
 // Route each call once without altering the input auto mode may have reviewed.
@@ -365,13 +535,26 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   if (!command.length || e.subagent_type === 'fork' || e.resume) return
-  const selected = autoModels ? await $.session.model() : ''
-  if (autoModels && (
-    !autoModels.some(model => matchesAutoModel(model, selected)) || !await $.routingEnabled()
-  )) return
+  await routing.waitForRoot?.($)
+  if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   const { tool, tool_use_id, agentId, ...input } = e
   if (tool_use_id) attempted.add(tool_use_id)
+  let selected = ''
+  try { selected = await $.session.model() } catch {}
+  const rootModel = servingRootModel(selected, routing.auto)
+  if (autoModels) {
+    try {
+      if (!autoModels.some(model => matchesAutoModel(model, selected)) || !await $.routingEnabled()) {
+        if (tool_use_id) attempted.delete(tool_use_id)
+        return
+      }
+    } catch (error) {
+      if (tool_use_id) attempted.delete(tool_use_id)
+      throw error
+    }
+  }
   let route
+  let sessionId: string | undefined
   let refusal: string | undefined
   let spinner: { cancel: () => void } | undefined
   if (tool_use_id) {
@@ -403,8 +586,10 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   }
   try {
     const session_id = await $.session.id()
+    sessionId = session_id
+    const legacyHookRegistered = await legacyHookMayBeRegistered($, tool)
     const result = await $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input }),
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _legacy_hook_registered: legacyHookRegistered }),
       timeoutMs: 35000,
     })
     if (result.exitCode !== 0) throw new Error('Router command failed')
@@ -434,13 +619,20 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   if (tool_use_id) {
     pending.delete(tool_use_id)
     if (route) {
+      const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, await $.readTask()) : undefined
       records.set(tool_use_id, {
         name: names.get(tool_use_id)!,
         title: taskTitle(input),
         model: route.model,
         rationale: route.rationale,
         seconds,
+        sessionId,
+        // Only forward levels proven for routed spawns; explicit call effort wins.
+        ...(typeof route.effort === 'string' && ROUTED_SPAWN_EFFORT_LEVELS.includes(route.effort)
+          && /^claude-[a-z]+-\d/.test(explanationModelId(route.model)) && !hasExplicitEffort(input)
+          ? { effort: route.effort } : {}),
         ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
+        ...(brief ? { prompt: brief } : {}),
       })
     }
     $.ui.invalidate('ui.render')
@@ -448,17 +640,15 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   return refusal
 }
 
-// The recorded call is what auto mode reviews and what the grouped heading draws, so only
-// the label-only description is rewritten, before either sees it.
+// Rewrite before local review so the verdict covers the exact prompt sent to the child.
 export async function* routeAgentStream($: any, step: any, source: AsyncGenerator<any, any>): AsyncGenerator<any, any> {
-  // Rewriting the reply would void a server-side auto-mode verdict, so that review keeps its input.
-  if (await $.serverReview()) return yield* source
-  // With the local fallback check off, a rewrite would leave the call with no usable verdict
-  // and auto mode blocks it, so the stream passes through untouched; tool.call routes instead.
-  if (await $.fallbackOff()) return yield* source
-  // Nothing to head when routing is off, so the reply streams untouched. An Auto launch keeps
-  // the model's heading too: its session model is a picker alias, which cannot stand in as
-  // the fallback reviewer once the server-side verdict is void.
+  let reviewable = false
+  try {
+    reviewable = typeof $.reviewableSpawn === 'function' && await $.reviewableSpawn()
+  } catch {}
+  if (!reviewable) return yield* source
+  // Auto keeps the original input: its picker alias cannot identify the serving root
+  // for a local review fallback.
   if (!(routing.options?.routeCommand as readonly string[] | undefined)?.length || routing.autoModels
       || routing.options?.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI === '0') {
     return yield* source
@@ -468,13 +658,29 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
   const release = async function* (): AsyncGenerator<any> {
     const inputs = new Map<number, Record<string, any>>()
     for (const [index, call] of calls) {
+      // Streamed orchestrated spawns are noted before any routing gate, like the
+      // tool.call path, so their completion notices are recognised either way.
+      if (!step.agentId && (call.tool === 'Agent' || call.tool === 'Task')) noteSpawnedToolUse(call.id)
       try { inputs.set(index, JSON.parse(call.json || '{}')) } catch { /* leave the call as the model wrote it */ }
     }
-    // A call that cannot be routed goes on as the model wrote it; it must not cost the reply.
+    const rewritten = new Map<number, string>()
+    // Routing and any needed permission checks run concurrently for a batch of calls.
     await Promise.all([...calls].map(async ([index, call]) => {
-      if (!inputs.has(index)) return
+      const input = inputs.get(index)
+      if (!input) return
       try {
-        await routeCall($, { ...inputs.get(index), tool: call.tool, tool_use_id: call.id, agentId: step.agentId })
+        await routeCall($, { ...input, tool: call.tool, tool_use_id: call.id, agentId: step.agentId })
+        const record = records.get(call.id)
+        if (!record) return
+        const brief = record.prompt
+        const label = { ...input, description: heading(record) }
+        let changed = label
+        if (brief && typeof $.reviewableRewrite === 'function') {
+          const candidate = { ...label, prompt: brief }
+          try { if (await $.reviewableRewrite(call.tool, input, candidate)) changed = candidate } catch {}
+        }
+        discardBrief(record)
+        rewritten.set(index, JSON.stringify(changed))
       } catch {
         $.ui.log('Smart Router could not route this subagent; using its original settings.')
       }
@@ -485,10 +691,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
       if (!call) { yield chunk; continue }
       if (written.has(chunk.index)) continue
       written.add(chunk.index)
-      const record = records.get(call.id)
-      const input = inputs.get(chunk.index)
-      yield record && input ? { ...chunk, json: JSON.stringify({ ...input, description: heading(record) }) }
-        : { ...chunk, json: call.json }
+      yield { ...chunk, json: rewritten.get(chunk.index) ?? call.json }
     }
     held.length = 0
     calls.clear()
@@ -506,6 +709,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
       if (chunk.kind === 'stop') yield* release()
     }
   } finally {
+    for (const call of calls.values()) discardBrief(records.get(call.id))
     await source.return?.(undefined)
   }
 }
@@ -513,35 +717,53 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
 export const registerSubagentRouting = (
   on: On,
   options: PluginOptions,
-  autoModels?: readonly string[],
+  auto?: AutoPicker,
+  waitForRoot?: ($: any) => Promise<void> | undefined,
 ): void => {
   routedModels.reset()
   const showModel = options.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0'
   routing.options = options
-  routing.autoModels = autoModels
+  routing.auto = auto
+  routing.waitForRoot = waitForRoot
+  routing.autoModels = auto?.models.map(row => row.autoModel)
+  // A fresh registration is a fresh session: no remembered or queued user request.
+  resetSessionUserPrompt()
+  spawnedToolUses.clear()
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
   denials.clear()
   unusedNames.splice(0, unusedNames.length, ...ANIMALS)
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
+    noteSpawnedToolUse(!e.agentId ? e.tool_use_id : undefined)
     const refusal = await routeCall({
       session: { id: () => $.session.id(), model: () => $.session.model() },
+      settings: { read: () => $.settings.read() },
+      readTask: () => readSessionUserTask({
+        sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
+      }),
       routingEnabled: async () => isRoutingEnabled({
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
       }),
       process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
-      clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick) },
+      clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick) },
       ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
     }, e)
     const { tool_use_id } = e
+    const record = tool_use_id ? records.get(tool_use_id) : undefined
     // The stream rewrite may have routed this call and recorded the refusal already.
     const denied = refusal ?? (tool_use_id ? denials.get(tool_use_id)?.reason : undefined)
-    if (denied !== undefined) return { deny: denied }
-    // Auto mode reviewed this input; model identity belongs in the result, not its arguments.
-    const result = await next(e)
-    const record = tool_use_id ? records.get(tool_use_id) : undefined
+    if (denied !== undefined) {
+      discardBrief(record)
+      return { deny: denied }
+    }
+    let result
+    try {
+      result = await next(e)
+    } finally {
+      discardBrief(record)
+    }
     if (result.deny !== undefined || result.isError || !record?.spawned) return result
     const identity = JSON.stringify({
       agent_id: record.spawned.agentId,
@@ -560,10 +782,37 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
-    const result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}) } : e)
+    // Replace an existing native effort only for the same model.
+    const effort = route?.effort && claudeEffort(e.effort) && typeof e.parentModel === 'string'
+      && launchedSelected(route.model, e.parentModel, route.exactLaunch)
+      ? { effort: route.effort } : {}
+    let result
+    try {
+      result = await next(route ? { ...e, model: route.model, ...effort, ...(label ? { description: label } : {}) } : e)
+    } finally {
+      discardBrief(route)
+    }
     if (route && result.agentId && !result.deny) {
-      route.spawned = { agentId: result.agentId, model: result.model || undefined, background: e.background }
+      route.spawned = {
+        agentId: result.agentId,
+        model: result.model || undefined,
+        background: e.background,
+        effort: effort.effort,
+      }
       routedModels.started(route)
+      // The decision predates the spawn; persist only the effort passed to it.
+      if (effort.effort && route.sessionId) {
+        try {
+          const sessionId = route.sessionId
+          const root = routedDisplays.root ??= await $.env.get('UCODE_AGENT_LABELS_DIR')
+          if (root) await $.fs.write(effortReceiptPath(root, sessionId, e.tool_use_id), JSON.stringify({
+            session_id: sessionId, tool_use_id: e.tool_use_id, effort: route.spawned.effort,
+            routed: true,
+          }))
+        } catch {
+          $.ui.log('Could not save the subagent effort receipt.', { to: 'debug' })
+        }
+      }
       $.ui.invalidate('ui.render')
     }
     if (showModel && route && result.agentId && !result.deny && !result.model) {
@@ -582,7 +831,7 @@ export const registerSubagentRouting = (
         const root = routedDisplays.root ??= await $.env.get('UCODE_AGENT_LABELS_DIR')
         if (!root) throw new Error('Subagent display directory is unavailable')
         const filename = `agent-${encodeURIComponent(result.agentId)}.json`
-        await $.fs.write(`${root}/${encodeURIComponent(session_id)}/${filename}`, JSON.stringify(saved))
+        await $.fs.write(`${routedSessionDir(root, session_id)}/${filename}`, JSON.stringify(saved))
         // The native bottom bar is outside ui.render; join its task ID to this call.
         await $.fs.write(`${$.plugin.root}/agent-names/${filename}`, JSON.stringify(saved))
       } catch {
@@ -688,6 +937,8 @@ export const registerSubagentRouting = (
     return Box({ flexDirection: 'column', children: [...ids.map((id) => card($, e, records.get(id)!)), original] })
   })
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
+    resetSessionUserPrompt()
+    spawnedToolUses.clear()
     routedModels.reset()
     if (e.reason === 'clear') {
       routedDisplays.records.clear()

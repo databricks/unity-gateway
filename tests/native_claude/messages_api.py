@@ -66,6 +66,7 @@ def messages_api(
     replies: list[dict] | Callable[[dict], dict],
     *,
     route: Callable[[dict], dict] | None = None,
+    headers: list[dict[str, str]] | None = None,
 ) -> Iterator[tuple[str, list[dict]]]:
     requests: list[dict] = []
     lock = threading.Lock()
@@ -90,6 +91,8 @@ def messages_api(
             with lock:
                 index = len(requests)
                 requests.append(request)
+                if headers is not None:
+                    headers.append({key.lower(): value for key, value in self.headers.items()})
             if isinstance(replies, list):
                 if index >= len(replies):
                     self.send_error(500, "Unexpected model request")

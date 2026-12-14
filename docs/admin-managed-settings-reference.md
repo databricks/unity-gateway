@@ -28,7 +28,7 @@ leaves a marker that makes subsequent runs without `--global` leave those files 
 | Codex | `/etc/codex/ug-model-catalog.json` and `/etc/codex/managed_config.toml` (Linux and macOS, only for a static model list) | No |
 | Unity Gateway | `/etc/unitygateway/managed-settings.json` on Linux and macOS, `C:\ProgramData\UnityGateway\managed-settings.json` on Windows: the saved agent configuration | — |
 | Unity Gateway | `/etc/unitygateway/agents-state.json` on Linux and macOS, `C:\ProgramData\UnityGateway\agents-state.json` on Windows: the marker file | — |
-| Unity Gateway | The recipe mod's files, in the `ucode-plugins` folder beside the Claude Code managed file: the smart-router recipe rides `CLAUDE_CODE_EXTRA_BODY` from the policy tier | — |
+| Unity Gateway | The recipe mod's files, in the `ucode-plugins` folder beside the Claude Code managed file: it writes the smart-router recipe to `CLAUDE_CODE_EXTRA_BODY` and tags ug's `User-Agent` in `ANTHROPIC_CUSTOM_HEADERS` with Claude's entrypoint | — |
 
 The run builds each agent file from these layers. A later layer replaces an earlier one:
 

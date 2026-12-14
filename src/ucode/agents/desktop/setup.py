@@ -808,8 +808,8 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
     if relayed:
         print_kv("GitHub Copilot app", f"installed ug's plugin, routing Copilot through {provider}")
         print_note(
-            "In the GitHub Copilot app: open it (or restart it), then start a chat and pick a "
-            "GitHub Copilot model."
+            "In the GitHub Copilot app: open it, or quit and reopen it if it's open, then start "
+            "a chat and pick a GitHub Copilot model."
         )
         return
     if refusal := _copilot_app_refusal(runtime, version):
@@ -826,8 +826,9 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
         "the plugin",
     )
     print_note(
-        "In the GitHub Copilot app: open it (or start a new chat). It restarts once by itself to "
-        "load the models; then open the model picker -> Model > and choose one marked "
+        "In the GitHub Copilot app: open it, or quit and reopen it if it's open (a new chat "
+        "doesn't load ug's plugin). It restarts once by itself to load the models; then open the "
+        "model picker -> Model > and choose one marked "
         "(Databricks). Run `ug status` with the app open to check they arrived."
     )
     if name := _managed_default_display_name(state, catalog, desired):
