@@ -1840,3 +1840,20 @@ def test_sandbox_row_name_must_have_the_sandboxes_prefix():
     assert cloud.sandbox_id({"name": "abc"}) is None
     assert cloud.sandbox_id({"name": "sandboxes/bad id"}) is None
     assert cloud.sandbox_id(None) is None
+
+
+def test_every_command_warns_that_ug_cloud_is_experimental(fake, monkeypatch):
+    handoff = Mock()
+    monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
+    result = invoke("--profile", "test", "list")
+    assert result.exit_code == 0, result.output
+    # Rich boxes and wraps the warning to the terminal; compare the words, not the layout.
+    text = " ".join(re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─]", " ", result.output).split())
+    assert "EXPERIMENTAL" in text and "can change or break" in text
+
+
+def test_experimental_warning_stays_off_stdout(capsys):
+    cloud._experimental_warning()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "EXPERIMENTAL" in captured.err
