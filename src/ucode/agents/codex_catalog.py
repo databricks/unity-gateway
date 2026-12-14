@@ -133,6 +133,11 @@ def _fallback_metadata(
             default_reasoning_level=default,
             supported_reasoning_levels=_reasoning_levels(efforts),
         )
+    elif key == "gemini-3-5-flash":
+        model.update(
+            default_reasoning_level="low",
+            supported_reasoning_levels=_reasoning_levels(("low", "high")),
+        )
     model["description"] = f"{name} served on the Databricks Unity Gateway."
     model["display_name"] = model_picker_label(name)
     return model

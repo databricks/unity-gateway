@@ -692,6 +692,14 @@ def test_known_hosted_capabilities(bundled, name, modalities, efforts, default):
     assert model["default_reasoning_level"] == default
 
 
+@pytest.mark.parametrize("prefix", ["", "system.ai.", "system.ai.databricks-"])
+def test_gemini_3_5_flash_uses_supported_efforts_with_fallback_window(bundled, prefix):
+    model = catalog.build_codex_catalog(bundled, [f"{prefix}gemini-3-5-flash"])["models"][0]
+    assert model["context_window"] == model["max_context_window"] == 200_000
+    assert model["default_reasoning_level"] == "low"
+    assert [level["effort"] for level in model["supported_reasoning_levels"]] == ["low", "high"]
+
+
 @pytest.mark.parametrize(
     "name", ["system.ai.gemini-4-unknown", "system.ai.unknown-oss-model", "main.team.custom"]
 )
@@ -714,6 +722,7 @@ def test_hosted_modalities_and_efforts_share_exact_keys():
     [
         "custom.schema.kimi-k3",
         "main.team.gemini-4-neon",
+        "main.team.gemini-3-5-flash",
         "kimi-k3.prod.custom",
         "eu/kimi-k3",
         "system.ai.kimi-k30",
@@ -726,7 +735,7 @@ def test_additional_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bun
     assert model["default_reasoning_level"] == "none"
 
 
-@pytest.mark.parametrize("name", ["kimi-k3", "gemini-4-neon"])
+@pytest.mark.parametrize("name", ["kimi-k3", "gemini-4-neon", "gemini-3-5-flash"])
 def test_native_non_gpt_metadata_takes_precedence(bundled, name):
     native = {
         **bundled[0],
