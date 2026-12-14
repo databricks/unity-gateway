@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import logging
 import os
@@ -74,6 +76,17 @@ def _record() -> dict:
         or not isinstance(record.get("group"), dict)
     ):
         raise RuntimeError(f"Unsupported Desktop routing record at {RECORD_PATH}.")
+    restoration = record.get("catalog_restore")
+    if restoration is not None and (
+        not isinstance(restoration, dict)
+        or "before" not in restoration
+        or not isinstance(restoration.get("before"), (str, type(None)))
+        or not isinstance(restoration.get("installed_sha256"), str)
+        or not isinstance(restoration.get("policy_digest"), str)
+        or not isinstance(restoration.get("reference_added"), bool)
+        or not isinstance(restoration.get("config_created"), bool)
+    ):
+        raise RuntimeError(f"Unsupported Desktop catalog restoration record at {RECORD_PATH}.")
     return record
 
 
@@ -196,7 +209,7 @@ class CatalogPolicyError(RuntimeError):
     pass
 
 
-def _catalog_candidates(state: dict) -> tuple[list[str], bool]:
+def _catalog_candidates(state: dict) -> list[str]:
     from ucode.agents.model_sources import is_model_source_wildcard
     from ucode.managed_resolve import (
         managed_enabled_tools,
@@ -230,8 +243,110 @@ def _catalog_candidates(state: dict) -> tuple[list[str], bool]:
                 raise CatalogPolicyError(
                     "Desktop routing needs an explicit managed model list; wildcard sources are unsupported."
                 )
-            return names, True
-    return routing_models(state), False
+            return names
+    return routing_models(state)
+
+
+def _catalog_policy_digest(state: dict) -> str:
+    selected = workspace.state_workspace_key(state)
+    managed_config.managed_launch_workspace(selected)
+    policy = {
+        "installed": base64.b64encode(
+            _read_bytes(managed_config.MANAGED_CONFIG_PATH) or b""
+        ).decode(),
+        "effective": managed_config.load_managed_state(selected),
+    }
+    return hashlib.sha256(json.dumps(policy, sort_keys=True).encode()).hexdigest()
+
+
+def _catalog_restore_record(
+    state: dict, previous: dict, changes: Sequence[tuple[Path, bytes | None, bytes | None]]
+) -> dict | None:
+    from ucode.agents import codex
+
+    saved = previous.get("catalog_restore")
+    if saved is None and not any(path == codex.CODEX_MODEL_CATALOG_PATH for path, _, _ in changes):
+        return None
+    current = _read_bytes(codex.CODEX_MODEL_CATALOG_PATH)
+    policy_digest = _catalog_policy_digest(state)
+    reference_added = any(path == hooks_path().parent / "config.toml" for path, _, _ in changes)
+    carries_backup = (
+        isinstance(saved, dict)
+        and not reference_added
+        and saved.get("policy_digest") == policy_digest
+        and hashlib.sha256(current or b"").hexdigest() == saved.get("installed_sha256")
+    )
+    for path, before, after in changes:
+        if path == codex.CODEX_MODEL_CATALOG_PATH and after is not None:
+            baseline = {
+                "before": base64.b64encode(before).decode() if before is not None else None,
+                "reference_added": reference_added,
+                "config_created": any(
+                    path == hooks_path().parent / "config.toml" and before is None
+                    for path, before, _ in changes
+                ),
+            }
+            if carries_backup and isinstance(saved, dict):
+                baseline = saved
+            return {
+                **baseline,
+                "installed_sha256": hashlib.sha256(after).hexdigest(),
+                "policy_digest": policy_digest,
+            }
+    return saved if carries_backup else None
+
+
+def _restore_catalog_changes(
+    record: dict,
+) -> tuple[list[tuple[Path, bytes | None, bytes | None]], list[tuple[Path, bytes | None]], bool]:
+    from ucode.agents import codex
+
+    saved = record.get("catalog_restore")
+    if not isinstance(saved, dict):
+        return [], [], True
+    home = Path(record["home"])
+    fences = [
+        (path, _read_bytes(path))
+        for path in (managed_config.MANAGED_CONFIG_PATH, managed_config.USER_MANAGED_CONFIG_PATH)
+    ]
+    for path in (codex_system_config_path(), codex_managed_config_path()):
+        if path is not None:
+            fences.append((path, _read_bytes(path)))
+    try:
+        same_binding = _provider_matches(home, record) and (
+            saved.get("policy_digest") == _catalog_policy_digest(record)
+        )
+    except (RuntimeError, OSError, ValueError):
+        same_binding = False
+    catalog = codex.CODEX_MODEL_CATALOG_PATH
+    current = _read_bytes(catalog)
+    path = home / "config.toml"
+    config_before = _read_bytes(path)
+    document = (
+        tomlkit.parse(config_before.decode("utf-8-sig")) if config_before else tomlkit.document()
+    )
+    reference_owned = not saved.get("reference_added") or codex._is_ucode_catalog_reference(
+        document.get("model_catalog_json")
+    )
+    catalog_owned = hashlib.sha256(current or b"").hexdigest() == saved.get("installed_sha256")
+    if not same_binding or not reference_owned or not catalog_owned:
+        print_warning(
+            "Desktop routing catalog was edited or reconfigured; preserving current settings. "
+            "Run ug configure --agents codex --user to refresh the model picker if needed."
+        )
+        release_backup = same_binding or not reference_owned or not catalog_owned
+        return [], [], release_backup
+    before = saved.get("before")
+    original = base64.b64decode(before, validate=True) if isinstance(before, str) else None
+    changes = [(catalog, current, original)]
+    if saved.get("reference_added"):
+        document.pop("model_catalog_json", None)
+        encoded = tomlkit.dumps(document).encode("utf-8")
+        config_after = None if saved.get("config_created") and not encoded.strip() else encoded
+        changes.append((path, config_before, config_after))
+    else:
+        fences.append((path, config_before))
+    return changes, fences, True
 
 
 def _prepare_native_catalog(
@@ -451,24 +566,51 @@ def configure(state: dict) -> None:
         _configure_locked(state)
 
 
-def _configure_locked(state: dict) -> bool:
+def _configure_locked(state: dict, *, prepare_catalog: bool = True) -> bool:
     if not state.get("workspace") or not state_cli_profile(state):
         raise RuntimeError("Run ug configure --agents codex with an explicit profile first.")
     home = hooks_path().parent
-    names, _ = _catalog_candidates(state)
+    record_bytes = _read_bytes(RECORD_PATH)
+    previous = _record()
+    if previous.get("catalog_restore") and (
+        previous.get("home") != str(home) or not _same_workspace(previous, state)
+    ):
+        raise RuntimeError("Turn Desktop routing off before changing its home or workspace.")
+    policy_fences = [
+        (path, _read_bytes(path))
+        for path in (managed_config.MANAGED_CONFIG_PATH, managed_config.USER_MANAGED_CONFIG_PATH)
+    ]
+    policy_digest = _catalog_policy_digest(state)
+    names = _catalog_candidates(state)
+    saved_catalog = previous.get("catalog_restore")
+    if isinstance(saved_catalog, dict) and saved_catalog.get("policy_digest") != policy_digest:
+        from ucode.agents import codex
+
+        current = _read_bytes(codex.CODEX_MODEL_CATALOG_PATH)
+        still_owned = hashlib.sha256(current or b"").hexdigest() == saved_catalog.get(
+            "installed_sha256"
+        )
+        if still_owned and not _catalog_matches_candidates(
+            _document(current, codex.CODEX_MODEL_CATALOG_PATH), names
+        ):
+            raise RuntimeError(
+                "Workspace policy changed. Turn Desktop routing off and run "
+                "ug configure --agents codex --user before enabling it again."
+            )
     if not _provider_matches(home, state):
         raise RuntimeError(
             "Desktop must use the configured Databricks gateway provider before enabling routing."
         )
-    native_models, changes, fences = _prepare_native_catalog(state, home, names)
+    if prepare_catalog:
+        native_models, changes, fences = _prepare_native_catalog(state, home, names)
+    else:
+        native_models, changes, fences = configured_native_models(home), [], []
     models = native_compatible_models(names, native_models)
     if not models:
         raise RuntimeError(
             "No configured models match Desktop's native catalog; reconfigure Codex first."
         )
     group = _hook_group(state, models)
-    record_bytes = _read_bytes(RECORD_PATH)
-    previous = _record()
     paths = [hooks_path()]
     if previous:
         paths.insert(0, Path(previous["home"]) / "hooks.json")
@@ -500,6 +642,13 @@ def _configure_locked(state: dict) -> bool:
     record["enabled_since"] = (
         previous.get("enabled_since", time.time()) if unchanged else time.time()
     )
+    if prepare_catalog:
+        restoration = _catalog_restore_record(state, previous, changes)
+        if restoration is not None:
+            record["catalog_restore"] = restoration
+    if _catalog_policy_digest(state) != policy_digest:
+        raise RuntimeError("Workspace policy changed during Desktop routing setup; retry.")
+    fences.extend(policy_fences)
     changes.append((RECORD_PATH, record_bytes, _encode(record)))
     _commit(changes, fences=fences)
     return not unchanged
@@ -524,18 +673,23 @@ def _remove_locked(record: dict, *, forget: bool = False) -> bool:
     groups = _groups(document)
     kept = [group for group in groups if group != record["group"]]
     removed = kept != groups
+    changes, fences, release_backup = _restore_catalog_changes(record)
     if removed:
         document["hooks"]["PreToolUse"] = kept
-        _commit([(path, before, _encode(document))])
+        changes.append((path, before, _encode(document)))
     retained = any(_mentions_routing(group) for group in kept)
     if retained:
         print_warning(
             "Routing is disabled. An edited hook was preserved; remove it manually if no longer needed."
         )
-    elif forget:
-        _commit([(RECORD_PATH, _read_bytes(RECORD_PATH), None)])
-        return True
-    return was_enabled or removed
+    if release_backup:
+        record.pop("catalog_restore", None)
+    forget_record = forget and not retained and "catalog_restore" not in record
+    changes.append(
+        (RECORD_PATH, _read_bytes(RECORD_PATH), None if forget_record else _encode(record))
+    )
+    _commit(changes, fences=fences)
+    return was_enabled or removed or forget_record
 
 
 def refresh(state: dict) -> None:
@@ -543,20 +697,22 @@ def refresh(state: dict) -> None:
         return
     with _locked():
         record = _record()
+        if "catalog_restore" in record:
+            before = _read_bytes(RECORD_PATH)
+            record.pop("catalog_restore")
+            _commit([(RECORD_PATH, before, _encode(record))])
         if record.get("enabled") is not True:
             return
         reason = None
         try:
-            names, _ = _catalog_candidates(state)
+            names = _catalog_candidates(state)
             if not _owned_hook_present(record):
                 reason = "the owned hook was removed or edited"
             elif not _same_workspace(record, state) or not _provider_matches(
                 hooks_path().parent, state
             ):
                 reason = "the workspace or provider changed"
-            elif _native_config(hooks_path().parent).get(
-                "model_catalog_json"
-            ) is not None and not native_compatible_models(names, configured_native_models()):
+            elif not native_compatible_models(names, configured_native_models()):
                 reason = "no configured models match Desktop's native catalog"
         except (NativeConfigError, CatalogPolicyError) as exc:
             reason = str(exc)
@@ -567,7 +723,7 @@ def refresh(state: dict) -> None:
                 "Run ug codex-desktop-smart-routing on to re-enable after correcting the configuration."
             )
             return
-        if _configure_locked(state):
+        if _configure_locked(state, prepare_catalog=False):
             print_note(
                 "Codex Desktop routing configuration changed. Quit and reopen Desktop, "
                 "approve the UG hook if requested, and start a fresh conversation."
@@ -632,7 +788,7 @@ def runtime_models(
         or not _owned_hook_present(record)
     ):
         return []
-    names, _ = _catalog_candidates(state)
+    names = _catalog_candidates(state)
     if any(model not in names for model in models):
         return []
     metadata, context = _session_context(payload, home)

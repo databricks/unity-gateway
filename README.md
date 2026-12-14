@@ -291,8 +291,9 @@ builds and validates a UG-owned catalog containing configured workspace candidat
 entries supply metadata only. Re-running `on` repairs that standard UG catalog if it contains
 unconfigured bundled models. Foreign catalog references and contents remain unchanged. Managed
 model restrictions still apply. Approve only
-that handler in Desktop, then quit and reopen Desktop. `off` and `ug revert` remove only the
-owned handler; `--global` is rejected because native Desktop hooks are user-only. See
+that handler in Desktop, then quit and reopen Desktop. `off` removes the owned handler and
+restores unchanged catalog edits made by opt-in. Normal configure retains control of subsequent
+catalog choices. `--global` is rejected because native Desktop hooks are user-only. See
 [Codex Desktop subagent Smart Routing](docs/codex-desktop-smart-routing.md).
 Routed agent instructions begin with `Smart Router · Selected: <model>` so the created-agent
 details identify the selection. Native v1 still assigns the agent's nickname.

@@ -47,6 +47,15 @@ the candidate list; managed static lists do not gain extra models. The selected 
 provider, and unrelated settings are preserved. Unsupported managed sources or a different managed
 workspace require correcting configuration before enabling routing.
 
+The ownership record backs up catalog contents changed by opt-in and fingerprints the installed
+version. `off` restores that backup and removes an added native reference while those changes
+remain unchanged. Other native settings are preserved. Catalog/reference edits or a different
+workspace/provider/policy preserve the current configuration with recovery guidance.
+Restoration failures retain a disabled record and its backup so `off` can be retried.
+A policy change also retains ownership history while the installed catalog is unchanged;
+`on` refuses to replace it with a different policy's models until normal configure establishes
+the new baseline. Normal configure releases this history even while routing is disabled.
+
 If an older catalog left Desktop on a bundled-only model, select a model available in the
 configured workspace before starting a fresh conversation. Catalog repair preserves the saved
 parent selection; a missing parent model can fail before any subagent hook runs.
@@ -82,8 +91,11 @@ Use `ug codex-desktop-smart-routing off --user` to remove only the handler owned
 user edits are preserved. Edited groups remain on disk, but disabling the ownership record
 makes their retained UG helper commands no-op. Re-enabling refuses conflicting edits.
 `off` keeps the disabled ownership record to recognize edits and keep retained commands
-disabled. It also leaves the normal UG model catalog available. Full `ug revert` removes the
-UG-owned catalog reference and catalog through ordinary Codex cleanup.
+disabled. Catalog changes owned by this opt-in are restored as described above. Catalogs that
+predate opt-in or were subsequently written by ordinary configure remain under normal Codex
+configuration ownership. Older routing installations without a catalog backup preserve their
+existing catalog; after `off`, run `ug configure --agents codex --user` to refresh that picker.
+Full `ug revert` also performs ordinary Codex configuration cleanup.
 A successful `ug revert` deletes the record when no retained routing handler
 needs it; edited hooks keep a disabled record. The lock file remains so concurrent commands
 use the same lock.
@@ -114,7 +126,10 @@ required; a catalog entry alone does not prove the router can select it. Rejecte
 routes keep the original child request. No model list or recipe is hardcoded.
 
 Ordinary `ug configure` and `--user` refresh an existing opt-in after Codex setup; `--global` and
-dry-run do not change it. Switching workspace/provider or losing all compatible candidates
+dry-run do not change it. Refresh uses the catalog left by normal configure and releases any
+earlier Desktop catalog backup. If configure removes the catalog/reference to restore native
+discovery, routing is disabled with guidance; refresh does not put that catalog back.
+Switching workspace/provider or losing all compatible candidates
 disables the old opt-in with a warning; run `on` again after configuring a supported provider
 and catalog. Removing or editing the owned hook also disables an existing opt-in during refresh.
 Refresh and explicit controls share the ownership lock, so a concurrent `off` cannot be

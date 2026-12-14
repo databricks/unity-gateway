@@ -2783,8 +2783,16 @@ validation, hidden canonical aliases, existing catalog preservation, managed cur
 lists, workspace/source restrictions, concurrent edits, and transactional rollback. Bundled-only
 models are excluded from the picker, and explicit on repairs an expanded standard UG catalog while
 preserving candidate metadata, parent settings, and canonical aliases; foreign catalogs remain
-untouched. Dry-run and global refusal leave an expanded catalog unchanged. Configure refresh repairs
-an existing opt-in's standard catalog. No live Mac validation is claimed.
+untouched. Dry-run and global refusal leave an expanded catalog unchanged. Off restores catalog
+contents/references changed by opt-in while fingerprints and workspace policy still match;
+later edits are preserved and failed restoration retains a disabled backup for retry. Real
+Codex configure cases cover retained static catalogs and a return to native discovery without
+Desktop refresh recreating the removed catalog. No live Mac validation is claimed.
+`test_codex_desktop_windows_hook.py` executes generated `command_windows` through the native
+default `cmd.exe /C` convention, using a real Python venv path containing spaces. It exercises
+real CLI setup/help/dispatch plus disabled, malformed-input, and malformed-auth fallbacks in
+isolated child environments. These cases run only on Windows; Linux collection does not validate
+Windows execution. No native approval, custom-shell, or live routing-success claim is made.
 Routing visibility cases require a native notice containing the selected model and reason, plus
 a compact selection label at the start of child instructions. The entire original Unicode task
 follows unchanged and retains its original audit digest/length. Native names remain harness-owned;

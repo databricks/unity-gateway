@@ -3288,3 +3288,10 @@ the child assignment, preserving the original task and its audit identity. Nativ
 remain unchanged. This does not establish the prefix or notice rendering on macOS Desktop.
 Malformed-OAuth fallback and changed-refresh guidance have component coverage only; unchanged
 refresh keeps open conversations eligible without an extra restart notice.
+Catalog restoration is also component-only: unchanged opt-in edits are restored on off, later
+edits/policy changes are preserved, cleanup failures roll back and retain retry data, and real
+Codex configure keeps its resulting static-catalog or native-discovery choice.
+The Windows-only component module `../test_codex_desktop_windows_hook.py` executes the generated
+Windows command through Codex's default shell convention with a real Python path containing
+spaces. It covers real CLI dispatch and fallback without network calls. It is platform-excluded
+on Linux and does not establish Desktop approval, rendering, custom shells, or live routing.

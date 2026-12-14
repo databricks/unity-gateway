@@ -207,17 +207,293 @@ def test_missing_catalog_dry_run_does_not_prepare_or_write(device, missing_catal
     assert not desktop.hooks_path().exists()
 
 
-def test_refresh_reprepares_catalog_removed_by_configure(device, missing_catalog):
+def test_refresh_respects_catalog_removed_by_configure(device, missing_catalog):
     assert command("on").exit_code == 0
     path = device.home / "config.toml"
     document = tomlkit.parse(path.read_text())
     document.pop("model_catalog_json")
     path.write_text(tomlkit.dumps(document))
+    missing_catalog.target.unlink()
     missing_catalog.calls.clear()
     desktop.refresh(device.state)
-    assert missing_catalog.calls
-    assert tomlkit.parse(path.read_text())["model_catalog_json"] == str(missing_catalog.target)
-    assert desktop.status() == (True, True)
+    assert not missing_catalog.calls
+    assert "model_catalog_json" not in tomlkit.parse(path.read_text())
+    assert not missing_catalog.target.exists()
+    assert desktop.status() == (False, False)
+
+
+@pytest.mark.parametrize("edit_unrelated_setting", [False, True])
+def test_off_restores_discovery_and_preserves_native_settings(
+    device, missing_catalog, edit_unrelated_setting
+):
+    path = device.home / "config.toml"
+    original = tomlkit.parse(path.read_text()).unwrap()
+    assert command("on").exit_code == 0
+    assert command("on").exit_code == 0
+    if edit_unrelated_setting:
+        document = tomlkit.parse(path.read_text())
+        document["user_setting"] = "edited while routing"
+        path.write_text(tomlkit.dumps(document))
+        original["user_setting"] = "edited while routing"
+    result = command("off")
+    assert result.exit_code == 0, result.output
+    assert tomlkit.parse(path.read_text()).unwrap() == original
+    assert not missing_catalog.target.exists()
+    assert desktop.status() == (False, False)
+    assert "catalog_restore" not in desktop._record()
+
+
+def test_off_restores_repaired_catalog_bytes(device, missing_catalog, leaked_standard_catalog):
+    assert command("on").exit_code == 0
+    assert missing_catalog.target.read_bytes() != leaked_standard_catalog.catalog_before
+    assert command("on").exit_code == 0
+    result = command("off")
+    assert result.exit_code == 0, result.output
+    assert missing_catalog.target.read_bytes() == leaked_standard_catalog.catalog_before
+    assert leaked_standard_catalog.config_path.read_bytes() == leaked_standard_catalog.config_before
+
+
+def test_off_removes_only_config_created_for_catalog(device, missing_catalog):
+    path = device.home / "config.toml"
+    system = device.root / "system.toml"
+    system.write_bytes(path.read_bytes())
+    path.unlink()
+    original = system.read_bytes()
+    assert command("on").exit_code == 0
+    assert set(tomlkit.parse(path.read_text())) == {"model_catalog_json"}
+    assert command("off").exit_code == 0
+    assert not path.exists()
+    assert not missing_catalog.target.exists()
+    assert system.read_bytes() == original
+
+
+def test_clean_revert_restores_unreferenced_catalog_file(device, missing_catalog):
+    missing_catalog.target.parent.mkdir(parents=True, exist_ok=True)
+    original = b'{"models": [], "unreferenced_metadata": "preserved"}\n'
+    missing_catalog.target.write_bytes(original)
+    assert command("on").exit_code == 0
+    assert desktop.remove(forget=True)
+    assert missing_catalog.target.read_bytes() == original
+    assert "model_catalog_json" not in tomlkit.parse((device.home / "config.toml").read_text())
+    assert not desktop.RECORD_PATH.exists()
+
+
+@pytest.mark.parametrize("change", ["catalog", "reference", "provider", "policy"])
+def test_off_preserves_later_catalog_and_configuration_choices(
+    device, missing_catalog, monkeypatch, change
+):
+    assert command("on").exit_code == 0
+    path = device.home / "config.toml"
+    if change == "catalog":
+        document = json.loads(missing_catalog.target.read_text())
+        document["user_metadata"] = "preserved"
+        missing_catalog.target.write_text(json.dumps(document))
+    elif change == "policy":
+        write_policy(device.state, {"sources": [CHILD]})
+    else:
+        document = tomlkit.parse(path.read_text())
+        if change == "reference":
+            document["model_catalog_json"] = "/user/catalog.json"
+        else:
+            document["model_providers"]["Databricks"]["base_url"] = "https://other.example"
+        path.write_text(tomlkit.dumps(document))
+    before = path.read_bytes(), missing_catalog.target.read_bytes()
+    result = command("off")
+    assert result.exit_code == 0, result.output
+    assert (path.read_bytes(), missing_catalog.target.read_bytes()) == before
+    assert "preserving" in result.stdout.lower()
+    assert desktop.status() == (False, False)
+
+
+def test_restore_failure_keeps_disabled_backup_for_retry(device, missing_catalog, monkeypatch):
+    assert command("on").exit_code == 0
+    path = device.home / "config.toml"
+    installed = path.read_bytes(), missing_catalog.target.read_bytes()
+    write = desktop._atomic_bytes
+
+    def fail_hook_removal(target, data, *args):
+        if target == desktop.hooks_path():
+            raise OSError("hook removal unavailable")
+        write(target, data, *args)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(desktop, "_atomic_bytes", fail_hook_removal)
+        result = command("off")
+    assert result.exit_code == 1
+    assert (path.read_bytes(), missing_catalog.target.read_bytes()) == installed
+    assert desktop.status().enabled is False
+    assert desktop._record()["catalog_restore"]
+    assert command("off").exit_code == 0
+    assert "model_catalog_json" not in tomlkit.parse(path.read_text())
+    assert not missing_catalog.target.exists()
+
+
+@pytest.mark.parametrize("policy_source", ["machine", "user"])
+def test_policy_change_during_catalog_restore_rolls_back_cleanup(
+    device, missing_catalog, monkeypatch, policy_source
+):
+    from ucode import managed_config
+
+    policy = write_policy(device.state, {"sources": [PARENT, CHILD]})
+    if policy_source == "user":
+        managed_config.USER_MANAGED_CONFIG_PATH.write_bytes(policy.read_bytes())
+        policy.unlink()
+        policy = managed_config.USER_MANAGED_CONFIG_PATH
+        monkeypatch.setattr(managed_config, "_machine_policy_installable", lambda: False)
+    assert desktop._catalog_candidates(device.state) == [PARENT, CHILD]
+    assert command("on").exit_code == 0
+    path = device.home / "config.toml"
+    installed = path.read_bytes(), missing_catalog.target.read_bytes()
+    write = desktop._atomic_bytes
+    changed = []
+
+    def update_policy(target, data, *args):
+        if target == missing_catalog.target and not changed:
+            new_policy = write_policy(device.state, {"sources": [CHILD]})
+            if policy_source == "user":
+                policy.write_bytes(new_policy.read_bytes())
+                new_policy.unlink()
+            changed.append(policy)
+        write(target, data, *args)
+
+    monkeypatch.setattr(desktop, "_atomic_bytes", update_policy)
+    result = command("off")
+    assert result.exit_code == 1
+    assert changed and changed[0].exists()
+    assert (path.read_bytes(), missing_catalog.target.read_bytes()) == installed
+    assert desktop.status().enabled is False
+    assert desktop._record()["catalog_restore"]
+
+
+@pytest.mark.parametrize("disable_first", [False, True])
+def test_policy_change_does_not_rebase_stale_catalog_backup(
+    device, missing_catalog, leaked_standard_catalog, monkeypatch, disable_first
+):
+    from ucode.agents import codex
+
+    write_policy(device.state, {"sources": [PARENT, CHILD]})
+    assert command("on").exit_code == 0
+    installed = missing_catalog.target.read_bytes()
+    write_policy(device.state, {"sources": [CHILD]})
+    if disable_first:
+        assert command("off").exit_code == 0
+    result = command("on")
+    assert result.exit_code == 1
+    assert "policy changed" in result.output.lower()
+    assert command("off").exit_code == 0
+    assert missing_catalog.target.read_bytes() == installed
+    assert desktop._record()["catalog_restore"]
+    assert command("on").exit_code == 1
+
+    device.state["codex_models"] = device.state["codex_static_models"] = [CHILD]
+    monkeypatch.setitem(codex.SPEC, "binary", str(device.root / "bin" / "codex"))
+    monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", device.home / "ucode.config.toml")
+    monkeypatch.setattr(codex, "agent_version", lambda *a, **k: "0.177.1")
+    monkeypatch.setattr(codex, "_explicit_configure", True)
+    codex.write_tool_config(copy.deepcopy(device.state))
+    assert "catalog_restore" not in desktop._record()
+    configured = missing_catalog.target.read_bytes()
+    assert configured != installed
+    assert command("on").exit_code == 0
+    assert command("off").exit_code == 0
+    assert missing_catalog.target.read_bytes() == configured
+
+
+def test_policy_change_with_same_candidates_releases_stale_backup(
+    device, missing_catalog, leaked_standard_catalog
+):
+    assert command("on").exit_code == 0
+    installed = missing_catalog.target.read_bytes()
+    write_policy(device.state, {"sources": device.state["codex_models"]})
+    assert command("on").exit_code == 0
+    assert "catalog_restore" not in desktop._record()
+    assert command("off").exit_code == 0
+    assert missing_catalog.target.read_bytes() == installed
+
+
+def test_normal_configure_releases_disabled_backup_after_workspace_change(
+    device, missing_catalog, monkeypatch
+):
+    from ucode.agents import codex
+
+    write_policy(device.state, {"sources": device.state["codex_models"]})
+    assert command("on").exit_code == 0
+    installed = missing_catalog.target.read_bytes()
+    device.state["workspace"] = "https://other.example"
+    write_policy(device.state, {"sources": device.state["codex_models"]})
+    assert command("off").exit_code == 0
+    assert desktop._record()["catalog_restore"]
+    path = device.home / "config.toml"
+    document = tomlkit.parse(path.read_text())
+    document["model_providers"]["Databricks"]["base_url"] = (
+        device.state["workspace"] + "/ai-gateway/codex/v1"
+    )
+    path.write_text(tomlkit.dumps(document))
+    device.state["codex_static_models"] = device.state["codex_models"]
+    monkeypatch.setitem(codex.SPEC, "binary", str(device.root / "bin" / "codex"))
+    monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", device.home / "ucode.config.toml")
+    monkeypatch.setattr(codex, "agent_version", lambda *a, **k: "0.177.1")
+    monkeypatch.setattr(codex, "_explicit_configure", True)
+    codex.write_tool_config(copy.deepcopy(device.state))
+    assert missing_catalog.target.read_bytes() == installed
+    assert "catalog_restore" not in desktop._record()
+    result = command("on")
+    assert result.exit_code == 0, result.output
+    assert command("off").exit_code == 0
+    assert missing_catalog.target.read_bytes() == installed
+
+
+def test_policy_change_during_catalog_preparation_preserves_files(
+    device, missing_catalog, monkeypatch
+):
+    from ucode.agents import codex_catalog
+
+    path = device.home / "config.toml"
+    original = path.read_bytes()
+    native = codex_catalog._run_catalog_command
+    changed = []
+
+    def update_policy(binary, args, home):
+        result = native(binary, args, home)
+        if args[0] == "-c" and not changed:
+            changed.append(write_policy(device.state, {"sources": [CHILD]}))
+        return result
+
+    monkeypatch.setattr(codex_catalog, "_run_catalog_command", update_policy)
+    result = command("on")
+    assert result.exit_code == 1
+    assert changed and changed[0].exists()
+    assert path.read_bytes() == original
+    assert not missing_catalog.target.exists()
+    assert not desktop.RECORD_PATH.exists()
+
+
+@pytest.mark.parametrize("static_catalog", [False, True])
+def test_normal_codex_configure_controls_catalog_after_opt_in(
+    device, missing_catalog, monkeypatch, static_catalog
+):
+    from ucode.agents import codex
+
+    assert command("on").exit_code == 0
+    state = copy.deepcopy(device.state)
+    if static_catalog:
+        state["codex_static_models"] = state["codex_models"]
+    monkeypatch.setitem(codex.SPEC, "binary", str(device.root / "bin" / "codex"))
+    monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", device.home / "ucode.config.toml")
+    monkeypatch.setattr(codex, "agent_version", lambda *a, **k: "0.177.1")
+    monkeypatch.setattr(codex, "_explicit_configure", True)
+    codex.write_tool_config(state)
+    assert "catalog_restore" not in desktop._record()
+    path = device.home / "config.toml"
+    if static_catalog:
+        assert desktop.status() == (True, True)
+        configured = path.read_bytes(), missing_catalog.target.read_bytes()
+        assert command("off").exit_code == 0
+        assert (path.read_bytes(), missing_catalog.target.read_bytes()) == configured
+    else:
+        assert desktop.status() == (False, False)
+        assert "model_catalog_json" not in tomlkit.parse(path.read_text())
+        assert not missing_catalog.target.exists()
 
 
 def test_catalog_preparation_preserves_concurrent_native_edit(device, missing_catalog, monkeypatch):
