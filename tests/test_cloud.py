@@ -2394,6 +2394,7 @@ class FakeLocalUg:
         self.dirty = ""
         self.remotes = {"origin": f"{OFFICIAL}.git"}
         self.pushed_to = {"origin"}
+        self.tags = {"v0.2.1"}  # Tags the official repository has; None simulates no answer.
         self.build_returncode = 0
         self.wheel_name = "unity_gateway-0.2.1+577.g43750186-py3-none-any.whl"
         self.wheel_bytes = b"PK-fake-wheel-contents"
@@ -2405,7 +2406,10 @@ class FakeLocalUg:
         local = self
 
         class Dist:
-            version = local.version
+            # A property, so a test can retarget the installed version after the fixture ran.
+            @property
+            def version(self):
+                return local.version
 
             @staticmethod
             def read_text(name):
@@ -2426,6 +2430,11 @@ class FakeLocalUg:
 
     def run(self, argv, **kwargs):
         if argv[0] == "git":
+            if argv[1] == "ls-remote":
+                self.git_calls.append(argv[1:])
+                if self.tags is None:
+                    return _ok(returncode=128, stderr="fatal: could not resolve github.com")
+                return _ok(f"{HEAD}\trefs/tags/{argv[3]}\n" if argv[3] in self.tags else "")
             args = argv[3:]  # git -C <path> ...
             self.git_calls.append(args)
             if not self.is_git:
@@ -2658,6 +2667,41 @@ def test_non_editable_install_from_a_moved_on_checkout_is_not_guessed(
     assert result.exit_code == 1
     assert "built from commit 43750186" in plain(result.stderr)
     assert fake.created_names == []
+
+
+def test_index_install_of_a_final_release_installs_the_official_tag(
+    fake, local_ug, headless_launch
+):
+    """Scenario: ug was installed with `uv tool install unity-gateway` (PYPI.md), which records no
+    source of its own. Expected: the release's tag is confirmed on GitHub and installed from there,
+    never from a package index."""
+    local_ug.version = "0.2.1"
+    local_ug.direct_url = None
+    result = headless()
+    assert result.exit_code == 0, result.output
+    (script,) = fake.install_commands
+    assert f"git+{OFFICIAL}@v0.2.1" in script
+    assert "pypi" not in script.lower() and "--index" not in script
+    assert local_ug.git_calls[-1][:2] == ["ls-remote", OFFICIAL]
+    assert ug_line(result) == "Sandbox ug 0.2.1 (installed to match your local ug)"
+
+
+@pytest.mark.parametrize(
+    "version", ["9.9.9", "0.2.1+577.g43750186"], ids=["no-such-tag", "dev-build"]
+)
+def test_unpublished_or_dev_version_without_a_source_refuses_with_guidance(
+    fake, local_ug, headless_launch, version
+):
+    """Scenario: the installed ug records no source and is either a release GitHub has no tag for or
+    a dev build. Expected: refuse before creating a Sandbox, with the reinstall guidance."""
+    local_ug.version = version
+    local_ug.direct_url = None
+    result = headless()
+    assert result.exit_code == 1
+    message = plain(result.stderr)
+    assert "ug upgrade" in message and "--ug-version 0.2.1" in message
+    assert "git:<ref>" in message and "--ug-version image" in message
+    assert fake.created_names == [] and fake.remote_commands == []
 
 
 @pytest.mark.parametrize(

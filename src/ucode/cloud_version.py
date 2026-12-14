@@ -2,8 +2,9 @@
 
 By default the Sandbox gets the same ug build as this machine, installed as a uv tool under
 `~/.local/bin`, which a Sandbox image's own ug (in system dist-packages) never shadows. The only
-source is the public GitHub repository, directly or as a wheel built from the local checkout. The
-`unity-gateway` name on PyPI belongs to someone else and must never be installed.
+source is the public GitHub repository: directly, as a wheel built from the local checkout, or —
+for a plain release installed from a package index (see PYPI.md) — as that release's tag. A
+package index is never the install source, so every installed build traces to a commit or tag.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ MANAGED_UG_SUFFIX = "/.local/bin/ug"
 
 _REF_RE = re.compile(r"[A-Za-z0-9._/+-]+")
 _RELEASE_RE = re.compile(r"v?(\d+\.\d+\.\d+)")
+_FINAL_RELEASE_RE = re.compile(r"\d+\.\d+\.\d+")
 _FULL_COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 _HEX_RE = re.compile(r"[0-9a-f]{7,40}")
 _VERSION_RE = re.compile(r"\d+\.\d+\.\d+[0-9A-Za-z.+-]*")
@@ -285,6 +287,48 @@ def _source_checkout() -> Path | None:
     return None
 
 
+def _final_release(version: str | None) -> str | None:
+    """The plain release version, when the installed ug is exactly a published release.
+
+    An install from a package index (PYPI.md's `uv tool install unity-gateway`) records no source,
+    but a final release names the tag it was built from. Dev and prerelease versions carry a
+    suffix and no recoverable source.
+    """
+    if not version or not _FINAL_RELEASE_RE.fullmatch(version):
+        return None
+    return version
+
+
+def _tag_exists(ref: str) -> bool:
+    """Whether the official repository has ``ref``, checked without a local checkout."""
+    try:
+        result = run(
+            ["git", "ls-remote", GIT_URL, ref],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and bool(result.stdout.strip())
+
+
+def _release_plan(version: str) -> InstallPlan:
+    """The plan for a release the machine's own version names. The tag is confirmed to exist
+    before it is used, so an unpublished version refuses here instead of failing in the Sandbox."""
+    ref = f"v{version}"
+    if not _tag_exists(ref):
+        raise _unresolvable(f"version {version} has no {ref} tag in the official repository")
+    return InstallPlan(
+        "release",
+        f"release {version}",
+        rev=ref,
+        requirement=_git_requirement(ref),
+        expected_version=version,
+    )
+
+
 def _plan_from_local(stack: contextlib.ExitStack) -> InstallPlan:
     dist = _distribution()
     direct = _direct_url(dist) if dist else None
@@ -317,6 +361,9 @@ def _plan_from_local(stack: contextlib.ExitStack) -> InstallPlan:
     root = _source_checkout()
     if root is not None:
         return _plan_from_checkout(root, editable=True, installed_version=version, stack=stack)
+    release = _final_release(version)
+    if release is not None:
+        return _release_plan(release)
     raise _unresolvable("no git or file source is recorded for the installed ug")
 
 
