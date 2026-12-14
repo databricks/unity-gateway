@@ -36,6 +36,10 @@ IMAGE_SPEC = "image"
 # Remote shell text; `$HOME` is expanded by the Sandbox's own shell, never by ug.
 MANAGED_BIN_DIR = "$HOME/.local/bin"
 MANAGED_UG = f"{MANAGED_BIN_DIR}/ug"
+# Removes the managed-ug directory from a login shell's PATH: Debian's `~/.profile` prepends
+# `~/.local/bin` once the directory exists, so `--ug-version image` would otherwise run a managed
+# ug that an earlier launch installed on a reused Sandbox.
+STRIP_MANAGED_PATH = 'd="$HOME/.local/bin"; p="${PATH//$d:}"; export PATH="${p%:$d}"'
 MARKER_PATH = "$HOME/.local/state/ug-cloud/ug-origin.json"
 WHEEL_DIR = "$HOME/.cache/ug-cloud"
 # What the probe's `executable` must end with for a launch to use the managed ug.

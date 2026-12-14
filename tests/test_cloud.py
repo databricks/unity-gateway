@@ -275,8 +275,10 @@ class FakeCloud:
         self.probe_commands.append(command)
         if self.on_probe:
             self.on_probe()
-        if self.managed is not None and 'export PATH="$HOME/.local/bin:$PATH"' in command:
-            # The managed ug is first on PATH, and it speaks the current probe protocol.
+        if self.managed is not None and cloud_version.STRIP_MANAGED_PATH not in command:
+            # ~/.local/bin holds a managed ug and a login shell's ~/.profile puts it on PATH, so a
+            # probe that neither prepends nor strips the directory runs the managed ug, which
+            # speaks the current probe protocol.
             payload = dict(
                 self.probe,
                 protocol=2,
@@ -2812,6 +2814,49 @@ def test_ug_that_reports_another_version_after_install_fails_closed(fake, headle
     assert fake.deleted == ["test-sbx"]
 
 
+def test_image_mode_runs_the_image_ug_on_a_reused_sandbox_with_a_managed_ug(fake, headless_launch):
+    """Scenario: a reused Sandbox has a managed ug an earlier launch installed, and Debian's
+    ~/.profile puts ~/.local/bin on PATH in a login shell. Expected: with --ug-version image the
+    probe, the configure and the launch all run the image's ug, and the printed line says so."""
+    fake.managed = {"version": "0.2.3+2.g01234567"}
+    result = headless("--id", "existing", "--ug-version", "image")
+    assert result.exit_code == 0, result.output
+    assert fake.install_commands == []
+    assert fake.probe_commands and all(
+        cloud_version.STRIP_MANAGED_PATH in command for command in fake.probe_commands
+    )
+    assert "/usr/local/bin/ug" in fake.child_commands[-1]
+    assert ".local/bin/ug" not in fake.child_commands[-1]
+    assert ug_line(result) == "Sandbox ug 0.2.1 (from image)"
+
+
+def test_image_mode_configure_also_avoids_the_managed_ug(fake, headless_launch):
+    """Scenario: an unconfigured reused Sandbox with a managed ug on the login PATH, launched with
+    --ug-version image. Expected: the repair configures with the image's ug, not the managed one."""
+    fake.managed = {"version": "0.2.3+2.g01234567"}
+    fake.probe = dict(MODERN_PAYLOAD, configured=False, workspace=None)
+    fake.probe_after_configure = dict(MODERN_PAYLOAD)
+    result = headless("--id", "existing", "--ug-version", "image")
+    assert result.exit_code == 0, result.output
+    (configure,) = fake.configure_commands
+    assert cloud_version.STRIP_MANAGED_PATH in configure
+
+
+def test_image_mode_refuses_when_the_sandbox_still_resolves_the_managed_ug(fake, headless_launch):
+    """Scenario: an image puts ~/.local/bin on PATH by a route other than ~/.profile, so the probe
+    still resolves a managed ug despite the strip. Expected: the launch refuses rather than
+    quietly running the managed ug while claiming it is the image's."""
+    fake.managed = {"version": "0.2.3+2.g01234567"}
+    fake.probe = dict(
+        MODERN_PAYLOAD, executable="/home/sandbox-agent/.local/bin/ug", version="0.2.3+2.g01234567"
+    )
+    result = headless("--id", "existing", "--ug-version", "image")
+    assert result.exit_code == 1
+    message = plain(result.stderr)
+    assert "refused before the agent started" in message
+    assert fake.child_commands == []
+
+
 def test_install_failure_deletes_a_sandbox_this_run_created_and_names_github(fake, headless_launch):
     fake.install_error = (
         "error: Failed to fetch: https://github.com/databricks/unity-gateway\n"
@@ -2890,13 +2935,16 @@ def test_launch_through_an_image_ug_that_shadows_the_managed_one_is_refused(
 
 
 def test_image_keeps_the_image_ug_and_current_behaviour(fake, headless_launch):
+    """Scenario: a fresh Sandbox in image mode. Expected: nothing is installed, and the probe and
+    launch run the image's ug; the probe removes ~/.local/bin from PATH so a managed ug from an
+    earlier launch cannot shadow it."""
     result = headless("--ug-version", "image")
     assert result.exit_code == 0, result.output
     assert fake.install_commands == [] and fake.uploads == {}
     assert ug_line(result) == "Sandbox ug 0.2.1 (from image)"
     command = fake.child_commands[0]
     assert ".local/bin" not in command and "/usr/local/bin/ug" in command
-    assert all(".local/bin" not in c for c in fake.probe_commands)
+    assert all(cloud_version.STRIP_MANAGED_PATH in c for c in fake.probe_commands)
 
 
 def test_image_with_a_legacy_ug_refuses_a_local_config_and_points_at_local(fake, headless_launch):

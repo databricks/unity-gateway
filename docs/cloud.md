@@ -107,7 +107,7 @@ that this machine runs as a uv tool under the Sandbox's `~/.local/bin`, ahead of
 | Value | Sandbox ug |
 |---|---|
 | `local` (default) | Your build. A clean checkout or `ug upgrade` install whose commit is on GitHub installs that exact commit from `github.com/databricks/unity-gateway`. A plain release installed from a package index (`uv tool install unity-gateway`, see PYPI.md) installs that release's tag from GitHub. A checkout with uncommitted or unpushed changes, or an install from a file, is built locally with `uv build --wheel` and streamed to the Sandbox over SSH. |
-| `image` | The Sandbox image's ug, as before. An image whose ug predates `ug cloud-probe` uses the compatibility startup, and a launch is refused when this machine applies a config the image's ug cannot report. |
+| `image` | The Sandbox image's ug, as before. An image whose ug predates `ug cloud-probe` uses the compatibility startup, and a launch is refused when this machine applies a config the image's ug cannot report. A reused Sandbox that got a managed ug earlier still runs the image's: `ug cloud` removes `~/.local/bin` from the PATH of its own probe, configure and launch commands. |
 | `0.2.1` | Exactly that release (tag `v0.2.1`) from GitHub. |
 | `git:<ref>` | A branch, tag or commit from GitHub. Only a full 40-character commit is reused on later launches; a branch or tag is installed again each time. |
 
