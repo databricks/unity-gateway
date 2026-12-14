@@ -129,7 +129,8 @@ def missing_catalog(device, monkeypatch):
             {
                 "slug": "gpt-6.1-sol",
                 "display_name": "GPT 6.1 Sol",
-                "tool_mode": None,
+                "tool_mode": "code_mode_only",
+                "multi_agent_version": "v2",
                 "priority": 0,
                 "visibility": "list",
                 "base_instructions": "native 6.1 metadata",
@@ -213,11 +214,63 @@ def test_on_prepares_and_validates_missing_catalog_without_changing_parent(devic
     assert desktop.status() == (True, True)
     assert "gpt-6.1-sol" in desktop.configured_native_models()
     assert "gpt-6.3-astra" not in desktop.configured_native_models()
+    entries = json.loads(missing_catalog.target.read_bytes())["models"]
+    assert all(entry["multi_agent_tools_in_code_mode"] is True for entry in entries)
+    gpt = next(entry for entry in entries if entry["slug"] == "gpt-6.1-sol")
+    assert gpt["multi_agent_version"] == "v2"
+    assert gpt["tool_mode"] == "code_mode_only"
     before = missing_catalog.target.read_bytes()
     missing_catalog.calls.clear()
     assert command("on").exit_code == 0
     assert not missing_catalog.calls
     assert missing_catalog.target.read_bytes() == before
+
+
+def test_on_upgrades_matching_owned_catalog_without_discovery_and_off_restores_it(
+    device, missing_catalog, monkeypatch, routing_clock
+):
+    assert command("on").exit_code == 0
+    previous_since = json.loads(desktop.RECORD_PATH.read_bytes())["enabled_since"]
+    payload = transcript(device, version="v2")
+    binding = {
+        "host": WS,
+        "profile": "eng",
+        "workspace_id": "123",
+        "models": installed_hook_models(),
+    }
+    assert desktop.runtime_models(payload, device.state, **binding)
+    document = json.loads(missing_catalog.target.read_bytes())
+    for entry in document["models"]:
+        entry.pop("multi_agent_tools_in_code_mode")
+    missing_catalog.target.write_text(json.dumps(document))
+    baseline = missing_catalog.target.read_bytes()
+    missing_catalog.calls.clear()
+    monkeypatch.setattr(desktop.shutil, "which", lambda name: None)
+    routing_clock.now += 10
+    assert command("on").exit_code == 0
+    upgraded = json.loads(missing_catalog.target.read_bytes())
+    assert all(entry["multi_agent_tools_in_code_mode"] is True for entry in upgraded["models"])
+    assert not missing_catalog.calls
+    assert json.loads(desktop.RECORD_PATH.read_bytes())["enabled_since"] > previous_since
+    assert desktop.runtime_models(payload, device.state, **binding) == []
+    assert command("off").exit_code == 0
+    assert missing_catalog.target.read_bytes() == baseline
+
+
+def test_on_preserves_managed_catalog_collaboration_settings(device, missing_catalog):
+    assert command("on").exit_code == 0
+    catalog = json.loads(missing_catalog.target.read_bytes())
+    for entry in catalog["models"]:
+        entry["multi_agent_tools_in_code_mode"] = False
+    missing_catalog.target.write_text(json.dumps(catalog))
+    before = missing_catalog.target.read_bytes()
+    (device.root / "managed.toml").write_text(
+        tomlkit.dumps({"model_catalog_json": str(missing_catalog.target)})
+    )
+    missing_catalog.calls.clear()
+    assert command("on").exit_code == 0
+    assert missing_catalog.target.read_bytes() == before
+    assert not missing_catalog.calls
 
 
 @pytest.mark.parametrize("action", ["on", "off"])
@@ -461,7 +514,10 @@ def test_normal_configure_releases_disabled_backup_after_workspace_change(
     monkeypatch.setattr(codex, "_explicit_configure", True)
     codex.write_tool_config(copy.deepcopy(device.state))
     configured = missing_catalog.target.read_bytes()
-    assert json.loads(configured) == json.loads(installed)
+    expected = json.loads(installed)
+    for model in expected["models"]:
+        assert model.pop("multi_agent_tools_in_code_mode") is True
+    assert json.loads(configured) == expected
     result = command("on")
     assert result.exit_code == 0, result.output
     assert command("off").exit_code == 0
@@ -761,6 +817,7 @@ def transcript(
     provider="Databricks",
     session="s",
     created_at=None,
+    model=PARENT,
 ):
     path = device.home / "sessions" / "rollout.jsonl"
     path.parent.mkdir(exist_ok=True)
@@ -780,7 +837,7 @@ def transcript(
                 {
                     "type": "turn_context",
                     "payload": {
-                        "model": PARENT,
+                        "model": model,
                         "multi_agent_version": version,
                     },
                 },
@@ -794,7 +851,7 @@ def transcript(
         "tool_input": {"message": "Read a file", "fork_context": False},
         "tool_use_id": "call",
         "session_id": "s",
-        "model": PARENT,
+        "model": model,
         "transcript_path": str(path),
         "cwd": str(device.work),
     }
@@ -1103,6 +1160,122 @@ def test_real_native_payload_routes_using_transcript_and_preserves_input(
     assert (device.home / "config.toml").read_bytes() == parent
 
 
+@pytest.mark.parametrize(
+    ("parent", "version", "tool"),
+    [
+        (PARENT, "v1", "multi_agent_v1.spawn_agent"),
+        ("gpt-6.1-sol", "v2", "spawn_agent"),
+        ("ai_devtools_prod.default.gpt-6-1-sol", "v2", "spawn_agent"),
+    ],
+)
+def test_native_protocols_route_at_http_boundary(device, routed, parent, version, tool):
+    write_config(device.home, models=[parent, CHILD])
+    device.state["codex_models"] = [CHILD]
+    desktop.configure(device.state)
+    payload = transcript(device, version=version, model=parent)
+    payload["tool_name"] = tool
+    original = {
+        "message": "Read the project manifest and report its package name.",
+        "task_name": "read_manifest",
+        "agent_type": "research",
+        "fork_turns": "none",
+        "environment_ids": ["opaque-native-environment-id"],
+    }
+    if version == "v1":
+        original.pop("fork_turns")
+        original.pop("environment_ids")
+        original["fork_context"] = False
+    payload["tool_input"] = original
+    result = invoke_hook(payload)
+    assert result.exit_code == 0, result.output
+    output = json.loads(result.stdout)
+    assert_visible_spawn(output["hookSpecificOutput"]["updatedInput"], original, CHILD)
+    assert output["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert CHILD in output["systemMessage"]
+    assert len(routed) == 1
+    assert routed[0]["body"]["task"] == {"prompt": original["message"]}
+    assert routed[0]["body"]["route_options"] == [{"model": CHILD, "harness": "codex"}]
+    assert routed[0]["headers"]["authorization"] == "Bearer synthetic-token"
+    assert routed[0]["headers"]["x-databricks-workspace-id"] == "123"
+    decision = json.loads(routing.DECISIONS_PATH.read_text())
+    assert decision["requested_model"] == CHILD
+    assert payload["model"] == parent
+
+
+@pytest.mark.parametrize(
+    ("selected", "native"),
+    [
+        ("system.ai.gpt-6-1-sol", "gpt-6.1-sol"),
+        ("ai_devtools_prod.default.gpt-6-1-sol", "ai_devtools_prod.default.gpt-6-1-sol"),
+    ],
+)
+def test_v2_routes_selected_model_with_exact_native_identity(
+    device, routed, monkeypatch, selected, native
+):
+    parent = "ai_devtools_prod.default.parent"
+    write_config(device.home, models=[parent, native])
+    device.state["codex_models"] = [selected]
+    desktop.configure(device.state)
+    payload = transcript(device, version="v2", model=parent)
+    payload["tool_input"] = {
+        "message": "Read the project manifest.",
+        "task_name": "read_manifest",
+        "fork_turns": "none",
+    }
+    requests = []
+
+    def select(request, timeout):
+        requests.append(json.loads(request.data))
+        return _RoutingResponse(
+            {
+                "route_selection": [{"route_option": {"model": selected, "harness": "codex"}}],
+                "rationale": "selected",
+            }
+        )
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", select)
+    result = invoke_hook(payload, model=selected)
+    assert result.exit_code == 0, result.output
+    updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+    assert_visible_spawn(updated, payload["tool_input"], native)
+    assert requests[0]["route_options"] == [{"model": selected, "harness": "codex"}]
+    decision = json.loads(routing.DECISIONS_PATH.read_text())
+    assert decision["router_model"] == selected
+    assert decision["requested_model"] == native
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize("fallback", ["ciphertext", "explicit", "off", "http-error"])
+def test_native_protocol_fallback_preserves_spawn(device, routed, monkeypatch, version, fallback):
+    from urllib.error import HTTPError
+
+    payload = transcript(device, version=version)
+    payload["tool_input"] = {
+        "message": "Read the project manifest.",
+        "task_name": "read_manifest",
+        **({"fork_turns": "none"} if version == "v2" else {"fork_context": False}),
+    }
+    if fallback == "ciphertext":
+        payload["tool_input"]["message"] = "gAAAAAnative_opaque_ciphertext=="
+    elif fallback == "explicit":
+        payload["tool_input"]["model"] = CHILD
+    elif fallback == "off":
+        desktop.remove()
+    else:
+
+        def unavailable(request, timeout):
+            raise HTTPError(request.full_url, 503, "unavailable", {}, None)
+
+        monkeypatch.setattr(routing.urllib.request, "urlopen", unavailable)
+    original = copy.deepcopy(payload)
+    result = invoke_hook(payload)
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert not routing.DECISIONS_PATH.exists()
+    assert payload == original
+    assert not routed
+
+
 def test_routed_desktop_spawn_exposes_selected_model_and_reason(device, routed):
     payload = transcript(device)
     payload["tool_input"]["message"] = "Read /tmp/日本語.txt.\nReturn only its contents: café.\n"
@@ -1166,7 +1339,7 @@ def test_desktop_routing_is_independent_of_cli_model_pins(device, routed, monkey
     [
         "cli",
         "cli-malformed-config",
-        "v2",
+        "v3",
         "session",
         "provider",
         "model",
@@ -1187,11 +1360,11 @@ def test_desktop_routing_is_independent_of_cli_model_pins(device, routed, monkey
 def test_unsupported_contexts_never_authenticate(device, monkeypatch, change):
     desktop.configure(device.state)
     payload = transcript(device)
-    if change in {"cli", "cli-malformed-config", "v2", "session", "provider"}:
+    if change in {"cli", "cli-malformed-config", "v3", "session", "provider"}:
         options = {
             "cli": {"origin": "codex_cli_rs"},
             "cli-malformed-config": {"origin": "codex_cli_rs"},
-            "v2": {"version": "v2"},
+            "v3": {"version": "v3"},
             "session": {"session": "other"},
             "provider": {"provider": "OpenAI"},
         }

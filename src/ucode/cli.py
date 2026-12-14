@@ -3426,7 +3426,7 @@ def codex_desktop_smart_routing_cmd(
     ] = False,
     global_: Annotated[bool, typer.Option("--global", hidden=True)] = False,
 ) -> None:
-    """Control opt-in native v1 subagent routing in Codex Desktop."""
+    """Control opt-in native plaintext subagent routing in Codex Desktop."""
     from ucode.agents.desktop import codex_routing
 
     if action not in {"on", "off", "status"}:

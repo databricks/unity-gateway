@@ -3288,6 +3288,10 @@ the decision with the native child model. It also verifies that an explicit chil
 routing and that `off` preserves native delegation without a new decision. The manual journey in
 `../docs/codex-desktop-smart-routing.md` remains the user-level procedure, including a
 controlled router-failure fallback that the automated journey does not force.
+The component suite also covers native-shaped GPT v2 and exact three-part parent IDs at the
+routing HTTP boundary, plus code-mode catalog preparation shared with CLI routing. Both v1 and
+v2 retain encrypted, explicit-model, off, and HTTP-failure fallbacks. Existing live macOS evidence
+is v1 only; native GPT v2 execution and selected-model rendering require a new Mac run.
 Routing-visibility component checks require native notice fields and a selected-model prefix in
 the child assignment, preserving the original task and its audit identity. Native v1 nicknames
 remain unchanged. This does not establish the prefix or notice rendering on macOS Desktop.

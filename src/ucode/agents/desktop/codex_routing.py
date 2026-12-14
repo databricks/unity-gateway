@@ -1,4 +1,4 @@
-"""User opt-in for native Codex Desktop v1 subagent routing."""
+"""User opt-in for native Codex Desktop subagent routing."""
 
 from __future__ import annotations
 
@@ -357,12 +357,18 @@ def _prepare_native_catalog(
     list[tuple[Path, bytes | None]],
 ]:
     from ucode.agents import codex
-    from ucode.agents.codex_catalog import prepare_codex_catalog
+    from ucode.agents.codex_catalog import enable_code_mode_collaboration, prepare_codex_catalog
 
     settings = _native_config(home)
     reference = settings.get("model_catalog_json")
     if reference is not None and not codex._is_ucode_catalog_reference(reference):
         return configured_native_models(home), [], []
+    managed_path = codex_managed_config_path()
+    if managed_path is not None and managed_path.is_file():
+        managed = tomlkit.parse(managed_path.read_text(encoding="utf-8-sig"))
+        if managed.get("model_catalog_json") is not None:
+            return configured_native_models(home), [], []
+    catalog = None
     if reference is not None:
         catalog_before = _read_bytes(codex.CODEX_MODEL_CATALOG_PATH)
         existing_catalog = (
@@ -371,12 +377,14 @@ def _prepare_native_catalog(
             else {}
         )
         if _catalog_matches_candidates(existing_catalog, names):
-            return _catalog_native_models(existing_catalog), [], []
+            if all(
+                model.get("multi_agent_tools_in_code_mode") is True
+                for model in existing_catalog["models"]
+            ):
+                return _catalog_native_models(existing_catalog), [], []
+            catalog = existing_catalog
     if not names:
         raise RuntimeError("No configured routing models are available; configure Codex first.")
-    binary = shutil.which(codex.SPEC["binary"])
-    if binary is None:
-        raise RuntimeError("Codex is not installed; run ug configure --agents codex first.")
     path = home / "config.toml"
     before = _read_bytes(path)
     fences = [(path, before)] if reference is not None else []
@@ -385,13 +393,18 @@ def _prepare_native_catalog(
     host = state["workspace"]
     if state.get("workspace_id"):
         workspace.pin(host, state["workspace_id"])
-    catalog = prepare_codex_catalog(
-        os.path.abspath(binary),
-        names,
-        workspace=workspace.state_workspace_key(state),
-        get_token=lambda: launch_token(state, host),
-        include_bundled=False,
-    )
+    if catalog is None:
+        binary = shutil.which(codex.SPEC["binary"])
+        if binary is None:
+            raise RuntimeError("Codex is not installed; run ug configure --agents codex first.")
+        catalog = prepare_codex_catalog(
+            os.path.abspath(binary),
+            names,
+            workspace=workspace.state_workspace_key(state),
+            get_token=lambda: launch_token(state, host),
+            include_bundled=False,
+        )
+    enable_code_mode_collaboration(catalog)
     if _native_config(home) != settings:
         raise RuntimeError("Codex configuration changed while preparing the catalog; retry.")
     changes = [
@@ -638,7 +651,7 @@ def _configure_locked(state: dict, *, prepare_catalog: bool = True) -> bool:
         "native_models": native_models,
         **_identity(state),
     }
-    unchanged = all(previous.get(key) == value for key, value in record.items())
+    unchanged = not changes and all(previous.get(key) == value for key, value in record.items())
     record["enabled_since"] = (
         previous.get("enabled_since", time.time()) if unchanged else time.time()
     )
@@ -795,7 +808,7 @@ def runtime_models(
     if (
         metadata.get("originator") != "Codex Desktop"
         or metadata.get("model_provider") != "Databricks"
-        or context.get("multi_agent_version") != "v1"
+        or context.get("multi_agent_version") not in {"v1", "v2"}
         or context.get("model") != payload.get("model")
     ):
         return []
@@ -883,7 +896,7 @@ def route_hook(
             route_is_current=lambda: current_native_models() == native_models,
         )
         if output is not None:
-            # Native v1 previews the assignment but chooses its own agent nickname.
+            # Native task paths and nicknames must remain valid and user-controlled.
             updated = output["hookSpecificOutput"]["updatedInput"]
             updated["message"] = (
                 f"Smart Router · Selected: {updated['model']}\n\n{tool_input['message']}"

@@ -71,6 +71,19 @@ _HOSTED_DEFAULTS = {
 }
 
 
+def enable_code_mode_collaboration(catalog: dict) -> None:
+    """Expose native collaboration to code mode without changing model protocols."""
+    entries = catalog.get("models")
+    if (
+        not isinstance(entries, list)
+        or not entries
+        or not all(isinstance(model, dict) for model in entries)
+    ):
+        raise RuntimeError("Cannot load the Codex model catalog for plaintext task routing.")
+    for model in entries:
+        model["multi_agent_tools_in_code_mode"] = True
+
+
 def _model_key(slug: str) -> str:
     if "/" in slug:
         bare = bare_model_name(slug)

@@ -2,9 +2,19 @@
 
 Codex Desktop routing is opt-in and routes only native `spawn_agent` calls. It uses the existing
 Unity Gateway router through a native `PreToolUse` hook; it does not proxy inference, change the
-parent model, configure Auto, or enable native v2 collaboration. The only supported protocol is
-v1 plaintext spawn messages. Leave the child's model unspecified to let the router
+parent model, configure Auto, or force a collaboration protocol. It supports native v1 plaintext
+spawns and native v2 spawns with plaintext arguments, including code-mode collaboration.
+Leave the child's model unspecified to let the router
 choose; an explicitly named child model keeps that native choice.
+
+For UG-owned user catalogs, opt-in exposes collaboration to native code mode, using the same
+preparation as routed Codex CLI launches. GPT parents such as 6.1 Sol keep their native v2 and
+`code_mode_only` metadata; their spawn calls can then run through code mode with readable task
+arguments. No messages are decrypted and encrypted direct calls remain unchanged. Managed and
+foreign catalogs are not changed to enable code mode. If they exclude collaboration from code
+mode, their owner must explicitly enable `multi_agent_tools_in_code_mode` on the relevant native
+model entries. Models using direct-only tools still need a plaintext assignment to route.
+Custom three-part UC service IDs remain exact; they are not treated as `system.ai` aliases.
 
 Routed child instructions start with `Smart Router · Selected: <native model id>`, followed by
 the complete original assignment. This puts the selection in Desktop's created-agent instructions
@@ -41,7 +51,8 @@ candidates, validates it with the installed Codex executable, and adds its `mode
 reference to the user's native config. Bundled Codex entries supply metadata for matching models;
 unconfigured bundled models are not added to the picker. Re-running `on` repairs an existing
 UG-owned standard catalog if it contains models outside the current candidate list and required
-canonical aliases. Foreign catalog references and their contents remain unchanged. Catalog,
+canonical aliases, and upgrades its code-mode collaboration exposure without changing native
+model versions or tool modes. Foreign and managed catalog references and their contents remain unchanged. Catalog,
 config, hook, and ownership changes roll back together on failure. The workspace policy controls
 the candidate list; managed static lists do not gain extra models. The selected parent model,
 provider, and unrelated settings are preserved. Unsupported managed sources or a different managed
@@ -105,14 +116,18 @@ openssl rand -hex 3 > "$test_dir/input.txt"
 printf '%s\n' "$test_dir/input.txt"
 ```
 
-After enabling and approving routing, quit and reopen Desktop, then start a fresh v1 conversation.
+After enabling and approving routing, quit and reopen Desktop, then start a fresh conversation.
 Ask the parent to keep its own model unchanged, delegate to a new child without naming the child
 model, have the child read the printed file with a tool, wait for it, and return only its contents.
+Repeat with each configured parent family, including a GPT v2 parent such as 6.1 Sol and an OSS
+v1 parent. For a custom service, select its exact three-part name. Confirm the GPT parent remains
+v2 in its native `turn_context`; changing it to v1 is not a passing result.
 
-The journey passes only when all of these are true:
+Each parent-family journey passes only when all of these are true:
 
 - The created-agent instructions begin with `Smart Router · Selected: <native model id>`, followed
-  by the original assignment; the native nickname is unchanged.
+  by the original assignment; native nicknames and v2 task paths are unchanged. The v2 instructions
+  preview and notice placement require verification on the installed Desktop build.
 - The child completes and returns the exact random file value.
 - The parent's native model is unchanged.
 - The newest UG decision belongs to that parent session, and the child's native model equals the
@@ -150,7 +165,7 @@ Ambient `SMART_ROUTER_CONFIG_VERSION`, parent routing, Auto settings, and native
 not enable this integration or alter the parent session.
 
 The hook reads the matching native transcript's `session_meta` and latest `turn_context`
-records. It requires a Desktop/Databricks session, v1, and a matching parent model, workspace,
+records. It requires a Desktop/Databricks session, v1 or v2, and a matching parent model, workspace,
 profile, home, and a thread created after the current opt-in before authentication. The configured
 native model list must still match the opt-in snapshot. Reads are bounded to a 1 MiB first record and a 4 MiB
 tail. Missing or incomplete evidence leaves the original request unchanged. The native hook
@@ -162,7 +177,8 @@ Catalog precedence is managed, user, then system. The CLI-only `ucode.config.tom
 This first version supports the standard Databricks gateway provider and a native
 catalog, preparing one at opt-in when absent. Selected native profiles, project
 `.codex/config.toml` overrides, subscription relay
-providers, dynamic workspace-selector headers, and v2 are unsupported and fail open without routing.
+providers, dynamic workspace-selector headers, and encrypted direct v2 assignments are unsupported
+and fail open without routing.
 The Desktop and helper processes can have different environments, so environment-backed
 workspace selectors cannot establish which workspace receives native inference.
 Router compatibility is also
@@ -185,5 +201,6 @@ matches the files. `status` reports the preference and exact hook presence, not 
 completed inference. Machine-wide configure leaves the previous user's preference intact;
 it does not make that preference effective in another workspace. Run user configure and
 enable routing for the selected workspace before expecting routed child spawns.
-This implementation has component coverage. Mac rendering of the selected-model preview on
-the latest build remains to be validated.
+This implementation has v1/v2 component coverage. Existing macOS live evidence covers v1 only;
+GPT v2 code-mode routing, child completion, and selected-model rendering on the latest build
+remain to be validated. Local tests are not proof that every configured model works live.

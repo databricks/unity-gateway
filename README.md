@@ -283,13 +283,15 @@ unchanged. If Desktop has not initialized a Cowork account directory, ordinary c
 skips plugin setup until that directory exists. See
 [Desktop plugin installation](docs/claude-desktop.md#cowork-workspace-skills-and-mcp-servers).
 
-Codex Desktop has a separate, explicit v1-only opt-in for native subagent routing. Run
+Codex Desktop has a separate, explicit opt-in for native v1 and v2 plaintext subagent routing. Run
 `ug codex-desktop-smart-routing on --user` after configuring Codex. It installs one owned
 `PreToolUse` handler in the user's `~/.codex/hooks.json`, validates candidates against the actual
 native Codex catalog, and leaves the parent model unchanged. If no catalog is configured, it
 builds and validates a UG-owned catalog containing configured workspace candidates; bundled Codex
 entries supply metadata only. Re-running `on` repairs that standard UG catalog if it contains
-unconfigured bundled models. Foreign catalog references and contents remain unchanged. Managed
+unconfigured bundled models. Owned user catalogs expose collaboration to native code mode, as CLI
+routing does, without changing model versions or tool modes. Encrypted direct calls keep native
+behavior. Foreign and managed catalog references and contents remain unchanged. Managed
 model restrictions still apply. Approve only
 that handler in Desktop, then quit and reopen Desktop. `off` removes the owned handler and
 restores unchanged catalog edits made by opt-in. Normal configure retains control of subsequent

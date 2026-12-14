@@ -1794,7 +1794,7 @@ def _codex_routing_catalog(
     workspace: str,
     get_token: Callable[[], str],
 ) -> str:
-    from ucode.agents.codex_catalog import prepare_codex_catalog
+    from ucode.agents.codex_catalog import enable_code_mode_collaboration, prepare_codex_catalog
 
     managed_path = codex_managed_config_path()
     managed_catalog = None
@@ -1836,8 +1836,7 @@ def _codex_routing_catalog(
             )
         return str(catalog_path)
     # Native model metadata otherwise overrides the launch's code-mode setting.
-    for model in entries:
-        model["multi_agent_tools_in_code_mode"] = True
+    enable_code_mode_collaboration(catalog)
     write_json_file(output, catalog)
     return str(output)
 

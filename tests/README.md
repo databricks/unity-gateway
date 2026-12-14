@@ -2772,7 +2772,7 @@ Subagent-routing failures have shared warning coverage in `test_codex_routing.py
 the live hook journeys retain their routing assertions and include stderr when no
 decision is returned. This diagnostic coverage does not prove routing service health.
 
-Codex Desktop v1 component coverage is in `test_codex_desktop_routing.py`. It uses temporary
+Codex Desktop v1/v2 component coverage is in `test_codex_desktop_routing.py`. It uses temporary
 native `config.toml`/catalog and `hooks.json` files and covers exact catalog precedence (excluding
 the UG CLI profile), canonical model filtering, native Desktop identity guards, hook ownership,
 edited-hook preservation, workspace/home provenance, and malformed-file failures. The macOS
@@ -2800,6 +2800,13 @@ Routing visibility cases require a native notice containing the selected model a
 a compact selection label at the start of child instructions. The entire original Unicode task
 follows unchanged and retains its original audit digest/length. Native names remain harness-owned;
 component checks do not establish Desktop notice placement or card rendering.
+Native-shaped v2 cases retain `task_name`, `fork_turns`, environment selectors, explicit models,
+and exact custom three-part parent IDs while exercising the shared route serializer, HTTP request
+boundary, response parser, and decision writer. Both protocols preserve ciphertext, off, explicit
+model, and HTTP-error fallbacks without decisions. Catalog cases verify code-mode exposure while
+preserving GPT v2/tool-mode metadata, upgrading an existing owned catalog without discovery, and
+leaving managed catalog collaboration settings unchanged. These cases do not establish live GPT
+v2 routing or native v2 preview rendering.
 Malformed custom-OAuth state and unexpected runtime helper failures must preserve native
 delegation without a traceback. Changed refreshes announce the fresh-conversation requirement
 and reject older threads before authentication; unchanged refreshes retain their snapshot.

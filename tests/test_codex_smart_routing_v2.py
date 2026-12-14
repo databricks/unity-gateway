@@ -40,6 +40,9 @@ def native_catalog(monkeypatch, tmp_path):
     prepare = codex_catalog.prepare_codex_catalog
     monkeypatch.setattr(v2, "codex_managed_config_path", lambda: tmp_path / "managed.toml")
     monkeypatch.setattr(
+        codex_config, "codex_managed_config_path", lambda: tmp_path / "managed.toml"
+    )
+    monkeypatch.setattr(
         codex_catalog,
         "prepare_codex_catalog",
         lambda binary, names, *, workspace, get_token, include_bundled: {
