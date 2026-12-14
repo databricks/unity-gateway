@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 from importlib import metadata
@@ -157,6 +158,8 @@ class FakeCloud:
         # The existing scenarios model the image's own ug; the managed-ug scenarios opt in.
         monkeypatch.setenv(cloud_version.ENV_VAR, "image")
         monkeypatch.setattr(cloud, "SESSION_DIR", tmp_path / "sessions")
+        # cloud.py binds APP_DIR at import, so the test state dir does not reach its run logs.
+        monkeypatch.setattr(cloud, "CLOUD_LOG_DIR", tmp_path / "cloud-logs")
         monkeypatch.setattr(cloud, "load_state", lambda: self.state)
         monkeypatch.setattr(cloud.shutil, "which", lambda name: SSH if name == "ssh" else None)
         monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
@@ -401,7 +404,11 @@ def test_ssh_endpoint_keeps_cli_routing_and_host_key_policy(fake):
     endpoint = cloud.ssh_endpoint(fake.target(), "test-sbx")
     argv = endpoint.argv("true", tty=False)
     assert endpoint.user == "sandbox-agent"
-    assert "ProxyCommand=databricks sandbox ssh test-sbx --proxy --profile test" in argv
+    # The tunnel's stderr goes to this run's log, so only ssh's own output reaches the terminal.
+    proxy = endpoint.settings["ProxyCommand"]
+    assert proxy.startswith("databricks sandbox ssh test-sbx --proxy --profile test 2>>")
+    assert endpoint.log is not None and endpoint.log.parent == cloud.CLOUD_LOG_DIR
+    assert f"ProxyCommand={proxy}" in argv
     assert "StrictHostKeyChecking=yes" in argv
     assert f"HostKeyAlias=sandbox-{SANDBOX_ALIAS}" in argv
     assert "UserKnownHostsFile=/home/u/.ssh/sandbox/known_hosts" in argv
@@ -507,6 +514,101 @@ def test_terminal_type_fallback(monkeypatch):
         t, cloud.modern_launch_argv("claude", [], t.host, "/usr/local/bin/ug"), tty=True
     )
     assert "TERM=xterm-256color" in command
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the ProxyCommand runs through POSIX sh")
+def test_tunnel_stderr_is_redirected_into_the_run_log_by_the_shell(tmp_path):
+    """Scenario: the CLI tunnel's progress lines land in the run log, and its stdout still flows."""
+    tunnel = tmp_path / "bin dir" / "tunnel"
+    tunnel.parent.mkdir()
+    tunnel.write_text(
+        f"#!{sys.executable} -I\n"
+        "import sys\n"
+        "sys.stderr.write('Waiting for sandboxes/x to be running...\\n')\n"
+        "print('tunnel-bytes')\n"
+    )
+    tunnel.chmod(0o755)
+    log = tmp_path / "logs dir" / "run%.log"
+    log.parent.mkdir()
+    log.touch()
+    command = cloud._log_proxy_stderr(f"{shlex.quote(str(tunnel))} --proxy", log)
+    # OpenSSH expands % tokens in the whole ProxyCommand, so ssh's expansion is simulated here.
+    result = subprocess.run(
+        ["sh", "-c", "exec " + command.replace("%%", "%")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "tunnel-bytes\n"
+    assert "Waiting for sandboxes" not in result.stderr
+    assert "Waiting for sandboxes" in log.read_text()
+
+
+@pytest.mark.parametrize(
+    "command", ["tunnel --a; rm x", "tunnel | tee", "tunnel $(id)", "tunnel `id`", "tunnel > out"]
+)
+def test_proxy_command_with_shell_syntax_is_left_unredirected(tmp_path, command):
+    assert cloud._log_proxy_stderr(command, tmp_path / "run.log") == command
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_run_logs_are_private_and_only_the_newest_twenty_are_kept(fake):
+    cloud.CLOUD_LOG_DIR.mkdir(parents=True)
+    for day in range(1, 26):
+        (cloud.CLOUD_LOG_DIR / f"2020-01-{day:02d}.log").touch()
+    created = cloud._new_run_log()
+    kept = sorted(path.name for path in cloud.CLOUD_LOG_DIR.glob("*.log"))
+    assert len(kept) == cloud.CLOUD_LOG_KEEP
+    assert created is not None and created.name == kept[-1]
+    assert "2020-01-06.log" not in kept and "2020-01-07.log" in kept
+    assert stat.S_IMODE(cloud.CLOUD_LOG_DIR.stat().st_mode) == 0o700
+    assert stat.S_IMODE(created.stat().st_mode) == 0o600
+
+
+def test_failed_remote_command_shows_the_redacted_tunnel_log_tail(tmp_path):
+    log = tmp_path / "run.log"
+    log.write_text(
+        "Waiting for sandboxes/x to be running...\n"
+        "Error: tunnel closed; token=dapi0123456789abcdef0123\n"
+    )
+    endpoint = cloud.SSHEndpoint(
+        ssh=SSH, user="u", hostname="h", port="22", identity="/k", options=(), log=log
+    )
+    with pytest.raises(RuntimeError) as error:
+        cloud._remote_output(
+            endpoint, _ok(returncode=255, stderr="Connection closed by UNKNOWN port 65535\n")
+        )
+    message = str(error.value)
+    assert "Connection closed by UNKNOWN port 65535" in message
+    assert "Waiting for sandboxes/x to be running..." in message
+    assert "dapi0123456789abcdef0123" not in message
+    assert f"Full log: {log}" in message
+
+
+def test_headless_tunnel_failure_points_at_the_run_log(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    logs = []
+
+    def tunnel_failed():
+        log = max(cloud.CLOUD_LOG_DIR.glob("*.log"))
+        log.write_text("Preparing sandbox SSH server (checking or uploading the CLI executable)\n")
+        logs.append(log)
+
+    fake.on_child = tunnel_failed
+    fake.child_returncode = 255
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 255
+    assert "Preparing sandbox SSH server" in result.output
+    assert f"Full log: {logs[0]}" in result.output
+
+
+def test_interactive_tunnel_loss_points_at_the_run_log(fake, monkeypatch):
+    interactive(monkeypatch)
+    fake.session_returncode = 255
+    result = invoke("--profile", "test", "claude")
+    assert "The connection to the Sandbox was lost" in result.output
+    assert "Full log: " in result.output
 
 
 # Launch lifecycle: Sandboxes this run creates are removed unless the agent takes them.

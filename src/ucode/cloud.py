@@ -572,6 +572,8 @@ class SSHEndpoint:
     port: str
     identity: str
     options: tuple[tuple[str, str], ...]
+    # This run's log of the CLI tunnel's stderr; None when no log could be created.
+    log: Path | None = None
 
     def argv(self, command: str | None, *, tty: bool) -> list[str]:
         """Direct OpenSSH argv. `command` is one string, which OpenSSH sends to the remote shell."""
@@ -619,6 +621,64 @@ _PASSTHROUGH_SSH_OPTIONS = {
 # its host-key check; a missing one fails closed instead.
 _REQUIRED_SSH_OPTIONS = ("ProxyCommand", "HostKeyAlias", "UserKnownHostsFile")
 
+CLOUD_LOG_DIR = APP_DIR / "cloud-logs"
+CLOUD_LOG_KEEP = 20
+_LOG_EXCERPT_LINES = 5
+_LOG_EXCERPT_BYTES = 64 * 1024
+# A ProxyCommand runs through the shell; these would change what the stderr redirect applies to.
+_SHELL_CONTROL_TOKENS = (";", "&", "|", "`", "$(", "<", ">", "(", ")")
+
+
+def _new_run_log() -> Path | None:
+    """A new private log for one run's CLI tunnel, keeping the newest CLOUD_LOG_KEEP logs.
+
+    None when it cannot be created, so the launch continues with the tunnel's stderr unredirected.
+    """
+    try:
+        CLOUD_LOG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        CLOUD_LOG_DIR.chmod(0o700)
+        path = CLOUD_LOG_DIR / f"{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}-{uuid.uuid4().hex[:8]}.log"
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except OSError:
+        return None
+    # Names begin with a UTC timestamp, so sorting them orders the runs oldest first.
+    for stale in sorted(CLOUD_LOG_DIR.glob("*.log"))[:-CLOUD_LOG_KEEP]:
+        with contextlib.suppress(OSError):
+            stale.unlink()
+    return path
+
+
+def _log_proxy_stderr(command: str, log: Path) -> str:
+    """Send the CLI tunnel's stderr to ``log``, so the terminal shows only ssh's own output.
+
+    OpenSSH runs a ProxyCommand as `exec <command>` through the shell, so the redirect applies to
+    the tunnel process. A command with shell control syntax is returned unchanged instead.
+    """
+    if any(token in command for token in _SHELL_CONTROL_TOKENS):
+        return command
+    # ssh expands % tokens across the whole ProxyCommand, so a literal % in the path is doubled.
+    return f"{command} 2>>{shlex.quote(str(log)).replace('%', '%%')}"
+
+
+def _log_excerpt(endpoint: SSHEndpoint) -> str:
+    """The last lines of this run's tunnel log, redacted, followed by where the full log is."""
+    if endpoint.log is None:
+        return ""
+    try:
+        with endpoint.log.open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, size - _LOG_EXCERPT_BYTES))
+            text = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return f"Full log: {endpoint.log}"
+    lines = [line for line in text.splitlines() if line.strip()][-_LOG_EXCERPT_LINES:]
+    return "\n".join([*(redact(line) for line in lines), f"Full log: {endpoint.log}"])
+
+
+def _with_log_excerpt(endpoint: SSHEndpoint, message: str) -> str:
+    excerpt = _log_excerpt(endpoint)
+    return f"{message}\n{excerpt}" if excerpt else message
+
 
 def ssh_endpoint(t: Target, sid: str) -> SSHEndpoint:
     raw = checked(t, [*t.cli("ssh", sid), "--", "-G"])
@@ -639,12 +699,15 @@ def ssh_endpoint(t: Target, sid: str) -> SSHEndpoint:
         raise RuntimeError(
             "Could not resolve Sandbox SSH settings. Check databricks sandbox ssh ID -- -G."
         )
+    log = _new_run_log()
     passthrough = []
     for key, name in _PASSTHROUGH_SSH_OPTIONS.items():
         value = config.get(key, "")
         # -G prints values unquoted and space-separates a multi-file UserKnownHostsFile; the
         # argv below is never joined through a shell, so spaces survive as the CLI set them.
         if value and not any(ch in value for ch in "\r\n\x00"):
+            if name == "ProxyCommand" and log is not None:
+                value = _log_proxy_stderr(value, log)
             passthrough.append((name, value))
     missing = [name for name in _REQUIRED_SSH_OPTIONS if name not in dict(passthrough)]
     if missing:
@@ -666,6 +729,7 @@ def ssh_endpoint(t: Target, sid: str) -> SSHEndpoint:
             ("StrictHostKeyChecking", "yes"),
             *passthrough,
         ),
+        log=log,
     )
 
 
@@ -722,7 +786,7 @@ def _remote_output(endpoint: SSHEndpoint, result: Any) -> str:
                     alias=endpoint.settings.get("HostKeyAlias", endpoint.hostname),
                 )
             )
-        raise RuntimeError(output or "Sandbox command failed.")
+        raise RuntimeError(_with_log_excerpt(endpoint, output or "Sandbox command failed."))
     return result.stdout
 
 
@@ -1100,7 +1164,11 @@ def remote_status(t: Target, endpoint: SSHEndpoint, *, managed: bool = False) ->
         if payload is None:
             raise RuntimeError("The Sandbox's compatibility startup check returned no status.")
         return _status(payload, default_protocol=cloud_compat.LEGACY_PROTOCOL)
-    raise RuntimeError(redact((result.stderr or result.stdout or "Sandbox probe failed.").strip()))
+    raise RuntimeError(
+        _with_log_excerpt(
+            endpoint, redact((result.stderr or result.stdout or "Sandbox probe failed.").strip())
+        )
+    )
 
 
 def _parse_probe(text: str) -> dict | None:
@@ -1610,6 +1678,8 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
                 env=t.env(),
                 stdin=subprocess.DEVNULL if _terminal_attached() else None,
             ).returncode
+            if exit_code == 255 and (excerpt := _log_excerpt(endpoint)):
+                _say(excerpt)
         else:
             forked = _forks_session(agent, region)
             # A forked conversation has its own ID, which the launcher cannot read back, so the
@@ -1655,6 +1725,8 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
             _start_hints()
             if wait_code == 255 or wait_code < 0:
                 _say("The connection to the Sandbox was lost; the Sandbox keeps running.")
+                if excerpt := _log_excerpt(endpoint):
+                    _say(excerpt)
             # The agent prints its own resume hint with remote-only paths; ours is the one
             # that works from this machine.
             _say("To continue from this machine:")
