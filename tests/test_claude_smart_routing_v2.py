@@ -61,6 +61,7 @@ requires_pty = pytest.mark.skipif(
 @pytest.fixture(autouse=True)
 def _isolate_session_logs(tmp_path, monkeypatch):
     monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
+    monkeypatch.setattr(v2, "agent_version", lambda *_args, **_kwargs: "2.1.319 (Claude Code)")
 
 
 _EXPLANATION = {
@@ -2841,7 +2842,7 @@ class TestSubagentRouting:
         plugin_dir = tmp_path / "routing-plugin"
         models = ["databricks-claude-opus-4-8", "system.ai.glm-5-3", "system.ai.gpt-5-6-sol"]
 
-        v2._write_routed_claude_plugin(plugin_dir, models)
+        v2._write_routed_claude_plugin(plugin_dir, models, native_view=False)
 
         manifest = json.loads((plugin_dir / ".claude-plugin" / "plugin.json").read_text())
         assert manifest["name"] == "ug-smart-router"
@@ -4997,3 +4998,19 @@ def test_orchestrator_off_launch_clears_inherited_price_context(tmp_path, monkey
     child = {**os.environ, **captured["env"]}
     assert not child.get(v2.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR)
     assert not child.get(v2.SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR)
+
+
+@pytest.mark.parametrize(
+    ("reported", "expected"),
+    [
+        ("2.1.318 (Claude Code)", False),
+        ("2.1.319 (Claude Code)", True),
+        ("3.0.0 (Claude Code)", True),
+        ("no version here", False),
+        ("unknown", False),
+    ],
+)
+def test_claude_host_has_view_gates_on_the_binary_version(monkeypatch, reported, expected):
+    # Stub the probe: a shell fixture cannot execute on the Windows unit leg.
+    monkeypatch.setattr(v2, "agent_version", lambda *_args, **_kwargs: reported)
+    assert v2._claude_host_has_view("claude") is expected

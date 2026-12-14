@@ -1,6 +1,6 @@
 import type { On } from 'claude-code';
 
-const TOOL_DELIVERY_MS = 10_000;
+export const TOOL_DELIVERY_MS = 10_000;
 // The wall-clock budget of one inspection turn; the step bound lives in register.ts.
 export const GRACE_MS = 60_000;
 // Shared by the observation timer and the inspection deadline's failure paths.
@@ -85,67 +85,6 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
       // inspection's own turn starts; a copy revokes it.
       if (admitted) state.inspectionAdmitted = true;
       else if (carries) state.inspectionAdmitted = false;
-    }
-    return next(e);
-  });
-  on('tool.call', async ($, e, next) => {
-    const epoch = state.epoch;
-    const id = e.agentId;
-    const key = e.tool_use_id;
-    state.progress(id);
-    try {
-      if (state.active && id && key && e.tool === 'Bash'
-          && typeof e.timeout === 'number' && Number.isSafeInteger(e.timeout) && e.timeout > 0) {
-        const now = await $.clock.now();
-        if (epoch === state.epoch) state.child(id, now).tools.set(key, now + e.timeout + TOOL_DELIVERY_MS);
-      }
-    } catch {
-      state.stopObserving();
-      $.ui.log(SUPERVISION_STOPPED_MESSAGE);
-    }
-    try { return await next(e); }
-    finally {
-      if (epoch === state.epoch && id) {
-        if (key) state.children.get(id)?.tools.delete(key);
-        state.progress(id);
-      }
-    }
-  });
-  on('turn.start', async ($, e, next) => {
-    if (!e.agentId && (state.active || state.inspectionText || state.inspection)) {
-      state.idleSince = undefined;
-      state.stoppingInspection = false;
-      try {
-        state.inspection = state.inspectionAdmitted && carriesInspectionText(e.text, state.inspectionText)
-          ? { turnId: e.turnId, started: 0, steps: 0 }
-          : undefined;
-        if (state.inspection) {
-          state.inspectionAdmitted = false;
-          state.inspectionText = undefined;
-          state.inspection.started = await $.clock.now();
-          state.inspectionTimer?.cancel();
-          // The inspection's wall-clock bound is independent of supervision, so an
-          // observation failure cannot remove it.
-          state.inspectionTimer = $.clock.every(GRACE_MS, async () => {
-            state.inspectionTimer?.cancel();
-            // Claim the abort before awaiting it; a failed attempt is consumed, not retried.
-            if (!state.inspection || state.stoppingInspection) return;
-            state.stoppingInspection = true;
-            try { await $.turn.abort({ turnId: state.inspection.turnId }); }
-            catch {
-              // A failed abort stops supervision, like the observation timer's failure path.
-              state.stopObserving();
-              $.ui.log(SUPERVISION_STOPPED_MESSAGE);
-            }
-          });
-        } else {
-          state.inspectionTimer?.cancel();
-          state.inspectionTimer = undefined;
-        }
-      } catch {
-        state.stopObserving();
-        $.ui.log(SUPERVISION_STOPPED_MESSAGE);
-      }
     }
     return next(e);
   });

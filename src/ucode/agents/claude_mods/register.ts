@@ -1,3 +1,5 @@
+import { clearAgentTree, registerAgentTree, resetAutoOpenBatchIfIdle } from './agent-tree.ts';
+import { agentTree } from './agent-tree-state.ts';
 import type { EngineInterface, On, PluginOptions, PromptOrigin } from 'claude-code';
 import { GRACE_MS, PLUGIN_NAME, SUPERVISION_STOPPED_MESSAGE, WaitState, registerBackgroundWait } from './background-wait.ts';
 import {
@@ -813,6 +815,7 @@ export function register(on: On, options: PluginOptions): void {
   }
 
   on('session.start', async ($, e, next) => {
+    clearAgentTree();
     await $.env.set('UCODE_CLAUDE_ORCHESTRATOR_EPOCH', crypto.randomUUID()).catch(() => undefined);
     await startBackgroundWait($, backgroundWait, e.isInteractive).catch(() => {});
     routingSync.turnActive = false;
@@ -863,6 +866,7 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
+    clearAgentTree();
     if (e.reason === 'resume') await $.env.set('UCODE_CLAUDE_ORCHESTRATOR_EPOCH', crypto.randomUUID()).catch(() => undefined);
     await endBackgroundWait($, backgroundWait).catch(() => {});
     routingSync.sessionActive = false;
@@ -889,6 +893,7 @@ export function register(on: On, options: PluginOptions): void {
     pendingSelection?.cancel();
     return next(e);
   });
+  registerAgentTree(on, backgroundWait);
 
   on('prompt.submit', async ($, e, next) => {
     startStatusBandTurn();
@@ -959,7 +964,38 @@ export function register(on: On, options: PluginOptions): void {
       let forwarded = false;
       async function* modelStep() {
         forwarded = true;
-        return yield* forward(request);
+        agentTree.stepStarted(request, await $.clock.now().catch(() => 0));
+        let chunkClock = await $.clock.now().catch(() => 0);
+        let chunkClockAt = Date.now();
+        const stream = forward(request);
+        try {
+          let send: unknown;
+          while (true) {
+            const part = await stream.next(send);
+            if (part.done) {
+              agentTree.stepFinished(request, part.value, await $.clock.now().catch(() => 0));
+              return part.value;
+            }
+            const chunk = part.value;
+            if (request.agentId && chunk.kind === 'text') {
+              // The pane ticks at 500ms; bound per-chunk clock reads to that cadence.
+              if (Date.now() - chunkClockAt >= 500) {
+                chunkClock = await $.clock.now().catch(() => chunkClock);
+                chunkClockAt = Date.now();
+              }
+              agentTree.assistantTextChunk(request.agentId, request.turnId, request.index, chunk.text, chunkClock);
+            }
+            send = yield chunk;
+          }
+
+        } catch (error) {
+          await stream.throw(error).catch(() => {});
+          agentTree.stepFailed(request, await $.clock.now().catch(() => 0));
+          throw error;
+        } finally {
+          await stream.return({ turnId: request.turnId, index: request.index, answer: '', toolUses: [] });
+          if (agentTree.consumeRenderDirty()) $.ui.invalidate('ui.render');
+        }
       }
       try {
         const result = yield* trackBackgroundStep($, backgroundWait, request, modelStep());
@@ -1590,7 +1626,7 @@ export function register(on: On, options: PluginOptions): void {
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
     if (auto) return { text: 'Choose Auto in /model to enable Smart Routing, or choose a model to turn it off. Use /model auto to customize the main agent model.' };
-    if (!command) return {text: 'Usage: /smart-router on|off|logs|usage'};
+    if (!command) return {text: 'Usage: /smart-router on|off|logs|usage|tree'};
     if (!launchedEnabled) return {text: 'Smart Router was not enabled for this session.'};
     if (command.action === 'off') {
       feedback.readRoutingEnabled = async () => isRoutingEnabled(await readEnvironment($));
@@ -1632,6 +1668,9 @@ export function register(on: On, options: PluginOptions): void {
   on('turn.complete', async ($, e, next) => {
     await completeBackgroundWait($, backgroundWait, e.agentId, e.isAborted).catch(() => {});
     if (auto && !e.agentId) routingSync.turnActive = false;
+    agentTree.turnFinished(e, await $.clock.now().catch(() => 0));
+    resetAutoOpenBatchIfIdle();
+    if (agentTree.consumeRenderDirty()) $.ui.invalidate('ui.render');
     endSubagentRoutingTurn(e.isAborted, e.agentId);
     if (endStatusBandTurn()) $.ui.invalidate('ui.render');
     const result = await next(e);

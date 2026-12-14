@@ -5,6 +5,8 @@ import {
   VALIDATION_FAILED_WARNING,
 } from './constants.ts'
 import { isRoutingEnabled } from './routing-state.ts'
+import { AGENT_TREE_PANE, resetAgentTreeView } from './agent-tree.ts'
+import { agentTree } from './agent-tree-state.ts'
 import { routedModels, safeText, shortModel } from './subagent-routing.ts'
 
 const BANNER = 'unity gateway smart router'
@@ -194,7 +196,24 @@ export const registerStatusBand = (on: On, auto?: AutoPicker, options?: PluginOp
       if (main) state = `Auto (${main.label}) · ${state}`
     }
     const tail = state && e.props.tail ? `${e.props.tail} · ${state}` : state || e.props.tail
-    return next({ ...e, props: { ...e.props, tail } })
+    const original = await next({ ...e, props: { ...e.props, tail } })
+    if (e.surface === 'mobile' || !((await $.agent.list()).length || agentTree.nodes.size || agentTree.routes.size)) return original
+    const { Box, Button } = $.ui.resolve(e)
+    return Box({ flexDirection: 'column', children: [original,
+      Button({ key: 'view-subagents', label: 'View subagents', plain: true,
+        onPress: async () => {
+          try {
+            // Keep engine calls inline for the native mod compiler.
+            resetAgentTreeView()
+            const own = (await $.ui.panes()).find(pane => pane.id === AGENT_TREE_PANE.id)
+            if (own && !own.isShown) await $.ui.close({id: AGENT_TREE_PANE.id})
+            return await $.ui.open(AGENT_TREE_PANE)
+          } catch {
+            $.ui.log('Could not open the subagent view; retry, or use /smart-router tree.')
+            return undefined
+          }
+        } }),
+    ] })
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
