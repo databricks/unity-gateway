@@ -152,6 +152,10 @@ host key before every connection, so a key mismatch is a real warning sign, not 
 the launch stops and tells you to create a new Sandbox and report a persistent mismatch, never to
 remove the pinned key.
 
+The Databricks CLI's tunnel prints progress lines to stderr. ug writes them to a private log for each
+run under `~/.ucode/cloud-logs` (the newest 20 are kept) instead of your terminal. A failed connection
+shows the last few lines of that log, redacted, and the log's path.
+
 ## Coding agent configuration
 
 A Sandbox applies the same workspace coding agent configuration (the managed config your admin
@@ -194,6 +198,18 @@ local launches do. The `ug cloud` check also asks the workspace for the config o
 refuse a config the Sandbox's ug cannot read. Skills are downloaded only by `ug configure`; a launch refreshes skills already downloaded,
 at most once per update interval.
 
+## Headless Claude permission mode
+
+A headless `ug cloud claude -p "task"` runs Claude with `--permission-mode auto` in the Sandbox. The
+default applies only when you did not choose a mode: no `--permission-mode`,
+`--dangerously-skip-permissions` or `--allow-dangerously-skip-permissions` on the command line, and
+no `permissions.defaultMode` in the settings that apply (managed, project, user, ucode's settings, or
+a `--settings` value). A mode set in the workspace config therefore wins.
+
+The default needs the Sandbox to run a ug that reads the request: `--ug-version local` (the default)
+or a release or git build that includes it. A Sandbox image's own ug ignores it, so `--ug-version
+image` runs Claude in its default mode. Interactive sessions and Codex are unaffected.
+
 ## Claude onboarding and folder trust
 
 Only in a Sandbox, and only for an interactive `ug cloud claude` run, ug writes Claude's onboarding
@@ -211,7 +227,11 @@ environment variables are not. Claude's onboarding and folder-trust prompts are 
 launch directory only (see [Claude onboarding and folder trust](#claude-onboarding-and-folder-trust)).
 Quota rejections stop
 with the service's configured limit. Debug output from the Databricks CLI is inspected in memory
-and never printed.
+and never printed. A headless run's remote output wraps to your terminal's width when stderr is a
+terminal.
+
+Set `UG_CLOUD_TIMING=1` to print one stderr line with how long each launch phase took (also when the
+launch fails), for example `Timings: resolve 0.1s · create 12.3s · ... · total 39.4s`.
 
 Not in this preview: live resize, detached or background runs, disconnect survival, shared-host
 workspace routing, automatic project sync, and Windows.
