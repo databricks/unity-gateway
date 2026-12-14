@@ -14318,9 +14318,22 @@ class TestLaunchReceipt:
         assert "Coding agent config" not in result.output
         assert "No managed coding agent config found" in result.output
 
-    def test_quiet_startup_keeps_the_receipt_and_the_fail_open_notice(self, monkeypatch):
+    def test_quiet_startup_hides_the_receipt_but_normal_launch_shows_it(self, monkeypatch):
+        """Scenario: a workspace config applies, once in a Sandbox's quiet ug and once locally.
+        Expected: only the local launch prints the receipt; the cloud launcher prints its own."""
+        managed = {"update_time": "2026-12-01T09:00:00Z", "enabled_agents": {"claude": {}}}
+        with _launch_policy_patches(managed):
+            local = runner.invoke(app, ["claude"])
+        monkeypatch.setenv(ui.QUIET_STARTUP_ENV, "1")
+        with _launch_policy_patches(managed):
+            quiet = runner.invoke(app, ["claude"])
+        assert local.exit_code == 0 and quiet.exit_code == 0, quiet.output
+        assert "Coding agent config:" in local.output
+        assert "Coding agent config:" not in quiet.output
+
+    def test_quiet_startup_keeps_the_fail_open_notice(self, monkeypatch):
         """Scenario: a Sandbox's ug launches with quiet startup, and no config is published.
-        Expected: the receipt still prints, and the fail-open notice prints as a warning."""
+        Expected: the fail-open notice prints as a warning."""
         monkeypatch.setenv(ui.QUIET_STARTUP_ENV, "1")
         with _launch_policy_patches(None):
             result = runner.invoke(app, ["claude"])

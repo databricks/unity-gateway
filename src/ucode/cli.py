@@ -5230,7 +5230,9 @@ def _launch_tool(
         elif not coding_agent_config_feature_disabled:
             print_important("No managed coding agent config found; using your own settings")
         if applied_receipt is not None:
-            print_important(
+            # A Sandbox launcher reads the receipt from the probe and prints its own match line,
+            # so quiet startup hides this one.
+            print_note(
                 f"Coding agent config: {applied_receipt['workspace']} "
                 f"{receipt_revision(applied_receipt)}"
             )

@@ -2225,7 +2225,7 @@ def test_force_agent_config_is_not_sent_when_unset(fake, monkeypatch):
 
 def test_important_notes_stay_visible_under_quiet_startup(monkeypatch, capsys):
     """Scenario: a Sandbox's ug runs with quiet startup.
-    Expected: notes marked important (fail-open notices, coding agent config receipts) still print,
+    Expected: notes marked important (fail-open notices) still print,
     on stderr when asked, while ordinary notes stay hidden."""
     monkeypatch.setenv(ui.QUIET_STARTUP_ENV, "1")
     ui.print_note("ordinary note")
