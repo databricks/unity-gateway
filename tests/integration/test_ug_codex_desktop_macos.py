@@ -150,8 +150,16 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
     session = live_session
     marker = fresh_id()
     use_managed_config_fixture(session, "managed_workspace_default")
+    profile = configure_databricks_token_profile(session, workspace)
     session.run(
-        "configure", "--agents", "codex", "--workspace", workspace, "--skip-upgrade", timeout=240
+        "configure",
+        "--agents",
+        "codex",
+        "--profile",
+        profile,
+        "--use-pat",
+        "--skip-upgrade",
+        timeout=240,
     )
     session.run("codex-desktop-smart-routing", "on", "--user")
     approve_only_desktop_routing_hook(session, CHATGPT_CODEX_CLI)
