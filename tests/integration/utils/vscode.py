@@ -562,6 +562,8 @@ class VSCode:
                 return
             self._act("model picker: Escape", lambda: page.keyboard.press("Escape"))
             time.sleep(SETTLE_S / 3)
+        if self.screen()["picker"] is None:
+            return
         raise AssertionError(f"The model picker didn't close; last screen {self.screen()}")
 
     def _search_picker(self, label: str) -> None:

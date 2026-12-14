@@ -8,7 +8,6 @@ export interface Turn {
   readonly messages: readonly vscode.LanguageModelChatRequestMessage[];
   readonly tools: readonly vscode.LanguageModelChatTool[];
   readonly toolRequired: boolean;
-  /** The reasoning effort to ask for, else the model's default. */
   readonly effort?: string;
 }
 

@@ -28,7 +28,6 @@ export interface ModelSetting {
   readonly api: (typeof APIS)[number];
   readonly maxInputTokens?: number;
   readonly maxOutputTokens?: number;
-  /** The reasoning efforts the model accepts, lowest first. */
   readonly reasoningEfforts?: readonly string[];
 }
 
@@ -79,7 +78,6 @@ export const reasoningEffortSchema = (efforts: readonly string[]) => ({
   },
 });
 
-/** The effort the user picked for `model`, if it's one the model accepts. */
 export const selectedEffort = (model: ModelSetting, options: unknown): string | undefined => {
   const effort = (options as { modelConfiguration?: { reasoningEffort?: unknown } } | undefined)?.modelConfiguration?.reasoningEffort;
   return typeof effort === "string" && model.reasoningEfforts?.includes(effort) ? effort : undefined;

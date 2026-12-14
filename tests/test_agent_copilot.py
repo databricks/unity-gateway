@@ -1097,7 +1097,7 @@ class TestRenderProvidersConfig:
                 "capabilities": {
                     "supports": {
                         "reasoningEffort": True,
-                        "reasoning_effort": ["low", "medium", "high", "xhigh"],
+                        "reasoning_effort": ["none", "low", "medium", "high", "xhigh"],
                     }
                 },
             },
@@ -2737,9 +2737,11 @@ class TestReasoningEfforts:
             ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "anthropic", None),
             ("system.ai.gpt-5", "responses", ("minimal", "low", "medium", "high")),
             ("system.ai.gpt-5-mini", "responses", ("minimal", "low", "medium", "high")),
-            ("system.ai.gpt-5-1", "responses", ("low", "medium", "high")),
-            ("system.ai.gpt-5-5", "responses", ("low", "medium", "high", "xhigh")),
-            ("gpt-5.4-mini", "responses", ("low", "medium", "high", "xhigh")),
+            ("system.ai.gpt-5-1", "responses", ("none", "low", "medium", "high")),
+            ("system.ai.gpt-5-5", "responses", ("none", "low", "medium", "high", "xhigh")),
+            ("gpt-5.4-mini", "responses", ("none", "low", "medium", "high", "xhigh")),
+            ("system.ai.gpt-5-pro", "responses", ("high",)),
+            ("gpt-5-chat-latest", "responses", None),
             ("system.ai.gpt-5-5-pro", "responses", ("medium", "high", "xhigh")),
             ("system.ai.gpt-6-2-sol", "responses", ("low", "medium", "high", "xhigh", "max")),
             ("system.ai.o3", "responses", ("low", "medium", "high")),
@@ -2764,6 +2766,7 @@ class TestReasoningEffortClamper:
         copilot.reasoning_effort_clamper(
             [
                 copilot.CopilotModel(GPT, "responses"),
+                copilot.CopilotModel("system.ai.gpt-6-2-sol", "responses"),
                 copilot.CopilotModel("system.ai.claude-sonnet-4-6", "anthropic"),
                 copilot.CopilotModel("system.ai.glm-5-3", "completions"),
             ]
@@ -2785,6 +2788,10 @@ class TestReasoningEffortClamper:
         ] == {"effort": "high"}
         minimal = json.dumps({"model": GPT, "reasoning": {"effort": "minimal"}})
         assert json.loads(self.clamp("/ai-gateway/mlflow/v1/responses", minimal.encode()))[
+            "reasoning"
+        ] == {"effort": "low"}
+        none = json.dumps({"model": "system.ai.gpt-6-2-sol", "reasoning": {"effort": "none"}})
+        assert json.loads(self.clamp("/ai-gateway/mlflow/v1/responses", none.encode()))[
             "reasoning"
         ] == {"effort": "low"}
 

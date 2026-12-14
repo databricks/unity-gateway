@@ -381,18 +381,19 @@ def reasoning_efforts(model: CopilotModel) -> tuple[str, ...] | None:
     if _O_SERIES_PATTERN.match(name):
         return _effort_ladder("high")
     version = _GPT_VERSION_PATTERN.match(name)
-    if version is None or "codex" in name:
+    if version is None or "codex" in name or "-chat" in name:
         return None
     release = (int(version.group(1)), int(version.group(2) or 0))
     if release < (5, 0):
         return None
     if name.endswith("-pro") or "-pro-" in name:
-        return _effort_ladder("xhigh", "medium")
+        return ("high",) if release == (5, 0) else _effort_ladder("xhigh", "medium")
     if release == (5, 0):
         return _effort_ladder("high", "minimal")
     if release == (5, 1):
-        return _effort_ladder("high")
-    return _effort_ladder("xhigh") if release <= (5, 5) else _effort_ladder("max")
+        return ("none", *_effort_ladder("high"))
+    # Whether 5.6+ accepts `none` depends on the variant.
+    return ("none", *_effort_ladder("xhigh")) if release <= (5, 5) else _effort_ladder("max")
 
 
 def reasoning_effort_supports(efforts: tuple[str, ...]) -> dict[str, Any]:
@@ -403,13 +404,14 @@ def reasoning_effort_supports(efforts: tuple[str, ...]) -> dict[str, Any]:
 
 
 def clamp_reasoning_effort(effort: str, efforts: tuple[str, ...]) -> str:
-    """The highest of ``efforts`` that isn't above ``effort``, else the lowest; ``none`` and
-    unknown values stay as they are."""
+    """The highest of ``efforts`` that isn't above ``effort``, else the lowest."""
     order = REASONING_EFFORT_ORDER
-    if effort in efforts or effort == "none" or effort not in order:
+    if effort in efforts or effort not in order:
         return effort
-    below = [level for level in efforts if order.index(level) < order.index(effort)]
-    return below[-1] if below else efforts[0]
+    # `none` turns reasoning off, so a level never moves down to it.
+    levels = [level for level in efforts if level != "none"] or list(efforts)
+    below = [level for level in levels if order.index(level) < order.index(effort)]
+    return below[-1] if below else levels[0]
 
 
 def reasoning_effort_clamper(catalog: Iterable[CopilotModel]) -> Callable[[str, bytes], bytes]:

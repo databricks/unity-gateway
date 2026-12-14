@@ -89,7 +89,6 @@ class PluginModel:
     vision: bool = False
     # False stops the runtime from sending `reasoning_effort`; None keeps its default.
     reasoning_effort: bool | None = None
-    # The levels the picker offers, lowest first.
     reasoning_efforts: tuple[str, ...] = ()
 
 

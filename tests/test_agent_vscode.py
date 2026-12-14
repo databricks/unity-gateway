@@ -250,7 +250,7 @@ class TestConfigure:
                 "name": "gpt-5.5",
                 "family": "gpt-5.5",
                 "api": "responses",
-                "reasoningEfforts": ["low", "medium", "high", "xhigh"],
+                "reasoningEfforts": ["none", "low", "medium", "high", "xhigh"],
             },
             {"id": "gpt-4.1", "name": "gpt-4.1", "family": "gpt-4.1", "api": "completions"},
         ]
