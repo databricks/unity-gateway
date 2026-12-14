@@ -294,6 +294,8 @@ model restrictions still apply. Approve only
 that handler in Desktop, then quit and reopen Desktop. `off` and `ug revert` remove only the
 owned handler; `--global` is rejected because native Desktop hooks are user-only. See
 [Codex Desktop subagent Smart Routing](docs/codex-desktop-smart-routing.md).
+Routed agent instructions begin with `Smart Router · Selected: <model>` so the created-agent
+details identify the selection. Native v1 still assigns the agent's nickname.
 
 For macOS and Windows MDM deployment, run `ug configure --agents claude --global --workspace <url>`
 with a preinstalled shared runtime (on macOS, machine writes request `sudo` when needed; on

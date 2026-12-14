@@ -3283,3 +3283,6 @@ candidate-only catalogs, repair of expanded UG-owned catalogs, foreign-catalog p
 transactional rollback. Bundled-only models are excluded from the picker; bundled metadata remains
 available to configured candidates. No integration test claims native Desktop launch,
 hook approval, or live router availability.
+Routing-visibility component checks require native notice fields and a selected-model prefix in
+the child assignment, preserving the original task and its audit identity. Native v1 nicknames
+remain unchanged. This does not establish the prefix or notice rendering on macOS Desktop.

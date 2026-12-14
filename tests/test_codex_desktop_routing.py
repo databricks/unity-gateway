@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 import shlex
@@ -280,7 +281,11 @@ def test_hidden_native_alias_is_usable_for_routed_gpt(device, routed, monkeypatc
     result = CliRunner().invoke(cli.app, argv[3:], input=json.dumps(transcript(device)))
     assert result.exit_code == 0, result.output
     assert requests
-    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["model"] == "gpt-6.1-sol"
+    output = json.loads(result.stdout)
+    updated = output["hookSpecificOutput"]["updatedInput"]
+    assert updated["model"] == "gpt-6.1-sol"
+    assert updated["message"].splitlines()[0] == "Smart Router · Selected: gpt-6.1-sol"
+    assert "gpt-6.1-sol" in output["systemMessage"]
 
 
 @pytest.mark.parametrize("model_list_key", ["sources", "model_services"])
@@ -755,10 +760,39 @@ def test_real_native_payload_routes_using_transcript_and_preserves_input(
     result = invoke_hook(payload)
     assert result.exit_code == 0, result.output
     updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
-    assert updated == {**payload["tool_input"], "model": CHILD}
+    assert_visible_spawn(updated, payload["tool_input"], CHILD)
     assert routed[0][1]["policy_version"] is None
     assert routed[0][1]["latest_user_instruction"] is None
     assert (device.home / "config.toml").read_bytes() == parent
+
+
+def test_routed_desktop_spawn_exposes_selected_model_and_reason(device, routed):
+    payload = transcript(device)
+    payload["tool_input"]["message"] = "Read /tmp/日本語.txt.\nReturn only its contents: café.\n"
+    original = copy.deepcopy(payload["tool_input"])
+    result = invoke_hook(payload)
+    assert result.exit_code == 0, result.output
+    output = json.loads(result.stdout)
+    notice = output["systemMessage"]
+    assert "Unity Gateway Smart Router" in notice
+    assert CHILD in notice
+    assert "selected" in notice
+    assert output["hookSpecificOutput"]["permissionDecisionReason"] == notice
+    assert_visible_spawn(output["hookSpecificOutput"]["updatedInput"], original, CHILD)
+    assert payload["tool_input"] == original
+    decision = json.loads(routing.DECISIONS_PATH.read_text())
+    assert decision["task_sha256"] == hashlib.sha256(original["message"].encode()).hexdigest()
+    assert decision["task_length"] == len(original["message"])
+
+
+def assert_visible_spawn(updated, original, model):
+    label, separator, assignment = updated["message"].partition("\n\n")
+    assert label == f"Smart Router · Selected: {model}"
+    assert separator and assignment == original["message"]
+    assert {k: v for k, v in updated.items() if k != "message"} == {
+        **{k: v for k, v in original.items() if k != "message"},
+        "model": model,
+    }
 
 
 def test_explicit_child_model_keeps_native_choice_without_classification(device, routed):
@@ -786,7 +820,7 @@ def test_desktop_routing_is_independent_of_cli_model_pins(device, routed, monkey
     result = invoke_hook(payload)
     assert result.exit_code == 0, result.output
     updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
-    assert updated == {**payload["tool_input"], "model": CHILD}
+    assert_visible_spawn(updated, payload["tool_input"], CHILD)
     assert routed
 
 
@@ -1513,7 +1547,7 @@ def test_installed_hook_dispatch_preserves_native_fallback(
     if state == "enabled":
         assert routed
         updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
-        assert updated == {**payload["tool_input"], "model": CHILD}
+        assert_visible_spawn(updated, payload["tool_input"], CHILD)
     else:
         assert result.stdout == ""
         assert not routed

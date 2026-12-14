@@ -710,17 +710,24 @@ def route_hook(
         token = token_loader(host, profile, use_pat)
         if not token:
             return None
-        return route_pre_tool_use(
+        output = route_pre_tool_use(
             payload,
             workspace=host,
             token=token,
             available_models=available,
             audit_decision=True,
-            show_notice=False,
+            show_notice=True,
             native_models=native_models,
             subagent_only=True,
             route_is_current=lambda: current_native_models() == native_models,
         )
+        if output is not None:
+            # Native v1 previews the assignment but chooses its own agent nickname.
+            updated = output["hookSpecificOutput"]["updatedInput"]
+            updated["message"] = (
+                f"Smart Router · Selected: {updated['model']}\n\n{tool_input['message']}"
+            )
+        return output
     except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
         logging.getLogger(__name__).debug("Desktop routing unavailable; preserving native input")
         return None

@@ -6,6 +6,13 @@ parent model, configure Auto, or enable native v2 collaboration. The only suppor
 v1 plaintext spawn messages. Leave the child's model unspecified to let the router
 choose; an explicitly named child model keeps that native choice.
 
+Routed child instructions start with `Smart Router · Selected: <native model id>`, followed by
+the complete original assignment. This puts the selection in Desktop's created-agent instructions
+preview. Native v1 chooses nicknames such as “Gauss”; UG does not rename those cards. The hook
+also emits the model and routing reason in its native notice fields; notice placement depends on
+the Desktop build. The label reports the selected model, while native completion establishes
+that the child ran successfully. Disabled, unsupported, and unsuccessful routing adds no label.
+
 Configure Codex first, then enable the user-level hook:
 
 ```bash
