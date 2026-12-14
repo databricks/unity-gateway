@@ -3281,12 +3281,13 @@ fallbacks are exercised with temporary files. Missing-catalog preparation runs t
 with an isolated native-command seam, including managed current/legacy model restrictions,
 candidate-only catalogs, repair of expanded UG-owned catalogs, foreign-catalog preservation, and
 transactional rollback. Bundled-only models are excluded from the picker; bundled metadata remains
-available to configured candidates. No integration test claims native Desktop launch,
-hook approval, or live router availability. The manual macOS journey in
-`../docs/codex-desktop-smart-routing.md` extends the installed Desktop workflow to approve only
-the owned handler, read the selected-model assignment, require completed child output, verify the
-correlated native child model, and check disabled and router-failure fallback. It is not executed
-by CI; a run that cannot control the router leaves the failure leg to component coverage only.
+available to configured candidates. The macOS Desktop journey now extends the installed app
+workflow: it approves only UG's owned `PreToolUse` handler through Codex's native hooks browser,
+requires a readable selected-model assignment, completes a real child file read, and correlates
+the decision with the native child model. It also verifies that an explicit child model bypasses
+routing and that `off` preserves native delegation without a new decision. The manual journey in
+`../docs/codex-desktop-smart-routing.md` remains the user-level procedure, including a
+controlled router-failure fallback that the automated journey does not force.
 Routing-visibility component checks require native notice fields and a selected-model prefix in
 the child assignment, preserving the original task and its audit identity. Native v1 nicknames
 remain unchanged. This does not establish the prefix or notice rendering on macOS Desktop.

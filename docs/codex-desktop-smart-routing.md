@@ -93,7 +93,9 @@ do not press `t` at the top-level hook list, which trusts every hook.
 
 ### Native verification journey
 
-This is a manual macOS journey; the automated suites do not claim native approval or rendering.
+This is the manual macOS procedure. The repository's macOS integration journey automates native
+handler approval, routed child completion, explicit-model bypass, and off fallback; this section
+adds the user-level controlled router-failure check.
 Use a workspace with at least two routable models, select a parent model, and complete onboarding
 before starting. Create an unpredictable input:
 

@@ -1,16 +1,125 @@
 """User-authored skill input and native rollout evidence for the desktop journeys."""
 
+import re
 import time
 import tomllib
 from pathlib import Path
 
 from .agents.codex import completed_task_models
 from .evidence import agent_sessions, is_child_session
+from .terminal import AgentTerminal, codex_session_footer_shown, codex_trust_dialog_shown
 
 MCP_SERVICE = "system.ai.web_search"
 MCP_SERVER = "system-ai-web_search"
 SKILL_NAME = "ug-desktop-search"
 SEARCH_APPROVAL = f'Allow the {MCP_SERVER} MCP server to run tool "web_search"?'
+ROUTING_SELECTION_LABEL = "Smart Router · Selected:"
+
+
+def _desktop_row_text(row: list[str]) -> str:
+    return "\n".join(str(value) for value in row[1:] if value is not None)
+
+
+def wait_for_desktop_text(app, predicate, description: str, timeout: float = 120):
+    """Wait for predicate over any visible macOS Desktop accessibility row."""
+    deadline = time.monotonic() + timeout
+    while True:
+        tree = app.read_tree()
+        matches = [row for row in tree if predicate(_desktop_row_text(row))]
+        if matches:
+            return matches
+        if time.monotonic() >= deadline:
+            app.session.record(f"{app.name}-tree.json", {"waiting_for": description, "tree": tree})
+            raise AssertionError(f"{app.name} never showed {description}")
+        time.sleep(2)
+
+
+def selected_desktop_model(app, timeout: float = 120) -> str:
+    """Read the native model ID from the routed-child assignment preview."""
+    rows = wait_for_desktop_text(
+        app,
+        lambda text: ROUTING_SELECTION_LABEL in text,
+        "the routed child's selected-model preview",
+        timeout,
+    )
+    text = "\n".join(_desktop_row_text(row) for row in rows)
+    match = re.search(rf"{re.escape(ROUTING_SELECTION_LABEL)}\s*(\S+)", text)
+    assert match, text
+    app.session.record("desktop-routing-selection.json", {"rows": rows, "model": match.group(1)})
+    return match.group(1)
+
+
+def wait_for_desktop_file_task(app, session, task, timeout: float = 300) -> None:
+    """Complete a Desktop file task, approving only its read-only tool if asked."""
+    deadline = time.monotonic() + timeout
+    approved = False
+    while True:
+        tree = app.read_tree()
+        text = "\n".join(_desktop_row_text(row) for row in tree)
+        allow_buttons = [
+            row
+            for row in tree
+            if row[0] == "AXButton" and any(label in row[1:] for label in {"Allow once", "Allow"})
+        ]
+        if allow_buttons and not approved:
+            assert len(allow_buttons) == 1 and task.filename in text, {
+                "buttons": allow_buttons,
+                "task": task.filename,
+                "tree": tree,
+            }
+            button = allow_buttons[0]
+            label = next(value for value in button[1:] if value in {"Allow once", "Allow"})
+            app.click("AXButton", label)
+            approved = True
+        if task.completed(session, "codex", child=True) and task.completed(
+            session, "codex", child=False
+        ):
+            return
+        if time.monotonic() >= deadline:
+            app.session.record(
+                f"{app.name}-tree.json", {"waiting_for": task.filename, "tree": tree}
+            )
+            raise AssertionError(f"The desktop app never completed {task.filename}")
+        time.sleep(2)
+
+
+def approve_only_desktop_routing_hook(session, codex_binary: Path) -> None:
+    """Trust only UG's Desktop routing hook through Codex's native hooks browser."""
+    with AgentTerminal(session, "codex", [str(codex_binary)], "codex-desktop-hook-approval") as tui:
+        tui.wait_for(
+            lambda text: codex_trust_dialog_shown(text, session.cwd) or "Hooks need review" in text,
+            "the native hook review",
+            timeout=180,
+        )
+        if codex_trust_dialog_shown(tui.visible, session.cwd):
+            tui.send("\r", "trust the disposable project")
+            tui.wait_for(lambda text: "Hooks need review" in text, "the native hook review")
+        tui.choose("Hooks need review", "Review hooks")
+        tui.wait_for(
+            lambda text: "Lifecycle hooks" in text and "PreToolUse" in text,
+            "the native hooks browser",
+            timeout=120,
+        )
+        tui.choose("Lifecycle hooks", "PreToolUse")
+        tui.wait_for(
+            lambda text: "--desktop-routing-v1" in text,
+            "the UG Desktop routing handler",
+            timeout=120,
+        )
+        tui.send("t", "trust only the UG Desktop routing handler")
+        tui.wait_for(
+            lambda text: "Trusted" in text and "--desktop-routing-v1" in text,
+            "per-handler trust confirmation",
+            timeout=30,
+        )
+        tui.send("\x1b", "return to the hook events")
+        tui.send("\x1b", "close the hooks browser")
+        tui.wait_for(
+            lambda text: codex_session_footer_shown(text, session.cwd),
+            "the Codex prompt after per-handler approval",
+            timeout=120,
+        )
+        tui.exit_normally()
 
 
 def configure_databricks_token_profile(session, workspace: str) -> str:

@@ -2775,8 +2775,10 @@ decision is returned. This diagnostic coverage does not prove routing service he
 Codex Desktop v1 component coverage is in `test_codex_desktop_routing.py`. It uses temporary
 native `config.toml`/catalog and `hooks.json` files and covers exact catalog precedence (excluding
 the UG CLI profile), canonical model filtering, native Desktop identity guards, hook ownership,
-edited-hook preservation, workspace/home provenance, and malformed-file failures. These tests do
-not launch Desktop or approve native hooks. Control commands also preserve both hook and
+edited-hook preservation, workspace/home provenance, and malformed-file failures. The macOS
+integration journey launches the real Desktop app, approves only UG's owned handler through the
+native hooks browser, and correlates a completed child file read with its selected native model;
+explicit-model and off fallbacks also run there. Control commands also preserve both hook and
 preference files, reporting unchanged state when dry-run or machine-wide scope suppresses writes.
 Missing-catalog cases run the real catalog builder with an isolated native-command seam, covering
 validation, hidden canonical aliases, existing catalog preservation, managed current/legacy model
