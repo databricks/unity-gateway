@@ -1954,6 +1954,37 @@ def test_columns_request_is_applied_once_and_never_reaches_the_agent(raw, expect
     assert result.returncode == 0, result.stderr
 
 
+def test_phase_timings_print_once_when_requested(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    monkeypatch.setenv(cloud.TIMING_ENV, "1")
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    timings = [line for line in result.output.splitlines() if line.startswith("Timings: ")]
+    assert len(timings) == 1
+    names = [name for name, _seconds in re.findall(r"([a-z-]+) (\d+\.\d)s", timings[0])]
+    assert {"create", "ssh-endpoint", "probe", "auth", "policy-verify", "agent", "delete"} <= set(
+        names
+    )
+    assert names[-1] == "total"
+
+
+def test_phase_timings_are_silent_unless_requested(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    monkeypatch.delenv(cloud.TIMING_ENV, raising=False)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert "Timings:" not in result.output
+
+
+def test_phase_timings_still_print_when_the_launch_fails(fake, monkeypatch):
+    interactive(monkeypatch)
+    monkeypatch.setenv(cloud.TIMING_ENV, "1")
+    fake.credentials_missing = True
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 1
+    assert "Timings: " in result.output and " total " in result.output
+
+
 def test_status_spinner_is_interactive_only(fake, monkeypatch):
     spinner = Mock(side_effect=lambda message: contextlib.nullcontext())
     monkeypatch.setattr(cloud.ui, "spinner", spinner)

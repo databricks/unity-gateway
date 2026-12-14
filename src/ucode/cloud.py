@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from collections import deque
 from collections.abc import Iterator
@@ -543,8 +544,10 @@ def _launch_default_agent(ctx: typer.Context) -> None:
         # Scripts and CI get the help, not a Sandbox they cannot talk to.
         typer.echo(ctx.get_help())
         raise typer.Exit()
-    t = resolve(ctx)
-    launch(ctx, _default_agent(t), t)
+    timer = _PhaseTimer()
+    with timer.reporting(), timer.phase("resolve"):
+        t = resolve(ctx)
+    launch(ctx, _default_agent(t), t, timer=timer)
 
 
 def resolve(ctx: typer.Context) -> Target:
@@ -1376,6 +1379,43 @@ def _say(message: str) -> None:
         pass
 
 
+TIMING_ENV = "UG_CLOUD_TIMING"
+
+
+class _PhaseTimer:
+    """Wall-clock time per launch phase, printed once to stderr when UG_CLOUD_TIMING=1.
+
+    A phase that repeats (ug install runs in two places) adds to its earlier total.
+    """
+
+    def __init__(self) -> None:
+        self.enabled = os.environ.get(TIMING_ENV) == "1"
+        self._started = time.monotonic()
+        self._totals: dict[str, float] = {}
+        self._depth = 0
+
+    @contextlib.contextmanager
+    def phase(self, name: str) -> Iterator[None]:
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            self._totals[name] = self._totals.get(name, 0.0) + time.monotonic() - started
+
+    @contextlib.contextmanager
+    def reporting(self) -> Iterator[None]:
+        """Print the timings when the outermost launch scope exits, on success or failure."""
+        self._depth += 1
+        try:
+            yield
+        finally:
+            self._depth -= 1
+            if self._depth == 0 and self.enabled:
+                parts = [f"{name} {seconds:.1f}s" for name, seconds in self._totals.items()]
+                parts.append(f"total {time.monotonic() - self._started:.1f}s")
+                _say(f"Timings: {' · '.join(parts)}")
+
+
 def _stderr_attached() -> bool:
     """Whether stderr is a terminal. A single seam so tests can run the terminal-only path."""
     return sys.stderr.isatty()
@@ -1491,8 +1531,18 @@ def _terminal_hint(agent: str, region: list[str]) -> str:
     return 'Interactive launch needs a terminal. For headless Codex work use: ug cloud codex exec "task".'
 
 
-def launch(ctx: typer.Context, agent: str, t: Target | None = None) -> None:
-    t = t or resolve(ctx)
+def launch(
+    ctx: typer.Context, agent: str, t: Target | None = None, *, timer: _PhaseTimer | None = None
+) -> None:
+    timer = timer or _PhaseTimer()
+    with timer.reporting():
+        if t is None:
+            with timer.phase("resolve"):
+                t = resolve(ctx)
+        _start(ctx, agent, t, timer)
+
+
+def _start(ctx: typer.Context, agent: str, t: Target, timer: _PhaseTimer) -> None:
     args = list(ctx.args)
     if args[:1] == ["--"]:
         args.pop(0)
@@ -1517,7 +1567,7 @@ def launch(ctx: typer.Context, agent: str, t: Target | None = None) -> None:
     if not headless and not _terminal_attached():
         raise typer.BadParameter(_terminal_hint(agent, region))
     with _termination_signals():
-        _run(t, agent, args, region, headless=headless)
+        _run(t, agent, args, region, headless=headless, timer=timer)
 
 
 def _reconcile_created(t: Target, name: str) -> str | None:
@@ -1551,7 +1601,15 @@ def _delete_owned(t: Target, sid: str) -> bool:
     return True
 
 
-def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless: bool) -> None:
+def _run(
+    t: Target,
+    agent: str,
+    args: list[str],
+    region: list[str],
+    *,
+    headless: bool,
+    timer: _PhaseTimer,
+) -> None:
     sid: str | None = t.sandbox
     session: str | None = None
     resumed = False
@@ -1565,13 +1623,17 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
     cleanup = contextlib.ExitStack()  # Temp files for the ug build this launch installs.
     try:
         # Before any Sandbox exists, so a refusal here creates nothing to clean up.
-        local_receipt = _local_policy(t, agent)
+        with timer.phase("local-policy"):
+            local_receipt = _local_policy(t, agent)
         ug_label = (
             "Matching Sandbox ug to yours..."
             if t.ug_version.kind == "local"
             else f"Installing Sandbox ug {t.ug_version}..."
         )
-        with _status_spinner(ug_label, show_progress and t.ug_version.kind != "image"):
+        with (
+            timer.phase("ug-install"),
+            _status_spinner(ug_label, show_progress and t.ug_version.kind != "image"),
+        ):
             try:
                 ug_plan = cloud_version.resolve_plan(t.ug_version, cleanup)
             except cloud_version.VersionSpecError as exc:
@@ -1589,7 +1651,7 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
         if not sid:
             created_name = f"{SANDBOX_NAME_PREFIX}-{agent}-{uuid.uuid4().hex[:8]}"
             try:
-                with _status_spinner("Creating Sandbox...", show_progress):
+                with timer.phase("create"), _status_spinner("Creating Sandbox...", show_progress):
                     data = json.loads(create_sandbox(t, created_name))
             except BaseException as exc:
                 # Any failure after the create request may still have made a Sandbox.
@@ -1610,7 +1672,8 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
                 )
             owned = sid
             typer.echo(f"Sandbox: {sid}", err=True)
-        endpoint = ssh_endpoint(t, sid)
+        with timer.phase("ssh-endpoint"):
+            endpoint = ssh_endpoint(t, sid)
 
         def run_in_sandbox(
             script: str, *, timeout: int = 300, stdin_path: Path | None = None
@@ -1630,7 +1693,7 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
 
         managed = False
         if ug_plan is not None:
-            with _status_spinner(ug_label, show_progress):
+            with timer.phase("ug-install"), _status_spinner(ug_label, show_progress):
                 remote_ug = cloud_version.ensure_remote_ug(run_in_sandbox, ug_plan)
             managed = remote_ug.managed
             how = {
@@ -1642,7 +1705,7 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
                 "matched": "already matched",
             }[remote_ug.how]
             typer.echo(f"Sandbox ug {remote_ug.version} ({how})", err=True)
-        with _status_spinner("Checking Sandbox...", show_progress):
+        with timer.phase("probe"), _status_spinner("Checking Sandbox...", show_progress):
             status = remote_status(t, endpoint, managed=managed)
         reached = True
         if managed and not status.executable.endswith(cloud_version.MANAGED_UG_SUFFIX):
@@ -1659,8 +1722,10 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
                 "This Sandbox image's ug predates ug cloud-probe. Using the compatibility "
                 "startup; upgrade ug in the image to remove this warning."
             )
-        status = ensure_remote_auth(t, endpoint, agent, status, managed=managed)
-        _verify_sandbox_policy(local_receipt, status, managed=managed)
+        with timer.phase("auth"):
+            status = ensure_remote_auth(t, endpoint, agent, status, managed=managed)
+        with timer.phase("policy-verify"):
+            _verify_sandbox_policy(local_receipt, status, managed=managed)
         if resumed and agent == "claude" and session:
             _require_saved_transcript(t, endpoint, sid, session)
         if status.protocol > cloud_probe.PROBE_PROTOCOL:
@@ -1694,11 +1759,12 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
             # Stay alive to clean up after the child exits; interactive launches run a session.
             # A terminal's stdin has nothing to forward, and Claude waits seconds for piped
             # input before warning; real piped input is the agent's and stays forwarded.
-            exit_code = run(
-                endpoint.argv(remote, tty=False),
-                env=t.env(),
-                stdin=subprocess.DEVNULL if _terminal_attached() else None,
-            ).returncode
+            with timer.phase("agent"):
+                exit_code = run(
+                    endpoint.argv(remote, tty=False),
+                    env=t.env(),
+                    stdin=subprocess.DEVNULL if _terminal_attached() else None,
+                ).returncode
             if exit_code == 255 and (excerpt := _log_excerpt(endpoint)):
                 _say(excerpt)
         else:
@@ -1724,7 +1790,7 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
             # Spawn the session instead of exec-ing into it, so the hints can print locally
             # after it ends — on a normal exit and on a lost connection alike — without
             # wrapping on a narrow terminal (a remote printf inherits the TUI's columns).
-            with _session_terminal():
+            with timer.phase("agent"), _session_terminal():
                 try:
                     session_process = popen(endpoint.argv(remote, tty=True))
                 except OSError:
@@ -1767,7 +1833,8 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
         # A second signal must not abort the delete or the Sandbox hints.
         with _cleanup_signals():
             if owned and (headless or not handed_off):
-                deleted = _delete_owned(t, owned)
+                with timer.phase("delete"):
+                    deleted = _delete_owned(t, owned)
                 exit_code = exit_code or (0 if deleted else 1)
             elif sid and sid != owned and not session_hints:
                 if reached:
