@@ -8,11 +8,17 @@ from pathlib import Path
 import pytest
 from databricks.sdk.errors import DatabricksError, NotFound
 
-from tests.integration.utils.evidence import FileTask, assert_subagent_routed
+from tests.integration.utils.agents.claude import is_child_session, parent_tool_calls
+from tests.integration.utils.evidence import (
+    FileTask,
+    agent_sessions,
+    assert_subagent_routed,
+)
 from tests.integration.utils.managed import MANAGED_CONFIGS_PATH, assert_no_managed_config
 from tests.integration.utils.model_discovery import (
     assert_claude_system_models_in_picker,
     assert_codex_default_models,
+    claude_model_in_picker,
 )
 from tests.integration.utils.terminal import TerminalProcess
 from ucode.smart_routing.config import SUBAGENT_AUTO_V0_CLAUDE_ONLY
@@ -37,6 +43,7 @@ from .helpers.evidence import (
     assert_inference_evidence,
     canonical_model,
     claude_file_task,
+    message_text,
     served_inference_request,
     task_inference_request,
 )
@@ -108,8 +115,16 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
 
     @pytest.fixture
     def request_recorder(self, live_session):
-        with TuiRequestRecorder(self.workspace.config.host) as recorder:
-            yield recorder
+        recorder = TuiRequestRecorder(self.workspace.config.host)
+        failure = None
+        try:
+            with recorder:
+                yield recorder
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            recorder.record_evidence(live_session, failure)
 
     @pytest.fixture
     def family_defaults(self, live_session):
@@ -341,6 +356,108 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                 session, request_recorder, checkpoint, CODEX, provider, task
             )
             tui.exit_normally()
+
+    @pytest.mark.claude
+    @pytest.mark.tui
+    def test_ug_claude_gemini_messages_completes_file_task(self, live_session, request_recorder):
+        """Scenario: discover a Messages-compatible Gemini and run a Claude Code file task.
+
+        Expected: Claude's native picker offers Gemini; that model reads the hidden
+        file value in print mode, with paired successful Messages inference and no routing.
+        """
+        session = live_session
+        request_recorder.configure_session(
+            session,
+            [
+                "configure",
+                "--agents",
+                CLAUDE,
+                "--model-location",
+                "system.ai",
+                "--skip-upgrade",
+                "--disable-databricks-ai-tools",
+            ],
+        )
+        with Terminal(session, "gemini-messages-discovery", [CLAUDE]) as tui:
+            tui.boot()
+
+            def gemini_visible(screen):
+                if not session.claude_gateway_cache_ready():
+                    return False
+                models = session.claude_gateway_models("gemini-messages-catalog")
+                gemini = [
+                    model
+                    for model in models
+                    if canonical_model(model["id"]).startswith("system.ai.gemini-")
+                ]
+                assert gemini, "Claude's system.ai Messages discovery must advertise Gemini"
+                return any(
+                    claude_model_in_picker(screen, model["id"], model.get("display_name"))
+                    for model in gemini
+                )
+
+            screen = tui.open_model_picker(model_visible=gemini_visible)
+            models = session.claude_gateway_models("gemini-messages-catalog")
+            gemini_models = [
+                model["id"]
+                for model in models
+                if canonical_model(model["id"]).startswith("system.ai.gemini-")
+                and claude_model_in_picker(screen, model["id"], model.get("display_name"))
+            ]
+            assert gemini_models, "Claude's native model picker must show a discovered Gemini"
+            native_model = min(gemini_models, key=canonical_model)
+            session.record(
+                "gemini-messages-model.json",
+                {"model": canonical_model(native_model), "native_model": native_model},
+            )
+            tui.exit_normally()
+        task = claude_file_task(session)
+        evidence = SessionEvidence(session.home, CLAUDE)
+        checkpoint = request_recorder.checkpoint()
+        request_recorder.prepare_launch()
+        try:
+            result = session.run(
+                CLAUDE,
+                "--",
+                "-p",
+                task.prompt,
+                "--output-format",
+                "json",
+                "--allowedTools",
+                "Read",
+                "--model",
+                native_model,
+                timeout=240,
+            )
+        finally:
+            sessions = agent_sessions(session, CLAUDE)
+            session.record("gemini-messages-native.json", sessions)
+        task.assert_headless_answer(CLAUDE, result)
+        assert evidence.completed(task), "No completed native turn matched the Gemini file task"
+        assert_claude_headless_model(result, native_model)
+        reads = parent_tool_calls(sessions, {"Read"})
+        file_reads = {
+            call_id
+            for call_id, call in reads.items()
+            if call.get("input", {}).get("file_path") == str(session.cwd / task.filename)
+        }
+        assert file_reads, reads
+        assert any(
+            part.get("type") == "tool_result"
+            and part.get("tool_use_id") in file_reads
+            and not part.get("is_error")
+            and task.value in message_text(part.get("content"))
+            for path, records in sessions.items()
+            if not is_child_session(path, records)
+            for record in records
+            if record.get("type") == "user"
+            and isinstance(record.get("message", {}).get("content"), list)
+            for part in record["message"]["content"]
+        ), "No successful native Read result contained the hidden file value"
+        assert_inference_evidence(
+            request_recorder, checkpoint, CLAUDE, task, native_model, parent_schema="system.ai"
+        )
+        session.assert_not_routed()
 
     @pytest.mark.claude
     @pytest.mark.parametrize("model_owner", ["ug", "claude"])

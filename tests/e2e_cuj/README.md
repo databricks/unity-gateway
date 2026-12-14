@@ -64,6 +64,25 @@ uv run pytest -c tests/e2e_cuj/pytest.ini --confcutdir=tests/e2e_cuj \
   --collect-only tests/e2e_cuj
 ```
 
+## Gemini Messages in CUJ7
+
+CUJ7's `test_ug_claude_gemini_messages_completes_file_task` configures Claude Code
+through the public CLI, opens its native picker, and requires `system.ai.gemini-*`
+in its discovery cache and a numbered native picker row. It selects the first
+visible canonical Gemini ID alphabetically and runs a print-mode file task.
+Success requires the hidden answer, a matched
+successful native Read/result, selected-model output tokens, paired Messages HTTP
+200 responses, and no routing. Discovery, selection, native records, and HTTP
+protocol/timing artifacts are retained, including on failure. The catalog uses
+`gemini-messages-catalog.json`, separate from the terminal discovery record. CUJ3's unsupported
+`ug_e2e.models.gemini_flash` remains excluded. Collection and offline checks do
+not establish a live pass.
+
+The journey reads CUJ7's existing unmanaged workspace and `system.ai` catalog; it
+never changes remote configuration or the CUJ3 fixtures. Missing Gemini support
+fails instead of skipping or selecting another family. It uses the existing
+CUJ7 session, recorder, native transcript, and file-task helpers.
+
 ## Model sources in CUJ9
 
 During the Bedrock Runtime cutover, CUJ2 and CUJ9 accept either the existing Anthropic

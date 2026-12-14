@@ -880,6 +880,10 @@ offline cases reject any other prompt changes and retain exact Codex matching.
 Offline CUJ cases also cover Codex delegated-turn completion and task-request matching;
 see `../e2e_cuj/README.md` for the evidence requirements.
 
+CUJ7 covers Claude Code discovery, a visible Gemini picker row, and a completed
+Messages file task. See the [Gemini Messages journey](../e2e_cuj/README.md#gemini-messages-in-cuj7)
+for its evidence requirements and fixture boundary.
+
 The [catalog discovery journey](../e2e_cuj/README.md) uses the CUJ3 workspace to check
 agent-compatible pickers (including GPT Luna for both agents), schema exclusions, configured
 defaults, and real inference, including an explicit Claude headless task on GPT Luna.

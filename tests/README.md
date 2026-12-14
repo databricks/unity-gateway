@@ -1134,6 +1134,10 @@ missing tool results, and a follow-up set with no real resume or with more than 
 resumed child. Run it with
 Claude 2.1.314+; description-only component checks do not prove continuation.
 
+CUJ7 covers Claude Code discovery, a visible Gemini picker row, and a completed
+Messages file task. See the [Gemini Messages journey](e2e_cuj/README.md#gemini-messages-in-cuj7)
+for its evidence requirements and fixture boundary.
+
 CUJ3 expects GPT Luna in both agents' catalogs and pickers, including Claude's gateway alias,
 and covers an explicit Claude headless task on that model.
 Its Claude decoy catalog includes both Claude and Codex decoys; neither belongs in the scoped picker.
