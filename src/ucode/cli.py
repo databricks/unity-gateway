@@ -7082,7 +7082,7 @@ def _require_shared_installation() -> None:
         if sys.platform == "win32"
         else " For example, as root: `UV_TOOL_DIR=/usr/local/unity-gateway/tools "
         "UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR=/usr/local/unity-gateway/python "
-        "uv tool install git+https://github.com/databricks/unity-gateway` (see scripts/mdm)."
+        "uv tool install unity-gateway` (see scripts/mdm)."
     )
     raise RuntimeError(
         "`ug configure --global` writes settings every user's agents run, but this ug "
@@ -7239,46 +7239,137 @@ def web_cmd() -> None:
         print_note("Could not open a browser. Open the URL above manually.")
 
 
+def _prefetch_tool(requirement: str) -> subprocess.CompletedProcess[str]:
+    """Resolve, fetch and cache a requirement without touching the installed tools.
+
+    ``uv tool run`` fetches and builds the requirement into uv's cache through the
+    same index and certificate settings as the install, so a network, proxy, TLS or
+    missing-release failure is caught before the legacy tool is removed.
+    """
+    return subprocess_cross_os.run(
+        ["uv", "tool", "run", "--from", requirement, "ug", "--version"],
+        env=tls.uv_environment(),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _install_tool(requirement: str, *, force: bool) -> subprocess.CompletedProcess[str]:
+    """Install a tool distribution, re-resolving even when it is already installed.
+
+    ``--reinstall`` guarantees re-provisioning moves to the latest (or pinned)
+    release; ``--force`` takes over the entry-point shims when the tool that owns
+    them is being replaced.
+    """
+    command = ["uv", "tool", "install", *(["--force"] if force else []), "--reinstall", requirement]
+    return subprocess_cross_os.run(
+        command,
+        env=tls.uv_environment(),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _uninstall_tool(distribution: str) -> subprocess.CompletedProcess[str]:
+    return subprocess_cross_os.run(
+        ["uv", "tool", "uninstall", distribution],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _migrate_legacy_tool(legacy_distribution: str, requirement: str) -> bool:
+    """Replace a legacy-named install with the current distribution.
+
+    The requirement is fetched into uv's cache first (without touching the installed
+    tools), so a network, proxy, TLS or missing-release failure aborts before
+    anything changes. The legacy tool owns the ``ug``/``ucode`` shims, so it is then
+    uninstalled before the new install takes them over; the install runs with
+    ``--force --reinstall`` for the same reason. Returns True when the legacy tool
+    was removed -- a clean migration. False means the uninstall failed, in which
+    case the guidance is printed immediately (before the install and verification,
+    so it shows even when a later step fails) and the caller must not suggest
+    ``uv tool uninstall`` for the legacy name: that would remove the shims the new
+    install owns. Re-running the same ``--force --reinstall`` install is always safe.
+    """
+    prefetch = _prefetch_tool(requirement)
+    if prefetch.returncode != 0:
+        detail = _upgrade_failure_detail(prefetch)
+        print_err(
+            f"Upgrade failed: could not fetch {requirement}{f': {detail}' if detail else '.'}"
+        )
+        print_note("The existing installation was left unchanged.")
+        raise typer.Exit(1)
+    removal = _uninstall_tool(legacy_distribution)
+    removed = removal.returncode == 0
+    if not removed:
+        detail = _upgrade_failure_detail(removal)
+        # Printed before the install and verification so the guidance shows even
+        # when a later step fails; each line short (print_note crops to width).
+        print_note(
+            f"Removing the legacy `{legacy_distribution}` tool failed"
+            f"{f': {detail}' if detail else '.'}"
+        )
+        print_note("The legacy tool record remains installed alongside the new release.")
+        print_note(f"Do not run `uv tool uninstall {legacy_distribution}` now: that would remove")
+        print_note("the shims the new install owns. Re-running")
+        print_note(f"`uv tool install --force --reinstall {requirement}` is always safe.")
+    # --force takes over the shims even when the uninstall failed; the notes above
+    # tell the caller the legacy entry is still installed.
+    result = _install_tool(requirement, force=True)
+    if result.returncode != 0:
+        detail = _upgrade_failure_detail(result)
+        print_err(
+            f"Upgrade failed (exit code {result.returncode}){f': {detail}' if detail else '.'}"
+        )
+        if removed:
+            print_err(f"The legacy `{legacy_distribution}` tool was removed.")
+            print_note(f"Recover by running `uv tool install --force --reinstall {requirement}`.")
+        else:
+            print_note("The existing installation was left unchanged.")
+        raise typer.Exit(1)
+    return removed
+
+
 @app.command("upgrade", rich_help_panel="Manage")
-def upgrade_cmd() -> None:
-    """Upgrade ug to the latest version from GitHub."""
+def upgrade_cmd(
+    from_git: bool = typer.Option(
+        False,
+        "--from-git",
+        help="Upgrade to the latest build on GitHub main instead of the latest PyPI release.",
+    ),
+) -> None:
+    """Upgrade ug to the latest release from PyPI."""
     legacy_distribution = "ucode"
     current_distribution = "unity-gateway"
     git_url = "git+https://github.com/databricks/unity-gateway"
     installed_distribution = _installed_cli_distribution()
-    upgrade_requirement = f"{installed_distribution} @ {git_url}"
-    migrated = False
+    # Installing the PyPI distribution replaces an existing install from any source
+    # (uv keys tools by package name), so a git-based install migrates in place;
+    # `uv tool upgrade` would re-resolve from the install's original git source.
+    source = f"{current_distribution} @ {git_url}" if from_git else current_distribution
+    legacy = installed_distribution == legacy_distribution
+    # Verification runs only when the migration replaced the tool that owns the
+    # ug/ucode shims; a plain upgrade of an already-current install can't break them.
     legacy_removed = False
 
     print_section("Upgrade")
-    print_kv("Source", git_url)
+    print_kv("Source", git_url if from_git else "PyPI (latest release)")
     print_kv("Installed distribution", installed_distribution)
     try:
-        result = subprocess_cross_os.run(
-            ["uv", "tool", "install", "--reinstall", upgrade_requirement],
-            env=tls.uv_environment(),
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            if installed_distribution == legacy_distribution and _is_distribution_cutover(result):
-                print_note(
-                    "The package is now distributed as `unity-gateway`; migrating this installation."
-                )
-                subprocess_cross_os.run(
-                    ["uv", "tool", "uninstall", legacy_distribution],
-                    check=True,
-                )
-                legacy_removed = True
-                subprocess_cross_os.run(
-                    ["uv", "tool", "install", "--force", git_url],
-                    env=tls.uv_environment(),
-                    check=True,
-                )
-                migrated = True
-                installed_distribution = current_distribution
-            else:
+        if legacy:
+            # Shared by both sources: the legacy tool owns the shims, so it is
+            # uninstalled first and the new install runs with --force --reinstall.
+            legacy_removed = _migrate_legacy_tool(legacy_distribution, source)
+            # The shims were replaced whether or not the uninstall succeeded; only
+            # claim success once ug and ucode are verified on PATH.
+            _verify_upgraded_commands()
+        else:
+            result = _install_tool(source, force=False)
+            if result.returncode != 0:
                 detail = _upgrade_failure_detail(result)
                 print_err(
                     f"Upgrade failed (exit code {result.returncode})"
@@ -7286,33 +7377,23 @@ def upgrade_cmd() -> None:
                 )
                 print_note("The existing installation was left unchanged.")
                 raise typer.Exit(1)
-
-        if migrated:
-            _verify_upgraded_commands()
     except typer.Exit:
         raise
     except FileNotFoundError:
         print_err("`uv` was not found on PATH. Install uv to upgrade ug.")
-        raise typer.Exit(1) from None
-    except subprocess.CalledProcessError as exc:
-        if legacy_removed:
-            print_err(
-                "The legacy `ucode` tool was removed, but installing `unity-gateway` failed "
-                f"(exit code {exc.returncode})."
-            )
-            print_note(f"Recover by running `uv tool install --force {git_url}`.")
-        else:
-            print_err(f"Upgrade failed (exit code {exc.returncode}); `ucode` was not removed.")
         raise typer.Exit(1) from None
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
         raise typer.Exit(1) from None
 
-    if migrated:
+    if legacy and legacy_removed:
         print_success("Migrated to `unity-gateway`; both `ug` and `ucode` are working")
     else:
-        print_success(f"{installed_distribution} upgraded; both `ug` and `ucode` are working")
+        print_success(
+            f"{current_distribution if legacy else installed_distribution} upgraded; "
+            "both `ug` and `ucode` are working"
+        )
 
 
 def _installed_cli_distribution() -> str:
@@ -7326,20 +7407,6 @@ def _installed_cli_distribution() -> str:
     # Source checkouts and unusual installers may expose neither distribution.
     # Use the current distribution name and let uv report an actionable error.
     return "unity-gateway"
-
-
-def _is_distribution_cutover(result: subprocess.CompletedProcess[str]) -> bool:
-    """Recognize uv's specific error when source metadata changes distribution name."""
-    output = f"{result.stdout or ''}\n{result.stderr or ''}".lower()
-    return all(
-        marker in output
-        for marker in (
-            "metadata name",
-            "unity-gateway",
-            "does not match given name",
-            "ucode",
-        )
-    )
 
 
 def _upgrade_failure_detail(result: subprocess.CompletedProcess[str]) -> str:

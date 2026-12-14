@@ -397,6 +397,23 @@ class TestPluginRows:
         assert [m.reasoning_effort for m in (*claude.models, *gpt.models)] == [None, None]
         assert [m.vision for m in claude.models] == [True]
 
+    def test_claude_and_gpt_models_offer_their_reasoning_efforts(self):
+        claude, gpt, open_models = copilot_app.desired_providers(WORKSPACE, CATALOG).plugin
+
+        assert [m.reasoning_efforts for m in claude.models] == [("low", "medium", "high", "max")]
+        assert [m.reasoning_efforts for m in gpt.models] == [
+            ("none", "low", "medium", "high", "xhigh")
+        ]
+        assert [m.reasoning_efforts for m in open_models.models] == [()]
+        claude_rows, gpt_rows, open_rows = (rows.models for rows in _app_providers())
+        assert [row.get("supportedReasoningEfforts") for row in claude_rows] == [
+            ["low", "medium", "high", "max"]
+        ]
+        assert [row.get("supportedReasoningEfforts") for row in gpt_rows] == [
+            ["none", "low", "medium", "high", "xhigh"]
+        ]
+        assert [row.get("supportedReasoningEfforts") for row in open_rows] == [None]
+
 
 def test_unregister_deletes_only_ugs_providers(app):
     app.providers["mine"] = {"id": "mine", "name": "Databricks Claude", "kind": "anthropic"}

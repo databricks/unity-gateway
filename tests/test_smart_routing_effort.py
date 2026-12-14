@@ -141,11 +141,18 @@ class TestCodexSpawnToolEffort:
             # Hosted models keep the router's native level: GLM/Kimi take `max`
             # without `xhigh`, and DeepSeek takes both, so nothing maps to xhigh.
             ("system.ai.glm-5-2", "max"),
+            ("system.ai.glm-5-2-fast", "max"),
             ("system.ai.glm-5-3", "max"),
+            ("system.ai.glm-5-3-datadog", "max"),
             ("system.ai.glm-5-3-flash", "max"),
+            ("system.ai.glm-5-3-flash-fast", "max"),
             ("system.ai.kimi-k3", "max"),
+            ("system.ai.kimi-k3-1-pro", "max"),
+            ("system.ai.kimi-k3.1-pro", "max"),
+            ("system.ai.databricks-kimi-k3-1-pro-fast", "max"),
             ("system.ai.deepseek-v4-1-flash", "max"),
             ("system.ai.deepseek-v4-1-flash-1017", "max"),
+            ("system.ai.databricks-deepseek-v4-1-flash-1017-fast", "max"),
             # A GPT-5+ model the catalog does not list gets no effort on the spawn.
             ("system.ai.gpt-5-6-luna", None),
         ],
@@ -163,6 +170,10 @@ class TestCodexSpawnToolEffort:
             ("system.ai.my-custom-model", "max"),
             ("system.ai.my-custom-model", "high"),
             ("system.ai.gpt-4o", "max"),
+            ("custom.schema.kimi-k3", "max"),
+            ("kimi-k3.prod.custom", "max"),
+            ("eu/kimi-k3", "max"),
+            ("system.ai.kimi-k30", "max"),
         ],
     )
     def test_codex_effort_skips_models_without_reasoning(self, model, effort):

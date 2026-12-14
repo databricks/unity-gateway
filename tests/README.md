@@ -590,7 +590,7 @@ an app that is already installed. Native Cowork CI still requires completed infe
 
 Native macOS Cowork inference is covered by `cowork-inference-macos` in
 `.github/workflows/integration.yml`, alongside the Windows job. On a disposable
-`macos-15-intel` runner it installs signed Claude Desktop 4.23118.0, configures
+`macos-15-large` runner it installs signed Claude Desktop 4.23118.0, configures
 installed UG through its CLI, and asserts a completed exact-answer task through macOS
 Accessibility for the Claude Databricks Hosted and Anthropic relay MPS sources
 (see `scripts/cowork-inference/README.md`). Both jobs block the
@@ -840,8 +840,9 @@ drawn as cards above the parent's next reply in call order (replies drawn before
 never used, calls still routing waiting for a later reply, cards kept across a turn that
 ends while a background agent runs and dropped on abort), distinct IDs for identical tasks,
 nothing above the prompt, pending row and turn-spinner routing timers, and disabled/failed
-routing. They do not establish live
-parallel-agent TUI or gateway coverage.
+routing. Brief tests cover fresh task-file reads, session changes, aborts, routing toggles,
+and user text copied from an inspection. Python tests cover the inspection provenance signal.
+These checks do not establish live parallel-agent TUI or gateway coverage.
 
 The bottom-bar regression in the native mod suite checks the spawn's returned child ID
 against its transcript animal name, reverse completion order, a model-only spawn override,
@@ -1192,6 +1193,9 @@ delegated-owner markers, the complete workflow with its truncation self-heal, co
 delivery, the fail-closed behavior for unreadable or marker-corrupt skills, and the
 hash-bound contract the library extracts. The actual bundled skill
 is checked for both contract delivery and the absence of an unsupported capability claim.
+`test_codex_smart_routing_v2.py` checks root-model cleanup and recording on the first turn,
+including failed selection and missing-prompt behavior. `test_codex_routing.py` checks that
+an expensive reviewer is denied and logged without leaving a pending decision.
 The proxy tests exercise a local relay with a simulated upstream gateway;
 none of these component checks is a live Codex, gateway, or quality run.
 
@@ -1847,6 +1851,8 @@ The model-forwarding cases fix Codex's reported version at 0.165.0 so managed ro
 does not depend on an agent installed on the test runner.
 `test_smart_router.py` also runs each agent's orchestrator hook in a fresh Python
 process and requires enabled workflow context, covering hook-startup import cycles.
+Reviewer-outage component tests preserve the spawn while pricing is unavailable, including
+pending/failed refreshes, and decline the same fallback once root pricing is known.
 `test_codex_config.py` distinguishes native options and their
 values from positional prompts and utility subcommands. It reuses UG's model/config
 syntax instead of mirroring all native options. Other options with separate values
@@ -1973,8 +1979,13 @@ quiet window. Another models Claude Code 2.1.325, which reads 64 or more bytes t
 together as a paste: clearing a long held prompt and typing `/model` must still run as keys,
 also when that fake stops reading partway through the clear. A held prompt that is exactly one
 `<pasted_content>` marker pair is replayed as its body, since Claude Code wraps the replay paste
-again; any other prompt is replayed unchanged. These are component checks; live first-prompt
-routing on a pinned Claude Code version is not executed here.
+again; any other prompt is replayed unchanged. Socket component checks cover ownership before
+and during first-prompt routing, disabled holds, unreadable records, invalid Unicode, release after
+failed record or socket cleanup, and continued routing when hold-record writes fail. A failed first
+attempt releases the prompt and does not route later prompts. Portable ownership tests cover
+platforms without AF_UNIX.
+These are component checks; live first-prompt routing on a pinned Claude Code version is not
+executed here.
 
 Codex version tests cover one longer probe after an inconclusive cached result. Supported
 versions can pass that probe; old, unparseable, or repeatedly timed-out versions still fail
@@ -3095,7 +3106,9 @@ collaboration receipts, disabled turns, first-prompt baselines,
 nested spawns, model changes while children run, extra cost, workspace/session isolation,
 absent child events, cold-resume suppression, malformed snapshots, recovery after
 collector startup failures, footer write failures and queue overflow, delayed controls
-reads, and missing/expired rates. Asynchronous footer polls retry transient read-sharing errors
+reads, missing/expired rates, and reuse of workspace prices across app-server launches with a
+partial cache miss. Unpriced services are cached per workspace until expiry; failed fetches are not.
+Asynchronous footer polls retry transient read-sharing errors
 within their unchanged four-second deadline, preserve persistent permission errors, and still fail
 invalid JSON immediately. Fresh-session checks use one polled snapshot for both identity and values.
 `test_codex_metadata.py` checks registered hook receipts, opt-in raw events,
