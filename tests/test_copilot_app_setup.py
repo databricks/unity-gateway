@@ -320,11 +320,9 @@ class TestSeatRelayProvider:
 
         assert configured == [1]
         out = _out(capsys)
-        assert (
-            "routing its GitHub Copilot models through copilot-seats (managed copilotInferenceUrl)"
-            in out
-        )
-        assert "machine-wide" in out
+        assert "GitHub Copilot seat relay: on, through copilot-seats" in out
+        assert "machine-wide" not in out
+        assert "Start a chat" not in out
         result = desktop_setup.copilot_app_status(STATE, provider="copilot-seats", location=None)
         assert result.row == "plugin installed, models through copilot-seats (copilotInferenceUrl)"
         assert result.warnings == ()

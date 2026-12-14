@@ -822,16 +822,7 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
     version = copilot_app_version()
     if inference:
         if inference_problem is None:
-            print_kv(
-                "GitHub Copilot app",
-                f"routing its GitHub Copilot models through {provider} (managed copilotInferenceUrl)",
-            )
-            print_note(
-                "GitHub Copilot's managed copilotInferenceUrl is machine-wide: the GitHub Copilot "
-                "app, Copilot CLI and VS Code on this machine now send their built-in model turns "
-                f"to ug's relay for {provider}, for every user of this machine (the relay serves "
-                "only you). Start a chat in the app and pick a GitHub Copilot model."
-            )
+            print_success(f"GitHub Copilot seat relay: on, through {provider}")
             return
         print_kv("GitHub Copilot app", "installed ug's plugin, but the app can't use it yet")
         print_warning(

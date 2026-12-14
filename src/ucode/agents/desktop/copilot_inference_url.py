@@ -97,6 +97,13 @@ def _ours_port(url: object, config: copilot_seat_relay.RelayConfig | None) -> in
     return int(port)
 
 
+MACHINE_WIDE_NOTE = (
+    f"GitHub Copilot's managed {URL_KEY} is machine-wide: the app, Copilot CLI and VS Code "
+    "send their built-in GitHub Copilot model turns to ug's seat relay, for every user of "
+    "this machine (the relay serves only you)."
+)
+
+
 def _ours(url: object, config: copilot_seat_relay.RelayConfig | None) -> bool:
     return _ours_port(url, config) is not None
 
@@ -191,13 +198,5 @@ def status() -> InferenceStatus:
             f"GitHub Copilot's managed {URL_KEY} doesn't point at ug's seat relay, so the GitHub "
             f"Copilot app's own models go to GitHub directly. {rerun}"
         )
-    shared = (
-        (
-            f"GitHub Copilot's managed {URL_KEY} is machine-wide: the app, Copilot CLI and VS Code "
-            "send their built-in GitHub Copilot model turns to ug's seat relay, for every user of "
-            "this machine (the relay serves only you).",
-        )
-        if ours
-        else ()
-    )
+    shared = (MACHINE_WIDE_NOTE,) if ours else ()
     return InferenceStatus(ours and serving, (*extra, *warnings), (*shared, *notes))

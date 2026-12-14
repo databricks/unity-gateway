@@ -214,6 +214,7 @@ def _check_copilot_models() -> Check | None:
 def _check_copilot_app() -> Check | None:
     """The GitHub Copilot app's view of ug's plugin, when Copilot is configured and the app is
     installed: its version, the plugin, its models and what the app refused."""
+    from ucode.agents.desktop import copilot_inference_url
     from ucode.agents.desktop import setup as desktop_setup
 
     state = load_state()
@@ -243,6 +244,8 @@ def _check_copilot_app() -> Check | None:
     if blocks:
         return Check("GitHub Copilot app", "warn", detail)
     healthy = "models registered" in detail or "models through " in detail
+    if copilot_inference_url.MACHINE_WIDE_NOTE in app.notes:
+        detail += f". {copilot_inference_url.MACHINE_WIDE_NOTE}"
     return Check("GitHub Copilot app", "ok" if healthy else "info", detail)
 
 

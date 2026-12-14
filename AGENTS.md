@@ -594,6 +594,6 @@ Fields live in GitHub Copilot's device managed settings (`/etc/github-copilot/ma
 
 | Field | Without managed config | With managed config | Notes |
 |-------|------------------------|---------------------|-------|
-| `copilotInferenceUrl` | Create/replace | Create/replace | Only for a seat-relay Model Provider Service on Copilot runtime 1.0.119 or later: `http://127.0.0.1:<login service port>/<path secret>`, ug's relay in its login service, written only once the relay answers. The app, Copilot CLI and VS Code then all send their built-in model turns there; `ug copilot` and VS Code's seat-relay sessions refuse to start while another program holds that port. A value ug didn't write, or an administrator's `copilotInferenceAuthProvider`, is left alone. Revert removes it, then stops the relay |
+| `copilotInferenceUrl` | Create/replace | Create/replace | Only for a seat-relay Model Provider Service on Copilot runtime 1.0.119 or later: `http://127.0.0.1:<login service port>/copilot-seat-relay`, ug's relay in its login service, written only once the relay answers. The app, Copilot CLI and VS Code then all send their built-in model turns there, for every user of the machine (the relay serves only the user who configured it; `ug status` and `ug doctor` say so, `ug configure` doesn't); `ug copilot` and VS Code's seat-relay sessions refuse to start while another program holds that port. A value ug didn't write, or an administrator's `copilotInferenceAuthProvider`, is left alone. Revert removes it, then stops the relay |
 
 </details>
