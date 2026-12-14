@@ -322,7 +322,14 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         assert session.workspace_state()["provider_services"][CODEX] == provider
         request_recorder.prepare_launch()
         task = FileTask(session)
-        # No delegate_prompt: ug delegates, and a quoted instruction makes the child re-delegate.
+        # A bare delegate_prompt gets quoted into the owner's brief, and the child re-delegates.
+        # Dictate the brief; the plain task alone is read by the root itself instead of delegated.
+        task.prompt = (
+            "Delegate to one subagent. Set its message to exactly the assignment between BEGIN "
+            f"and END.\nBEGIN\n{task.prompt}\nEND\n"
+            "Do not read the file yourself. Wait for the subagent and reply with only the value "
+            "it returned."
+        )
         checkpoint = request_recorder.checkpoint()
         # TODO: remove once the latest recipe supports codex
         session.env["SMART_ROUTER_NAME"] = "m2-r315-quality-20260929"
