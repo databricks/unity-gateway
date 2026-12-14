@@ -2195,13 +2195,16 @@ def write_tool_config(
             # Withdraw stale allow-list keys written by an older ug while keeping any baseline or
             # admin-authored values intact.
             ug_picker = managed_settings_snapshots.ug_picker or {}
-            baseline = managed_settings_snapshots.original_before_ug or {}
-            for key in _LEGACY_ALLOW_LIST_KEYS:
-                if key in ug_picker and merged.get(key) == ug_picker[key]:
-                    if key in baseline:
-                        merged[key] = baseline[key]
-                    else:
-                        merged.pop(key, None)
+            if ug_picker:
+                baseline = managed_settings_snapshots.original_before_ug or {}
+                for key in _LEGACY_ALLOW_LIST_KEYS:
+                    if key in ug_picker and merged.get(key) == ug_picker[key]:
+                        if key in baseline:
+                            merged[key] = baseline[key]
+                        else:
+                            merged.pop(key, None)
+            else:
+                _warn_unrecorded_allow_list(merged, managed_settings_snapshots)
         sync_smart_routing_hooks(merged, state, enabled=False)
         if _explicit_configure and not auto_configuration_enabled(managed_manifest):
             from ucode.agents.claude_auto import remove_auto_configuration

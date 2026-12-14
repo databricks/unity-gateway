@@ -265,6 +265,8 @@ def test_claude_model_lifecycle(harness):
     assert [o["model"] for o in private["modelPicker"]["options"]] == CLAUDE_A, private
     assert "availableModels" not in managed
     assert "enforceAvailableModels" not in managed
+    assert "availableModels" not in private
+    assert "enforceAvailableModels" not in private
     assert managed["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"] == CLAUDE_A[0] + "[1m]", managed
     assert managed["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"] == CLAUDE_A[1] + "[1m]", managed
     assert managed["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == CLAUDE_A[2], managed

@@ -2994,7 +2994,7 @@ class TestWriteToolConfigManagedSettings:
             "managed_configs": {
                 "claude": {
                     "keys": [
-                        *[([key]) for key in claude.CLAUDE_MANAGED_PICKER_KEYS],
+                        *([key] for key in claude.CLAUDE_MANAGED_PICKER_KEYS),
                         ["availableModels"],
                         ["enforceAvailableModels"],
                     ]
@@ -3857,6 +3857,65 @@ class TestWriteToolConfigManagedSettings:
         assert [o["model"] for o in upgraded["modelPicker"]["options"]] == static_models
         assert "availableModels" not in upgraded
         assert "enforceAvailableModels" not in upgraded
+
+    def test_upgrade_keeps_admin_passthrough_matching_legacy_ug_allow_list(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        static_models = ["system.ai.claude-opus-4-8"]
+        state = {"workspace": WS, "codex_models": [], "claude_static_models": static_models}
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        doc = json.loads(managed_path.read_text())
+        doc["availableModels"] = static_models
+        doc["enforceAvailableModels"] = True
+        managed_path.write_text(json.dumps(doc), encoding="utf-8")
+        managed_files.record_ug_picker(
+            "claude",
+            {
+                "availableModels": static_models,
+                "enforceAvailableModels": True,
+                "modelPicker": doc["modelPicker"],
+            },
+        )
+        # Admin explicitly opts into the same allow-list value that an older ug recorded:
+        # passthrough runs after legacy withdrawal so the admin's keys survive intact.
+        state[claude.SETTINGS_PASSTHROUGH_STATE_KEY] = {
+            "availableModels": static_models,
+            "enforceAvailableModels": True,
+        }
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        upgraded = json.loads(managed_path.read_text())
+        assert upgraded["availableModels"] == static_models
+        assert upgraded["enforceAvailableModels"] is True
+
+    def test_hand_edited_legacy_allow_list_survives_static_list_removal(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        state = {
+            "workspace": WS,
+            "codex_models": [],
+            "claude_static_models": ["system.ai.claude-opus-4-8"],
+        }
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        doc = json.loads(managed_path.read_text())
+        managed_files.record_ug_picker(
+            "claude",
+            {
+                "availableModels": ["system.ai.claude-opus-4-8"],
+                "enforceAvailableModels": True,
+                "modelPicker": doc["modelPicker"],
+            },
+        )
+        doc["availableModels"] = ["system.ai.glm-5-2"]
+        doc["enforceAvailableModels"] = True
+        managed_path.write_text(json.dumps(doc), encoding="utf-8")
+
+        del state["claude_static_models"]
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        written = json.loads(managed_path.read_text())
+        assert written["availableModels"] == ["system.ai.glm-5-2"]
+        assert written["enforceAvailableModels"] is True
 
     def test_static_models_not_written_when_absent(self, monkeypatch):
         # When claude_static_models is not in state, picker fields are not written.
