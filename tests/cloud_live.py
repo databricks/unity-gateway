@@ -84,8 +84,8 @@ def main():
         records.append(record)
         (args.output / f"{name}.json").write_text(json.dumps(record, indent=2))
         for sid in re.findall(STDERR_SANDBOX_RE, stderr):
-            # Only a launch that selected no Sandbox created these; --id/--sandbox runs reuse.
-            if "--sandbox" not in argv and "--id" not in argv:
+            # Only a launch that selected no Sandbox created these; --id runs reuse.
+            if "--id" not in argv:
                 owned.add(sid)
         print(f"{name}: exit {code}, {record['seconds']}s", flush=True)
         if expected is not None:
@@ -133,13 +133,17 @@ def main():
     def launch_new(name, argv, agent):
         """Run a launch that creates a Sandbox, returning its record and the Sandbox it reported."""
         before = set(_sandboxes(args.profile))
-        record = call(name, argv, expected=None)
-        # call() owns every Sandbox the launch reported. One it never reported (a create that
-        # timed out) cannot be told apart from a concurrent launch's, so it is only listed.
-        prefix = f"{SANDBOX_NAME_PREFIX}-{agent}-"
-        for sid, display in _sandboxes(args.profile).items():
-            if sid not in before and sid not in owned and display.startswith(prefix):
-                unattributed.add(sid)
+        try:
+            record = call(name, argv, expected=None)
+        finally:
+            # Also after Ctrl-C or an OSError from call(): a Sandbox this launch created must still
+            # be recorded, even when no record came back for it.
+            # call() owns every Sandbox the launch reported. One it never reported (a create that
+            # timed out) cannot be told apart from a concurrent launch's, so it is only listed.
+            prefix = f"{SANDBOX_NAME_PREFIX}-{agent}-"
+            for sid, display in _sandboxes(args.profile).items():
+                if sid not in before and sid not in owned and display.startswith(prefix):
+                    unattributed.add(sid)
         match = re.search(STDERR_SANDBOX_RE, record["stderr"])
         assert match, f"{name}: no 'Sandbox:' line in stderr: {record['stderr'][-1000:]}"
         return record, match[1]
