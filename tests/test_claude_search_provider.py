@@ -19,6 +19,7 @@ from ucode.agents import LaunchOptions, claude
 from ucode.config_io import write_json_file
 from ucode.mcp_web_search import AUTOMATIC_PROVIDER, MANAGED_ENTRY_FLAG, PROVIDER_ENV
 from ucode.state import load_state, save_state
+from ucode.ui import QUIET_STARTUP_ENV
 
 
 @pytest.fixture
@@ -479,3 +480,22 @@ def test_invalid_selection_fails_before_configuration(search_config, monkeypatch
     with pytest.raises(RuntimeError, match="must be"):
         claude.write_tool_config(search_config.state, "claude-model")
     assert claude.claude_code_config_path().read_bytes() == before
+
+
+@pytest.mark.parametrize("quiet", [False, True])
+def test_preserved_web_search_is_a_warning_locally_and_a_quiet_note_in_a_sandbox(
+    search_config, monkeypatch, capsys, quiet
+):
+    """Scenario: Claude's config already has a web_search entry this ug has no record of installing,
+    as in a Sandbox image that registered it before ug's own state existed.
+
+    Expected: the entry is preserved either way; a quiet-startup launch hides the notice."""
+    if quiet:
+        monkeypatch.setenv(QUIET_STARTUP_ENV, "1")
+    before = claude.claude_code_config_path().read_bytes()
+    registered = claude._register_web_search_mcp(
+        "https://example.databricks.com", "m", previous_entry=None
+    )
+    assert registered is False
+    assert claude.claude_code_config_path().read_bytes() == before
+    assert ("Preserving web_search" in capsys.readouterr().out) is not quiet

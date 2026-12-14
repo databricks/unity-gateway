@@ -150,7 +150,7 @@ from ucode.state import (
 from ucode.string_utils import model_picker_label
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ug_headers import published_agent_config_headers_warning
-from ucode.ui import print_note, print_success, print_warning
+from ucode.ui import is_quiet_startup, print_note, print_success, print_warning
 from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     WORKSPACE_ID_ENV_VAR,
@@ -1572,10 +1572,13 @@ def _register_web_search_mcp(
         existing is not None
         and (existing != previous_entry or not _generated_search_entry(existing))
     ):
-        print_warning(
+        message = (
             "Preserving web_search: its Claude configuration is unreadable or its entry is not "
             "an unchanged ug-generated registration. Review it before reconfiguring search."
         )
+        # In a Sandbox nobody is there to review it, and the image's own registration is the
+        # expected cause, so a quiet-startup launch notes it instead of warning.
+        (print_note if is_quiet_startup() else print_warning)(message)
         return False
     if existing is not None:
         try:
