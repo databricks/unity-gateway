@@ -31,7 +31,7 @@ from typer.core import TyperCommand, TyperGroup
 
 from ucode import cloud_compat, cloud_probe, cloud_version, ui
 from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
-from ucode.constants import UG_FORCE_AGENT_CONFIG_ENV_VAR
+from ucode.constants import CLOUD_HEADLESS_AUTO_ENV_VAR, UG_FORCE_AGENT_CONFIG_ENV_VAR
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import databricks_cli_path, list_profile_entries
 from ucode.launcher import exec_or_spawn
@@ -804,13 +804,20 @@ def _forwarded_environment() -> list[str]:
 
 
 def modern_launch_argv(
-    agent: str, args: list[str], host: str, executable: str, *, columns: int | None = None
+    agent: str,
+    args: list[str],
+    host: str,
+    executable: str,
+    *,
+    columns: int | None = None,
+    headless_auto: bool = False,
 ) -> list[str]:
     return [
         "env",
         "_UCODE_DISPATCH_ACTIVE=1",
         f"{ui.QUIET_STARTUP_ENV}=1",
         *([f"{ui.COLUMNS_ENV}={columns}"] if columns else []),
+        *([f"{CLOUD_HEADLESS_AUTO_ENV_VAR}=1"] if headless_auto else []),
         *_forwarded_environment(),
         executable,
         agent,
@@ -1803,6 +1810,8 @@ def _run(
                     t.host,
                     status.executable,
                     columns=_stderr_columns() if headless else None,
+                    # The Sandbox's ug decides; an image's ug predates the variable and ignores it.
+                    headless_auto=headless and agent == "claude",
                 ),
                 tty=not headless,
                 managed=managed,

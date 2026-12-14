@@ -2174,6 +2174,27 @@ def test_headless_claude_skips_the_trust_prelude(fake, monkeypatch):
     assert "python3 -c" not in fake.child_commands[0]
 
 
+def test_headless_claude_asks_the_sandbox_ug_for_auto_permission_mode(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert "UCODE_CLOUD_HEADLESS_AUTO=1" in fake.child_commands[0]
+
+
+def test_interactive_claude_does_not_ask_for_auto_permission_mode(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    assert "UCODE_CLOUD_HEADLESS_AUTO" not in fake.session_argv[-1]
+
+
+def test_headless_codex_does_not_ask_for_auto_permission_mode(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "codex", "exec", "hi")
+    assert result.exit_code == 0, result.output
+    assert "UCODE_CLOUD_HEADLESS_AUTO" not in fake.child_commands[0]
+
+
 # Sandbox creation, CLI support and error surfaces.
 
 
