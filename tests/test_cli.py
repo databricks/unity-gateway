@@ -10776,6 +10776,7 @@ class TestCodexCallerCatalog:
         assert len(gateway.probes()) == 1
         assert len(gateway.requests) >= 2
         assert not any("model_catalog_json=" in arg for arg in launches[0])
+        assert "Ignoring the Codex model catalog" in result.output
 
     @pytest.mark.parametrize("form", ["-c", "--config", "--config="])
     def test_last_catalog_override_wins(self, gateways, monkeypatch, tmp_path, form):

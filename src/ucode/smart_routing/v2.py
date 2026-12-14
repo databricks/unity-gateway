@@ -1906,7 +1906,7 @@ def launch_codex(
     configured_model: str | None = None,
     caller_catalog_arg: list[str] | None = None,
 ) -> NoReturn:
-    from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
+    from ucode.agents.args import codex_config_arg, explicit_model_arg_value, has_explicit_model_arg
 
     workspace = state.get("workspace")
     if not workspace:
@@ -1930,14 +1930,12 @@ def launch_codex(
     app_server_launch = is_codex_app_server_launch(tool_args)
     if launch_config is None:
         custom_oauth = state.get("custom_oauth")
+        app_server_default_model = state.get("codex_default_model") or (
+            start_model if caller_catalog_arg and not configured_model else None
+        )
         overlay = render_overlay(
             workspace,
-            (
-                state.get("codex_default_model")
-                or (start_model if caller_catalog_arg and not configured_model else None)
-                if app_server_launch
-                else start_model
-            ),
+            app_server_default_model if app_server_launch else start_model,
             state.get("profile"),
             use_pat=bool(state.get("use_pat")),
             custom_oauth=(custom_oauth if custom_oauth_cli_enabled(custom_oauth) else None),
@@ -2006,6 +2004,17 @@ def launch_codex(
     )
     if caller_catalog_arg:
         overlay.pop("model_catalog_json", None)
+        catalog_path, _ = codex_config_arg(caller_catalog_arg, "model_catalog_json")
+        if catalog_path:
+            rows = read_json_safe(Path(catalog_path).expanduser()).get("models", [])
+            if isinstance(rows, list) and any(
+                isinstance(row, dict) and row.get("multi_agent_tools_in_code_mode") is False
+                for row in rows
+            ):
+                print_warning(
+                    "Some supplied Codex models disable code-mode collaboration; encrypted "
+                    "subagent assignments will keep their requested model."
+                )
     else:
         try:
             catalog_path = overlay.get("model_catalog_json") or custom_catalog_path()

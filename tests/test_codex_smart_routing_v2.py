@@ -1984,7 +1984,7 @@ class TestCustomCatalogModels:
         assert calls[0]["start_model"] == "gpt-6-astra"
 
 
-def test_caller_app_server_uses_catalog_default_without_rewriting(monkeypatch, tmp_path):
+def test_caller_app_server_uses_catalog_default_without_rewriting(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
     monkeypatch.setattr(
         v2, "_codex_routing_catalog", lambda *_args, **_kwargs: pytest.fail("catalog rewritten")
@@ -1997,6 +1997,11 @@ def test_caller_app_server_uses_catalog_default_without_rewriting(monkeypatch, t
 
     monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
     catalog_arg = ["-c", f"model_catalog_json={tmp_path / 'catalog.json'}"]
+    (tmp_path / "catalog.json").write_text(
+        json.dumps(
+            {"models": [{"slug": "main.default.model", "multi_agent_tools_in_code_mode": False}]}
+        )
+    )
     tool_args = ["app-server", "--listen", "ws://127.0.0.1:4310", *catalog_arg]
 
     with pytest.raises(SystemExit):
@@ -2013,6 +2018,7 @@ def test_caller_app_server_uses_catalog_default_without_rewriting(monkeypatch, t
     assert launches[0][-len(tool_args) :] == tool_args
     assert 'model="main.default.model"' in launches[0]
     assert sum("model_catalog_json=" in arg for arg in launches[0]) == 1
+    assert "encrypted subagent assignments" in " ".join(capsys.readouterr().out.lower().split())
 
 
 def test_routed_app_server_receives_caller_catalog_unchanged(monkeypatch, tmp_path):

@@ -5117,6 +5117,10 @@ def _launch_tool(
                 except ValueError:
                     codex_catalog_models = None
             if codex_catalog_arg and not codex_catalog_models:
+                print_warning(
+                    "Ignoring the Codex model catalog because it is invalid or a managed "
+                    "model source takes precedence."
+                )
                 ctx.args = without_codex_config_arg(ctx.args, "model_catalog_json")
         # Managed smart routing overrides individual routing env vars, but not the flag or a known
         # version. Its version is applied right before launch, after the launch options below.
