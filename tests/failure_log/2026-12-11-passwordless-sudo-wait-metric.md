@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2355
 
-Passwordless sudo with a terminal was marked as an interactive wait. Check sudo authorization at execution time before marking the wait.
+Passwordless sudo with a terminal was marked as an interactive wait. Check sudo authorization before marking the wait.

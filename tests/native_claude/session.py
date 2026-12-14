@@ -44,6 +44,7 @@ class Session:
         model="claude-sonnet-4-6",
         managed_settings=None,
         extra_body='{"caller_field":"keep"}',
+        extra_process_env=None,
         plugin_root=None,
         tools=("Agent",),
         enable_header_mod_in_launch=True,
@@ -139,6 +140,10 @@ class Session:
         )
         if nonessential:
             process_env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = nonessential
+        # Add-only: an override could drop fixture essentials like CLAUDE_CODE_MAX_RETRIES.
+        overlap = set(extra_process_env or {}).intersection(process_env)
+        assert not overlap, f"extra_process_env overlaps fixture keys: {sorted(overlap)}"
+        process_env.update(extra_process_env or {})
         self.proc = subprocess.Popen(
             [
                 *command_prefix,

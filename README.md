@@ -331,6 +331,15 @@ omitting the flag keeps the saved choice). An explicit `ug configure` then also 
 restores it only if that deny list wasn't edited since. ug never writes the deny to the managed file.
 Relayed launches are unaffected.
 
+### Default-model reporting for Claude Code
+
+A `ug claude` launch sends `default_model` to the gateway, routed or not. It requires the managed
+recipe mod, which bare or `--global` `ug configure` (or a managed run) installs; `--user` and
+`UG_SKIP_OS_SETTINGS=1` runs install no machine-wide files. The field is the session's configured
+default model — the workspace's managed default, else what Claude's own settings files set — absent
+when none resolves, and a `--model` never feeds it. Relayed launches send it too. The resolution
+rules live in [docs/claude-mod.md](docs/claude-mod.md).
+
 ### TLS certificates behind an inspection proxy
 
 `ug`'s own HTTPS requests verify servers against the operating system's trust store (Keychain on
@@ -836,9 +845,16 @@ Existing subagents keep running with their original attribution; new children,
 including descendants spawned by an old child, get the latest state through the
 spawn hook. Repeating the current state leaves session controls unchanged.
 
-Backend attribution uses JSON in `x-codex-turn-metadata`. Every routed launch adds
-`smart_router_recipe_name`; main turns add `smart_router_state` (`on` or `off`),
-except under a routed `ug codex app-server`, which has no interposer.
+Backend attribution uses JSON in `x-codex-turn-metadata`. A `ug codex` launch adds
+`default_model` — the default model set in Codex's settings: the workspace's published
+default, or the `model` key in Codex's config files (managed config, then ug's profile
+file, then the user's `~/.codex/config.toml`). It is fixed at launch as a static `-c`
+entry (a native `/model` switch never rewrites it), and it is absent when no settings
+model exists — a caller's `-m`/`--model`, a `-c model=` override, a `-p` profile and ug's
+own pins never feed it.
+Every routed launch also adds `smart_router_recipe_name`.
+Main turns add `smart_router_state` (`on` or `off`), except under a routed
+`ug codex app-server`, which has no interposer.
 The hook stamps child task names with `__sr_on` or `__sr_off`, which Codex places in
 `agent_name`. Parse only the final path segment: `/root/old__sr_on/new__sr_off`
 means off for that grandchild. A child's marker takes precedence over main state.

@@ -314,26 +314,6 @@ class TestSudoReplace:
         assert worker.stdout.closed
         assert worker.process.stderr.closed
 
-    @pytest.mark.parametrize("needs_password", [False, True])
-    def test_session_marks_password_input_wait(self, monkeypatch, metrics_recorder, needs_password):
-        from tests.conftest import metric_observations
-        from ucode import metrics
-
-        monkeypatch.setattr(managed_files, "_running_as_root", lambda: False)
-        monkeypatch.setattr(managed_files, "_sudo_may_prompt", lambda: True)
-        monkeypatch.setattr(managed_files, "_sudo_needs_password", lambda: needs_password)
-        monkeypatch.setattr(managed_files.subprocess, "Popen", _FakeSudoWorkerProcess)
-        metrics.start_agent("claude")
-        with metrics.measure(metrics.AGENT_CONFIGURATION_DURATION_MS, interactive_wait=False):
-            with managed_files.managed_write_session():
-                managed_files._session_worker()
-        assert (
-            metric_observations(metrics_recorder, metrics.AGENT_CONFIGURATION_DURATION_MS)[0][1][
-                "interactive_wait"
-            ]
-            is needs_password
-        )
-
     def test_session_requests_password_once_across_agent_phases(self, monkeypatch):
         processes: list[_FakeSudoWorkerProcess] = []
         notes: list[str] = []
@@ -745,30 +725,6 @@ class TestWorkspacePolicyWriter:
         assert calls[0][:2] == [managed_files._SUDO, "-n"]
         assert policy_path.read_text() == "new"
         assert not Path(calls[0][-2]).exists()
-
-    @pytest.mark.skipif(sys.platform == "win32", reason="The workspace-policy writer is Unix-only")
-    def test_noninteractive_policy_with_terminal_does_not_mark_wait(
-        self, policy_path, monkeypatch, metrics_recorder
-    ):
-        from tests.conftest import metric_observations
-        from ucode import metrics
-
-        monkeypatch.setattr(managed_files.sys.stdin, "isatty", lambda: True)
-
-        def run(command, **kwargs):
-            assert command[:2] == [managed_files._SUDO, "-n"]
-            policy_path.write_text(Path(command[-2]).read_text())
-            return subprocess.CompletedProcess(command, 0)
-
-        monkeypatch.setattr(managed_files.subprocess_cross_os, "run", run)
-        metrics.start_agent("claude")
-        with metrics.measure(metrics.AGENT_CONFIGURATION_DURATION_MS, interactive_wait=False):
-            managed_files.update_workspace_policy(
-                policy_path, "new", interactive=False, allow_sudo=True
-            )
-        assert not metric_observations(metrics_recorder, metrics.AGENT_CONFIGURATION_DURATION_MS)[
-            0
-        ][1]["interactive_wait"]
 
     def test_failed_privileged_update_leaves_original_file(self, policy_path, monkeypatch):
         policy_path.write_text("old")

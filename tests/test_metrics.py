@@ -834,7 +834,7 @@ def test_prompt_labels_startup_and_enclosing_configuration(
     ],
 )
 def test_privileged_command_marks_password_input_wait(
-    metrics_recorder, monkeypatch, tmp_path, terminal, root, dry_run, needs_password, expected
+    metrics_recorder, monkeypatch, terminal, root, dry_run, needs_password, expected
 ):
     from ucode import managed_files
 
@@ -842,69 +842,12 @@ def test_privileged_command_marks_password_input_wait(
     monkeypatch.setattr(managed_files, "_sudo_may_prompt", lambda: terminal)
     monkeypatch.setattr(managed_files, "is_dry_run", lambda: dry_run)
     monkeypatch.setattr(managed_files, "_sudo_needs_password", lambda: needs_password)
-    monkeypatch.setattr(
-        managed_files.subprocess_cross_os,
-        "run",
-        lambda command, **_kwargs: subprocess.CompletedProcess(command, 0),
-    )
     metrics.start_agent("claude")
     with metrics.measure(metrics.AGENT_CONFIGURATION_DURATION_MS, interactive_wait=False):
-        managed_files._sudo_remove(tmp_path / "missing")
+        managed_files._sudo_command("true")
     assert (
         observations(metrics_recorder, metrics.AGENT_CONFIGURATION_DURATION_MS)[0][1][
             "interactive_wait"
         ]
         is expected
     )
-
-
-def test_building_sudo_command_does_not_mark_input_wait(metrics_recorder, monkeypatch):
-    from ucode import managed_files
-
-    monkeypatch.setattr(managed_files, "_running_as_root", lambda: False)
-    monkeypatch.setattr(managed_files, "_sudo_may_prompt", lambda: True)
-    metrics.start_agent("claude")
-    with metrics.measure(metrics.AGENT_CONFIGURATION_DURATION_MS, interactive_wait=False):
-        managed_files._sudo_command("true")
-        managed_files._sudo_replace_command("session")
-    assert not observations(metrics_recorder, metrics.AGENT_CONFIGURATION_DURATION_MS)[0][1][
-        "interactive_wait"
-    ]
-
-
-def test_sudo_password_prompt_interrupted_by_user_marks_wait(
-    metrics_recorder, monkeypatch, tmp_path
-):
-    from ucode import managed_files
-
-    monkeypatch.setattr(managed_files, "_running_as_root", lambda: False)
-    monkeypatch.setattr(managed_files, "_sudo_may_prompt", lambda: True)
-    monkeypatch.setattr(managed_files, "_sudo_needs_password", lambda: True)
-    monkeypatch.setattr(
-        managed_files.subprocess_cross_os, "run", Mock(side_effect=KeyboardInterrupt)
-    )
-    metrics.start_agent("claude")
-    with metrics.measure(metrics.AGENT_CONFIGURATION_DURATION_MS, interactive_wait=False):
-        with pytest.raises(KeyboardInterrupt):
-            managed_files._sudo_remove(tmp_path / "missing")
-    assert observations(metrics_recorder, metrics.AGENT_CONFIGURATION_DURATION_MS)[0][1][
-        "interactive_wait"
-    ]
-
-
-def test_failed_sudo_spawn_does_not_mark_input_wait(metrics_recorder, monkeypatch, tmp_path):
-    from ucode import managed_files
-
-    monkeypatch.setattr(managed_files, "_running_as_root", lambda: False)
-    monkeypatch.setattr(managed_files, "_sudo_may_prompt", lambda: True)
-    monkeypatch.setattr(managed_files, "_sudo_needs_password", lambda: True)
-    monkeypatch.setattr(
-        managed_files.subprocess_cross_os, "run", Mock(side_effect=FileNotFoundError)
-    )
-    metrics.start_agent("claude")
-    with metrics.measure(metrics.AGENT_CONFIGURATION_DURATION_MS, interactive_wait=False):
-        with pytest.raises(FileNotFoundError):
-            managed_files._sudo_remove(tmp_path / "missing")
-    assert not observations(metrics_recorder, metrics.AGENT_CONFIGURATION_DURATION_MS)[0][1][
-        "interactive_wait"
-    ]

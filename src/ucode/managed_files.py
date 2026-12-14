@@ -456,7 +456,7 @@ def remove_privileged_tree(root: Path, *, empty_only: bool = False) -> None:
         return
     if root.exists():
         command = ("rmdir", "--", str(root)) if empty_only else ("rm", "-rf", "--", str(root))
-        _run_privileged_command(_sudo_command(*command), capture_output=True, text=True, check=True)
+        subprocess_cross_os.run(_sudo_command(*command), capture_output=True, text=True, check=True)
 
 
 def windows_claude_managed_settings_path() -> Path:
@@ -571,8 +571,9 @@ _sudo_needs_password_cache: bool | None = None
 
 
 def _sudo_needs_password() -> bool:
-    """Check sudo authorization for the password note and interactive-wait metrics.
+    """False when sudo is passwordless, so the "Enter password" note would be misleading.
 
+    Informs that note and interactive-wait metrics; whether and how writes happen is unchanged.
     Skips the probe (and assumes a prompt) on Windows and in dry-run mode, where no sudo is run."""
     global _sudo_needs_password_cache
     if current_os() is OS.WINDOWS or is_dry_run():
@@ -733,6 +734,8 @@ class ManagedFileSnapshots:
     ug_picker: dict | None = None
     # ``[path, value]`` leaves ug last delivered here from the admin's agent_native_settings.
     settings_passthrough: list | None = None
+    # ``[path, value]`` trace leaves ug last wrote here; None when never recorded (older manifest).
+    ug_tracing: list | None = None
 
 
 def managed_file_snapshots(tool: str, parser: ManagedParser) -> ManagedFileSnapshots:
@@ -760,11 +763,13 @@ def managed_file_snapshots(tool: str, parser: ManagedParser) -> ManagedFileSnaps
             return ManagedFileSnapshots(None, None)
         ug_picker = entry.get("ug_picker")
         passthrough = entry.get("settings_passthrough")
+        ug_tracing = entry.get("ug_tracing")
         return ManagedFileSnapshots(
             _parse(_snapshot_text(entry, "backup_file")),
             _parse(_snapshot_text(entry, "last_applied_file")),
             ug_picker if isinstance(ug_picker, dict) else None,
             passthrough if isinstance(passthrough, list) else None,
+            ug_tracing if isinstance(ug_tracing, list) else None,
         )
     except RuntimeError:
         return ManagedFileSnapshots(None, None)
@@ -788,6 +793,24 @@ def record_ug_picker(tool: str, picker: dict) -> None:
         entry["ug_picker"] = picker
     else:
         entry.pop("ug_picker", None)
+    _write_manifest(manifest)
+
+
+def record_ug_tracing(tool: str, leaves: list) -> None:
+    """Record the ``[path, value]`` trace leaves ug just wrote to ``tool``'s managed file.
+
+    Unlike the picker record, an empty list is kept: it tells a later run that ug wrote no trace
+    values, as opposed to an older manifest that never recorded them."""
+    if is_dry_run():
+        return
+    try:
+        manifest = _load_manifest()
+    except RuntimeError:
+        return
+    entry = _manifest_files(manifest).get(tool)
+    if not isinstance(entry, dict) or entry.get("ug_tracing") == leaves:
+        return
+    entry["ug_tracing"] = leaves
     _write_manifest(manifest)
 
 
@@ -1606,6 +1629,25 @@ def _three_way_revert(current: dict, original: dict, last: dict, paths: list) ->
     return reverted
 
 
+def withdraw_ug_written_paths(doc: dict, snapshots: ManagedFileSnapshots, written: list) -> dict:
+    """Withdraw the ``[path, value]`` leaves in ``written`` that ``doc`` still holds unchanged,
+    restoring the pre-ug baseline value; edited or foreign values pass through untouched."""
+    withdrawn = deepcopy(doc)
+    original = snapshots.original_before_ug or {}
+    for leaf in written:
+        if not isinstance(leaf, list) or len(leaf) != 2:
+            continue
+        path = _owned_path(leaf[0])
+        if path is None or _path_value(withdrawn, path) != leaf[1]:
+            continue
+        original_value = _path_value(original, path)
+        if original_value is _MISSING:
+            _delete_path_value(withdrawn, path)
+        else:
+            _set_path_value(withdrawn, path, original_value)
+    return withdrawn
+
+
 @dataclass
 class SettingsPassthrough:
     """An admin's harness-native settings, split into the leaves to deliver and those skipped."""
@@ -1695,6 +1737,7 @@ def apply_settings_passthrough(
     snapshots: ManagedFileSnapshots,
     is_shared_list: Callable[[list[str]], bool] = lambda path: False,
     restore_baseline: bool = True,
+    owned_paths: list[list[str]] | None = None,
 ) -> dict:
     """Write ``passthrough``'s leaves into ``doc`` and withdraw ones the admin has since dropped.
 
@@ -1705,7 +1748,10 @@ def apply_settings_passthrough(
 
     ``previous_leaves`` is the ``[path, value]`` list :meth:`SettingsPassthrough.record` saved last
     time. When ``restore_baseline`` is True, a dropped scalar path is withdrawn by the three-way
-    rule ``ucode revert`` uses; when False, dropped paths are deleted directly.
+    rule ``ucode revert`` uses; when False, dropped paths are deleted directly. ``owned_paths``
+    are paths the caller renders itself this run: a dropped leaf overlapping one is left for the
+    caller's fresh value instead of withdrawn, so the withdrawal can't delete keys the caller
+    just wrote (e.g. ug's overlay re-owning a picker key the admin stopped delivering).
     """
     previous = _recorded_leaves(previous_leaves)
     applied = passthrough.paths
@@ -1717,7 +1763,14 @@ def apply_settings_passthrough(
         for path, value in previous
         if path not in shared_paths and _is_shared(path, value, is_shared_list)
     ]
-    stale = [path for path, _ in previous if path not in applied and path not in shared_paths]
+    owned = owned_paths or []
+    stale = [
+        path
+        for path, _ in previous
+        if path not in applied
+        and path not in shared_paths
+        and not any(_overlaps(path, candidate) for candidate in owned)
+    ]
     if stale:
         if restore_baseline:
             if snapshots.last_applied_by_ug is not None:
@@ -1881,7 +1934,7 @@ def update_workspace_policy(
                     desired_text.encode("utf-8") if desired_text is not None else path.read_bytes()
                 )
                 source.flush()
-                _run_privileged_command(
+                subprocess_cross_os.run(
                     _sudo_replace_command(
                         "once" if desired_text is not None else "remove",
                         source.name,
@@ -1925,7 +1978,6 @@ class _SudoReplaceWorker:
 
     def __init__(self) -> None:
         self.command = _sudo_replace_command("session")
-        needs_input = _sudo_command_needs_input(self.command)
         self.process = subprocess_cross_os.popen(
             self.command,
             stdin=subprocess.PIPE,
@@ -1934,8 +1986,6 @@ class _SudoReplaceWorker:
             text=True,
             bufsize=1,
         )
-        if needs_input:
-            metrics.mark_interactive_wait()
         stdin = self.process.stdin
         stdout = self.process.stdout
         if stdin is None or stdout is None:
@@ -2179,7 +2229,7 @@ def _windows_replace(path: Path, desired_text: str) -> None:
 def _sudo_remove(path: Path) -> None:
     original_flags = _clear_immutable(path)
     try:
-        _run_privileged_command(
+        subprocess_cross_os.run(
             _sudo_command("rm", "-f", str(path)), capture_output=True, text=True, check=True
         )
     finally:
@@ -2202,7 +2252,7 @@ def _sudo_replace(path: Path, desired_text: str) -> None:
         if _managed_write_session_depth and not non_interactive:
             _session_worker().replace(path, tmp_path)
         else:
-            _run_privileged_command(
+            subprocess_cross_os.run(
                 _sudo_replace_command(
                     "once",
                     tmp_path,
@@ -2233,14 +2283,14 @@ def _clear_immutable(path: Path) -> tuple[str, ...]:
         supported = {"schg", "uchg", "sappnd", "uappnd"}
         flags = tuple(flag for flag in result.stdout.strip().split(",") if flag in supported)
         if flags:
-            _run_privileged_command(
+            subprocess_cross_os.run(
                 _sudo_command("chflags", ",".join(f"no{flag}" for flag in flags), str(path)),
                 capture_output=True,
                 text=True,
                 check=True,
             )
         return flags
-    result = _run_privileged_command(
+    result = subprocess_cross_os.run(
         _sudo_command("lsattr", "-d", str(path)), capture_output=True, text=True, check=False
     )
     if result.returncode != 0 or not result.stdout.strip():
@@ -2248,7 +2298,7 @@ def _clear_immutable(path: Path) -> tuple[str, ...]:
     attributes = result.stdout.split()[0]
     flags = tuple(flag for flag in ("i", "a") if flag in attributes)
     if flags:
-        _run_privileged_command(
+        subprocess_cross_os.run(
             _sudo_command("chattr", f"-{''.join(flags)}", str(path)),
             capture_output=True,
             text=True,
@@ -2265,7 +2315,7 @@ def _restore_immutable(path: Path, flags: tuple[str, ...]) -> None:
         command = _sudo_command("chflags", ",".join(flags), str(path))
     else:
         command = _sudo_command("chattr", f"+{''.join(flags)}", str(path))
-    result = _run_privileged_command(command, capture_output=True, text=True, check=False)
+    result = subprocess_cross_os.run(command, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         print_warning(f"Could not restore the immutable flag on {path}.")
 
@@ -2306,30 +2356,10 @@ def _running_as_root() -> bool:
 
 
 def _sudo_command(*args: str) -> list[str]:
-    """Build a privileged command, using non-prompting sudo without a terminal."""
+    """Run a privileged command: directly as root, otherwise through sudo, which never prompts
+    when no terminal is available."""
     if _running_as_root():
         return list(args)
-    return [_SUDO, *([] if _sudo_may_prompt() else ["-n"]), *args]
-
-
-def _sudo_command_needs_input(command: list[str]) -> bool:
-    return (
-        command[:1] == [_SUDO]
-        and command[1:2] != ["-n"]
-        and _sudo_may_prompt()
-        and not is_dry_run()
-        and _sudo_needs_password()
-    )
-
-
-def _run_privileged_command(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
-    needs_input = _sudo_command_needs_input(command)
-    try:
-        result = subprocess_cross_os.run(command, **kwargs)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, KeyboardInterrupt):
-        if needs_input:
-            metrics.mark_interactive_wait()
-        raise
-    if needs_input:
+    if _sudo_may_prompt() and not is_dry_run() and _sudo_needs_password():
         metrics.mark_interactive_wait()
-    return result
+    return [_SUDO, *([] if _sudo_may_prompt() else ["-n"]), *args]
