@@ -356,7 +356,8 @@ CLAUDE_BLANKED_CREDENTIAL_PATHS = [["env", key] for key in CLAUDE_BLANKED_CREDEN
 CLAUDE_BLANKED_PROVIDER_ENV_KEYS = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")
 CLAUDE_BLANKED_ENV_KEYS = CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS + CLAUDE_BLANKED_PROVIDER_ENV_KEYS
 CLAUDE_BLANKED_ENV_PATHS = [["env", key] for key in CLAUDE_BLANKED_ENV_KEYS]
-CLAUDE_MANAGED_PICKER_KEYS = ("availableModels", "enforceAvailableModels", "modelPicker")
+CLAUDE_MANAGED_PICKER_KEYS = ("modelPicker",)
+_LEGACY_ALLOW_LIST_KEYS = ("availableModels", "enforceAvailableModels")
 CLAUDE_PERMISSIONS_DENY_PATH = ["permissions", "deny"]
 CLAUDE_ALLOWED_MCP_SERVERS_KEY = "allowedMcpServers"
 # The managed config's harness-native settings (resolved from the manifest), and the leaves last
@@ -911,10 +912,8 @@ def render_overlay(
         overlay["permissions"] = {"deny": ["WebSearch"]}
         keys.append(["permissions", "deny"])
 
-    # A relayed launch from a static list (no provider) still owes the admin's allow-list.
+    # A relayed launch from a static list (no provider) still owes the admin's model list.
     if static_models and not provider and not parent_schema:
-        overlay["availableModels"] = list(static_models)
-        overlay["enforceAvailableModels"] = True
         overlay["modelPicker"] = {
             "replaceBuiltInOptions": True,
             "options": [
@@ -2017,7 +2016,7 @@ def write_tool_config(
     # written by this launch, and remove only previously owned picker keys that no longer apply.
     stale_picker_keys = [
         key
-        for key in CLAUDE_MANAGED_PICKER_KEYS
+        for key in (*CLAUDE_MANAGED_PICKER_KEYS, *_LEGACY_ALLOW_LIST_KEYS)
         if [key] in previous_keys and key not in overlay and (provider or parent_schema)
     ]
     # ug owns the OTLP trace keys (and drops an admin's OTEL passthrough) only while it writes
@@ -2082,7 +2081,15 @@ def write_tool_config(
                     managed_overlay.get("claude_models") or state.get("claude_models") or {}
                 )
 
-            enforced_models = overlay_for_merge.get("availableModels")
+            static_models = state.get("claude_static_models")
+            enforced_models = (
+                list(static_models)
+                if isinstance(static_models, list)
+                and static_models
+                and not provider
+                and not parent_schema
+                else None
+            )
             last_applied_env = {}
             if (
                 managed_settings_snapshots is not None
@@ -2166,7 +2173,7 @@ def write_tool_config(
             merged = withdraw_ug_written_paths(merged, managed_settings_snapshots, written)
         if not any(key in overlay_for_merge for key in CLAUDE_MANAGED_PICKER_KEYS):
             if managed_settings_snapshots is None:
-                for key in CLAUDE_MANAGED_PICKER_KEYS:
+                for key in (*CLAUDE_MANAGED_PICKER_KEYS, *_LEGACY_ALLOW_LIST_KEYS):
                     merged.pop(key, None)
             else:
                 # Revert only the picker ug recorded writing, and only while it is untouched as a
@@ -2181,6 +2188,20 @@ def write_tool_config(
                             merged.pop(key, None)
                 elif not ug_picker:
                     _warn_unrecorded_allow_list(merged, managed_settings_snapshots)
+        elif managed_settings_snapshots is None:
+            for key in _LEGACY_ALLOW_LIST_KEYS:
+                merged.pop(key, None)
+        else:
+            # Withdraw stale allow-list keys written by an older ug while keeping any baseline or
+            # admin-authored values intact.
+            ug_picker = managed_settings_snapshots.ug_picker or {}
+            baseline = managed_settings_snapshots.original_before_ug or {}
+            for key in _LEGACY_ALLOW_LIST_KEYS:
+                if key in ug_picker and merged.get(key) == ug_picker[key]:
+                    if key in baseline:
+                        merged[key] = baseline[key]
+                    else:
+                        merged.pop(key, None)
         sync_smart_routing_hooks(merged, state, enabled=False)
         if _explicit_configure and not auto_configuration_enabled(managed_manifest):
             from ucode.agents.claude_auto import remove_auto_configuration
@@ -2214,7 +2235,9 @@ def write_tool_config(
             *(
                 path
                 for path in managed_file_keys
-                if path[0] != "hooks" and path != CLAUDE_PERMISSIONS_DENY_PATH
+                if path[0] != "hooks"
+                and path != CLAUDE_PERMISSIONS_DENY_PATH
+                and path not in ([key] for key in _LEGACY_ALLOW_LIST_KEYS)
             ),
             *(
                 [[key] for key in CLAUDE_MANAGED_PICKER_KEYS]

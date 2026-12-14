@@ -156,18 +156,6 @@ in_managed_file = false
 note = "`ug claude` sets it per launch while smart routing is on."
 
 [[managed_settings]]
-path = "availableModels"
-class = "conditionally_reserved"
-feature = "models"
-note = "Use `models`. Unity Gateway writes it when `models.sources` or `models.model_services` lists the models."
-
-[[managed_settings]]
-path = "enforceAvailableModels"
-class = "conditionally_reserved"
-feature = "models"
-note = "Use `models`. Unity Gateway writes it when `models.sources` or `models.model_services` lists the models."
-
-[[managed_settings]]
 path = "modelPicker"
 class = "conditionally_reserved"
 feature = "models"
