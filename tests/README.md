@@ -2998,7 +2998,7 @@ before the background check can finish; on Windows ug waits on the app server an
 The app-server launch test covers both platforms. `test_route_validation.py` covers the background
 check against a loopback Smart Router, so the real HTTP transport runs: an
 unsupported model list turns routing off for the session. Every other failure turns it off with a
-recorded reason: HTTP errors other than 404, timeouts, unreachable hosts, malformed or unexpected
+recorded reason: HTTP errors other than 404, 429 and 5xx, timeouts, unreachable hosts, malformed or unexpected
 responses, and exceptions; a result past the 10 s deadline counts as a timeout, recorded at the
 deadline, and a late transport result cannot overwrite it. Each case checks its error metric. Local
 pooled HTTP/HTTPS tests check combined DNS/TCP, TLS and response-header timing plus request IDs;
@@ -3008,9 +3008,9 @@ which terminal artifacts retain before the temporary session is removed. Malform
 reported without masking test failures.
 The Codex back-on journey also records upstream connection, TLS and response-header phase events
 from its forwarding recorder without recording request bodies or credentials.
-Only HTTP 404 (the flag-off answer) leaves routing on silently. Result-write failures are isolated.
+HTTP 404 (the flag-off answer), 429 and 5xx leave routing on silently; HTTP error metrics remain recorded. Result-write failures are isolated.
 The `/smart-router on`
-check turns routing on only for a supported list or a 404; an unsupported list or a failed check
+check turns routing on for a supported list or HTTP 404, 429 and 5xx; an unsupported list or another failed check
 keeps it off and records a logs row. The smart-routing launch tests cover the resolved Claude and
 Codex model/harness list and provider; the Codex test checks them at the HTTP call. The Codex toggle uses the same verdict and is covered in
 `test_smart_router_feedback.py`; its footer shows the warning and hint in `test_codex_statusline.py`,

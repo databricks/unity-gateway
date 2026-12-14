@@ -217,7 +217,9 @@ it is excluded from the other workspace's Managed config lane.
 
 Startup compatibility validation has component coverage in `../test_route_validation.py`,
 the smart-routing launch tests, and the native Claude mod suite. They control the validation
-response or transport. CUJ 4 adds one live supported journey for Claude and one for Codex: with
+response or transport, including loopback HTTP 429 and 5xx responses that leave routing enabled
+and transport-stubbed re-enable checks for the same errors. These are component checks, not live
+Gateway failure coverage. CUJ 4 adds one live supported journey for Claude and one for Codex: with
 the published model list, ug sends one recorded routes:validate request with that agent's route
 options, the Gateway answers with HTTP 200 and `is_supported: true`, and Smart Router shows ON
 without the unsupported warning (Claude's band and hint row, Codex's footer). The Claude and Codex

@@ -217,14 +217,20 @@ def _failed(reason):
             id="http-403",
         ),
         pytest.param(
+            (429, b"rate limited"),
+            None,
+            ("routes_validate", "http_429"),
+            id="http-429",
+        ),
+        pytest.param(
             (500, b"boom"),
-            "Smart Router returned an error (HTTP 500)",
+            None,
             ("routes_validate", "http_500"),
             id="http-500",
         ),
         pytest.param(
             (500, b'{"error_code": "NOT_FOUND"}'),
-            "Smart Router returned an error (HTTP 500)",
+            None,
             ("routes_validate", "http_500"),
             id="http-500-not-found-body",
         ),
@@ -263,9 +269,7 @@ def _failed(reason):
         ),
     ],
 )
-def test_failed_check_turns_routing_off_except_for_a_flag_off_404(
-    reply, failure, error, tmp_path, router, metrics_recorder
-):
+def test_validation_failure_policy(reply, failure, error, tmp_path, router, metrics_recorder):
     if reply == UNREACHABLE:
         workspace = router.closed_url
     elif reply == UNEXPECTED_EXCEPTION:
@@ -350,13 +354,13 @@ def test_router_verdict_keeps_untrusted_reason_separate_from_diagnostics():
 def test_http_error_with_timeout_text_does_not_become_a_timeout_diagnostic():
     result = validation._verdict(
         None,
-        "HTTP 504: upstream timed out",
+        "HTTP 408: request timed out",
         "stable",
         time.monotonic(),
         "codex",
         diagnostics="connect_dns_tcp=42ms",
     )
-    assert result["validation_failure_reason"] == "Smart Router returned an error (HTTP 504)"
+    assert result["validation_failure_reason"] == "Smart Router returned an error (HTTP 408)"
     assert "validation_diagnostics" not in result
 
 
@@ -715,7 +719,7 @@ def _validate(response, monkeypatch, available_harness=ROUTER_HARNESS_CLAUDE_COD
 @pytest.mark.parametrize(
     ("response", "failure"),
     [
-        ((None, "HTTP 503"), "Smart Router returned an error (HTTP 503)"),
+        ((None, "HTTP 403"), "Smart Router returned an error (HTTP 403)"),
         (RuntimeError("network down"), validation.CHECK_FAILED_REASON),
     ],
 )
@@ -735,10 +739,16 @@ def test_validate_disables_routing_when_the_toggle_check_fails(response, failure
 
 @pytest.mark.parametrize(
     "response",
-    [({"is_supported": True}, None), (None, "HTTP 404 NOT_FOUND")],
-    ids=["supported", "flag-off-404"],
+    [
+        ({"is_supported": True}, None),
+        (None, "HTTP 404 NOT_FOUND"),
+        (None, "HTTP 429: rate limited"),
+        (None, "HTTP 503: temporarily unavailable"),
+        (None, "HTTP 599: upstream failure"),
+    ],
+    ids=["supported", "flag-off-404", "rate-limited", "service-unavailable", "last-5xx"],
 )
-def test_validate_keeps_routing_on_for_a_supported_list_or_a_flag_off_404(response, monkeypatch):
+def test_validate_keeps_routing_on_for_supported_or_transient_responses(response, monkeypatch):
     assert _validate(response, monkeypatch) == {"routing_disabled": False}
 
 

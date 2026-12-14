@@ -1,7 +1,7 @@
 """Smart Router model-list check at startup and on `/smart-router on`, shared by both harnesses.
 
-At startup, an unsupported model list or a failed check turns routing off for the session. HTTP 404
-is the flag-off answer from the endpoint, so it leaves routing on and records nothing. On
+At startup, an unsupported model list or a failed check turns routing off for the session, except
+HTTP 429 and 5xx responses. HTTP 404 is the flag-off answer and also leaves routing on. On
 `/smart-router on`, the caller reads the verdict before turning routing on.
 """
 
@@ -305,6 +305,10 @@ def _verdict(
 ) -> dict[str, Any]:
     if reason and reason.startswith(NOT_FOUND_REASON_PREFIX):
         return {"routing_disabled": False}
+    if status := HTTP_STATUS_PATTERN.match(reason or ""):
+        code = int(status.group(1))
+        if code == 429 or 500 <= code < 600:
+            return {"routing_disabled": False}
     failure = _failure_reason(payload, reason)
     if failure is None and not _is_unsupported(payload):
         return {"routing_disabled": False}
@@ -341,7 +345,7 @@ def validate(
     provider: str | None = None,
     available_harness: str = ROUTER_HARNESS_CLAUDE_CODE,
 ) -> dict[str, Any]:
-    """Return the verdict; an unsupported list or a failed check disables routing."""
+    """Return the verdict; transient HTTP failures leave routing enabled."""
     started = time.monotonic()
     try:
         payload, diagnostics, reason = _check_route_options(
