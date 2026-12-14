@@ -13,6 +13,13 @@ also emits the model and routing reason in its native notice fields; notice plac
 the Desktop build. The label reports the selected model, while native completion establishes
 that the child ran successfully. Disabled, unsupported, and unsuccessful routing adds no label.
 
+Controls in this release run from the terminal. Desktop chat commands `$smart-router on`,
+`$smart-router off`, and `$smart-router logs` are not supported; the existing skill controls
+UG-launched CLI sessions. Recorded Desktop decisions can be read with
+`ug smart-router-logs --harness codex --session <session-id> --format table`.
+CLI sessions bypass the Desktop hook. Catalog setup uses Codex's shared config, so it can also
+change the available model list in bare `codex`.
+
 Configure Codex first, then enable the user-level hook:
 
 ```bash
@@ -112,10 +119,12 @@ disables the old opt-in with a warning; run `on` again after configuring a suppo
 and catalog. Removing or editing the owned hook also disables an existing opt-in during refresh.
 Refresh and explicit controls share the ownership lock, so a concurrent `off` cannot be
 undone by an already-running refresh. Refresh failures warn without failing the main configure command.
+Successful refresh prints restart/new-conversation guidance when its routing snapshot changes;
+an unchanged refresh preserves existing conversations without that notice.
 Quit and reopen Desktop after reconfiguration so its loaded catalog
 matches the files. `status` reports the preference and exact hook presence, not native trust or
 completed inference. Machine-wide configure leaves the previous user's preference intact;
 it does not make that preference effective in another workspace. Run user configure and
 enable routing for the selected workspace before expecting routed child spawns.
-This implementation has component coverage; the earlier manual prototype
-validated the hook mechanism, not this final packaged command.
+This implementation has component coverage. Mac rendering of the selected-model preview on
+the latest build remains to be validated.

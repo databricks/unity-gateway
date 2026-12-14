@@ -3286,3 +3286,5 @@ hook approval, or live router availability.
 Routing-visibility component checks require native notice fields and a selected-model prefix in
 the child assignment, preserving the original task and its audit identity. Native v1 nicknames
 remain unchanged. This does not establish the prefix or notice rendering on macOS Desktop.
+Malformed-OAuth fallback and changed-refresh guidance have component coverage only; unchanged
+refresh keeps open conversations eligible without an extra restart notice.

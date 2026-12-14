@@ -30,7 +30,7 @@ from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_loc
 from ucode.smart_routing.codex_hooks import routing_models
 from ucode.smart_routing.codex_routing import codex_model_id, route_pre_tool_use
 from ucode.smart_routing.routing import spawn_assignment
-from ucode.ui import print_warning
+from ucode.ui import print_note, print_warning
 
 HOOK_MARKER = "--desktop-routing-v1"
 RECORD_PATH = config_io.APP_DIR / "codex-desktop-routing.json"
@@ -451,7 +451,7 @@ def configure(state: dict) -> None:
         _configure_locked(state)
 
 
-def _configure_locked(state: dict) -> None:
+def _configure_locked(state: dict) -> bool:
     if not state.get("workspace") or not state_cli_profile(state):
         raise RuntimeError("Run ug configure --agents codex with an explicit profile first.")
     home = hooks_path().parent
@@ -502,6 +502,7 @@ def _configure_locked(state: dict) -> None:
     )
     changes.append((RECORD_PATH, record_bytes, _encode(record)))
     _commit(changes, fences=fences)
+    return not unchanged
 
 
 def remove(*, forget: bool = False) -> bool:
@@ -566,7 +567,11 @@ def refresh(state: dict) -> None:
                 "Run ug codex-desktop-smart-routing on to re-enable after correcting the configuration."
             )
             return
-        _configure_locked(state)
+        if _configure_locked(state):
+            print_note(
+                "Codex Desktop routing configuration changed. Quit and reopen Desktop, "
+                "approve the UG hook if requested, and start a fresh conversation."
+            )
 
 
 def _session_context(payload: dict, home: Path) -> tuple[dict, dict]:
@@ -728,6 +733,6 @@ def route_hook(
                 f"Smart Router · Selected: {updated['model']}\n\n{tool_input['message']}"
             )
         return output
-    except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
+    except Exception:
         logging.getLogger(__name__).debug("Desktop routing unavailable; preserving native input")
         return None

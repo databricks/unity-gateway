@@ -1212,7 +1212,14 @@ def test_catalog_change_requires_explicit_reconfigure(device, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "failure", [None, RuntimeError("auth unavailable"), OSError("auth failed")]
+    "failure",
+    [
+        None,
+        RuntimeError("auth unavailable"),
+        OSError("auth failed"),
+        KeyError("malformed auth state"),
+        AttributeError("malformed auth response"),
+    ],
 )
 def test_auth_failure_preserves_native_request(device, routed, monkeypatch, failure):
     calls = []
@@ -1228,6 +1235,94 @@ def test_auth_failure_preserves_native_request(device, routed, monkeypatch, fail
     assert result.exit_code == 0 and result.stdout == ""
     assert calls
     assert not routed
+
+
+@pytest.mark.parametrize("missing", ["client_id", "redirect_url", "scopes"])
+def test_malformed_custom_oauth_preserves_native_delegation(device, monkeypatch, missing):
+    from ucode import custom_oauth
+
+    device.state["custom_oauth"] = {
+        "profile": "eng",
+        "client_id": "test-client",
+        "redirect_url": "http://localhost:8020/callback",
+        "scopes": ["all-apis"],
+    }
+    device.state["custom_oauth"].pop(missing)
+    desktop.configure(device.state)
+    monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+    monkeypatch.delenv("OAUTH_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "load_full_state", lambda: {"workspaces": {WS: device.state}})
+    monkeypatch.setattr(
+        custom_oauth,
+        "get_custom_client_token",
+        lambda *a, **k: pytest.fail("malformed OAuth attempted authentication"),
+    )
+    token_loader = cli._router_hook_token
+    token_calls = []
+
+    def token(*args):
+        token_calls.append(args)
+        return token_loader(*args)
+
+    monkeypatch.setattr(cli, "_router_hook_token", token)
+    result = invoke_hook(transcript(device))
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert result.stderr == ""
+    assert token_calls
+
+
+@pytest.mark.parametrize("stage", ["state", "route"])
+def test_unexpected_helper_failure_preserves_native_request(device, routed, monkeypatch, stage):
+    calls = []
+
+    def broken(*args, **kwargs):
+        calls.append(stage)
+        raise AttributeError("private helper detail")
+
+    if stage == "state":
+        monkeypatch.setattr(cli, "load_state", broken)
+    else:
+        monkeypatch.setattr(desktop, "route_pre_tool_use", broken)
+    result = invoke_hook(transcript(device))
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert result.stderr == ""
+    assert calls == [stage]
+
+
+def test_changed_refresh_announces_fresh_conversation_and_rejects_old_thread(
+    device, monkeypatch, capsys
+):
+    desktop.configure(device.state)
+    payload = transcript(device)
+    enabled_since = desktop._record()["enabled_since"]
+    new_model = "system.ai.glm-5-3"
+    device.state["codex_models"].append(new_model)
+    write_config(device.home, models=[PARENT, CHILD, new_model])
+    monkeypatch.setattr(desktop.time, "time", lambda: enabled_since + 60)
+    desktop.refresh(device.state)
+    assert desktop._record()["enabled_since"] > enabled_since
+    assert "fresh conversation" in capsys.readouterr().out.lower()
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *a: pytest.fail("old thread authenticated after refresh")
+    )
+    argv = shlex.split(desktop._record()["group"]["hooks"][0]["command"])
+    result = CliRunner().invoke(cli.app, argv[3:], input=json.dumps(payload))
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+
+
+def test_unchanged_refresh_keeps_existing_threads_without_restart_notice(device, routed, capsys):
+    payload = transcript(device)
+    before = desktop._record()
+    desktop.refresh(device.state)
+    assert desktop._record() == before
+    assert "fresh conversation" not in capsys.readouterr().out.lower()
+    result = invoke_hook(payload)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["model"] == CHILD
+    assert routed
 
 
 @pytest.mark.parametrize("change", ["provider", "no-candidates", "profile", "toml", "catalog"])

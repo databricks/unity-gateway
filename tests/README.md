@@ -2789,6 +2789,9 @@ Routing visibility cases require a native notice containing the selected model a
 a compact selection label at the start of child instructions. The entire original Unicode task
 follows unchanged and retains its original audit digest/length. Native names remain harness-owned;
 component checks do not establish Desktop notice placement or card rendering.
+Malformed custom-OAuth state and unexpected runtime helper failures must preserve native
+delegation without a traceback. Changed refreshes announce the fresh-conversation requirement
+and reject older threads before authentication; unchanged refreshes retain their snapshot.
 
 Smart-routing scenarios use checked-in model menus assigned to the explicit CI
 workspace. Codex uses one fixture (GPT-6 Sol / Luna) in both CI workspaces. Claude uses DeepSeek V4.1 Flash / Sonnet 5.5 / GLM 5.3 Flash / Sonnet 4.6.
