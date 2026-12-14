@@ -35,24 +35,58 @@ def warm_shared_backend(evidence, profile_path, server_name):
     evidence-only (see tests/failure_log/2026-12-12-cowork-mcp-connector-cold-start.md)."""
     child = None
     try:
-        with defer_stop_signals():
-            child = process.popen(
-                [
-                    sys.executable,
-                    str(Path(__file__).parent / "mcp-connect-check.py"),
-                    "--profile",
-                    str(profile_path),
-                    "--server",
-                    server_name,
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                stdin=subprocess.DEVNULL,
-            )
         try:
+            with defer_stop_signals():
+                child = process.popen(
+                    [
+                        sys.executable,
+                        str(Path(__file__).parent / "mcp-connect-check.py"),
+                        "--profile",
+                        str(profile_path),
+                        "--server",
+                        server_name,
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    stdin=subprocess.DEVNULL,
+                )
             stdout, _ = child.communicate(timeout=150)
+            # Only allowlisted status is persisted: the checker report carries raw MCP
+            # responses, connector stderr and argv.
+            record = {"warmup": "returned", "returncode": child.returncode}
+            try:
+                report = json.loads(stdout or "")
+            except ValueError:
+                record["reportParsed"] = False
+            else:
+                for environment in ("fullEnvironment", "defaultEnvironment"):
+                    variant = report.get(environment) if isinstance(report, dict) else None
+                    if isinstance(variant, dict) and isinstance(
+                        variant.get("returncode"), (int, type(None))
+                    ):
+                        record[environment] = {
+                            "initialized": bool(variant.get("initialized")),
+                            "returncode": variant["returncode"],
+                            "status": variant.get("status"),
+                            "shutdown": variant.get("shutdown"),
+                        }
         except BaseException:
+            raise
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        if type(exc).__name__ == "ProbeStopped":
+            # The probe was cancelled; match by name because this script holds a
+            # different runpy copy of the class than the signal handler raises.
+            raise
+        record = {"warmup": "unavailable", "errorType": type(exc).__name__}
+    try:
+        (Path(evidence) / "mcp-warmup.json").write_text(json.dumps(record), encoding="utf-8")
+    except OSError as exc:
+        if type(exc).__name__ == "ProbeStopped":
+            raise
+        # Evidence-only: a broken evidence dir must not fail the Desktop launch.
+    finally:
+        if child is not None and child.poll() is None:
             with defer_stop_signals():
                 try:
                     child.terminate()
@@ -66,38 +100,6 @@ def warm_shared_backend(evidence, profile_path, server_name):
                     except ProcessLookupError:
                         pass
                     child.wait(timeout=3)
-            raise
-        # Only allowlisted status is persisted: the checker report carries raw MCP
-        # responses, connector stderr and argv.
-        record = {"warmup": "returned", "returncode": child.returncode}
-        try:
-            report = json.loads(stdout or "")
-        except ValueError:
-            record["reportParsed"] = False
-        else:
-            for environment in ("fullEnvironment", "defaultEnvironment"):
-                variant = report.get(environment) if isinstance(report, dict) else None
-                if isinstance(variant, dict) and isinstance(
-                    variant.get("returncode"), (int, type(None))
-                ):
-                    record[environment] = {
-                        "initialized": bool(variant.get("initialized")),
-                        "returncode": variant["returncode"],
-                        "status": variant.get("status"),
-                        "shutdown": variant.get("shutdown"),
-                    }
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        if type(exc).__name__ == "ProbeStopped":
-            # The probe was cancelled; match by name because this script holds a
-            # different runpy copy of the class than the signal handler raises.
-            raise
-        record = {"warmup": "unavailable", "errorType": type(exc).__name__}
-    try:
-        (Path(evidence) / "mcp-warmup.json").write_text(json.dumps(record), encoding="utf-8")
-    except OSError as exc:
-        if type(exc).__name__ == "ProbeStopped":
-            raise
-        # Evidence-only: a broken evidence dir must not fail the Desktop launch.
 
 
 def wait_for_connector(log, offset, prefix_hash, deadline):
