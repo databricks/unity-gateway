@@ -214,6 +214,7 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         routed_task = FileTask(session)
         decisions_before = routing_decisions(session)
         run_desktop_child_task(app, session, routed_task, desktop_child_prompt(routed_task))
+        app.click("AXButton", "Created an agent")
         visible_model = selected_desktop_model(app)
         decisions_after = routing_decisions(session)
         new_decisions = decisions_after[len(decisions_before) :]
