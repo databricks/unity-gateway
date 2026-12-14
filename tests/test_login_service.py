@@ -481,6 +481,13 @@ def test_nothing_to_run_exits_cleanly(capsys):
     assert "nothing to run" in capsys.readouterr().err
 
 
+def test_a_service_without_output_streams_writes_to_its_log(monkeypatch):
+    monkeypatch.setattr(login_service.sys, "stdout", None)
+    monkeypatch.setattr(login_service.sys, "stderr", None)
+    login_service.serve()
+    assert "nothing to run" in login_service.log_path().read_text(encoding="utf-8")
+
+
 def test_a_taken_port_starts_no_listener(monkeypatch):
     started = []
     monkeypatch.setattr(login_service, "_start_route", lambda entry, port: started.append(entry))

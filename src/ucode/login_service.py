@@ -405,6 +405,11 @@ def config_path() -> Path:
     return config_io.APP_DIR / "login-service.json"
 
 
+def log_path() -> Path:
+    """Where the service's output goes when the OS gives it none (Windows)."""
+    return config_io.APP_DIR / "login-service.log"
+
+
 def _load() -> dict[str, Any]:
     try:
         data = json.loads(config_path().read_text(encoding="utf-8"))
@@ -961,8 +966,20 @@ def start(
     return host
 
 
+def _keep_output() -> None:
+    """Under pythonw (the Windows logon task) ``sys.stdout`` and ``sys.stderr`` are None, and the
+    relays' diagnostics written there would raise inside a request and drop its connection."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    config_io.APP_DIR.mkdir(parents=True, exist_ok=True)
+    log = open(log_path(), "w", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stdout or log
+    sys.stderr = sys.stderr or log
+
+
 def serve() -> None:
     """Run every registered listener until the service manager stops this process."""
+    _keep_output()
     config = _load()
     chosen, key = port(), config.get("key")
     registered = listeners()
