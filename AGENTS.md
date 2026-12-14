@@ -64,7 +64,8 @@ builds (`uv build --no-sources --build-constraint build-constraints.txt --requir
 `pyproject.toml` change; see the file's header), and only then tags `v<version>` and
 creates the GitHub Release. If the GitHub-release job fails after tagging, use
 "Re-run failed jobs" on the same run — re-dispatching would fail validation because
-the tag already exists.
+the tag already exists. The PyPI page text comes from PYPI.md; keep its links
+absolute and leave README.md as the GitHub-facing readme.
 
 Publishing to PyPI happens afterwards through the central
 `databricks/secure-public-registry-releases-eng` pipeline (its `release-unity-gateway.yml`,
