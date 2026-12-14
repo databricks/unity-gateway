@@ -169,8 +169,8 @@ def _unit_text(argv: list[str], env: dict[str, str]) -> str:
         + " ".join(
             [_systemd_quote(argv[0]), *(_systemd_quote(a, exec_start=True) for a in argv[1:])]
         ),
-        "Restart=always",
-        "RestartSec=2s",
+        "Restart=on-failure",
+        "RestartSec=5s",
     ]
     lines.extend(f"Environment={_systemd_quote(f'{name}={value}')}" for name, value in env.items())
     lines.extend(["", "[Install]", "WantedBy=default.target", ""])
@@ -184,7 +184,8 @@ def _plist_text(service: LoginService, argv: list[str], env: dict[str, str]) -> 
             "ProgramArguments": argv,
             "EnvironmentVariables": env,
             "RunAtLoad": True,
-            "KeepAlive": True,
+            # Restart only after a failure; nothing left to run exits cleanly.
+            "KeepAlive": {"SuccessfulExit": False},
         }
     ).decode("utf-8")
     return plist.replace("<plist", f"<!-- {MARKER} -->\n<plist", 1)
@@ -227,15 +228,22 @@ def _wait_unloaded(target: str, timeout: float = 5.0) -> None:
         time.sleep(0.1)
 
 
-def ensure(service: LoginService, argv: list[str], *, restart: bool = False) -> None:
-    """Install ``service`` to run ``argv`` at login and make sure it runs now. A changed definition
-    or ``restart`` restarts a running one; otherwise a running one is left alone."""
+def ensure(
+    service: LoginService,
+    argv: list[str],
+    *,
+    restart: bool = False,
+    env: dict[str, str] | None = None,
+) -> None:
+    """Install ``service`` to run ``argv`` at login with ``env`` (default: this shell's
+    :func:`service_env`) and make sure it runs now. A changed definition or ``restart`` restarts a
+    running one; otherwise a running one is left alone."""
     path = service_path(service)
     if path.is_symlink():
         raise RuntimeError(f"Refusing to replace a symlinked service file: {path}")
     if path.exists() and not installed(service):
         raise RuntimeError(f"Refusing to replace an unmanaged service file: {path}")
-    env = service_env()
+    env = service_env() if env is None else env
     if current_os() is OS.MACOS:
         text = _plist_text(service, argv, env)
         changed = not path.is_file() or _read(path) != text
@@ -301,7 +309,7 @@ def remove(service: LoginService) -> bool:
 
 
 SERVICE = LoginService(label="com.databricks.ug-login", unit="ug-login.service")
-# Services earlier ug versions installed for one feature each; enable() removes them.
+# Services earlier ug versions installed for one feature each; their features migrate off them.
 LEGACY_SERVICES = (
     LoginService(label="com.databricks.ug-codex-otel", unit="ug-codex-otel.service"),
 )
@@ -330,6 +338,9 @@ class Listener:
     entrypoint: str
     args: dict[str, Any] = field(default_factory=dict)
     strip_prefix: bool = False
+    # The workspace the listener selects: one process holds one selection per host.
+    host: str | None = None
+    workspace_id: str | None = None
 
 
 def config_path() -> Path:
@@ -463,11 +474,6 @@ def _service_argv() -> list[str]:
     return ug_argv(["login-service"])
 
 
-def _remove_legacy() -> None:
-    for legacy in LEGACY_SERVICES:
-        remove(legacy)
-
-
 def enable(entry: Listener) -> int:
     """Register ``entry`` (replacing a listener of the same name) and make sure the service runs
     it. Returns the service's port. Raises RuntimeError when the service can't be set up."""
@@ -478,8 +484,30 @@ def enable(entry: Listener) -> int:
         _check(entry, others)
     except ValueError as exc:
         raise RuntimeError(str(exc)) from None
+    for other in others:
+        if (
+            other.name != entry.name
+            and entry.host
+            and other.host
+            and entry.host.rstrip("/") == other.host.rstrip("/")
+            and entry.workspace_id
+            and other.workspace_id
+            and entry.workspace_id != other.workspace_id
+        ):
+            raise RuntimeError(
+                f"ug's login service already serves {other.name} for another workspace on "
+                f"{other.host}, and one process can select only one workspace per host. "
+                "Configure both for the same workspace."
+            )
     chosen = _choose_port(port())
-    env = {name: value for name, value in service_env().items() if name != "PATH"}
+    from ucode.managed_files import explicit_managed_writes
+
+    # Only `ug configure` records the shell's settings; a launch from another shell must not
+    # rewrite the service and restart every listener.
+    saved_env = config.get("env")
+    env = (
+        service_env() if explicit_managed_writes() or not isinstance(saved_env, dict) else saved_env
+    )
     updated = {
         **config,
         "port": chosen,
@@ -497,10 +525,17 @@ def enable(entry: Listener) -> int:
             f"or set {PORT_ENV} to a free port."
         )
     ensure(
-        SERVICE, _service_argv(), restart=changed or state == "stale" or entry.name not in served
+        SERVICE,
+        _service_argv(),
+        restart=changed or state == "stale" or entry.name not in served,
+        env=env,
     )
-    _remove_legacy()
     return chosen
+
+
+def _saved_env() -> dict[str, str] | None:
+    env = _load().get("env")
+    return {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) else None
 
 
 def move_to(chosen: int) -> None:
@@ -509,7 +544,7 @@ def move_to(chosen: int) -> None:
     if not config.get("listeners") or config.get("port") == chosen:
         return
     _save({**config, "port": chosen})
-    ensure(SERVICE, _service_argv(), restart=True)
+    ensure(SERVICE, _service_argv(), restart=True, env=_saved_env())
 
 
 def disable(name: str) -> bool:
@@ -526,8 +561,29 @@ def disable(name: str) -> bool:
         return True
     _save({**config, "listeners": current})
     if installed(SERVICE):
-        ensure(SERVICE, _service_argv(), restart=True)
+        ensure(SERVICE, _service_argv(), restart=True, env=_saved_env())
     return True
+
+
+def listener_token(state: dict[str, Any], provider: Callable[[bool], str]) -> Callable[[bool], str]:
+    """A listener's Databricks token source. Every listener runs in this one process, so a PAT is
+    read for each listener instead of exported as ``DATABRICKS_BEARER``, which every other
+    listener's token fetch would pick up."""
+    if not state.get("use_pat"):
+        return provider
+    from ucode.databricks import resolve_pat_token
+
+    profile = state.get("profile")
+
+    def pat(force: bool) -> str:
+        token = resolve_pat_token(profile if isinstance(profile, str) else None)
+        if not token:
+            raise RuntimeError(
+                f"No personal access token for profile {profile} in ~/.databrickscfg."
+            )
+        return token
+
+    return pat
 
 
 def _answer(key: str, nonce: str) -> str:
@@ -600,7 +656,7 @@ def ensure_running(name: str) -> ProbeResult:
     if listener(name) is None:
         return "down"
     try:
-        ensure(SERVICE, _service_argv(), restart=state != "down")
+        ensure(SERVICE, _service_argv(), restart=state != "down", env=_saved_env())
     except (OSError, RuntimeError, ValueError):
         return "down"
     return wait_until_up(name)
@@ -754,13 +810,14 @@ def start(
 ) -> _Host:
     """Bind ``chosen`` and serve ``entries`` on it; a listener that fails to start is logged and
     skipped, so the others still run. Raises OSError when the port is taken."""
-    routes: dict[str, _Route] = {}
+    # Bind first: with the port taken, no listener starts its token refreshers.
+    host = _Host(("127.0.0.1", chosen), {}, key)
     for entry in entries:
         try:
-            routes[entry.name] = _Route(entry, _start_route(entry, chosen))
+            host.routes[entry.name] = _Route(entry, _start_route(entry, chosen))
         except Exception as exc:  # noqa: BLE001 - one broken listener must not stop the others
             log(f"ug's login service couldn't start {entry.name}: {type(exc).__name__}: {exc}")
-    return _Host(("127.0.0.1", chosen), routes, key)
+    return host
 
 
 def serve() -> None:
@@ -769,7 +826,8 @@ def serve() -> None:
     chosen, key = port(), config.get("key")
     registered = listeners()
     if chosen is None or not isinstance(key, str) or not registered:
-        raise RuntimeError("ug's login service has nothing to run. Run `ug configure` again.")
+        print("ug's login service has nothing to run.", file=sys.stderr)
+        return
     env = config.get("env")
     if isinstance(env, dict):
         os.environ.update({str(name): str(value) for name, value in env.items()})

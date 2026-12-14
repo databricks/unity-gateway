@@ -47,6 +47,8 @@ def _otel_listener(host, workspace_id=None):
         "ucode.agents.codex:otel_route",
         {"host": host, "workspace_id": workspace_id},
         strip_prefix=True,
+        host=host,
+        workspace_id=workspace_id,
     )
 
 
@@ -57,6 +59,8 @@ def _relay_listener(host, workspace_id=None, *, model_service):
         "ucode.agents.codex:relay_route",
         {"host": host, "workspace_id": workspace_id, "model_service": model_service},
         strip_prefix=True,
+        host=host,
+        workspace_id=workspace_id,
     )
 
 

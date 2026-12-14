@@ -937,6 +937,8 @@ def _otel_listener(host: str, workspace_id: str | None) -> login_service.Listene
         "ucode.agents.codex:otel_route",
         {"host": host, "workspace_id": workspace_id},
         strip_prefix=True,
+        host=host,
+        workspace_id=workspace_id,
     )
 
 
@@ -949,6 +951,8 @@ def _relay_listener(
         "ucode.agents.codex:relay_route",
         {"host": host, "workspace_id": workspace_id, "model_service": model_service},
         strip_prefix=True,
+        host=host,
+        workspace_id=workspace_id,
     )
 
 
@@ -956,14 +960,15 @@ def _service_url(path: str) -> str | None:
     return login_service.url(path) if login_service.port() is not None else None
 
 
-def _saved_service_state(host: str, workspace_id: str | None) -> dict:
+def _saved_service_state(host: str, workspace_id: str | None, *, export_pat: bool = True) -> dict:
     """The saved state a login service helper for ``host`` authenticates with."""
     state = load_full_state().get("workspaces", {}).get(workspace_key(host, workspace_id))
     if workspace_id:
         pin(host, workspace_id)
     if not state:
         raise RuntimeError(f"No saved configuration for {host}. Run `ug configure` first.")
-    databricks.apply_pat_environment(state)
+    if export_pat:
+        databricks.apply_pat_environment(state)
     return state
 
 
@@ -986,9 +991,12 @@ def otel_route(args: dict, port: int) -> object:
     from ucode import gateway_proxy
 
     host, workspace_id = _route_args(args)
-    state = _saved_service_state(host, workspace_id)
+    state = _saved_service_state(host, workspace_id, export_pat=False)
     server, _cache, _client = gateway_proxy.start_otel_proxy(
-        host, _otel_token_provider(state, host), port=port, bind=False
+        host,
+        login_service.listener_token(state, _otel_token_provider(state, host)),
+        port=port,
+        bind=False,
     )
     return server
 
@@ -998,10 +1006,10 @@ def relay_route(args: dict, port: int) -> object:
     from ucode import gateway_proxy
 
     host, workspace_id = _route_args(args)
-    state = _saved_service_state(host, workspace_id)
+    state = _saved_service_state(host, workspace_id, export_pat=False)
     server, _cache, _client = gateway_proxy.start_relay_proxy(
         host,
-        _otel_token_provider(state, host),
+        login_service.listener_token(state, _otel_token_provider(state, host)),
         port,
         agent=AGENT_CODEX,
         fallback_on_bind_error=False,
@@ -1078,6 +1086,10 @@ def _migrate_legacy_service(*, removing: bool = False) -> None:
         block["base_url"] = login_service.url(_RELAY_BASE_PATH)
     if traced or (relayed and not removing):
         write_toml_file(_legacy_config_path(), doc)
+        if not removing:
+            print_warning_err(
+                "Restart the Codex app once: ug moved its tracing and relay to ug's login service."
+            )
     login_service.remove(legacy)
 
 

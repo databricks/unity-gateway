@@ -61,7 +61,15 @@ class RelayConfig:
         return f"/{self.secret}/"
 
     def listener(self) -> login_service.Listener:
-        return login_service.Listener(LISTENER, self.prefix, _ENTRYPOINT, asdict(self))
+        workspace_id = self.state.get("workspace_id")
+        return login_service.Listener(
+            LISTENER,
+            self.prefix,
+            _ENTRYPOINT,
+            asdict(self),
+            host=self.workspace,
+            workspace_id=workspace_id if isinstance(workspace_id, str) else None,
+        )
 
 
 def new_config(
@@ -255,7 +263,6 @@ def route(args: dict[str, Any], port: int) -> Any:
         proxy_headers,
         seat_runtime_headers,
     )
-    from ucode.databricks import apply_pat_environment
     from ucode.managed_config import load_managed_state
     from ucode.managed_resolve import resolve_state
     from ucode.os_compatibility.loopback_peer_cross_os import same_user
@@ -274,10 +281,9 @@ def route(args: dict[str, Any], port: int) -> Any:
         pin(config.workspace, workspace_id)
     if managed := load_managed_state(state_workspace_key(state)):
         state = resolve_state(managed, state, "copilot")
-    apply_pat_environment(state)
     server, _cache, _client = start(
         config,
-        _first_token_may_fail(_token_provider(state)),
+        _first_token_may_fail(login_service.listener_token(state, _token_provider(state))),
         port,
         headers=proxy_headers(state, user_agent=False),
         request_headers_adder=seat_runtime_headers(managed_http_headers(state)),

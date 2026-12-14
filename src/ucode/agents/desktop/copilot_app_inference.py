@@ -298,8 +298,14 @@ def check_launch(workspace: str, provider: str) -> str | None:
         )
         return None
     assert config is not None
-    state = login_service.ensure_running(copilot_app_relay.LISTENER)
     where = urlsplit(url).netloc
+    if urlsplit(url).port != login_service.port():
+        return (
+            f"This machine's managed {URL_KEY} names {where}, but ug's login service runs on "
+            f"127.0.0.1:{login_service.port()}, so GitHub Copilot would send your GitHub token to "
+            "whatever holds that port. Run `ug configure --agents copilot`."
+        )
+    state = login_service.ensure_running(copilot_app_relay.LISTENER)
     if state == "other":
         return (
             f"Another program holds {where}, where this machine's managed {URL_KEY} sends "

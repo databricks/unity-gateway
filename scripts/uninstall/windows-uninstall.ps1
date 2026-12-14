@@ -882,6 +882,30 @@ elseif ($DryRun) {
 }
 $elevatedRevertOk = (-not $SkipRevert) -and (-not $fallback)
 
+# GitHub Copilot's device managed settings, where `ug configure` points copilotInferenceUrl at the user's
+# login service. Every Copilot client on the device sends its built-in model turns there, so the key must
+# go before the service does. Only the exact URL ug wrote (the user's port and path secret) is removed.
+$copilotManagedSettings = Join-Path $ProgramFilesDir 'GitHubCopilot\managed-settings.json'
+function Remove-UgCopilotInferenceUrl([string]$ProfilePath) {
+  $config = Join-Path $ProfilePath '.ucode\login-service.json'
+  if (-not (Test-Path -LiteralPath $copilotManagedSettings -PathType Leaf)) { return }
+  if (-not (Test-Path -LiteralPath $config -PathType Leaf)) { return }
+  try {
+    $settings = Get-Content -LiteralPath $copilotManagedSettings -Raw | ConvertFrom-Json
+    $service = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
+    $secret = $service.listeners.'copilot-app-relay'.args.secret
+    $expected = "http://127.0.0.1:$([int]$service.port)/$secret"
+  } catch { return }
+  if (-not $secret -or $settings.copilotInferenceUrl -ne $expected) { return }
+  if ($DryRun) { Write-Output "[dry run] Remove ug's copilotInferenceUrl from $copilotManagedSettings"; return }
+  try {
+    $settings.PSObject.Properties.Remove('copilotInferenceUrl')
+    if (@($settings.PSObject.Properties).Count -eq 0) { Remove-Item -LiteralPath $copilotManagedSettings -Force }
+    else { $settings | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $copilotManagedSettings -Encoding UTF8 }
+  } catch { Failed "Could not update ${copilotManagedSettings}: $_" }
+}
+foreach ($userProfile in $selected) { Remove-UgCopilotInferenceUrl $userProfile.LocalPath }
+
 foreach ($task in @('com.databricks.ug-login', 'com.databricks.ug-codex-otel')) {
   if ($DryRun) { Write-Output "[dry run] End and delete scheduled task $task"; continue }
   $schtasksExe = Join-Path $env:SystemRoot 'System32\schtasks.exe'

@@ -58,7 +58,7 @@ def test_systemd_unit_lifecycle(tmp_path, monkeypatch):
     if os.name != "nt":
         assert path.stat().st_mode & 0o777 == 0o600
     assert 'ExecStart="/opt/ug/bin/ug" "copilot-app-relay"' in text
-    assert "Restart=always" in text
+    assert "Restart=on-failure" in text
     assert 'Environment="PATH=/usr/bin"' in text
     assert "WantedBy=default.target" in text
     login_service.ensure(SERVICE, ARGV)
@@ -107,7 +107,7 @@ def test_launch_agent_lifecycle(tmp_path, monkeypatch):
         "ProgramArguments": ARGV,
         "EnvironmentVariables": {"PATH": "/usr/bin"},
         "RunAtLoad": True,
-        "KeepAlive": True,
+        "KeepAlive": {"SuccessfulExit": False},
     }
     login_service.ensure(SERVICE, ARGV)
     login_service.ensure(SERVICE, ARGV, restart=True)
@@ -315,7 +315,9 @@ def units(monkeypatch):
     monkeypatch.setattr(
         login_service,
         "ensure",
-        lambda service, argv, restart=False: calls.append(("ensure", service.unit, restart)),
+        lambda service, argv, restart=False, env=None: calls.append(
+            ("ensure", service.unit, restart)
+        ),
     )
     monkeypatch.setattr(
         login_service, "remove", lambda service: calls.append(("remove", service.unit)) or True
@@ -337,8 +339,8 @@ def test_enable_picks_a_port_once_and_runs_one_service(units):
     if os.name != "nt":
         assert login_service.config_path().stat().st_mode & 0o777 == 0o600
     assert {call[1] for call in units if call[0] == "ensure"} == {"ug-login.service"}
-    # The service earlier ug versions installed for Codex alone goes.
-    assert ("remove", "ug-codex-otel.service") in units
+    # The Codex service earlier ug versions installed goes only once Codex migrates off it.
+    assert ("remove", "ug-codex-otel.service") not in units
 
 
 def test_an_unchanged_listener_starts_a_stopped_service_without_a_restart(units, monkeypatch):
@@ -437,3 +439,65 @@ def test_a_broken_listener_does_not_stop_the_others(monkeypatch):
         assert "broken" in lines[0]
     finally:
         server.server_close()
+
+
+def test_one_process_selects_one_workspace_per_host(units):
+    login_service.enable(
+        login_service.Listener("alpha", "/alpha/", "ucode.x:a", host="https://h", workspace_id="1")
+    )
+    login_service.enable(
+        login_service.Listener("beta", "/beta/", "ucode.x:b", host="https://h", workspace_id="1")
+    )
+    with pytest.raises(RuntimeError, match="one workspace per host"):
+        login_service.enable(
+            login_service.Listener(
+                "gamma", "/gamma/", "ucode.x:c", host="https://h/", workspace_id="2"
+            )
+        )
+
+
+def test_only_configure_records_the_shells_settings(units, monkeypatch):
+    from ucode import managed_files
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:8080")
+    login_service.enable(login_service.Listener("alpha", "/alpha/", "ucode.x:a"))
+    monkeypatch.setenv("HTTPS_PROXY", "http://other.example.com:8080")
+    login_service.enable(login_service.Listener("beta", "/beta/", "ucode.x:b"))
+    assert login_service._load()["env"]["HTTPS_PROXY"] == "http://proxy.example.com:8080"
+    managed_files.request_explicit_managed_writes("ug configure")
+    login_service.enable(login_service.Listener("beta", "/beta/", "ucode.x:b"))
+    assert login_service._load()["env"]["HTTPS_PROXY"] == "http://other.example.com:8080"
+
+
+def test_nothing_to_run_exits_cleanly(capsys):
+    login_service.serve()
+    assert "nothing to run" in capsys.readouterr().err
+
+
+def test_a_taken_port_starts_no_listener(monkeypatch):
+    started = []
+    monkeypatch.setattr(login_service, "_start_route", lambda entry, port: started.append(entry))
+    with socket.socket() as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        with pytest.raises(OSError):
+            login_service.start(
+                [login_service.Listener("alpha", "/alpha/", "ucode.x:a")],
+                holder.getsockname()[1],
+                "k",
+            )
+    assert started == []
+
+
+def test_a_pat_listener_reads_its_own_pat_without_exporting_it(monkeypatch):
+    monkeypatch.setattr("ucode.databricks.resolve_pat_token", lambda profile: f"pat-{profile}")
+    monkeypatch.setenv("DATABRICKS_BEARER", "unset")
+    monkeypatch.delenv("DATABRICKS_BEARER")
+
+    def oauth(force: bool) -> str:
+        return "oauth"
+
+    assert login_service.listener_token({"profile": "a"}, oauth) is oauth
+    token = login_service.listener_token({"use_pat": True, "profile": "a"}, oauth)
+    assert token(False) == "pat-a"
+    assert "DATABRICKS_BEARER" not in os.environ

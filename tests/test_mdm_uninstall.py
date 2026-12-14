@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -939,6 +940,14 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
                 return p.relative_to(base)
         raise AssertionError(f"Could not make {p} relative to home")
 
+    # The managed copilotInferenceUrl names the login service, so both scripts take it out with it.
+    copilot_settings = managed_files.COPILOT_MANAGED_SETTINGS_PATHS[managed_files.OS.MACOS]
+    assert str(copilot_settings) in macos_src
+    assert "GitHubCopilot\\managed-settings.json" in win_src
+    for src in (macos_src, win_src):
+        assert "copilotInferenceUrl" in src and login_service.config_path().name in src
+        assert '"copilot-app-relay"' in src or "'copilot-app-relay'" in src
+
     # Every agent registered in TOOL_SPECS whose config_path lives outside ~/.ucode must appear
     # in both uninstall scripts so adding a new agent harness cannot silently drift.
     assert "$HOME/.ucode" in macos_src
@@ -1013,3 +1022,34 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
     assert match is not None
     ps_policy_names = set(re.findall(r"'([^']+)'", match.group(1)))
     assert ps_policy_names == set(mdm_windows.POLICY_NAMES)
+
+
+def test_strip_ug_copilot_inference_url_removes_only_ugs_own_url(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    (home / ".ucode").mkdir(parents=True)
+    (home / ".ucode" / "login-service.json").write_text(
+        '{"port": 24680, "listeners": {"copilot-app-relay": {"args": {"secret": "s3cret"}}}}'
+    )
+    settings = tmp_path / "managed-settings.json"
+
+    def strip(dry: int = 0) -> subprocess.CompletedProcess[str]:
+        return _run_sourced(
+            f"dry_run={dry}; copilot_managed_settings={shlex.quote(str(settings))}; "
+            f"strip_ug_copilot_inference_url {shlex.quote(str(home))}; echo failures=$failures"
+        )
+
+    ours = '{"copilotInferenceUrl": "http://127.0.0.1:24680/s3cret", "model": "auto"}'
+    settings.write_text(ours)
+    dry = strip(dry=1)
+    assert "[dry run]" in dry.stdout and settings.read_text() == ours
+    assert "failures=0" in strip().stdout
+    assert json.loads(settings.read_text()) == {"model": "auto"}
+
+    settings.write_text('{"copilotInferenceUrl": "http://127.0.0.1:24680/s3cret"}')
+    strip()
+    assert not settings.exists()
+
+    foreign = '{"copilotInferenceUrl": "https://gateway.example.com/copilot"}'
+    settings.write_text(foreign)
+    strip()
+    assert settings.read_text() == foreign

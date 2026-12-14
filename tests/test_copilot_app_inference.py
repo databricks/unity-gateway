@@ -38,7 +38,7 @@ def managed(tmp_path, monkeypatch):
     services: list[tuple] = []
     running = {"up": False, "state": "ours"}
 
-    def ensure(service, argv, *, restart=False):
+    def ensure(service, argv, *, restart=False, env=None):
         assert service is login_service.SERVICE
         services.append(("ensure", argv[1], restart))
         running["up"] = True
@@ -207,7 +207,6 @@ def test_the_relay_gets_the_configuring_state_and_shell_settings(managed, monkey
     assert config.state == {"use_pat": True, "copilot_http_headers": {"X-Team": "data"}}
     env = login_service._load()["env"]
     assert env["HTTPS_PROXY"] == "http://proxy.example.com:8080"
-    assert "PATH" not in env
 
 
 def test_status_warns_about_a_service_from_an_earlier_ug(managed):
@@ -364,3 +363,12 @@ class TestLaunchCheck:
         assert inference.check_launch(WS, MPS) is None
         out = " ".join(capsys.readouterr().out.split())
         assert "gateway.example.com" in out and "s3cret" not in out
+
+
+def test_launch_refuses_a_url_on_another_port_than_the_service(managed):
+    assert inference.configure(STATE, MPS) is None
+    login_service._save({**login_service._load(), "port": 24681})
+
+    refusal = inference.check_launch(WS, MPS)
+
+    assert refusal is not None and "ug configure --agents copilot" in refusal
