@@ -262,6 +262,20 @@ def checked(t: Target, args: list[str]) -> str:
     return result.stdout
 
 
+def _cli_upgrade_hint() -> str:
+    if current_os() is OS.MACOS:
+        how = "brew upgrade databricks  (or: brew tap databricks/tap && brew install databricks)"
+    else:
+        how = (
+            "curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh"
+        )
+    return (
+        f"Upgrade with: {how}\n"
+        "If the version does not change, `which -a databricks` may list an older copy earlier on "
+        "your PATH; remove it or put the upgraded one first."
+    )
+
+
 def ensure_cli() -> None:
     """Fail before any Sandbox call when the Databricks CLI cannot run `sandbox`."""
     path = databricks_cli_path()
@@ -278,8 +292,8 @@ def ensure_cli() -> None:
         found = tuple(int(part) for part in match.groups())
         if found < MIN_CLI_VERSION:
             raise RuntimeError(
-                f"Databricks CLI {'.'.join(map(str, found))} cannot run ug cloud. "
-                f"Upgrade it to {minimum} or newer, then retry."
+                f"Databricks CLI {'.'.join(map(str, found))} at {path} cannot run ug cloud. "
+                f"Upgrade it to {minimum} or newer, then retry.\n{_cli_upgrade_hint()}"
             )
     else:
         probe = run(
@@ -291,7 +305,8 @@ def ensure_cli() -> None:
         )
         if probe.returncode:
             raise RuntimeError(
-                f"This Databricks CLI does not support sandboxes. Upgrade it to {minimum} or newer."
+                f"The Databricks CLI at {path} does not support sandboxes. Upgrade it to "
+                f"{minimum} or newer.\n{_cli_upgrade_hint()}"
             )
     _checked_clis.add(path)
 
@@ -1062,6 +1077,22 @@ def _say(message: str) -> None:
         pass
 
 
+def _stderr_attached() -> bool:
+    """Whether stderr is a terminal. A single seam so tests can run the terminal-only path."""
+    return sys.stderr.isatty()
+
+
+def _start_hints() -> None:
+    """Move to a clean line after a remote TUI, which can leave the cursor mid-screen.
+
+    Only on a terminal: a redirected stderr must not collect control characters.
+    """
+    if _stderr_attached():
+        with contextlib.suppress(OSError):
+            sys.stderr.write("\r\n")
+            sys.stderr.flush()
+
+
 def _error_line(message: str) -> str:
     """One `Error:` prefix even when the CLI's own message already starts with one."""
     return "Error: " + re.sub(r"(?i)^error:\s*", "", str(message).strip())
@@ -1290,7 +1321,13 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
         if headless:
             handed_off = True
             # Stay alive to clean up after the child exits; interactive launches run a session.
-            exit_code = run(endpoint.argv(remote, tty=False), env=t.env()).returncode
+            # A terminal's stdin has nothing to forward, and Claude waits seconds for piped
+            # input before warning; real piped input is the agent's and stays forwarded.
+            exit_code = run(
+                endpoint.argv(remote, tty=False),
+                env=t.env(),
+                stdin=subprocess.DEVNULL if _terminal_attached() else None,
+            ).returncode
         else:
             forked = _forks_session(agent, region)
             # A forked conversation has its own ID, which the launcher cannot read back, so the
@@ -1333,6 +1370,7 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
                     exit_code = 128 + exc.signum
                 else:
                     exit_code = 128 - wait_code if wait_code < 0 else wait_code
+            _start_hints()
             if wait_code == 255 or wait_code < 0:
                 _say("The connection to the Sandbox was lost; the Sandbox keeps running.")
             # The agent prints its own resume hint with remote-only paths; ours is the one
@@ -1364,6 +1402,18 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
         raise typer.Exit(exit_code)
 
 
+def _agent_help(command: str, display: str) -> str:
+    """One string per paragraph, so Rich wraps it to the terminal instead of breaking lines."""
+    return (
+        f"Launch {display}. Remaining arguments are forwarded to the Sandbox's ug {command}.\n\n"
+        "Shared options (--profile, --workspace, --id, --directory) go before the agent name; "
+        "see `ug cloud --help`.\n\n"
+        f"Everything after the agent name, or after `--`, goes to the Sandbox's ug {command}. "
+        f"`ug cloud {command} -- --help` therefore prints that ug command's help, not "
+        f"{display}'s own."
+    )
+
+
 _FORWARD = {
     "allow_extra_args": True,
     "ignore_unknown_options": True,
@@ -1371,25 +1421,13 @@ _FORWARD = {
 }
 
 
-@app.command(cls=_ForwardCommand, context_settings=_FORWARD)
+@app.command(cls=_ForwardCommand, context_settings=_FORWARD, help=_agent_help("claude", "Claude"))
 def claude(ctx: typer.Context) -> None:
-    """Launch Claude. Remaining arguments are forwarded to remote ug claude.
-
-    Shared options (--profile, --workspace, --id, --directory) go before the agent name; see
-    `ug cloud --help`. Everything after the agent name, or after `--`, goes to the agent:
-    `ug cloud claude -- --help` shows Claude's own help.
-    """
     launch(ctx, "claude")
 
 
-@app.command(cls=_ForwardCommand, context_settings=_FORWARD)
+@app.command(cls=_ForwardCommand, context_settings=_FORWARD, help=_agent_help("codex", "Codex"))
 def codex(ctx: typer.Context) -> None:
-    """Launch Codex. Remaining arguments are forwarded to remote ug codex.
-
-    Shared options (--profile, --workspace, --id, --directory) go before the agent name; see
-    `ug cloud --help`. Everything after the agent name, or after `--`, goes to the agent:
-    `ug cloud codex -- --help` shows Codex's own help.
-    """
     launch(ctx, "codex")
 
 
@@ -1436,13 +1474,18 @@ def _most_recent_agent(t: Target) -> str:
     return newest[1]
 
 
-@app.command(cls=_ForwardCommand, context_settings=_FORWARD)
+@app.command(
+    cls=_ForwardCommand,
+    context_settings=_FORWARD,
+    help=(
+        "Resume the last interactive conversation. Name claude or codex, or omit it for the "
+        "latest.\n\n"
+        "Shared options (--profile, --workspace, --directory) go before the agent name; see "
+        "`ug cloud --help`. Arguments after the agent name, or after `--`, go to the Sandbox's "
+        "ug command for that agent."
+    ),
+)
 def resume(ctx: typer.Context) -> None:
-    """Resume the last interactive conversation. Name claude or codex, or omit it for the latest.
-
-    Shared options (--profile, --workspace, --directory) go before the agent name; see
-    `ug cloud --help`. Arguments after the agent name, or after `--`, go to the agent.
-    """
     args = list(ctx.args)
     if args[:1] in (["claude"], ["codex"]):
         agent = args.pop(0)

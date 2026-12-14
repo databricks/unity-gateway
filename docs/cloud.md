@@ -23,6 +23,9 @@ default agent exactly like `ug cloud claude` with no agent arguments. Agent argu
 agent name: `ug cloud -p "task"` is rejected, so write `ug cloud claude -p "task"`. Without a
 terminal, `ug cloud` prints its help and creates nothing.
 
+`--` ends ug cloud's options and everything after it goes to the Sandbox's `ug claude` or `ug codex`, so
+`ug cloud claude -- --help` prints that ug command's help, not the agent's own.
+
 ## Commands
 
 | Command | Behavior |

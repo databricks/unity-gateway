@@ -66,6 +66,7 @@ class FakeCloud:
         self.probe_after_configure: dict | None = None
         self.legacy_image = False
         self.child_returncode = 0
+        self.child_stdin = "not run"
         self.on_child = None
         self.on_probe = None
         self.on_delete = None
@@ -140,6 +141,7 @@ class FakeCloud:
             return _ok(self.transcripts.get(name, ""))
         if "mkdir -p -- " in command:
             self.child_commands.append(command)
+            self.child_stdin = kwargs.get("stdin")
             if self.on_child:
                 self.on_child()
             return _ok(returncode=self.child_returncode)
@@ -399,6 +401,16 @@ def test_created_sandbox_names_are_unique_per_launch(fake, monkeypatch):
     for name in (first, second):
         assert name.startswith("ug-cloud-claude-")
         assert len(name) <= 256
+
+
+@pytest.mark.parametrize(("terminal", "forwarded"), [(True, False), (False, True)])
+def test_headless_run_forwards_stdin_only_when_it_is_piped(fake, monkeypatch, terminal, forwarded):
+    """Claude waits for piped input; a terminal has none, so the remote command gets /dev/null."""
+    interactive(monkeypatch, terminal)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert (fake.child_stdin is None) is forwarded
+    assert (fake.child_stdin == subprocess.DEVNULL) is not forwarded
 
 
 def test_headless_child_failure_keeps_status_and_deletes_created(fake, monkeypatch):
@@ -661,6 +673,22 @@ def test_termination_signal_during_session_stops_it_and_keeps_hints(fake, monkey
     assert fake.session_terminated
     assert fake.deleted == []
     assert "To continue from this machine:" in result.output
+
+
+@pytest.mark.parametrize("stderr_is_terminal", [True, False])
+def test_hints_after_a_dropped_connection_start_on_a_clean_line(
+    fake, monkeypatch, stderr_is_terminal
+):
+    """A remote TUI leaves the cursor mid-line; only a terminal gets the line break."""
+    interactive(monkeypatch)
+    monkeypatch.setattr(cloud, "_stderr_attached", lambda: stderr_is_terminal)
+    fake.session_returncode = 255
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 255
+    lost = "The connection to the Sandbox was lost"
+    assert lost in result.output
+    # The runner folds the carriage return, leaving an empty line before the first hint.
+    assert (f"\n\n{lost}" in result.output) is stderr_is_terminal
 
 
 def test_interactive_session_restores_terminal_state(fake, monkeypatch):
@@ -1017,7 +1045,7 @@ def test_group_help_says_bare_cloud_starts_an_agent(fake):
 
 
 def test_help_after_the_separator_reaches_the_agent(fake, monkeypatch):
-    """U3: `--help` after `--` is the agent's own flag, not ug's."""
+    """U3: `--help` after `--` goes to the Sandbox's ug command, not to ug cloud."""
     interactive(monkeypatch)
     result = invoke("--profile", "test", "claude", "--", "--help")
     assert result.exit_code == 0, result.output
@@ -1764,6 +1792,23 @@ def test_cli_version_gate_names_the_minimum(monkeypatch, version, ok):
     else:
         with pytest.raises(RuntimeError, match="Upgrade it to 1.29.0"):
             cloud.ensure_cli()
+
+
+@pytest.mark.parametrize(
+    ("os_name", "command"),
+    [(OS.MACOS, "brew upgrade databricks"), (OS.LINUX, "setup-cli/main/install.sh")],
+)
+def test_old_cli_error_gives_the_upgrade_command_and_binary_path(monkeypatch, os_name, command):
+    monkeypatch.setattr(cloud, "current_os", lambda: os_name)
+    monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "/opt/old/databricks")
+    monkeypatch.setattr(cloud, "_checked_clis", set())
+    monkeypatch.setattr(cloud, "run", Mock(return_value=_ok("Databricks CLI v1.20.0\n")))
+    with pytest.raises(RuntimeError) as raised:
+        cloud.ensure_cli()
+    message = str(raised.value)
+    assert "/opt/old/databricks" in message
+    assert command in message
+    assert "which -a databricks" in message
 
 
 def test_windows_is_rejected_with_a_clear_message(monkeypatch):
