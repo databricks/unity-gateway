@@ -12,6 +12,10 @@ Sampler component tests cover transient inspection recovery, the fixed deadline,
 prerequisites and stop safety. Owned-launch cases exercise default-environment mapping,
 sampler shutdown on relaunch and current-launch-only evidence. Unsupported empty/relative
 PATH components skip warm-up; unavailable/timed-out warm-up still permits the functional task.
+Warm-up initialization and signal tests control the external account shell and PATH in child
+processes. Without a warm candidate, late process inspection is skipped and its evidence is
+unavailable. Backend variants run through successful gates; representative connector/VM
+failures still prevent submission even with early reuse evidence.
 Recognized native startup failures permit five launch attempts within a 1,500-second budget;
 functional failures are never retried. Component coverage checks recovery, exhaustion,
 cleanup failures, stale readiness, MCP gate ordering and onboarding appearing after a

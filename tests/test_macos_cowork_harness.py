@@ -4966,9 +4966,16 @@ def _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_w
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
-@pytest.mark.parametrize("connector_ready", [True, False])
-@pytest.mark.parametrize("vm_fails_after_connector", [True, False])
-@pytest.mark.parametrize("early_capture", ["absent", "matched", "wrong-pid"])
+@pytest.mark.parametrize(
+    ("connector_ready", "vm_fails_after_connector", "early_capture"),
+    [
+        (True, False, "absent"),
+        (True, False, "matched"),
+        (True, False, "wrong-pid"),
+        (False, False, "matched"),
+        (True, True, "matched"),
+    ],
+)
 def test_mcp_task_waits_for_vm_and_connector_before_preparing_or_opening_task(
     harness, tasks, monkeypatch, connector_ready, vm_fails_after_connector, early_capture
 ):
@@ -5105,8 +5112,16 @@ def test_mcp_task_waits_for_vm_and_connector_before_preparing_or_opening_task(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
-@pytest.mark.parametrize("second_launch_connects", [True, False])
-@pytest.mark.parametrize("second_backend", ["matched", "not_observed", "unavailable", "timeout"])
+@pytest.mark.parametrize(
+    ("second_launch_connects", "second_backend"),
+    [
+        (True, "matched"),
+        (True, "not_observed"),
+        (True, "unavailable"),
+        (True, "timeout"),
+        (False, "not_observed"),
+    ],
+)
 def test_mcp_retry_uses_connector_evidence_from_the_ready_launch_only(
     harness, tasks, monkeypatch, second_launch_connects, second_backend
 ):
@@ -5125,6 +5140,7 @@ def test_mcp_retry_uses_connector_evidence_from_the_ready_launch_only(
     submissions = []
     samplers = []
     stopped_samples = []
+    inspection_launches = []
     state = {}
     backends = [{"pid": 23456 + i, "port": 45678 + i} for i in range(2)]
     for i, backend in enumerate(backends):
@@ -5175,6 +5191,7 @@ def test_mcp_retry_uses_connector_evidence_from_the_ready_launch_only(
         return sampler
 
     def inspect_process(args, **_kwargs):
+        inspection_launches.append(len(launches))
         if args[0].endswith("ps"):
             output = f"{launches[-1].pid} 1\n"
         else:
@@ -5323,19 +5340,23 @@ def test_mcp_retry_uses_connector_evidence_from_the_ready_launch_only(
         assert warmup["pathStatus"] == second_backend
         assert state["warmBackends"] == {}
         assert "earlyBackendReuse" not in state
+        assert 2 not in inspection_launches
     else:
         assert state["warmBackends"] == {"defaultEnvironment": observation(backends[1])}
         assert stopped_samples[-1]["desktopPid"] == launches[1].pid
+        assert 2 in inspection_launches
     if second_launch_connects:
         early = json.loads((evidence / "mcp/mcp-backend-reuse-early.json").read_text())
+        late = json.loads((evidence / "mcp/mcp-backend-reuse-late.json").read_text())
         reuse = json.loads((evidence / "mcp/mcp-backend-reuse.json").read_text())
         assert reuse == report["mcpBackendReuse"]
         expected_status = "unavailable" if second_backend == "timeout" else second_backend
-        assert early["status"] == reuse["status"] == expected_status
+        assert early["status"] == late["status"] == reuse["status"] == expected_status
         if second_backend == "matched":
             assert reuse["desktopPid"] == launches[1].pid
             assert reuse["backend"] == backends[1]
             assert reuse["warmEnvironment"] == "defaultEnvironment"
+            assert late["backend"] == backends[1]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")

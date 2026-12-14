@@ -1166,10 +1166,13 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
             )
             if not isinstance(early, dict):
                 early = {"status": "unavailable"}
-            late = tasks.compare_backends(
-                mcp_state.get("warmBackends", {}) if isinstance(mcp_state, dict) else {},
-                tasks.connected_backends(getattr(app, "pid", None), str(Path.home())),
-            )
+            warm_backends = mcp_state.get("warmBackends", {}) if isinstance(mcp_state, dict) else {}
+            late = {"status": "unavailable"}
+            if warm_backends:
+                late = tasks.compare_backends(
+                    warm_backends,
+                    tasks.connected_backends(getattr(app, "pid", None), str(Path.home())),
+                )
             reuse = (
                 early
                 if early.get("status") == "matched"

@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import runpy
+import shlex
 import signal
 import subprocess
 import sys
@@ -19,6 +20,33 @@ READINESS = DIAGNOSTICS.parents[1] / "connector-readiness.py"
 warm_shared_backend = runpy.run_path(str(READINESS))["warm_shared_backend"]
 checker = runpy.run_path(str(READINESS.parent / "mcp-connect-check.py"))
 warmup_path = runpy.run_path(str(READINESS.parent / "macos/warmup-path.py"))
+
+
+@pytest.fixture
+def account_shell_environment(tmp_path, monkeypatch):
+    if os.name == "nt":
+        return None
+    invoked = tmp_path / "account-shell-invoked"
+    shell = tmp_path / "account-shell"
+    shell.write_text(
+        "#!/bin/sh\n"
+        f": > {shlex.quote(str(invoked))}\n"
+        "command printf '\\036UG-COWORK-PATH\\037%s\\000' '/usr/bin:/bin'\n"
+    )
+    shell.chmod(0o700)
+    startup = tmp_path / "python-startup"
+    startup.mkdir()
+    # The account lookup occurs in the checker child, sometimes below another parent.
+    (startup / "sitecustomize.py").write_text(
+        "import pwd\n"
+        "original_getpwuid = pwd.getpwuid\n"
+        "def getpwuid(uid):\n"
+        f"    return pwd.struct_passwd((*original_getpwuid(uid)[:-1], {str(shell)!r}))\n"
+        "pwd.getpwuid = getpwuid\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(startup))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    return invoked
 
 
 def test_connector_failure_artifact_keeps_correlated_metadata_without_payloads(tmp_path):
@@ -278,7 +306,9 @@ def test_connector_checker_reaps_child_if_stopped_during_cleanup(tmp_path, stop_
             child.wait()
 
 
-def test_warm_shared_backend_answers_initialize_through_the_profile_connector(tmp_path):
+def test_warm_shared_backend_answers_initialize_through_the_profile_connector(
+    tmp_path, account_shell_environment
+):
     responder = tmp_path / "responder.py"
     responder.write_text(
         "import json, sys\n"
@@ -309,6 +339,7 @@ def test_warm_shared_backend_answers_initialize_through_the_profile_connector(tm
     if os.name == "nt":
         assert record == {"warmup": "returned", "returncode": 0, "pathStatus": "unavailable"}
         return
+    assert account_shell_environment.exists()
     assert set(record) == {"warmup", "returncode", "pathStatus", "defaultEnvironment"}
     assert record["pathStatus"] == "available"
     assert record["returncode"] == 0
@@ -353,7 +384,7 @@ def test_warm_shared_backend_reports_parent_launch_failure_without_raising(tmp_p
 
 
 @pytest.mark.skipif(os.name == "nt", reason="macOS probe uses POSIX signals")
-def test_warm_shared_backend_propagates_real_stop_signals(tmp_path):
+def test_warm_shared_backend_propagates_real_stop_signals(tmp_path, account_shell_environment):
     evidence = tmp_path / "evidence"
     evidence.mkdir()
     script = """
@@ -405,6 +436,7 @@ else:
         check=True,
     )
     assert result.stdout.strip() == "stop propagated"
+    assert account_shell_environment.exists()
     assert not (evidence / "mcp-warmup.json").exists()
     time.sleep(1.2)
     assert not (tmp_path / "leaked").exists()
@@ -414,7 +446,9 @@ else:
 @pytest.mark.parametrize(
     "repeat_signal", [signal.SIGTERM, getattr(signal, "SIGALRM", signal.SIGTERM), signal.SIGINT]
 )
-def test_warm_shared_backend_waits_for_cleanup_after_repeated_stop(tmp_path, repeat_signal):
+def test_warm_shared_backend_waits_for_cleanup_after_repeated_stop(
+    tmp_path, repeat_signal, account_shell_environment
+):
     connector = tmp_path / "connector.py"
     connector.write_text("""
 import signal, sys, time
@@ -475,6 +509,7 @@ except (diagnostics['ProbeStopped'], KeyboardInterrupt):
         stdout, stderr = parent.communicate(timeout=15)
         assert parent.returncode == 0, stderr
         assert stdout.strip() == "stop propagated"
+        assert account_shell_environment.exists()
         assert (tmp_path / "stopped").exists(), "parent returned before child cleanup"
     finally:
         if parent.poll() is None:
