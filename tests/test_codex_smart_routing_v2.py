@@ -1984,6 +1984,73 @@ class TestCustomCatalogModels:
         assert calls[0]["start_model"] == "gpt-6-astra"
 
 
+def test_caller_app_server_uses_catalog_default_without_rewriting(monkeypatch, tmp_path):
+    monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
+    monkeypatch.setattr(
+        v2, "_codex_routing_catalog", lambda *_args, **_kwargs: pytest.fail("catalog rewritten")
+    )
+    launches = []
+
+    def hand_off(argv):
+        launches.append(argv)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
+    catalog_arg = ["-c", f"model_catalog_json={tmp_path / 'catalog.json'}"]
+    tool_args = ["app-server", "--listen", "ws://127.0.0.1:4310", *catalog_arg]
+
+    with pytest.raises(SystemExit):
+        v2.launch_codex(
+            {"workspace": WS},
+            tool_args,
+            binary="codex",
+            start_model="main.default.model",
+            render_overlay=codex.render_overlay,
+            available_models=["main.default.model"],
+            caller_catalog_arg=catalog_arg,
+        )
+
+    assert launches[0][-len(tool_args) :] == tool_args
+    assert 'model="main.default.model"' in launches[0]
+    assert sum("model_catalog_json=" in arg for arg in launches[0]) == 1
+
+
+def test_routed_app_server_receives_caller_catalog_unchanged(monkeypatch, tmp_path):
+    monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda *_args, **_kwargs: False)
+    monkeypatch.setenv(ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE)
+    monkeypatch.setattr(
+        v2, "_codex_routing_catalog", lambda *_args, **_kwargs: pytest.fail("catalog rewritten")
+    )
+    processes = []
+
+    class Child:
+        def __init__(self, argv, **_kwargs):
+            processes.append(argv)
+
+        def wait(self, timeout=None):
+            return 0
+
+        def terminate(self):
+            pass
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
+    catalog_arg = ["-c", f"model_catalog_json={tmp_path / 'catalog.json'}"]
+    with pytest.raises(RuntimeError, match="did not become ready"):
+        v2.launch_codex(
+            {"workspace": WS},
+            catalog_arg,
+            binary="codex",
+            start_model="main.default.model",
+            render_overlay=codex.render_overlay,
+            available_models=["main.default.model"],
+            caller_catalog_arg=catalog_arg,
+        )
+
+    assert sum("model_catalog_json=" in arg for arg in processes[0]) == 1
+    assert processes[0][processes[0].index("-c") :][:2] == catalog_arg
+
+
 def test_app_server_that_never_becomes_ready_is_terminated(monkeypatch):
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
     monkeypatch.setattr(codex, "agent_version", lambda binary: "0.171.0")

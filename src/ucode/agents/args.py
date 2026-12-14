@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tomllib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -16,9 +17,61 @@ class LaunchOptions:
     launch_smart_routing: bool = False
     user_pinned_model: str | None = None
     launch_model: str | None = None
+    codex_catalog_models: list[str] | None = None
+    codex_catalog_arg: list[str] | None = None
     claude_gateway_catalog: AnthropicModelCatalog | None = field(
         default=None, repr=False, compare=False
     )
+
+
+def codex_config_arg(tool_args: list[str], name: str) -> tuple[str | None, list[str]]:
+    """Return the last matching Codex config value and its original arguments."""
+    value = None
+    matching_args: list[str] = []
+    args = iter(tool_args)
+    for arg in args:
+        if arg == "--":
+            break
+        if arg in {"-c", "--config"}:
+            entry = next(args, "")
+            original = [arg, entry]
+        elif arg.startswith("--config="):
+            entry = arg[len("--config=") :]
+            original = [arg]
+        else:
+            continue
+        key, separator, raw = entry.partition("=")
+        if not separator or key.strip() != name:
+            continue
+        raw = raw.strip()
+        try:
+            parsed = tomllib.loads(f"value = {raw}")["value"]
+        except tomllib.TOMLDecodeError:
+            parsed = raw
+        value = parsed if isinstance(parsed, str) else None
+        matching_args = original
+    return value, matching_args
+
+
+def without_codex_config_arg(tool_args: list[str], name: str) -> list[str]:
+    result: list[str] = []
+    args = iter(tool_args)
+    for arg in args:
+        if arg == "--":
+            return [*result, arg, *args]
+        if arg in {"-c", "--config"}:
+            entry = next(args, None)
+            if entry is None:
+                result.append(arg)
+            elif entry.partition("=")[0].strip() != name:
+                result.extend([arg, entry])
+        elif arg.startswith("--config=") and (
+            arg[len("--config=") :].partition("=")[0].strip() == name
+        ):
+            continue
+        else:
+            result.append(arg)
+    return result
 
 
 def explicit_model_arg_value(tool_args: list[str]) -> str | None:

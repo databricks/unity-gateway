@@ -129,7 +129,7 @@ from ucode.ug_headers import published_agent_config_headers_warning, ug_headers
 from ucode.ui import print_note, print_success, print_warning, print_warning_err
 from ucode.workspace import mcp_entry_matches_workspace, workspace_headers, workspace_id_args
 
-from .args import LaunchOptions
+from .args import LaunchOptions, codex_config_arg
 from .codex_catalog import prepare_codex_catalog, validate_codex_catalog
 from .request_tags import request_tags_header_value
 
@@ -2632,7 +2632,12 @@ def launch(
     if not (provider or parent_schema or state.get("_codex_launch_model_service")):
         provider = get_provider_service(state, AGENT_CODEX)
     if options.launch_smart_routing and not (provider or parent_schema):
-        _launch_smart_routing(state, tool_args)
+        _launch_smart_routing(
+            state,
+            tool_args,
+            available_models=options.codex_catalog_models,
+            catalog_arg=options.codex_catalog_arg,
+        )
         return
     if workspace and (provider or parent_schema):
         _reject_managed_model_catalog()
@@ -2671,6 +2676,14 @@ def launch(
             f"Cannot launch Codex with the ucode profile because {CODEX_CONFIG_PATH} "
             "is missing or empty. Run `ug configure --agents codex` first."
         )
+    if options.codex_catalog_models:
+        profile_doc.pop("model_catalog_json", None)
+        if (
+            not settings_default_model(state)
+            and not _tool_args_select_model(tool_args)
+            and not codex_config_arg(tool_args, "model")[0]
+        ):
+            profile_doc["model"] = options.codex_catalog_models[0]
     _set_provider_header(profile_doc, provider)
     _set_parent_schema_header(profile_doc, parent_schema if not provider else None)
     _export_launch_routing_headers(profile_doc)
@@ -2781,6 +2794,7 @@ def _launch_smart_routing(
     *,
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
+    catalog_arg: list[str] | None = None,
 ) -> None:
     """Launch the Codex TUI through the smart-routing interposer."""
     binary = SPEC["binary"]
@@ -2798,7 +2812,7 @@ def _launch_smart_routing(
         )
     start_model = (
         configured_model
-        or (codex_model_id(models[0]) if models else None)
+        or ((models[0] if catalog_arg else codex_model_id(models[0])) if models else None)
         or APP_SERVER_SMART_ROUTING_STARTING_MODEL
     )
     smart_routing_v2.launch_codex(
@@ -2808,6 +2822,8 @@ def _launch_smart_routing(
         start_model=start_model,
         configured_model=settings_model or None,
         render_overlay=_render_launch_overlay,
+        **({"caller_catalog_arg": catalog_arg} if catalog_arg else {}),
+        **({"available_models": models} if catalog_arg and launch_config is None else {}),
         **(
             {"launch_config": launch_config, "available_models": models}
             if launch_config is not None

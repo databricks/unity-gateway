@@ -61,11 +61,16 @@ from ucode.agents import copilot as copilot_agent
 from ucode.agents import (
     launch as launch_agent,
 )
-from ucode.agents.args import has_explicit_model_arg
+from ucode.agents.args import codex_config_arg, has_explicit_model_arg, without_codex_config_arg
 from ucode.agents.codex import revert_legacy_shared_config
 from ucode.agents.pi import PI_SETTINGS_BACKUP_PATH, PI_SETTINGS_PATH
-from ucode.codex_config import is_codex_app_server_launch, is_codex_interactive_launch
-from ucode.config_io import is_dry_run, restore_file, set_dry_run
+from ucode.codex_config import (
+    ModelVisibility,
+    catalog_slugs,
+    is_codex_app_server_launch,
+    is_codex_interactive_launch,
+)
+from ucode.config_io import is_dry_run, read_json_safe, restore_file, set_dry_run
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
@@ -5076,6 +5081,20 @@ def _launch_tool(
         ):
             overriding_relay_service = selected_service
             provider = None
+        codex_catalog_models = None
+        codex_catalog_arg = []
+        if tool == AGENT_CODEX:
+            catalog_path, codex_catalog_arg = codex_config_arg(ctx.args, "model_catalog_json")
+            if catalog_path and managed is None and not provider and not parent_schema:
+                try:
+                    catalog = read_json_safe(Path(catalog_path).expanduser())
+                    codex_catalog_models = catalog_slugs(
+                        catalog, required_visibility=ModelVisibility.LIST
+                    ) or catalog_slugs(catalog)
+                except ValueError:
+                    codex_catalog_models = None
+            if codex_catalog_arg and not codex_catalog_models:
+                ctx.args = without_codex_config_arg(ctx.args, "model_catalog_json")
         # Managed smart routing overrides individual routing env vars, but not the flag or a known
         # version. Its version is applied right before launch, after the launch options below.
         managed_smart_routing_applies = (
@@ -5184,7 +5203,7 @@ def _launch_tool(
             provider=provider,
             managed_parent_schema=managed_parent_schema,
             family_defaults=family_defaults,
-        )
+        ) or bool(codex_catalog_models)
         server_side_search = tool == AGENT_CLAUDE and claude_agent.use_server_side_web_search(
             state, warn=False
         )
@@ -5482,7 +5501,7 @@ def _launch_tool(
         if first_codex_launch and not (provider or parent_schema or relayed):
             with spinner("Checking Codex availability..."):
                 ok = check_gateway_endpoint(state, tool)
-            if not ok:
+            if not ok and not codex_catalog_models:
                 detail = _availability_failure_detail(tool, state)
                 raise RuntimeError(f"Codex is not available on this workspace.{detail}")
         with (
@@ -5597,6 +5616,12 @@ def _launch_tool(
         )
         if tool == AGENT_CLAUDE:
             launch_options = replace(launch_options, claude_gateway_catalog=launch_catalog)
+        elif codex_catalog_models:
+            launch_options = replace(
+                launch_options,
+                codex_catalog_models=codex_catalog_models,
+                codex_catalog_arg=codex_catalog_arg,
+            )
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
         with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
             launch_agent(tool, state, ctx.args, options=launch_options)

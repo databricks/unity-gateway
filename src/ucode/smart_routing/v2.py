@@ -1904,6 +1904,7 @@ def launch_codex(
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
     configured_model: str | None = None,
+    caller_catalog_arg: list[str] | None = None,
 ) -> NoReturn:
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
 
@@ -1931,7 +1932,12 @@ def launch_codex(
         custom_oauth = state.get("custom_oauth")
         overlay = render_overlay(
             workspace,
-            state.get("codex_default_model") if app_server_launch else start_model,
+            (
+                state.get("codex_default_model")
+                or (start_model if caller_catalog_arg and not configured_model else None)
+                if app_server_launch
+                else start_model
+            ),
             state.get("profile"),
             use_pat=bool(state.get("use_pat")),
             custom_oauth=(custom_oauth if custom_oauth_cli_enabled(custom_oauth) else None),
@@ -1998,23 +2004,26 @@ def launch_codex(
         and not has_explicit_model_arg(tool_args)
         and tool_args[:1] != ["resume"]
     )
-    try:
-        catalog_path = overlay.get("model_catalog_json") or custom_catalog_path()
-        if catalog_path is not None:
-            overlay["model_catalog_json"] = str(catalog_path)
-        overlay["model_catalog_json"] = _codex_routing_catalog(
-            binary,
-            catalog_path,
-            list(dict.fromkeys([*available_models, start_model])),
-            session_env_path.with_suffix(".models.json"),
-            workspace=workspace,
-            get_token=lambda: token,
-        )
-    except (OSError, RuntimeError) as exc:
-        print_warning(
-            f"Could not enable plaintext Codex task routing: {exc} "
-            "Encrypted subagent assignments will keep their requested model."
-        )
+    if caller_catalog_arg:
+        overlay.pop("model_catalog_json", None)
+    else:
+        try:
+            catalog_path = overlay.get("model_catalog_json") or custom_catalog_path()
+            if catalog_path is not None:
+                overlay["model_catalog_json"] = str(catalog_path)
+            overlay["model_catalog_json"] = _codex_routing_catalog(
+                binary,
+                catalog_path,
+                list(dict.fromkeys([*available_models, start_model])),
+                session_env_path.with_suffix(".models.json"),
+                workspace=workspace,
+                get_token=lambda: token,
+            )
+        except (OSError, RuntimeError) as exc:
+            print_warning(
+                f"Could not enable plaintext Codex task routing: {exc} "
+                "Encrypted subagent assignments will keep their requested model."
+            )
     session_file_writes = SessionFileWrites()
     startup_verdict = None
     # On POSIX an app-server launch execs Codex in place of ug, which ends the background check.
@@ -2091,6 +2100,7 @@ def launch_codex(
                 binary,
                 "app-server",
                 *config_args,
+                *(caller_catalog_arg or []),
                 "--ws-auth",
                 "capability-token",
                 "--ws-token-sha256",
