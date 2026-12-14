@@ -10758,7 +10758,9 @@ class TestCodexCallerCatalog:
         assert launches[0][-len(args) :] == args
         assert 'model="main.default.model"' in launches[0]
 
-    @pytest.mark.parametrize("contents", [None, "{", '{"models": []}'])
+    @pytest.mark.parametrize(
+        "contents", [None, "{", '{"models": []}', '{"models": [{"slug": "valid"}, null]}']
+    )
     def test_invalid_catalog_falls_back_to_discovery(
         self, gateways, monkeypatch, tmp_path, contents
     ):
@@ -10801,7 +10803,25 @@ class TestCodexCallerCatalog:
         assert len(gateway.probes()) == 1
         assert len(gateway.requests) >= 2
 
-    @pytest.mark.parametrize("source", ["managed", "provider", "location"])
+    def test_launch_preserves_caller_catalog_at_ug_owned_path(
+        self, gateways, monkeypatch, tmp_path
+    ):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        catalog = cli_mod.codex_agent.CODEX_MODEL_CATALOG_PATH
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        original = json.dumps({"models": [{"slug": "main.default.model"}]})
+        catalog.write_text(original)
+        monkeypatch.setattr(cli_mod, "configure_tool", agents.configure_tool)
+
+        result = runner.invoke(app, ["codex", "--", "-c", f"model_catalog_json={catalog}"])
+
+        assert result.exit_code == 0, result.output
+        assert catalog.read_text() == original
+        assert launches[0][-1] == f"model_catalog_json={catalog}"
+        assert gateway.requests == []
+
+    @pytest.mark.parametrize("source", ["managed", "machine", "provider", "location"])
     def test_source_takes_precedence_over_caller_catalog(
         self, gateways, monkeypatch, tmp_path, source
     ):
@@ -10816,6 +10836,12 @@ class TestCodexCallerCatalog:
             }
             monkeypatch.setattr(
                 cli_mod, "_fetch_managed_config", lambda *_a, **_k: (managed, False)
+            )
+        elif source == "machine":
+            managed_path = tmp_path / "managed.toml"
+            managed_path.write_text('model_catalog_json = "/admin/catalog.json"\n')
+            monkeypatch.setattr(
+                cli_mod.codex_agent, "codex_managed_config_path", lambda: managed_path
             )
         elif source == "provider":
             source_args = ["--provider", "main.default.provider"]

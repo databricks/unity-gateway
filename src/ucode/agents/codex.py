@@ -536,6 +536,7 @@ def write_tool_config(
     provider: str | None = None,
     parent_schema: str | None = None,
     relayed: bool = False,
+    preserve_catalog: bool = False,
 ) -> dict:
     workspace = state["workspace"]
     # Leave model selection to Codex. The gateway still receives the configured
@@ -723,17 +724,18 @@ def write_tool_config(
 
     # `ug configure --global` writes only the machine-wide file below.
     if not machine_wide_only():
-        if catalog is not None:
-            if _explicit_configure and desktop_model_service_relay:
-                # Desktop owns a separate catalog so later CLI discovery cannot replace its picker.
-                if catalog_path:
-                    _write_model_catalog(CODEX_MODEL_CATALOG_PATH, catalog)
-            else:
-                sync_app_model_catalog(catalog)
-        elif not is_dry_run():
-            detach_app_model_catalog()
-            if CODEX_MODEL_CATALOG_PATH.exists():
-                CODEX_MODEL_CATALOG_PATH.unlink()
+        if not preserve_catalog:
+            if catalog is not None:
+                if _explicit_configure and desktop_model_service_relay:
+                    # Desktop owns a separate catalog so later CLI discovery cannot replace its picker.
+                    if catalog_path:
+                        _write_model_catalog(CODEX_MODEL_CATALOG_PATH, catalog)
+                else:
+                    sync_app_model_catalog(catalog)
+            elif not is_dry_run():
+                detach_app_model_catalog()
+                if CODEX_MODEL_CATALOG_PATH.exists():
+                    CODEX_MODEL_CATALOG_PATH.unlink()
 
         doc = read_toml_safe(CODEX_CONFIG_PATH)
         # This file is ug's own profile layer; a stale hooks.state snapshot here

@@ -70,7 +70,7 @@ from ucode.codex_config import (
     is_codex_app_server_launch,
     is_codex_interactive_launch,
 )
-from ucode.config_io import is_dry_run, read_json_safe, restore_file, set_dry_run
+from ucode.config_io import is_dry_run, read_json_safe, read_toml_safe, restore_file, set_dry_run
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
@@ -4793,6 +4793,7 @@ def _skip_model_discovery(
     provider: str | None,
     managed_parent_schema: str | None,
     family_defaults: dict[str, str] | None,
+    caller_models: list[str] | None = None,
 ) -> bool:
     """Whether a launch can skip Databricks model discovery.
 
@@ -4812,6 +4813,7 @@ def _skip_model_discovery(
         or bool(managed_parent_schema)
         or managed_supplies_models(managed, tool)
         or family_defaults is not None
+        or bool(caller_models)
     )
 
 
@@ -5085,12 +5087,33 @@ def _launch_tool(
         codex_catalog_arg = []
         if tool == AGENT_CODEX:
             catalog_path, codex_catalog_arg = codex_config_arg(ctx.args, "model_catalog_json")
-            if catalog_path and managed is None and not provider and not parent_schema:
+            managed_path = codex_agent.codex_managed_config_path() if codex_catalog_arg else None
+            machine_catalog = managed_path and read_toml_safe(managed_path).get(
+                "model_catalog_json"
+            )
+            if (
+                catalog_path
+                and managed is None
+                and not provider
+                and not parent_schema
+                and not machine_catalog
+            ):
                 try:
                     catalog = read_json_safe(Path(catalog_path).expanduser())
-                    codex_catalog_models = catalog_slugs(
-                        catalog, required_visibility=ModelVisibility.LIST
-                    ) or catalog_slugs(catalog)
+                    rows = catalog.get("models")
+                    if (
+                        isinstance(rows, list)
+                        and rows
+                        and all(
+                            isinstance(row, dict)
+                            and isinstance(row.get("slug"), str)
+                            and row["slug"].strip()
+                            for row in rows
+                        )
+                    ):
+                        codex_catalog_models = catalog_slugs(
+                            catalog, required_visibility=ModelVisibility.LIST
+                        ) or catalog_slugs(catalog)
                 except ValueError:
                     codex_catalog_models = None
             if codex_catalog_arg and not codex_catalog_models:
@@ -5203,7 +5226,8 @@ def _launch_tool(
             provider=provider,
             managed_parent_schema=managed_parent_schema,
             family_defaults=family_defaults,
-        ) or bool(codex_catalog_models)
+            caller_models=codex_catalog_models,
+        )
         server_side_search = tool == AGENT_CLAUDE and claude_agent.use_server_side_web_search(
             state, warn=False
         )
@@ -5521,6 +5545,14 @@ def _launch_tool(
                 custom_model=None,
                 coding_agent_config_defaults=coding_agent_config_defaults,
                 parent_schema=parent_schema,
+                **(
+                    {"preserve_codex_catalog": True}
+                    if codex_catalog_models
+                    and catalog_path
+                    and Path(catalog_path).expanduser().resolve()
+                    == codex_agent.CODEX_MODEL_CATALOG_PATH.resolve()
+                    else {}
+                ),
             )
         if first_codex_launch:
             state["available_tools"] = list(set((state.get("available_tools") or []) + [tool]))
