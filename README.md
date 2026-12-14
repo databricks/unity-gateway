@@ -295,6 +295,8 @@ that handler in Desktop, then quit and reopen Desktop. `off` removes the owned h
 restores unchanged catalog edits made by opt-in. Normal configure retains control of subsequent
 catalog choices. `--global` is rejected because native Desktop hooks are user-only. See
 [Codex Desktop subagent Smart Routing](docs/codex-desktop-smart-routing.md).
+Managed wildcard sources such as `system.ai.*` are unsupported for Desktop routing;
+the workspace policy must list exact model IDs.
 Routed agent instructions begin with `Smart Router · Selected: <model>` so the created-agent
 details identify the selection. Native v1 still assigns the agent's nickname.
 

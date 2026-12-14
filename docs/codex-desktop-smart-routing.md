@@ -47,6 +47,11 @@ the candidate list; managed static lists do not gain extra models. The selected 
 provider, and unrelated settings are preserved. Unsupported managed sources or a different managed
 workspace require correcting configuration before enabling routing.
 
+Managed policies must list exact model IDs. Wildcard sources such as `system.ai.*` are
+unsupported by Desktop routing, even when ordinary Codex configuration expands them successfully.
+`on` refuses to enable routing for these policies; rerunning configure alone does not resolve
+the restriction. This release requires an explicit model list from the workspace administrator.
+
 The ownership record backs up catalog contents changed by opt-in and fingerprints the installed
 version. `off` restores that backup and removes an added native reference while those changes
 remain unchanged. Other native settings are preserved. Catalog/reference edits or a different

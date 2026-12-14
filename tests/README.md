@@ -2780,8 +2780,9 @@ not launch Desktop or approve native hooks. Control commands also preserve both 
 preference files, reporting unchanged state when dry-run or machine-wide scope suppresses writes.
 Missing-catalog cases run the real catalog builder with an isolated native-command seam, covering
 validation, hidden canonical aliases, existing catalog preservation, managed current/legacy model
-lists, workspace/source restrictions, concurrent edits, and transactional rollback. Bundled-only
-models are excluded from the picker, and explicit on repairs an expanded standard UG catalog while
+lists, wildcard-policy refusal without writes, workspace/source restrictions, concurrent edits,
+and transactional rollback. Bundled-only models are excluded from the picker, and explicit on
+repairs an expanded standard UG catalog while
 preserving candidate metadata, parent settings, and canonical aliases; foreign catalogs remain
 untouched. Dry-run and global refusal leave an expanded catalog unchanged. Off restores catalog
 contents/references changed by opt-in while fingerprints and workspace policy still match;

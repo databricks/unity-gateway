@@ -177,8 +177,9 @@ def test_generated_windows_hook_executes_real_cli_from_spaced_python(windows_hoo
 def test_disabled_windows_hook_preserves_native_fallback(windows_hook):
     result = run_python(windows_hook, "-m", "ucode.cli", "codex-desktop-smart-routing", "off")
     assert result.returncode == 0, result.stdout + result.stderr
-    record_path = windows_hook.home / ".ucode" / "codex-desktop-routing.json"
-    assert json.loads(record_path.read_text(encoding="utf-8"))["enabled"] is False
+    status = run_python(windows_hook, "-m", "ucode.cli", "codex-desktop-smart-routing", "status")
+    assert status.returncode == 0, status.stdout + status.stderr
+    assert "preference: off" in " ".join(status.stdout.lower().split())
     result = run_windows_hook(windows_hook, windows_hook.payload)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout == result.stderr == ""

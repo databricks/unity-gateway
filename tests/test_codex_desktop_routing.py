@@ -77,6 +77,30 @@ def device(tmp_path, monkeypatch):
     return SimpleNamespace(home=home, work=work, state=state, root=tmp_path)
 
 
+@pytest.fixture
+def routing_clock(monkeypatch):
+    clock = SimpleNamespace(now=datetime.now(UTC).timestamp())
+    monkeypatch.setattr(desktop.time, "time", lambda: clock.now)
+    return clock
+
+
+def installed_hook_argv():
+    document = json.loads(desktop.hooks_path().read_bytes())
+    commands = [
+        hook["command"]
+        for group in document["hooks"]["PreToolUse"]
+        for hook in group["hooks"]
+        if desktop.HOOK_MARKER in hook.get("command", "")
+    ]
+    assert len(commands) == 1
+    return shlex.split(commands[0])
+
+
+def installed_hook_models():
+    argv = installed_hook_argv()
+    return [argv[index + 1] for index, arg in enumerate(argv) if arg == "--model"]
+
+
 def command(action, *args):
     return CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", action, *args])
 
@@ -240,7 +264,6 @@ def test_off_restores_discovery_and_preserves_native_settings(
     assert tomlkit.parse(path.read_text()).unwrap() == original
     assert not missing_catalog.target.exists()
     assert desktop.status() == (False, False)
-    assert "catalog_restore" not in desktop._record()
 
 
 def test_off_restores_repaired_catalog_bytes(device, missing_catalog, leaked_standard_catalog):
@@ -322,7 +345,6 @@ def test_restore_failure_keeps_disabled_backup_for_retry(device, missing_catalog
     assert result.exit_code == 1
     assert (path.read_bytes(), missing_catalog.target.read_bytes()) == installed
     assert desktop.status().enabled is False
-    assert desktop._record()["catalog_restore"]
     assert command("off").exit_code == 0
     assert "model_catalog_json" not in tomlkit.parse(path.read_text())
     assert not missing_catalog.target.exists()
@@ -362,7 +384,14 @@ def test_policy_change_during_catalog_restore_rolls_back_cleanup(
     assert changed and changed[0].exists()
     assert (path.read_bytes(), missing_catalog.target.read_bytes()) == installed
     assert desktop.status().enabled is False
-    assert desktop._record()["catalog_restore"]
+    monkeypatch.setattr(desktop, "_atomic_bytes", write)
+    original_policy = write_policy(device.state, {"sources": [PARENT, CHILD]})
+    if policy_source == "user":
+        policy.write_bytes(original_policy.read_bytes())
+        original_policy.unlink()
+    assert command("off").exit_code == 0
+    assert "model_catalog_json" not in tomlkit.parse(path.read_text())
+    assert not missing_catalog.target.exists()
 
 
 @pytest.mark.parametrize("disable_first", [False, True])
@@ -382,7 +411,6 @@ def test_policy_change_does_not_rebase_stale_catalog_backup(
     assert "policy changed" in result.output.lower()
     assert command("off").exit_code == 0
     assert missing_catalog.target.read_bytes() == installed
-    assert desktop._record()["catalog_restore"]
     assert command("on").exit_code == 1
 
     device.state["codex_models"] = device.state["codex_static_models"] = [CHILD]
@@ -391,7 +419,6 @@ def test_policy_change_does_not_rebase_stale_catalog_backup(
     monkeypatch.setattr(codex, "agent_version", lambda *a, **k: "0.177.1")
     monkeypatch.setattr(codex, "_explicit_configure", True)
     codex.write_tool_config(copy.deepcopy(device.state))
-    assert "catalog_restore" not in desktop._record()
     configured = missing_catalog.target.read_bytes()
     assert configured != installed
     assert command("on").exit_code == 0
@@ -406,7 +433,6 @@ def test_policy_change_with_same_candidates_releases_stale_backup(
     installed = missing_catalog.target.read_bytes()
     write_policy(device.state, {"sources": device.state["codex_models"]})
     assert command("on").exit_code == 0
-    assert "catalog_restore" not in desktop._record()
     assert command("off").exit_code == 0
     assert missing_catalog.target.read_bytes() == installed
 
@@ -422,7 +448,6 @@ def test_normal_configure_releases_disabled_backup_after_workspace_change(
     device.state["workspace"] = "https://other.example"
     write_policy(device.state, {"sources": device.state["codex_models"]})
     assert command("off").exit_code == 0
-    assert desktop._record()["catalog_restore"]
     path = device.home / "config.toml"
     document = tomlkit.parse(path.read_text())
     document["model_providers"]["Databricks"]["base_url"] = (
@@ -437,7 +462,6 @@ def test_normal_configure_releases_disabled_backup_after_workspace_change(
     codex.write_tool_config(copy.deepcopy(device.state))
     configured = missing_catalog.target.read_bytes()
     assert json.loads(configured) == json.loads(installed)
-    assert "catalog_restore" not in desktop._record()
     result = command("on")
     assert result.exit_code == 0, result.output
     assert command("off").exit_code == 0
@@ -484,7 +508,6 @@ def test_normal_codex_configure_controls_catalog_after_opt_in(
     monkeypatch.setattr(codex, "agent_version", lambda *a, **k: "0.177.1")
     monkeypatch.setattr(codex, "_explicit_configure", True)
     codex.write_tool_config(state)
-    assert "catalog_restore" not in desktop._record()
     path = device.home / "config.toml"
     if static_catalog:
         assert desktop.status() == (True, True)
@@ -544,7 +567,7 @@ def test_hidden_native_alias_is_usable_for_routed_gpt(device, routed, monkeypatc
     ]
     catalog.write_text(json.dumps(document))
     assert command("on").exit_code == 0
-    assert "system.ai.gpt-6-1-sol" in desktop._record()["models"]
+    assert "system.ai.gpt-6-1-sol" in installed_hook_models()
     requests = []
 
     def choose(*args, **kwargs):
@@ -554,7 +577,7 @@ def test_hidden_native_alias_is_usable_for_routed_gpt(device, routed, monkeypatc
         ), None
 
     monkeypatch.setattr(routing, "request_routing_decision", choose)
-    argv = shlex.split(desktop._record()["group"]["hooks"][0]["command"])
+    argv = installed_hook_argv()
     result = CliRunner().invoke(cli.app, argv[3:], input=json.dumps(transcript(device)))
     assert result.exit_code == 0, result.output
     assert requests
@@ -573,7 +596,7 @@ def test_on_uses_policy_allowlist_instead_of_cached_inventory(
     result = command("on")
     assert result.exit_code == 0, result.output
     assert desktop.configured_native_models() == [CHILD]
-    assert desktop._record()["models"] == [CHILD]
+    assert installed_hook_models() == [CHILD]
 
 
 def test_on_repairs_ug_catalog_to_candidates_and_aliases(
@@ -592,7 +615,7 @@ def test_on_repairs_ug_catalog_to_candidates_and_aliases(
     gpt = next(row for row in rows if row["slug"] == "system.ai.gpt-6-1-sol")
     assert gpt["base_instructions"] == "native 6.1 metadata"
     assert desktop.configured_native_models() == [*visible, *hidden]
-    assert desktop._record()["models"] == [PARENT, CHILD, "system.ai.gpt-6-1-sol"]
+    assert installed_hook_models() == [PARENT, CHILD, "system.ai.gpt-6-1-sol"]
     assert (
         tomlkit.parse(leaked_standard_catalog.config_path.read_text()).unwrap() == before_settings
     )
@@ -730,7 +753,15 @@ def test_runtime_stops_before_auth_when_policy_model_list_changes(
     assert not routed
 
 
-def transcript(device, *, origin="Codex Desktop", version="v1", provider="Databricks", session="s"):
+def transcript(
+    device,
+    *,
+    origin="Codex Desktop",
+    version="v1",
+    provider="Databricks",
+    session="s",
+    created_at=None,
+):
     path = device.home / "sessions" / "rollout.jsonl"
     path.parent.mkdir(exist_ok=True)
     path.write_text(
@@ -741,7 +772,7 @@ def transcript(device, *, origin="Codex Desktop", version="v1", provider="Databr
                     "type": "session_meta",
                     "payload": {
                         "id": session,
-                        "timestamp": datetime.now(UTC).isoformat(),
+                        "timestamp": (created_at or datetime.now(UTC)).isoformat(),
                         "originator": origin,
                         "model_provider": provider,
                     },
@@ -1328,7 +1359,6 @@ def test_revert_desktop_retains_disabled_record_for_an_edited_hook(device, monke
     assert setup.revert_desktop() == "removed"
     assert desktop.status() == (False, False)
     assert desktop.RECORD_PATH.exists()
-    assert json.loads(desktop.RECORD_PATH.read_bytes())["enabled"] is False
     assert hooks_path.read_bytes() == edited_hooks
 
 
@@ -1345,7 +1375,12 @@ def test_revert_desktop_cleanup_failure_keeps_disabled_record_for_retry(device, 
 
     assert setup.revert_desktop() == "failed"
     assert desktop.RECORD_PATH.exists()
-    assert json.loads(desktop.RECORD_PATH.read_bytes())["enabled"] is False
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *a: pytest.fail("disabled hook authenticated")
+    )
+    result = invoke_hook(transcript(device))
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
     hooks_path.write_bytes(owned_hooks)
     assert setup.revert_desktop() == "removed"
     assert not desktop.RECORD_PATH.exists()
@@ -1569,32 +1604,31 @@ def test_unexpected_helper_failure_preserves_native_request(device, routed, monk
 
 
 def test_changed_refresh_announces_fresh_conversation_and_rejects_old_thread(
-    device, monkeypatch, capsys
+    device, routing_clock, monkeypatch, capsys
 ):
     desktop.configure(device.state)
-    payload = transcript(device)
-    enabled_since = desktop._record()["enabled_since"]
+    payload = transcript(device, created_at=datetime.fromtimestamp(routing_clock.now, UTC))
     new_model = "system.ai.glm-5-3"
     device.state["codex_models"].append(new_model)
     write_config(device.home, models=[PARENT, CHILD, new_model])
-    monkeypatch.setattr(desktop.time, "time", lambda: enabled_since + 60)
+    routing_clock.now += 60
     desktop.refresh(device.state)
-    assert desktop._record()["enabled_since"] > enabled_since
     assert "fresh conversation" in capsys.readouterr().out.lower()
     monkeypatch.setattr(
         cli, "_router_hook_token", lambda *a: pytest.fail("old thread authenticated after refresh")
     )
-    argv = shlex.split(desktop._record()["group"]["hooks"][0]["command"])
+    argv = installed_hook_argv()
     result = CliRunner().invoke(cli.app, argv[3:], input=json.dumps(payload))
     assert result.exit_code == 0, result.output
     assert result.stdout == ""
 
 
-def test_unchanged_refresh_keeps_existing_threads_without_restart_notice(device, routed, capsys):
-    payload = transcript(device)
-    before = desktop._record()
+def test_unchanged_refresh_keeps_existing_threads_without_restart_notice(
+    device, routing_clock, routed, capsys
+):
+    payload = transcript(device, created_at=datetime.fromtimestamp(routing_clock.now, UTC))
+    routing_clock.now += 60
     desktop.refresh(device.state)
-    assert desktop._record() == before
     assert "fresh conversation" not in capsys.readouterr().out.lower()
     result = invoke_hook(payload)
     assert result.exit_code == 0, result.output
