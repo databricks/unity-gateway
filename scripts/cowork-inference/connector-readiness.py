@@ -71,20 +71,18 @@ def warm_shared_backend(evidence, profile_path, server_name):
                             "status": variant.get("status"),
                             "shutdown": variant.get("shutdown"),
                         }
-        except BaseException:
-            raise
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        if type(exc).__name__ == "ProbeStopped":
-            # The probe was cancelled; match by name because this script holds a
-            # different runpy copy of the class than the signal handler raises.
-            raise
-        record = {"warmup": "unavailable", "errorType": type(exc).__name__}
-    try:
-        (Path(evidence) / "mcp-warmup.json").write_text(json.dumps(record), encoding="utf-8")
-    except OSError as exc:
-        if type(exc).__name__ == "ProbeStopped":
-            raise
-        # Evidence-only: a broken evidence dir must not fail the Desktop launch.
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            if type(exc).__name__ == "ProbeStopped":
+                # The probe was cancelled; match by name because this script holds a
+                # different runpy copy of the class than the signal handler raises.
+                raise
+            record = {"warmup": "unavailable", "errorType": type(exc).__name__}
+        try:
+            (Path(evidence) / "mcp-warmup.json").write_text(json.dumps(record), encoding="utf-8")
+        except OSError as exc:
+            if type(exc).__name__ == "ProbeStopped":
+                raise
+            # Evidence-only: a broken evidence dir must not fail the Desktop launch.
     finally:
         if child is not None and child.poll() is None:
             with defer_stop_signals():
