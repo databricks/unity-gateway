@@ -1907,6 +1907,53 @@ def test_quiet_startup_is_not_inherited_by_the_agent(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
+def test_headless_remote_output_wraps_to_the_local_terminal_width(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    monkeypatch.setattr(cloud, "_stderr_columns", lambda: 132)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert "UCODE_COLUMNS=132" in fake.child_commands[0]
+
+
+def test_interactive_session_keeps_its_own_terminal_size(fake, monkeypatch):
+    interactive(monkeypatch)
+    monkeypatch.setattr(cloud, "_stderr_columns", lambda: 132)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    assert "UCODE_COLUMNS" not in fake.session_argv[-1]
+
+
+def test_stderr_width_is_read_only_from_a_terminal(monkeypatch):
+    monkeypatch.setattr(cloud, "_stderr_attached", lambda: False)
+    assert cloud._stderr_columns() is None
+    monkeypatch.setattr(cloud, "_stderr_attached", lambda: True)
+    monkeypatch.setattr(cloud.os, "get_terminal_size", lambda _fd: os.terminal_size((132, 40)))
+    assert cloud._stderr_columns() == 132
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("132", "132"), ("5", "default"), ("wide", "default"), ("99999", "default")],
+)
+def test_columns_request_is_applied_once_and_never_reaches_the_agent(raw, expected):
+    """The width a launcher passes applies to both consoles and is removed before any agent runs."""
+    script = (
+        "import os\n"
+        "from rich.console import Console\n"
+        "from ucode import ui\n"
+        f"expected = {expected!r}\n"
+        "default = Console(highlight=False).width\n"
+        "want = int(expected) if expected != 'default' else default\n"
+        "assert ui.console.width == ui.err_console.width == want, (ui.console.width, want)\n"
+        "assert ui.COLUMNS_ENV not in os.environ\n"
+    )
+    env = {**os.environ, ui.COLUMNS_ENV: raw}
+    result = subprocess.run(
+        [sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_status_spinner_is_interactive_only(fake, monkeypatch):
     spinner = Mock(side_effect=lambda message: contextlib.nullcontext())
     monkeypatch.setattr(cloud.ui, "spinner", spinner)

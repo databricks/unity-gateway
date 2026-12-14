@@ -800,11 +800,14 @@ def _forwarded_environment() -> list[str]:
     return [f"{UG_FORCE_AGENT_CONFIG_ENV_VAR}={value}"] if value else []
 
 
-def modern_launch_argv(agent: str, args: list[str], host: str, executable: str) -> list[str]:
+def modern_launch_argv(
+    agent: str, args: list[str], host: str, executable: str, *, columns: int | None = None
+) -> list[str]:
     return [
         "env",
         "_UCODE_DISPATCH_ACTIVE=1",
         f"{ui.QUIET_STARTUP_ENV}=1",
+        *([f"{ui.COLUMNS_ENV}={columns}"] if columns else []),
         *_forwarded_environment(),
         executable,
         agent,
@@ -1378,6 +1381,16 @@ def _stderr_attached() -> bool:
     return sys.stderr.isatty()
 
 
+def _stderr_columns() -> int | None:
+    """The local terminal's width, or None when stderr is not a terminal."""
+    if not _stderr_attached():
+        return None
+    try:
+        return os.get_terminal_size(sys.stderr.fileno()).columns
+    except (OSError, ValueError):
+        return None
+
+
 def _start_hints() -> None:
     """Move to a clean line after a remote TUI, which can leave the cursor mid-screen.
 
@@ -1658,9 +1671,17 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
         # The CLI reads the selected workspace from the environment for list, delete and ssh.
         apply_environment(t)
         if status.protocol >= cloud_probe.MODERN_LAUNCH_PROTOCOL:
+            # A headless run's stderr is a pipe, so the remote Rich output would wrap at 80 columns.
+            # Interactive sessions already size the remote terminal with stty.
             remote = remote_command(
                 t,
-                modern_launch_argv(agent, args, t.host, status.executable),
+                modern_launch_argv(
+                    agent,
+                    args,
+                    t.host,
+                    status.executable,
+                    columns=_stderr_columns() if headless else None,
+                ),
                 tty=not headless,
                 managed=managed,
             )
