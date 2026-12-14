@@ -4097,11 +4097,8 @@ def claude_router_hook_cmd(
         elif _hold_failed_to_claim(payload, response):
             from ucode.smart_routing import orchestrator
 
-            # The hold will neither block nor route this prompt, and no replay arrives
-            # to consume a marker, so this handler completes the turn's native outcome
-            # itself: whichever prompt hook already returned at the hold-owns check,
-            # the turn still gets its native marker and instruction.
-            fallback = orchestrator.prompt_route_output(payload, None, "", agent=AGENT_CLAUDE)
+            # The failed route receives the same standing context as the module hook.
+            fallback = orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
             if fallback is not None:
                 sys.stdout.write(json.dumps(fallback))
         return

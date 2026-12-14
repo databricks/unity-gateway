@@ -2204,16 +2204,13 @@ class TestSubcommandRouting:
         mock_request.assert_not_called()
 
     @pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY routing is POSIX-only")
-    def test_unanswered_hold_completes_the_turns_native_outcome(self, tmp_path, monkeypatch):
-        """A hold that accepts a prompt but never answers still leaves it an outcome.
-
-        The module hook stays off held sessions, so the CLI's hold hook is the only
-        one that can complete the turn: the native instruction answers in the hold's
-        place, and no second router call is made.
-        """
+    def test_unanswered_hold_returns_standing_context(self, tmp_path, monkeypatch):
+        """An unanswered hold returns the standing context without another route."""
         import socket
 
-        from ucode.smart_routing import claude_hooks, config, orchestrator, session_env
+        from tests.test_codex_owner_contract import _assert_standing
+        from ucode.smart_routing import claude_hooks, config, session_env
+        from ucode.smart_routing.orchestrator import AGENT_CLAUDE
 
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
         monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
@@ -2250,10 +2247,7 @@ class TestSubcommandRouting:
         )
         assert result.exit_code == 0, result.output
         output = json.loads(result.output)
-        assert (
-            output["hookSpecificOutput"]["additionalContext"]
-            == orchestrator.NATIVE_TURN_INSTRUCTION
-        )
+        _assert_standing(output, json.loads(payload), agent=AGENT_CLAUDE)
 
     @staticmethod
     def _invoke_codex_subagent_hook(token_env):
