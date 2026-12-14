@@ -1,6 +1,6 @@
-"""ug's one per-user login service: every always-on loopback listener ug needs, on one port.
+"""ug's one per-user background service: every always-on loopback listener ug needs, on one port.
 
-The OS starts ``ug login-service`` at login and restarts it when it fails: a systemd user unit on
+The OS starts ``ug background-service`` at login and restarts it when it fails: a systemd user unit on
 Linux, a LaunchAgent on macOS and a Task Scheduler logon task on Windows. A feature never installs
 a service of its own: it registers a :class:`Listener` with :func:`enable` (a path prefix and an
 entry point that builds the listener's request server) and removes it with :func:`disable`. The
@@ -12,7 +12,7 @@ a later request on the same connection for another listener gets 421, so the cli
 a new connection. Prefixes never overlap. Before any listener sees a request, the service checks
 that it is addressed to ``127.0.0.1:<port>``, carries no browser ``Origin``, and comes from a
 process of the user the service runs as (another local user, or a lookup that fails, gets a 400
-that says so). It adds only ``/ug-login/health``, which proves to ug's own commands that the port
+that says so). It adds only ``/ug-background/health``, which proves to ug's own commands that the port
 is held by this user's service and lists the listeners it runs.
 
 The service files carry a marker, so ug only ever replaces or removes one it wrote.
@@ -76,14 +76,14 @@ SERVICE_ENV = (
 
 
 @dataclass(frozen=True)
-class LoginService:
+class BackgroundService:
     # The LaunchAgent label and Task Scheduler task name.
     label: str
     # The systemd user unit, e.g. ``ug-example.service``.
     unit: str
 
 
-def service_path(service: LoginService) -> Path:
+def service_path(service: BackgroundService) -> Path:
     if current_os() is OS.MACOS:
         return Path.home() / "Library" / "LaunchAgents" / f"{service.label}.plist"
     if current_os() is OS.WINDOWS:
@@ -113,7 +113,9 @@ def ug_argv(subcommand: list[str]) -> list[str]:
 
     ug_path = ug_binary()
     if not os.path.isabs(ug_path):
-        raise RuntimeError("Could not resolve an absolute ug executable for ug's login service.")
+        raise RuntimeError(
+            "Could not resolve an absolute ug executable for ug's background service."
+        )
     return [ug_path, *subcommand]
 
 
@@ -165,7 +167,7 @@ def _write_private(path: Path, text: str) -> None:
     path.chmod(0o600)
 
 
-def installed(service: LoginService) -> bool:
+def installed(service: BackgroundService) -> bool:
     path = service_path(service)
     try:
         return path.is_file() and not path.is_symlink() and MARKER in _read(path)
@@ -204,7 +206,7 @@ def _unit_text(argv: list[str], env: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
-def _plist_text(service: LoginService, argv: list[str], env: dict[str, str]) -> str:
+def _plist_text(service: BackgroundService, argv: list[str], env: dict[str, str]) -> str:
     plist = plistlib.dumps(
         {
             "Label": service.label,
@@ -272,7 +274,7 @@ def _wait_unloaded(target: str, timeout: float = 5.0) -> None:
 
 
 def ensure(
-    service: LoginService,
+    service: BackgroundService,
     argv: list[str],
     *,
     restart: bool = False,
@@ -330,7 +332,7 @@ def ensure(
     _run(["systemctl", "--user", "restart", service.unit])
 
 
-def remove(service: LoginService) -> bool:
+def remove(service: BackgroundService) -> bool:
     """Stop and remove ``service`` if ug installed it; returns whether it did."""
     path = service_path(service)
     if path.is_symlink():
@@ -353,19 +355,24 @@ def remove(service: LoginService) -> bool:
     return True
 
 
-SERVICE = LoginService(label="com.databricks.ug-login", unit="ug-login.service")
+SERVICE = BackgroundService(label="com.databricks.ug-background", unit="ug-background.service")
 # Services earlier ug versions installed for one feature each; their features migrate off them.
 LEGACY_SERVICES = (
-    LoginService(label="com.databricks.ug-codex-otel", unit="ug-codex-otel.service"),
+    BackgroundService(label="com.databricks.ug-codex-otel", unit="ug-codex-otel.service"),
 )
-PORT_ENV = "UG_LOGIN_SERVICE_PORT"
+# The service under its earlier name. It is moved to SERVICE on the same port, so the URLs the
+# agents were given stay valid.
+RENAMED_SERVICE = BackgroundService(label="com.databricks.ug-login", unit="ug-login.service")
+PORT_ENV = "UG_BACKGROUND_SERVICE_PORT"
+_RENAMED_PORT_ENV = "UG_LOGIN_SERVICE_PORT"
 # Below every OS's ephemeral range (Linux 32768-60999, macOS and Windows 49152-65535).
 PORT_RANGE = range(20000, 32768)
-_RESERVED_PREFIX = "/ug-login/"
-_HEALTH_PATH = "/ug-login/health"
+_RESERVED_PREFIX = "/ug-background/"
+_HEALTH_PATH = "/ug-background/health"
+_RENAMED_HEALTH_PATH = "/ug-login/health"
 _PEEK_LIMIT = 8192
 _OTHER_USER_MESSAGE = (
-    "This port is Unity Gateway's login service for another user of this machine, and it serves "
+    "This port is Unity Gateway's background service for another user of this machine, and it serves "
     "only that user. If GitHub Copilot sends you here, ask your administrator to remove "
     "copilotInferenceUrl from GitHub Copilot's managed settings, or use this machine with that "
     "user's account."
@@ -377,7 +384,7 @@ ProbeResult = Literal["ours", "stale", "other", "down"]
 
 @dataclass(frozen=True)
 class Listener:
-    """One always-on loopback listener in ug's login service.
+    """One always-on loopback listener in ug's background service.
 
     ``entrypoint`` (``"ucode.<module>:<function>"``) is called as ``function(args, port)`` in the
     service and returns an unbound request server (``socketserver.BaseServer``) whose handler
@@ -402,17 +409,24 @@ class Listener:
 
 
 def config_path() -> Path:
+    return config_io.APP_DIR / "background-service.json"
+
+
+def _renamed_config_path() -> Path:
     return config_io.APP_DIR / "login-service.json"
 
 
 def log_path() -> Path:
     """Where the service's output goes when the OS gives it none (Windows)."""
-    return config_io.APP_DIR / "login-service.log"
+    return config_io.APP_DIR / "background-service.log"
 
 
 def _load() -> dict[str, Any]:
+    path = config_path()
+    if not path.exists() and _renamed_config_path().exists():
+        path = _renamed_config_path()
     try:
-        data = json.loads(config_path().read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -423,6 +437,73 @@ def _save(config: dict[str, Any]) -> None:
     atomic_write_json(path, config)
     if os.name != "nt":
         path.chmod(0o600)
+    _renamed_config_path().unlink(missing_ok=True)
+
+
+def _move_renamed_config() -> None:
+    renamed = _renamed_config_path()
+    if not renamed.exists():
+        return
+    if config_path().exists():
+        renamed.unlink()
+    else:
+        os.replace(renamed, config_path())
+
+
+def _stop(service: BackgroundService) -> None:
+    """Stop ``service`` and keep its definition, so :func:`_start` can bring it back."""
+    if current_os() is OS.MACOS:
+        target = f"gui/{os.getuid()}/{service.label}"
+        _run(["launchctl", "bootout", target], check=False)
+        _wait_unloaded(target)
+    elif current_os() is OS.WINDOWS:
+        _run(["schtasks", "/End", "/TN", service.label], check=False)
+    else:
+        _run(["systemctl", "--user", "stop", service.unit], check=False)
+
+
+def _start(service: BackgroundService) -> None:
+    if current_os() is OS.MACOS:
+        _run(
+            ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(service_path(service))],
+            check=False,
+        )
+    elif current_os() is OS.WINDOWS:
+        _run(["schtasks", "/Run", "/TN", service.label], check=False)
+    else:
+        _run(["systemctl", "--user", "start", service.unit], check=False)
+
+
+def migrate_renamed() -> None:
+    """Move a service an earlier ug installed as ``ug-login`` to :data:`SERVICE`, keeping its
+    config and port. The old one is removed only once the new one answers; if it doesn't, the old
+    one is started again and this raises RuntimeError."""
+    _move_renamed_config()
+    if not installed(RENAMED_SERVICE):
+        return
+    registered = listeners()
+    if not registered or port() is None:
+        remove(RENAMED_SERVICE)
+        return
+    # Both would bind the same port.
+    _stop(RENAMED_SERVICE)
+    try:
+        ensure(SERVICE, _service_argv(), restart=True, env=_saved_env())
+        state = wait_until_up(next(iter(registered)), timeout=15.0)
+    except (OSError, RuntimeError, ValueError):
+        state = "down"
+    if state in ("ours", "stale"):
+        remove(RENAMED_SERVICE)
+        return
+    try:
+        remove(SERVICE)
+    except (OSError, RuntimeError):
+        pass
+    _start(RENAMED_SERVICE)
+    raise RuntimeError(
+        f"ug couldn't move its service to {SERVICE.unit if current_os() is OS.LINUX else SERVICE.label}; "
+        "the earlier one keeps running. Run `ug doctor`, then `ug configure` again."
+    )
 
 
 def _listener(data: object) -> Listener | None:
@@ -433,7 +514,7 @@ def _listener(data: object) -> Listener | None:
 
 
 def listeners() -> dict[str, Listener]:
-    """The listeners registered with the login service, by name."""
+    """The listeners registered with the background service, by name."""
     raw = _load().get("listeners")
     found = {}
     for name, data in (raw if isinstance(raw, dict) else {}).items():
@@ -447,16 +528,16 @@ def listener(name: str) -> Listener | None:
 
 
 def port() -> int | None:
-    """The login service's port, once one is chosen."""
+    """The background service's port, once one is chosen."""
     value = _load().get("port")
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def url(path: str) -> str:
-    """The URL of ``path`` on the login service's port; raises RuntimeError before one is chosen."""
+    """The URL of ``path`` on the background service's port; raises RuntimeError before one is chosen."""
     chosen = port()
     if chosen is None:
-        raise RuntimeError("ug's login service has no port yet.")
+        raise RuntimeError("ug's background service has no port yet.")
     return f"http://127.0.0.1:{chosen}{path}"
 
 
@@ -492,7 +573,7 @@ def _bindable(candidate: int) -> bool:
 
 
 def _configured_port() -> int | None:
-    value = os.environ.get(PORT_ENV, "").strip()
+    value = (os.environ.get(PORT_ENV) or os.environ.get(_RENAMED_PORT_ENV) or "").strip()
     if not value:
         return None
     if not value.isdigit() or not 1024 <= int(value) <= 65535:
@@ -511,7 +592,7 @@ def _choose_port(saved: int | None) -> int:
     for candidate in candidates[:200]:
         if _bindable(candidate):
             return candidate
-    raise RuntimeError(f"No free port for ug's login service. Set {PORT_ENV} to a free port.")
+    raise RuntimeError(f"No free port for ug's background service. Set {PORT_ENV} to a free port.")
 
 
 def _overlaps(prefix: str, other: str) -> bool:
@@ -543,13 +624,14 @@ def _check(entry: Listener, others: Iterable[Listener]) -> None:
 
 
 def _service_argv() -> list[str]:
-    return ug_argv(["login-service"])
+    return ug_argv(["background-service"])
 
 
 def enable(entry: Listener, *, replaces: Iterable[str] = ()) -> int:
     """Register ``entry`` (replacing a listener of the same name, and the listeners named in
     ``replaces``, e.g. its earlier names) and make sure the service runs it. Returns the service's
     port. Raises RuntimeError when the service can't be set up."""
+    migrate_renamed()
     config = _load()
     current = {
         name: data
@@ -572,7 +654,7 @@ def enable(entry: Listener, *, replaces: Iterable[str] = ()) -> int:
             and entry.workspace_id != other.workspace_id
         ):
             raise RuntimeError(
-                f"ug's login service already serves {other.name} for another workspace on "
+                f"ug's background service already serves {other.name} for another workspace on "
                 f"{other.host}, and one process can select only one workspace per host. "
                 "Configure both for the same workspace."
             )
@@ -598,7 +680,7 @@ def enable(entry: Listener, *, replaces: Iterable[str] = ()) -> int:
     state, served = probe()
     if state == "other":
         raise RuntimeError(
-            f"Another program holds 127.0.0.1:{chosen}, the port of ug's login service. Stop it, "
+            f"Another program holds 127.0.0.1:{chosen}, the port of ug's background service. Stop it, "
             f"or set {PORT_ENV} to a free port."
         )
     ensure(
@@ -617,6 +699,7 @@ def _saved_env() -> dict[str, str] | None:
 
 def move_to(chosen: int) -> None:
     """Serve every listener on ``chosen`` from now on, e.g. back on the port a URL still names."""
+    migrate_renamed()
     config = _load()
     if not config.get("listeners") or config.get("port") == chosen:
         return
@@ -634,8 +717,12 @@ def disable(name: str) -> bool:
     del current[name]
     if not current:
         remove(SERVICE)
+        if installed(RENAMED_SERVICE):
+            remove(RENAMED_SERVICE)
         config_path().unlink(missing_ok=True)
+        _renamed_config_path().unlink(missing_ok=True)
         return True
+    migrate_renamed()
     _save({**config, "listeners": current})
     if installed(SERVICE):
         ensure(SERVICE, _service_argv(), restart=True, env=_saved_env())
@@ -674,7 +761,7 @@ def _ug_version() -> str:
 
 
 def probe(*, timeout: float = 2.0) -> tuple[ProbeResult, frozenset[str]]:
-    """Whether this user's login service holds its port ("stale": from another ug version), and
+    """Whether this user's background service holds its port ("stale": from another ug version), and
     the listeners it serves."""
     import httpx
 
@@ -688,27 +775,42 @@ def probe(*, timeout: float = 2.0) -> tuple[ProbeResult, frozenset[str]]:
             response = client.get(
                 f"http://127.0.0.1:{chosen}{_HEALTH_PATH}", params={"nonce": nonce}
             )
+            if response.status_code == 404:
+                # A service an earlier ug started answers on its old path until it is moved.
+                renamed = client.get(
+                    f"http://127.0.0.1:{chosen}{_RENAMED_HEALTH_PATH}", params={"nonce": nonce}
+                )
+                if _answered(renamed, key, nonce):
+                    return "stale", _served(renamed)
     except (httpx.ConnectError, httpx.ConnectTimeout):
         # Windows retries a refused connection until the connect timeout.
         return "down", frozenset()
     except httpx.HTTPError:
         return "other", frozenset()
+    if not _answered(response, key, nonce):
+        return "other", frozenset()
+    return ("ours" if response.json().get("version") == _ug_version() else "stale"), _served(
+        response
+    )
+
+
+def _answered(response: Any, key: str, nonce: str) -> bool:
+    """Whether ``response`` proves it came from a service holding ``key``."""
     try:
         payload = response.json()
     except ValueError:
-        return "other", frozenset()
+        return False
     answer = payload.get("answer") if isinstance(payload, dict) else None
     if response.status_code != 200 or not isinstance(answer, str):
-        return "other", frozenset()
-    if not hmac.compare_digest(answer, _answer(key, nonce)):
-        return "other", frozenset()
-    served = payload.get("listeners")
-    names = (
-        frozenset(n for n in served if isinstance(n, str))
-        if isinstance(served, list)
-        else frozenset()
-    )
-    return ("ours" if payload.get("version") == _ug_version() else "stale"), names
+        return False
+    return hmac.compare_digest(answer, _answer(key, nonce))
+
+
+def _served(response: Any) -> frozenset[str]:
+    served = response.json().get("listeners")
+    if not isinstance(served, list):
+        return frozenset()
+    return frozenset(n for n in served if isinstance(n, str))
 
 
 def wait_until_up(name: str, *, timeout: float = 8.0) -> ProbeResult:
@@ -727,6 +829,10 @@ def wait_until_up(name: str, *, timeout: float = 8.0) -> ProbeResult:
 def ensure_running(name: str) -> ProbeResult:
     """Start the service if ``name`` is registered but the service doesn't answer, then wait for
     it. Returns the last probe result."""
+    try:
+        migrate_renamed()
+    except (OSError, RuntimeError):
+        pass
     state, served = probe()
     if state == "other" or (state == "ours" and name in served):
         return state
@@ -786,7 +892,7 @@ def _routed(handler: type[BaseHTTPRequestHandler], entry: Listener) -> type[Base
         if not _addressed_to_us(self):
             # A browser page or a DNS-rebinding host name, never a local Copilot or Codex client.
             self.close_connection = True
-            self.send_error(403, "Not served by Unity Gateway's login service")
+            self.send_error(403, "Not served by Unity Gateway's background service")
             return False
         if self.path.partition("?")[0] in entry.exact_paths:
             return True
@@ -845,7 +951,7 @@ class _NotFoundHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         self.close_connection = True
-        self.send_error(404, "Not served by ug's login service")
+        self.send_error(404, "Not served by ug's background service")
 
 
 def _peek_path(request: socket.socket) -> str | None:
@@ -962,7 +1068,7 @@ def start(
         try:
             host.routes[entry.name] = _Route(entry, _start_route(entry, chosen))
         except Exception as exc:  # noqa: BLE001 - one broken listener must not stop the others
-            log(f"ug's login service couldn't start {entry.name}: {type(exc).__name__}: {exc}")
+            log(f"ug's background service couldn't start {entry.name}: {type(exc).__name__}: {exc}")
     return host
 
 
@@ -984,12 +1090,12 @@ def serve() -> None:
     chosen, key = port(), config.get("key")
     registered = listeners()
     if chosen is None or not isinstance(key, str) or not registered:
-        print("ug's login service has nothing to run.", file=sys.stderr)
+        print("ug's background service has nothing to run.", file=sys.stderr)
         return
     env = config.get("env")
     if isinstance(env, dict):
         os.environ.update({str(name): str(value) for name, value in env.items()})
     host = start(registered.values(), chosen, key, log=lambda line: print(line, file=sys.stderr))
-    threading.current_thread().name = "ug-login-service"
+    threading.current_thread().name = "ug-background-service"
     # The service manager stops this with SIGTERM, which exits without cleanup, and nothing needs it.
     host.serve_forever()

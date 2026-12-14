@@ -261,7 +261,7 @@ class TestHelperArgv:
         argv = db_mod.build_otel_headers_argv(SHARED, "p")
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
-    def test_codex_app_login_service_listener(self, selected):
+    def test_codex_app_background_service_listener(self, selected):
         from ucode.state import save_state
 
         listener = codex._relay_listener(
@@ -270,7 +270,7 @@ class TestHelperArgv:
         assert listener.args["workspace_id"] == WSID
         save_state({"workspace": SHARED, "workspace_id": WSID, "profile": "p"})
         activate(None, None)
-        # The login service's entry point pins the workspace its listener was registered for.
+        # The background service's entry point pins the workspace its listener was registered for.
         assert codex._saved_service_state(SHARED, listener.args["workspace_id"])["profile"] == "p"
         assert workspace_headers(SHARED) == SELECTOR
         assert codex._selected_workspace_id(CLASSIC) is None

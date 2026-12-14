@@ -312,13 +312,13 @@ def _check_anthropic_env_collision() -> Check | None:
     )
 
 
-def _check_login_service() -> list[Check]:
-    """One line per listener in ug's login service."""
-    from ucode import login_service
+def _check_background_service() -> list[Check]:
+    """One line per listener in ug's background service."""
+    from ucode import background_service
 
     return [
         Check(
-            f"Login service: {name}",
+            f"Background service: {name}",
             "ok" if row.startswith("running") and "earlier ug" not in row else "warn",
             row
             + (
@@ -327,7 +327,7 @@ def _check_login_service() -> list[Check]:
                 else "; run `ug configure` for the agent that uses it"
             ),
         )
-        for name, row in login_service.describe()
+        for name, row in background_service.describe()
     ]
 
 
@@ -351,7 +351,7 @@ def _gather_checks() -> list[Check]:
         _check_copilot_app(),
     ]
     checks.extend(c for c in optional if c is not None)
-    checks.extend(_check_login_service())
+    checks.extend(_check_background_service())
     checks.extend(_check_agent_clis())
     checks.append(_check_ug())
     return checks

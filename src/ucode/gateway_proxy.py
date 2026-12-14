@@ -1156,8 +1156,8 @@ def _start_proxy(
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start the loopback refresh proxy + its background token refresher.
 
-    Without ``bind``, the server has no socket of its own: ug's login service passes it the
-    connections for its route on the shared ``port`` (see ``ucode.login_service``).
+    Without ``bind``, the server has no socket of its own: ug's background service passes it the
+    connections for its route on the shared ``port`` (see ``ucode.background_service``).
 
     Binds ``port``, optionally falling back to an OS-assigned port when occupied.
     The caller reads ``server.server_address[1]`` for the actual port. Desktop

@@ -54,7 +54,7 @@ def _assert_token_not_in_ug_or_copilot_files(session, token: str) -> None:
 
 
 def _assert_pat_only_in_its_profile(session, pat: str) -> None:
-    """The login service reads the PAT from the CLI profile; no unit, task or state file holds it."""
+    """The background service reads the PAT from the CLI profile; no unit, task or state file holds it."""
     profile = session.home / ".databrickscfg"
     encoded = pat.encode()
     for path in session.home.rglob("*"):
@@ -76,7 +76,7 @@ def test_ug_copilot_seat_relay_headless_task(
     """
     session = live_session
     pat = session.env["DATABRICKS_BEARER"]
-    # The seat relay runs in ug's login service, which the OS starts without this shell's
+    # The seat relay runs in ug's background service, which the OS starts without this shell's
     # environment, so it signs in through a saved PAT profile, as the desktop journeys do.
     profile = configure_databricks_token_profile(session, workspace)
     proxy = _recording_proxy()
@@ -106,7 +106,7 @@ def test_ug_copilot_seat_relay_headless_task(
     finally:
         proxy.shutdown()
         proxy.server_close()
-        # `ug configure` started ug's login service for the seat relay; revert stops it.
+        # `ug configure` started ug's background service for the seat relay; revert stops it.
         session.run("revert")
 
     task.assert_headless_answer("copilot", result)

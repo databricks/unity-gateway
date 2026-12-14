@@ -1,7 +1,7 @@
 """ug's GitHub Copilot seat relay, shared by every GitHub Copilot client on this machine.
 
-ug's Copilot seat relay (:mod:`ucode.copilot_relay`) runs as one listener of ug's login service
-(:mod:`ucode.login_service`) at ``http://127.0.0.1:<login service port>/copilot-seat-relay``:
+ug's Copilot seat relay (:mod:`ucode.copilot_relay`) runs as one listener of ug's background service
+(:mod:`ucode.background_service`) at ``http://127.0.0.1:<background service port>/copilot-seat-relay``:
 - Copilot CLI (`ug copilot`) and VS Code's seat-relay runtime get it as ``COPILOT_API_URL`` and send
   it every Copilot API call: the model catalog, Copilot Fusion's model choice, inference, GitHub
   MCP and their OTLP traces.
@@ -9,8 +9,8 @@ ug's Copilot seat relay (:mod:`ucode.copilot_relay`) runs as one listener of ug'
   ``copilotInferenceUrl`` (:mod:`ucode.agents.desktop.copilot_inference_url`), which every Copilot
   client on the machine also reads for inference.
 
-The login service starts it at login, so it is up before the first turn: Copilot doesn't fall back
-to GitHub when nothing answers. The login service serves only connections addressed to it, from no
+The background service starts it at login, so it is up before the first turn: Copilot doesn't fall back
+to GitHub when nothing answers. The background service serves only connections addressed to it, from no
 browser origin, by processes of the user who runs it; another local user's Copilot gets a 400
 that says so, never this user's Databricks token. GitHub MCP arrives below ``/github-mcp/``
 (``GITHUB_MCP_URL_OVERRIDE``), and goes straight to the caller's GitHub Copilot API host.
@@ -28,7 +28,7 @@ from typing import Any, cast
 
 import httpx
 
-from ucode import config_io, copilot_relay, login_service
+from ucode import background_service, config_io, copilot_relay
 from ucode.config_io import atomic_write_json
 from ucode.constants import LOOPBACK_HOST
 
@@ -58,9 +58,9 @@ class RelayConfig:
     # An earlier relay's path secret, so a managed URL ug wrote with it is still recognised as ug's.
     legacy_secret: str | None = None
 
-    def listener(self) -> login_service.Listener:
+    def listener(self) -> background_service.Listener:
         workspace_id = self.state.get("workspace_id")
-        return login_service.Listener(
+        return background_service.Listener(
             LISTENER,
             PREFIX,
             _ENTRYPOINT,
@@ -123,21 +123,21 @@ def legacy_secret() -> str | None:
 
 
 def load_config() -> RelayConfig | None:
-    """The relay registered with ug's login service, if any (under its earlier name too)."""
+    """The relay registered with ug's background service, if any (under its earlier name too)."""
     for name in (LISTENER, *_LEGACY_LISTENERS):
-        if (entry := login_service.listener(name)) is not None:
+        if (entry := background_service.listener(name)) is not None:
             return _config(entry.args)
     return None
 
 
 def url(config: RelayConfig) -> str:
-    """The relay's URL on the login service's port: ``COPILOT_API_URL`` for the CLI and VS Code,
+    """The relay's URL on the background service's port: ``COPILOT_API_URL`` for the CLI and VS Code,
     and ``copilotInferenceUrl`` for the app."""
-    return login_service.url(PREFIX.rstrip("/"))
+    return background_service.url(PREFIX.rstrip("/"))
 
 
 def configure(state: dict, provider: str) -> str | None:
-    """Register the relay for ``provider`` with ug's login service and wait until it serves.
+    """Register the relay for ``provider`` with ug's background service and wait until it serves.
 
     Returns None once it does, else why not (problems only warn)."""
     from ucode.config_io import is_dry_run
@@ -154,23 +154,23 @@ def configure(state: dict, provider: str) -> str | None:
         state["workspace"], state.get("profile"), provider, state=state, legacy=legacy_secret()
     )
     try:
-        login_service.enable(config.listener(), replaces=_LEGACY_LISTENERS)
+        background_service.enable(config.listener(), replaces=_LEGACY_LISTENERS)
     except (OSError, RuntimeError, ValueError) as exc:
-        return f"ug couldn't start its login service: {exc}"
-    up = login_service.wait_until_up(LISTENER)
+        return f"ug couldn't start its background service: {exc}"
+    up = background_service.wait_until_up(LISTENER)
     if up not in ("ours", "stale"):
-        return "ug's login service didn't answer" + (
+        return "ug's background service didn't answer" + (
             " (another program holds its port)" if up == "other" else ""
         )
     return None
 
 
 def remove() -> bool:
-    """Take the relay out of ug's login service; returns whether it was there. Callers take the
+    """Take the relay out of ug's background service; returns whether it was there. Callers take the
     app's managed ``copilotInferenceUrl`` out first."""
     removed = False
     for name in (LISTENER, *_LEGACY_LISTENERS):
-        removed = login_service.disable(name) or removed
+        removed = background_service.disable(name) or removed
     status_path().unlink(missing_ok=True)
     return removed
 
@@ -180,25 +180,25 @@ def launch_url() -> tuple[str | None, str | None]:
     why the session must not start, as ``(url, refusal)``.
 
     The session refuses to start when the relay isn't configured, when another program holds the
-    login service's port (it would receive the session's GitHub token), when the app's managed
-    ``copilotInferenceUrl`` names another port, or when ug's login service can't be started."""
+    background service's port (it would receive the session's GitHub token), when the app's managed
+    ``copilotInferenceUrl`` names another port, or when ug's background service can't be started."""
     from ucode.agents.desktop.copilot_inference_url import managed_port
 
     config = load_config()
-    if config is None or login_service.listener(LISTENER) is None:
+    if config is None or background_service.listener(LISTENER) is None:
         return None, (
             f"ug's {DISPLAY} isn't set up for this machine. Run `ug configure --agents copilot`."
         )
     relay = url(config)
     where = relay.split("/")[2]
     managed = managed_port(config)
-    if managed is not None and managed != login_service.port():
+    if managed is not None and managed != background_service.port():
         return None, (
             f"GitHub Copilot's managed copilotInferenceUrl names 127.0.0.1:{managed}, but ug's "
-            f"login service runs on {where}, so GitHub Copilot would send your GitHub token to "
+            f"background service runs on {where}, so GitHub Copilot would send your GitHub token to "
             "whatever holds that port. Run `ug configure --agents copilot`."
         )
-    state = login_service.ensure_running(LISTENER)
+    state = background_service.ensure_running(LISTENER)
     if state == "other":
         return None, (
             f"Another program holds {where}, the port of ug's {DISPLAY}, so it would receive "
@@ -206,7 +206,7 @@ def launch_url() -> tuple[str | None, str | None]:
         )
     if state == "down":
         return None, (
-            f"ug's login service isn't answering on {where}, so ug's {DISPLAY} can't serve "
+            f"ug's background service isn't answering on {where}, so ug's {DISPLAY} can't serve "
             "Copilot. Run `ug status`, then `ug configure --agents copilot`."
         )
     if launch_headers() != config.state.get("launch_headers", {}):
@@ -223,21 +223,21 @@ def launch_url() -> tuple[str | None, str | None]:
 def status() -> tuple[bool, tuple[str, ...], tuple[str, ...]]:
     """Whether the relay serves, and the warnings and notes for ``ug status``."""
     rerun = "Run `ug configure --agents copilot` again."
-    if load_config() is None or login_service.listener(LISTENER) is None:
+    if load_config() is None or background_service.listener(LISTENER) is None:
         return False, (f"ug's {DISPLAY} isn't set up. {rerun}",), ()
-    holder, served = login_service.probe()
+    holder, served = background_service.probe()
     warnings: list[str] = []
     if holder == "other":
         warnings.append(
-            f"Another program holds 127.0.0.1:{login_service.port()}, the port of ug's login "
-            f"service. Stop it, or set {login_service.PORT_ENV} to a free port. {rerun}"
+            f"Another program holds 127.0.0.1:{background_service.port()}, the port of ug's login "
+            f"service. Stop it, or set {background_service.PORT_ENV} to a free port. {rerun}"
         )
     elif holder == "down" or LISTENER not in served:
         warnings.append(
             f"ug's {DISPLAY} isn't running, so GitHub Copilot's turns through it fail. {rerun}"
         )
     elif holder == "stale":
-        warnings.append(f"ug's login service runs an earlier ug. {rerun}")
+        warnings.append(f"ug's background service runs an earlier ug. {rerun}")
     last = read_status().get("last_turn")
     note = (
         f"Last relayed turn: {last['time']} ({last.get('status')})"
@@ -341,7 +341,7 @@ def start(
     bind: bool = False,
 ) -> Any:
     """The relay's request server for ``port``; with ``bind`` it listens there itself (raising
-    OSError when the port is taken), otherwise ug's login service passes it the connections."""
+    OSError when the port is taken), otherwise ug's background service passes it the connections."""
     handler = type(
         "BoundAppRelayHandler",
         (_AppRelayHandler,),
@@ -390,7 +390,7 @@ def _first_token_may_fail(provider: Callable[[bool], str]) -> Callable[[bool], s
 
 
 def route(args: dict[str, Any], port: int) -> Any:
-    """The login service's entry point for the relay."""
+    """The background service's entry point for the relay."""
     from ucode.agents.copilot import (
         _token_provider,
         managed_http_headers,
@@ -417,7 +417,7 @@ def route(args: dict[str, Any], port: int) -> Any:
     saved_headers = state.get("launch_headers")
     server, _cache, _client = start(
         config,
-        _first_token_may_fail(login_service.listener_token(state, _token_provider(state))),
+        _first_token_may_fail(background_service.listener_token(state, _token_provider(state))),
         port,
         headers={
             **(saved_headers if isinstance(saved_headers, dict) else {}),

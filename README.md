@@ -1128,7 +1128,7 @@ Managed policy headers must not contain secrets: the policy is readable by all l
 ### Codex desktop ChatGPT relay
 
 When `ug configure` sets up Codex with a relayed OpenAI provider, it also points the Codex app's
-`~/.codex/config.toml` at a loopback relay served by the same login service below (plain `codex`
+`~/.codex/config.toml` at a loopback relay served by the same background service below (plain `codex`
 then uses it too). Like Claude Desktop, `ug codex --provider` doesn't change the app. Restart the
 app and sign in with ChatGPT. A provider you already set is left alone; `ug revert` removes ug's
 entries.
@@ -1138,16 +1138,16 @@ entries.
 With workspace tracing enabled, run `ug configure --agents codex` on the machine
 where Codex desktop's app server runs, then restart the app server once. This points
 Codex's trace exporter in `~/.codex/config.toml` at the existing CLI OTEL proxy, served
-by ug's per-user login service that starts at login; `ug codex` sessions keep their own proxy.
+by ug's per-user background service that starts at login; `ug codex` sessions keep their own proxy.
 An exporter you already set is left alone. Disabling tracing or `ug revert` removes both. The
 service runs once for every ug feature that needs it, on one loopback port, and stops when the
 last one is removed; ug moves a `ug-codex-otel` service from an earlier version onto it.
 
 | OS | Service | Diagnostics |
 |----|---------|-------------|
-| Linux | systemd user service `ug-login.service` | `journalctl --user -u ug-login.service` |
-| macOS | LaunchAgent `com.databricks.ug-login` | `launchctl print gui/$(id -u)/com.databricks.ug-login` |
-| Windows | Scheduled task `com.databricks.ug-login` | `schtasks /Query /TN com.databricks.ug-login /V /FO LIST` |
+| Linux | systemd user service `ug-background.service` | `journalctl --user -u ug-background.service` |
+| macOS | LaunchAgent `com.databricks.ug-background` | `launchctl print gui/$(id -u)/com.databricks.ug-background` |
+| Windows | Scheduled task `com.databricks.ug-background` | `schtasks /Query /TN com.databricks.ug-background /V /FO LIST` |
 
 ## Development
 

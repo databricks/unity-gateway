@@ -14,7 +14,7 @@ import pytest
 import tomlkit
 
 from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
-from ucode import custom_oauth, databricks, gateway_proxy, login_service, managed_files, ui
+from ucode import background_service, custom_oauth, databricks, gateway_proxy, managed_files, ui
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.config_io import read_toml_safe
 from ucode.smart_routing import codex_routing
@@ -25,7 +25,7 @@ WS = "https://example.databricks.com"
 
 @pytest.fixture
 def services(monkeypatch):
-    """ug's login service with its service manager faked; returns the commands it ran."""
+    """ug's background service with its service manager faked; returns the commands it ran."""
     commands: list[list[str]] = []
 
     def run(argv, *, check=True):
@@ -33,15 +33,15 @@ def services(monkeypatch):
         # Nothing is loaded yet, so a reload never waits for an unload.
         return argv[:2] != ["launchctl", "print"]
 
-    monkeypatch.setattr(login_service, "_run", run)
-    monkeypatch.setattr(login_service, "ug_argv", lambda sub: ["/opt/ug", *sub])
-    monkeypatch.setattr(login_service.os, "getuid", lambda: 501, raising=False)
-    monkeypatch.delenv(login_service.PORT_ENV, raising=False)
+    monkeypatch.setattr(background_service, "_run", run)
+    monkeypatch.setattr(background_service, "ug_argv", lambda sub: ["/opt/ug", *sub])
+    monkeypatch.setattr(background_service.os, "getuid", lambda: 501, raising=False)
+    monkeypatch.delenv(background_service.PORT_ENV, raising=False)
     return commands
 
 
 def _otel_listener(host, workspace_id=None):
-    return login_service.Listener(
+    return background_service.Listener(
         "codex-otel",
         "/codex-otel/",
         "ucode.agents.codex:otel_route",
@@ -54,7 +54,7 @@ def _otel_listener(host, workspace_id=None):
 
 
 def _relay_listener(host, workspace_id=None, *, model_service):
-    return login_service.Listener(
+    return background_service.Listener(
         "codex-relay",
         "/codex-relay/",
         "ucode.agents.codex:relay_route",
@@ -3429,29 +3429,33 @@ class TestCodexManagedConfig:
         # Without a working service, setup only warns and Codex settings stay untouched.
         with monkeypatch.context() as broken:
             broken.setattr(
-                login_service, "_run", Mock(side_effect=RuntimeError("no systemd user manager"))
+                background_service,
+                "_run",
+                Mock(side_effect=RuntimeError("no systemd user manager")),
             )
             codex.write_tool_config(dict(tracing))
         assert read_toml_safe(app_path)["otel"] == {"environment": "existing"}
 
         codex.write_tool_config(dict(tracing))
-        exporter = codex._otel_proxy_overlay(login_service.url("/codex-otel/v1/traces"))["otel"]
+        exporter = codex._otel_proxy_overlay(background_service.url("/codex-otel/v1/traces"))[
+            "otel"
+        ]
         assert read_toml_safe(app_path)["otel"] == {"environment": "existing", **exporter}
         # The managed file would outrank a `ug codex` session's own -c exporter.
         assert "otel" not in read_toml_safe(managed_path)
-        assert login_service.listeners() == {"codex-otel": _otel_listener(WS)}
-        assert login_service.installed(login_service.SERVICE)
+        assert background_service.listeners() == {"codex-otel": _otel_listener(WS)}
+        assert background_service.installed(background_service.SERVICE)
 
         codex.write_tool_config(dict(tracing))
         newer = "https://newer.databricks.com"
         codex.write_tool_config({**tracing, "workspace": newer})
-        assert login_service.listeners() == {"codex-otel": _otel_listener(newer)}
+        assert background_service.listeners() == {"codex-otel": _otel_listener(newer)}
         assert read_toml_safe(app_path)["otel"] == {"environment": "existing", **exporter}
 
         codex.write_tool_config({"workspace": newer})
         assert read_toml_safe(app_path)["otel"] == {"environment": "existing"}
-        assert login_service.listeners() == {}
-        assert not login_service.installed(login_service.SERVICE)
+        assert background_service.listeners() == {}
+        assert not background_service.installed(background_service.SERVICE)
 
         foreign = "http://127.0.0.1:4318/v1/traces"
         app_path.write_text(f'[otel.trace_exporter.otlp-http]\nendpoint = "{foreign}"\n')
@@ -3459,14 +3463,14 @@ class TestCodexManagedConfig:
         assert read_toml_safe(app_path)["otel"]["trace_exporter"]["otlp-http"] == {
             "endpoint": foreign
         }
-        assert login_service.listeners() == {}
+        assert background_service.listeners() == {}
 
         app_path.unlink()
         codex.write_tool_config(dict(tracing))
         assert codex.revert_legacy_shared_config() is True
         assert "otel" not in read_toml_safe(app_path)
-        assert login_service.listeners() == {}
-        assert not login_service.installed(login_service.SERVICE)
+        assert background_service.listeners() == {}
+        assert not background_service.installed(background_service.SERVICE)
 
     @pytest.mark.parametrize("schema", [None, "main.team"])
     def test_desktop_model_service_relay_lifecycle(self, tmp_path, monkeypatch, services, schema):
@@ -3497,7 +3501,7 @@ class TestCodexManagedConfig:
         app_path = codex._legacy_config_path()
         doc = read_toml_safe(app_path)
         block = doc["model_providers"][doc["model_provider"]]
-        assert block["base_url"] == login_service.url("/codex-relay/v1")
+        assert block["base_url"] == background_service.url("/codex-relay/v1")
         assert block["requires_openai_auth"] and "auth" not in block
         assert codex.MODEL_PROVIDER_SERVICE_HEADER not in block["http_headers"]
         assert "gateway_oauth" not in block
@@ -3512,7 +3516,9 @@ class TestCodexManagedConfig:
         managed_doc = read_toml_safe(managed)
         assert "model_provider" not in managed_doc
         assert "auth" in managed_doc["model_providers"]["Databricks"]
-        assert login_service.listeners() == {"codex-relay": _relay_listener(WS, model_service=True)}
+        assert background_service.listeners() == {
+            "codex-relay": _relay_listener(WS, model_service=True)
+        }
         configure()
         assert read_toml_safe(app_path) == doc
 
@@ -3526,10 +3532,10 @@ class TestCodexManagedConfig:
             )
             codex.write_tool_config(dict(state), parent_schema=schema)
         assert managed.read_bytes() == configured
-        registered = login_service.listeners()
+        registered = background_service.listeners()
         monkeypatch.setattr(codex, "workspace_headers", lambda _ws: {"X-Databricks-Org-Id": "222"})
         assert not codex._sync_desktop_tracing(WS)
-        assert login_service.listeners() == registered
+        assert background_service.listeners() == registered
         codex.sync_app_model_catalog({"models": [{"slug": "another-workspace"}]})
         codex.write_tool_config({"workspace": "https://other.example"})
         assert "model_provider" not in read_toml_safe(managed)
@@ -3538,8 +3544,8 @@ class TestCodexManagedConfig:
         assert read_toml_safe(app_path)["model_catalog_json"] == str(path)
         assert json.loads(path.read_text()) == catalog
         assert codex.revert_legacy_shared_config()
-        assert login_service.listeners() == {}
-        assert not login_service.installed(login_service.SERVICE)
+        assert background_service.listeners() == {}
+        assert not background_service.installed(background_service.SERVICE)
         assert not path.exists()
         assert "model_catalog_json" not in read_toml_safe(app_path)
 
@@ -3574,15 +3580,17 @@ class TestCodexManagedConfig:
         assert updated["base_url"] == gateway["base_url"]
         assert updated["http_headers"][codex.MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.team"
         assert codex._desktop_relay_catalog_path().exists()
-        assert login_service.listeners() == {"codex-relay": _relay_listener(WS, model_service=True)}
+        assert background_service.listeners() == {
+            "codex-relay": _relay_listener(WS, model_service=True)
+        }
 
         paths = (
             managed,
             codex.CODEX_CONFIG_PATH,
             codex._legacy_config_path(),
             codex._desktop_relay_catalog_path(),
-            login_service.config_path(),
-            login_service.service_path(login_service.SERVICE),
+            background_service.config_path(),
+            background_service.service_path(background_service.SERVICE),
             managed_files.CODEX_SYSTEM_CONFIG_PATH,
             managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH,
         )
@@ -3638,9 +3646,9 @@ class TestCodexManagedConfig:
         path = codex._legacy_config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(value)
-        login_service.enable(_relay_listener(WS, model_service=True))
+        background_service.enable(_relay_listener(WS, model_service=True))
         enable = Mock()
-        monkeypatch.setattr(login_service, "enable", enable)
+        monkeypatch.setattr(background_service, "enable", enable)
         assert not codex._sync_desktop_tracing(WS)
         assert path.read_text() == value
         enable.assert_not_called()
@@ -3702,14 +3710,14 @@ class TestCodexManagedConfig:
             assert updated["model_providers"] == {"mine": app["model_providers"]["mine"]}
         else:
             assert provider["requires_openai_auth"] and "auth" not in provider
-            assert provider["base_url"] == login_service.url("/codex-relay/v1")
+            assert provider["base_url"] == background_service.url("/codex-relay/v1")
 
     def test_providerless_relay_retries_listener_cleanup_after_config_write(
         self, tmp_path, monkeypatch
     ):
         self._sudo_counting_env(tmp_path, monkeypatch)
         cleanup = Mock(side_effect=[RuntimeError("busy"), True])
-        monkeypatch.setattr(login_service, "disable", cleanup)
+        monkeypatch.setattr(background_service, "disable", cleanup)
         path = codex._legacy_config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
@@ -3747,17 +3755,17 @@ class TestCodexManagedConfig:
 
         # Like Claude Desktop, a launch's --provider never changes the app; only `ug configure` does.
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
-        assert not app_path.exists() and login_service.listeners() == {}
+        assert not app_path.exists() and background_service.listeners() == {}
         monkeypatch.setattr(codex, "_explicit_configure", True)
         monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
         provider = read_toml_safe(app_path)["model_providers"]["DatabricksRelay"]
         assert read_toml_safe(app_path)["model_provider"] == "DatabricksRelay"
-        assert provider["base_url"] == login_service.url("/codex-relay/v1")
+        assert provider["base_url"] == background_service.url("/codex-relay/v1")
         assert provider["requires_openai_auth"] is True
         assert "auth" not in provider
         assert provider["http_headers"][codex.MODEL_PROVIDER_SERVICE_HEADER] == "cat.s.mps"
-        assert login_service.listeners() == {
+        assert background_service.listeners() == {
             "codex-relay": _relay_listener(WS, model_service=False)
         }
 
@@ -3775,42 +3783,42 @@ class TestCodexManagedConfig:
             {**relayed, "codex_otel_tracing": True}, provider="cat.s.mps", relayed=True
         )
         assert read_toml_safe(app_path)["model_providers"]["DatabricksRelay"] == provider
-        assert set(login_service.listeners()) == {"codex-otel", "codex-relay"}
+        assert set(background_service.listeners()) == {"codex-otel", "codex-relay"}
         assert read_toml_safe(app_path)["otel"]["trace_exporter"]
 
         # Dropping relay keeps the service for tracing and removes only ug's provider entries.
         codex.write_tool_config({**relayed, "codex_otel_tracing": True})
         doc = read_toml_safe(app_path)
         assert "model_provider" not in doc and "model_providers" not in doc
-        assert login_service.listeners() == {"codex-otel": _otel_listener(WS)}
+        assert background_service.listeners() == {"codex-otel": _otel_listener(WS)}
 
         managed_path.unlink(missing_ok=True)  # a non-relayed run owns it; relay refuses that file
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
         codex.write_tool_config(dict(relayed))
-        assert login_service.listeners() == {}
-        assert not login_service.installed(login_service.SERVICE)
+        assert background_service.listeners() == {}
+        assert not background_service.installed(background_service.SERVICE)
         assert "model_providers" not in read_toml_safe(app_path)
 
         managed_path.unlink(missing_ok=True)
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
         assert codex.revert_legacy_shared_config() is True
         assert "model_providers" not in read_toml_safe(app_path)
-        assert login_service.listeners() == {}
+        assert background_service.listeners() == {}
 
         # The name marks the entry as ug's, so it is replaced even after its service is lost.
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
-        login_service.config_path().unlink()
+        background_service.config_path().unlink()
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
         relay = read_toml_safe(app_path)["model_providers"]["DatabricksRelay"]
-        assert relay["base_url"] == login_service.url("/codex-relay/v1")
-        assert login_service.listeners() == {
+        assert relay["base_url"] == background_service.url("/codex-relay/v1")
+        assert background_service.listeners() == {
             "codex-relay": _relay_listener(WS, model_service=False)
         }
 
         # A traced launch in another workspace leaves the service, and so the relay, on this one.
         monkeypatch.setattr(codex, "_explicit_configure", False)
         codex.write_tool_config({"workspace": "https://other.example", "codex_otel_tracing": True})
-        assert login_service.listeners() == {
+        assert background_service.listeners() == {
             "codex-relay": _relay_listener(WS, model_service=False)
         }
 
@@ -3827,7 +3835,7 @@ class TestCodexManagedConfig:
             )
             is False
         )
-        assert "codex-relay" in login_service.listeners()
+        assert "codex-relay" in background_service.listeners()
 
     @pytest.mark.parametrize("long_path", [False, True], ids=["standard", "long-path"])
     def test_desktop_relay_preserves_user_provider_and_dry_run(
@@ -3850,7 +3858,7 @@ class TestCodexManagedConfig:
         codex.write_tool_config({"workspace": WS}, provider="cat.s.mps", relayed=True)
         assert app_path.read_text() == user
         assert "model provider" in capsys.readouterr().err
-        assert login_service.listeners() == {}
+        assert background_service.listeners() == {}
 
         app_path.write_text("")
         monkeypatch.setattr(codex, "is_dry_run", lambda: True)
@@ -3871,11 +3879,11 @@ class TestCodexManagedConfig:
     def _install_legacy_service(monkeypatch, target, relay_flag):
         """The per-feature service an earlier ug installed for the Codex app, in its own format."""
         monkeypatch.setattr(codex, "current_os", lambda: target)
-        monkeypatch.setattr(login_service, "current_os", lambda: target)
-        marker = login_service.MARKER
+        monkeypatch.setattr(background_service, "current_os", lambda: target)
+        marker = background_service.MARKER
         argv = ["otel-proxy", "--host", WS, *relay_flag, "--port", "43199"]
         argv += ["--workspace-id", "1234"]
-        path = login_service.service_path(login_service.LEGACY_SERVICES[0])
+        path = background_service.service_path(background_service.LEGACY_SERVICES[0])
         path.parent.mkdir(parents=True, exist_ok=True)
         if target == managed_files.OS.MACOS:
             text = plistlib.dumps(
@@ -3908,7 +3916,7 @@ class TestCodexManagedConfig:
                 'Restart=on-failure\nRestartSec=1s\nEnvironment="PATH=/usr/bin"\n\n'
                 "[Install]\nWantedBy=default.target\n"
             )
-        assert login_service.installed(login_service.LEGACY_SERVICES[0])
+        assert background_service.installed(background_service.LEGACY_SERVICES[0])
         return path
 
     @staticmethod
@@ -3930,7 +3938,7 @@ class TestCodexManagedConfig:
     @pytest.mark.parametrize(
         "target", [managed_files.OS.LINUX, managed_files.OS.MACOS, managed_files.OS.WINDOWS]
     )
-    def test_launch_moves_an_earlier_codex_service_to_the_login_service(
+    def test_launch_moves_an_earlier_codex_service_to_the_background_service(
         self, tmp_path, monkeypatch, services, target, mode
     ):
         self._sudo_counting_env(tmp_path, monkeypatch)
@@ -3943,18 +3951,18 @@ class TestCodexManagedConfig:
         codex._sync_desktop_tracing(WS)
 
         assert not legacy.exists()
-        assert login_service.listeners() == {
+        assert background_service.listeners() == {
             "codex-relay": _relay_listener(
                 WS, "1234", model_service=mode == "model-service-relay-port"
             ),
             "codex-otel": _otel_listener(WS, "1234"),
         }
-        assert login_service.installed(login_service.SERVICE)
+        assert background_service.installed(background_service.SERVICE)
         doc = read_toml_safe(app_path)
-        exporter = codex._otel_proxy_overlay(login_service.url("/codex-otel/v1/traces"))
+        exporter = codex._otel_proxy_overlay(background_service.url("/codex-otel/v1/traces"))
         assert doc["otel"] == exporter["otel"]
         assert doc["model_provider"] == "DatabricksRelay"
-        assert doc["model_providers"]["DatabricksRelay"]["base_url"] == login_service.url(
+        assert doc["model_providers"]["DatabricksRelay"]["base_url"] == background_service.url(
             "/codex-relay/v1"
         )
         assert doc["projects"] == {"mine": {"trust_level": "trusted"}}
@@ -3979,11 +3987,11 @@ class TestCodexManagedConfig:
         assert not codex._sync_desktop_tracing(WS)
 
         assert not legacy.exists()
-        assert login_service.listeners() == {}
-        assert not login_service.installed(login_service.SERVICE)
+        assert background_service.listeners() == {}
+        assert not background_service.installed(background_service.SERVICE)
         assert app_path.read_text() == foreign
 
-    def test_revert_takes_out_an_earlier_codex_service_without_starting_the_login_service(
+    def test_revert_takes_out_an_earlier_codex_service_without_starting_the_background_service(
         self, tmp_path, monkeypatch, services
     ):
         self._sudo_counting_env(tmp_path, monkeypatch)
@@ -3998,12 +4006,14 @@ class TestCodexManagedConfig:
 
         assert not legacy.exists()
         assert read_toml_safe(app_path) == {"projects": {"mine": {"trust_level": "trusted"}}}
-        assert login_service.listeners() == {}
-        assert not login_service.installed(login_service.SERVICE)
-        assert not any(login_service.SERVICE.unit in argv for argv in services)
+        assert background_service.listeners() == {}
+        assert not background_service.installed(background_service.SERVICE)
+        assert not any(background_service.SERVICE.unit in argv for argv in services)
 
     @pytest.mark.parametrize("model_service", [False, True])
-    def test_login_service_entry_points_serve_the_saved_workspace(self, monkeypatch, model_service):
+    def test_background_service_entry_points_serve_the_saved_workspace(
+        self, monkeypatch, model_service
+    ):
         from ucode.state import save_state
 
         save_state({"workspace": WS, "profile": "saved"})

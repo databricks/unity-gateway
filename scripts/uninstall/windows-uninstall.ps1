@@ -883,12 +883,14 @@ elseif ($DryRun) {
 $elevatedRevertOk = (-not $SkipRevert) -and (-not $fallback)
 
 # GitHub Copilot's device managed settings, where `ug configure` points copilotInferenceUrl at the user's
-# login service. Every Copilot client on the device sends its built-in model turns there, so the key must
+# background service. Every Copilot client on the device sends its built-in model turns there, so the key must
 # go before the service does. Only a URL ug wrote for the user's seat relay (on the user's port) is removed.
 function Remove-UgCopilotInferenceUrl([string]$ProfilePath) {
   if (-not $ProfilePath -or -not $ProgramFilesDir) { return }
   $copilotManagedSettings = Join-Path $ProgramFilesDir 'GitHubCopilot\managed-settings.json'
-  $config = Join-Path $ProfilePath '.ucode\login-service.json'
+  $config = Join-Path $ProfilePath '.ucode\background-service.json'
+  # An earlier ug named it login-service.json.
+  if (-not (Test-Path -LiteralPath $config)) { $config = Join-Path $ProfilePath '.ucode\login-service.json' }
   if (-not (Test-Path -LiteralPath $copilotManagedSettings -PathType Leaf)) { return }
   if (-not (Test-Path -LiteralPath $config -PathType Leaf)) { return }
   try {
@@ -914,7 +916,7 @@ function Remove-UgCopilotInferenceUrl([string]$ProfilePath) {
 }
 foreach ($userProfile in $selected) { Remove-UgCopilotInferenceUrl $userProfile.LocalPath }
 
-foreach ($task in @('com.databricks.ug-login', 'com.databricks.ug-codex-otel')) {
+foreach ($task in @('com.databricks.ug-background', 'com.databricks.ug-login', 'com.databricks.ug-codex-otel')) {
   if ($DryRun) { Write-Output "[dry run] End and delete scheduled task $task"; continue }
   $schtasksExe = Join-Path $env:SystemRoot 'System32\schtasks.exe'
   $previousAction = $ErrorActionPreference

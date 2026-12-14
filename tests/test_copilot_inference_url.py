@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.login_service_fakes import fake_login_service
-from ucode import copilot_seat_relay, login_service, managed_files
+from tests.background_service_fakes import fake_background_service
+from ucode import background_service, copilot_seat_relay, managed_files
 from ucode.agents.desktop import copilot_inference_url as inference
 
 WS = "https://example.cloud.databricks.com"
@@ -20,7 +20,7 @@ ADMIN = {"telemetry": {"filePath": "/var/log/copilot.jsonl"}, "model": "auto"}
 @pytest.fixture
 def managed(tmp_path, monkeypatch):
     """GitHub Copilot's managed settings under ``tmp_path``, written through ug's real reconcile
-    and revert with the privileged step faked, and ug's login service faked."""
+    and revert with the privileged step faked, and ug's background service faked."""
     path = inference.copilot_managed_settings_path()
     writes: list[str] = []
 
@@ -36,7 +36,7 @@ def managed(tmp_path, monkeypatch):
     monkeypatch.setattr(managed_files, "_privileged_remove", lambda target: target.unlink())
     monkeypatch.setattr(managed_files, "_print_managed_write_permission", lambda display: None)
     managed_files.request_explicit_managed_writes("ug configure")
-    service = fake_login_service(monkeypatch)
+    service = fake_background_service(monkeypatch)
 
     class Managed:
         def __init__(self):
@@ -59,7 +59,7 @@ def _setup(state: dict = STATE) -> str | None:
 
 
 def _relay_url() -> str:
-    return f"http://127.0.0.1:{login_service.port()}/copilot-seat-relay"
+    return f"http://127.0.0.1:{background_service.port()}/copilot-seat-relay"
 
 
 def test_configure_adds_the_url_beside_the_admins_keys_and_revert_restores_them(managed):
@@ -69,7 +69,7 @@ def test_configure_adds_the_url_beside_the_admins_keys_and_revert_restores_them(
     assert _setup() is None
 
     assert managed.doc() == {**ADMIN, inference.URL_KEY: _relay_url()}
-    assert login_service.port() in login_service.PORT_RANGE
+    assert background_service.port() in background_service.PORT_RANGE
     assert inference.status().active
 
     assert _setup() is None
@@ -113,7 +113,7 @@ def test_needs_the_seat_relay(managed):
 
 
 def test_moves_an_earlier_relays_url_to_the_seat_relay(managed):
-    login_service._save(
+    background_service._save(
         {
             "port": 24680,
             "key": "k",
@@ -141,7 +141,7 @@ def test_moves_an_earlier_relays_url_to_the_seat_relay(managed):
 
 def test_a_new_port_moves_the_url(managed, monkeypatch):
     assert _setup() is None
-    monkeypatch.setenv(login_service.PORT_ENV, "24680")
+    monkeypatch.setenv(background_service.PORT_ENV, "24680")
 
     assert _setup() is None
 
@@ -159,7 +159,7 @@ def test_runs_that_write_no_machine_wide_settings_skip_it(managed, monkeypatch, 
 
     assert problem is not None and "--user" in problem
     # The CLI and VS Code still get the relay; only the app's machine-wide key is skipped.
-    assert list(login_service.listeners()) == ["copilot-seat-relay"]
+    assert list(background_service.listeners()) == ["copilot-seat-relay"]
     assert not managed.path.exists()
 
 

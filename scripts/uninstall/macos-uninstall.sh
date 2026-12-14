@@ -116,7 +116,8 @@ user_has_ug_state() {
   for check_path in "$home/.ucode" "$home/.claude/ucode-settings.json" "$home/.claude.json.ug.lock" \
     "$home/.codex/ucode.config.toml" "$home/.copilot/ucode.env" \
     "$home/.copilot/ucode-mcp-config.json" "$home/.copilot/ug-providers-"*.json \
-    "$home/.gemini/ucode.env" "$home/Library/LaunchAgents/com.databricks.ug-login.plist" \
+    "$home/.gemini/ucode.env" "$home/Library/LaunchAgents/com.databricks.ug-background.plist" \
+    "$home/Library/LaunchAgents/com.databricks.ug-login.plist" \
     "$home/Library/LaunchAgents/com.databricks.ug-codex-otel.plist"; do
     if [ -e "$check_path" ] || [ -L "$check_path" ]; then return 0; fi
   done
@@ -179,12 +180,14 @@ policy_file_has_ug_ref() {
 }
 
 # GitHub Copilot's device managed settings, where `ug configure` points copilotInferenceUrl at the
-# user's login service. Every Copilot client on the device sends its built-in model turns there, so the
+# user's background service. Every Copilot client on the device sends its built-in model turns there, so the
 # key must go before the service does. Only a URL ug wrote for the user's seat relay (on the user's port) is
 # removed; other keys stay.
 copilot_managed_settings='/Library/Application Support/GitHubCopilot/managed-settings.json'
 strip_ug_copilot_inference_url() {
-  local home=$1 config="$1/.ucode/login-service.json"
+  local home=$1 config="$1/.ucode/background-service.json"
+  # An earlier ug named it login-service.json.
+  [ -e "$config" ] || config="$1/.ucode/login-service.json"
   [ -f "$copilot_managed_settings" ] && [ ! -L "$copilot_managed_settings" ] || return 0
   [ -f "$config" ] && [ ! -L "$config" ] || return 0
   grep -q copilotInferenceUrl "$copilot_managed_settings" 2>/dev/null || return 0
@@ -532,7 +535,7 @@ main() {
     user=${valid_users[$i]} home=${homes[$i]} uid=${uids[$i]}
     # The service is about to stop, so its URL can't stay behind, even with --skip-revert.
     strip_ug_copilot_inference_url "$home"
-    for label in com.databricks.ug-login com.databricks.ug-codex-otel; do
+    for label in com.databricks.ug-background com.databricks.ug-login com.databricks.ug-codex-otel; do
       if launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
         run launchctl bootout "gui/$uid/$label" || fail "Could not unload $label for $user."
       fi
@@ -557,7 +560,8 @@ main() {
       skip_flag=$3
       # The ug LaunchAgent plists hold no recovery backups; remove them on revert, purge, or skip.
       if [ "$remove_ucode" = 1 ] || [ "$skip_flag" = 1 ]; then
-        for plist in "$HOME/Library/LaunchAgents/com.databricks.ug-login.plist" \
+        for plist in "$HOME/Library/LaunchAgents/com.databricks.ug-background.plist" \
+          "$HOME/Library/LaunchAgents/com.databricks.ug-login.plist" \
           "$HOME/Library/LaunchAgents/com.databricks.ug-codex-otel.plist"; do
           [ ! -e "$plist" ] && [ ! -L "$plist" ] || rm -rf -- "$plist"
         done

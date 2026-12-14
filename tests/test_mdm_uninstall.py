@@ -501,7 +501,11 @@ def test_sandboxed_dry_run_and_purge_vscode_order(sandbox: dict[str, Path], tmp_
     launch_dir.mkdir(parents=True)
     launch_plists = [
         launch_dir / f"{label}.plist"
-        for label in ("com.databricks.ug-login", "com.databricks.ug-codex-otel")
+        for label in (
+            "com.databricks.ug-background",
+            "com.databricks.ug-login",
+            "com.databricks.ug-codex-otel",
+        )
     ]
     for launch_plist in launch_plists:
         launch_plist.write_text("<plist/>")
@@ -921,7 +925,7 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
     macos_src = SCRIPT.read_text()
     win_src = (repo_root / "scripts/uninstall/windows-uninstall.ps1").read_text()
 
-    from ucode import config_io, login_service, managed_files, mcp, skills
+    from ucode import background_service, config_io, managed_files, mcp, skills
     from ucode.agents import TOOL_SPECS
     from ucode.agents import codex as codex_agent
     from ucode.agents import cursor as cursor_agent
@@ -940,12 +944,12 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
                 return p.relative_to(base)
         raise AssertionError(f"Could not make {p} relative to home")
 
-    # The managed copilotInferenceUrl names the login service, so both scripts take it out with it.
+    # The managed copilotInferenceUrl names the background service, so both scripts take it out with it.
     copilot_settings = managed_files.COPILOT_MANAGED_SETTINGS_PATHS[managed_files.OS.MACOS]
     assert str(copilot_settings) in macos_src
     assert "GitHubCopilot\\managed-settings.json" in win_src
     for src in (macos_src, win_src):
-        assert "copilotInferenceUrl" in src and login_service.config_path().name in src
+        assert "copilotInferenceUrl" in src and background_service.config_path().name in src
         assert '"copilot-seat-relay"' in src or "'copilot-seat-relay'" in src
 
     # Every agent registered in TOOL_SPECS whose config_path lives outside ~/.ucode must appear
@@ -1000,8 +1004,12 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
     assert _posix_path(managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH) in macos_src
     assert str(managed_files._POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH) in macos_src
     assert str(managed_files._POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH) in macos_src
-    # ug's login service and the per-feature services earlier versions installed.
-    for service in (login_service.SERVICE, *login_service.LEGACY_SERVICES):
+    # ug's background service and the per-feature services earlier versions installed.
+    for service in (
+        background_service.SERVICE,
+        background_service.RENAMED_SERVICE,
+        *background_service.LEGACY_SERVICES,
+    ):
         assert f"Library/LaunchAgents/{service.label}.plist" in macos_src
         assert f" {service.label}" in macos_src
         assert f"'{service.label}'" in win_src
@@ -1027,7 +1035,7 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
 def test_strip_ug_copilot_inference_url_removes_only_ugs_own_url(tmp_path: Path) -> None:
     home = tmp_path / "home"
     (home / ".ucode").mkdir(parents=True)
-    config = home / ".ucode" / "login-service.json"
+    config = home / ".ucode" / "background-service.json"
     config.write_text('{"port": 24680, "listeners": {"copilot-seat-relay": {"args": {}}}}')
     settings = tmp_path / "managed-settings.json"
 
@@ -1048,6 +1056,12 @@ def test_strip_ug_copilot_inference_url_removes_only_ugs_own_url(tmp_path: Path)
     config.write_text(
         '{"port": 24680, "listeners": {"copilot-app-relay": {"args": {"secret": "s3cret"}}}}'
     )
+    settings.write_text('{"copilotInferenceUrl": "http://127.0.0.1:24680/s3cret"}')
+    strip()
+    assert not settings.exists()
+
+    # Saved by an earlier ug under the service's old name.
+    config.rename(config.with_name("login-service.json"))
     settings.write_text('{"copilotInferenceUrl": "http://127.0.0.1:24680/s3cret"}')
     strip()
     assert not settings.exists()

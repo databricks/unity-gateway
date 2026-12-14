@@ -807,7 +807,7 @@ def _remove_vscode_for_managed_config(state: dict) -> None:
 
 
 def configure_copilot_seat_relay(state: dict, *, provider: str | None) -> None:
-    """Set up ug's GitHub Copilot seat relay in its login service when ``provider`` relays a
+    """Set up ug's GitHub Copilot seat relay in its background service when ``provider`` relays a
     GitHub Copilot seat: the Copilot CLI, VS Code and the app all send their calls there. Any other
     provider takes it out, after the app's managed ``copilotInferenceUrl``."""
     from ucode import copilot_seat_relay

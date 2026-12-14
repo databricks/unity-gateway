@@ -11,9 +11,9 @@ import threading
 import httpx
 import pytest
 
-from tests.login_service_fakes import fake_login_service
+from tests.background_service_fakes import fake_background_service
 from tests.test_copilot_relay import _Upstream
-from ucode import copilot_seat_relay, login_service
+from ucode import background_service, copilot_seat_relay
 
 GITHUB_TOKEN = "gho_appcallertoken123"
 DATABRICKS_TOKEN = "dbx-app-token-456"
@@ -217,7 +217,7 @@ class TestRoute:
 
 @pytest.fixture
 def service(monkeypatch):
-    return fake_login_service(monkeypatch)
+    return fake_background_service(monkeypatch)
 
 
 STATE = {"workspace": "https://example.cloud.databricks.com", "profile": "dev"}
@@ -226,14 +226,14 @@ STATE = {"workspace": "https://example.cloud.databricks.com", "profile": "dev"}
 class TestLifecycle:
     def test_configure_registers_one_listener_and_waits_for_it(self, service):
         assert copilot_seat_relay.configure(STATE, MPS) is None
-        assert list(login_service.listeners()) == ["copilot-seat-relay"]
+        assert list(background_service.listeners()) == ["copilot-seat-relay"]
         assert copilot_seat_relay.url(copilot_seat_relay.load_config()) == (
-            f"http://127.0.0.1:{login_service.port()}/copilot-seat-relay"
+            f"http://127.0.0.1:{background_service.port()}/copilot-seat-relay"
         )
-        assert service.calls == [("ensure", "login-service", True)]
+        assert service.calls == [("ensure", "background-service", True)]
 
     def test_configure_moves_an_earlier_app_relay_listener(self, service):
-        login_service._save(
+        background_service._save(
             {
                 "port": 24680,
                 "key": "k",
@@ -256,19 +256,19 @@ class TestLifecycle:
 
         assert copilot_seat_relay.configure(STATE, MPS) is None
 
-        assert list(login_service.listeners()) == ["copilot-seat-relay"]
+        assert list(background_service.listeners()) == ["copilot-seat-relay"]
         assert copilot_seat_relay.legacy_secret() == "s3cret"
-        assert login_service.port() == 24680
+        assert background_service.port() == 24680
 
     def test_global_configure_skips_it(self, service, monkeypatch):
         from ucode import managed_files
 
         monkeypatch.setattr(managed_files, "_machine_wide_only", True)
         assert "--global" in copilot_seat_relay.configure(STATE, MPS)
-        assert login_service.listeners() == {}
+        assert background_service.listeners() == {}
 
     def test_a_service_that_does_not_answer_is_reported(self, service, monkeypatch):
-        monkeypatch.setattr(login_service, "wait_until_up", lambda name, **_: "other")
+        monkeypatch.setattr(background_service, "wait_until_up", lambda name, **_: "other")
         problem = copilot_seat_relay.configure(STATE, MPS)
         assert problem is not None and "another program holds its port" in problem
 
@@ -301,7 +301,7 @@ class TestLaunchUrl:
         capsys.readouterr()
         url, refusal = copilot_seat_relay.launch_url()
         assert refusal is None
-        assert url == f"http://127.0.0.1:{login_service.port()}/copilot-seat-relay"
+        assert url == f"http://127.0.0.1:{background_service.port()}/copilot-seat-relay"
         assert capsys.readouterr().out == ""
 
     def test_a_stopped_service_is_started_first(self, service):
@@ -310,12 +310,12 @@ class TestLaunchUrl:
         service.calls.clear()
 
         assert copilot_seat_relay.launch_url()[0] is not None
-        assert service.calls == [("ensure", "login-service", False)]
+        assert service.calls == [("ensure", "background-service", False)]
 
     def test_refuses_when_the_service_does_not_come_up(self, service, monkeypatch):
         assert copilot_seat_relay.configure(STATE, MPS) is None
         service.up = False
-        monkeypatch.setattr(login_service, "ensure", lambda *a, **k: None)
+        monkeypatch.setattr(background_service, "ensure", lambda *a, **k: None)
 
         url, refusal = copilot_seat_relay.launch_url()
 
@@ -323,7 +323,7 @@ class TestLaunchUrl:
 
     def test_refuses_to_send_the_token_to_another_program(self, service, monkeypatch):
         assert copilot_seat_relay.configure(STATE, MPS) is None
-        monkeypatch.setattr(login_service, "probe", lambda **_: ("other", frozenset()))
+        monkeypatch.setattr(background_service, "probe", lambda **_: ("other", frozenset()))
 
         url, refusal = copilot_seat_relay.launch_url()
 
@@ -341,8 +341,8 @@ class TestLaunchUrl:
         assert "UG_HEADERS" in capsys.readouterr().out
 
 
-def test_the_login_service_routes_every_call_and_github_mcp_to_the_relay(gateway, tmp_path):
-    """The relay behind ug's real login-service router: every call below its base path reaches it,
+def test_the_background_service_routes_every_call_and_github_mcp_to_the_relay(gateway, tmp_path):
+    """The relay behind ug's real background-service router: every call below its base path reaches it,
     GitHub MCP below `/github-mcp/` included; nothing is served at the root; the router turns away
     another OS user before the relay sees anything."""
     from unittest import mock
@@ -365,8 +365,8 @@ def test_the_login_service_routes_every_call_and_github_mcp_to_the_relay(gateway
         )
         return server
 
-    with mock.patch.object(login_service, "_start_route", route):
-        host = login_service.start(
+    with mock.patch.object(background_service, "_start_route", route):
+        host = background_service.start(
             [config.listener()], port, "k", caller_allowed=lambda peer, p: callers["allowed"]
         )
     threading.Thread(target=host.serve_forever, daemon=True).start()

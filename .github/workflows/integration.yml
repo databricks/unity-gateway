@@ -710,9 +710,9 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      # ug's seat relay runs in ug's login service, a systemd user unit; a hosted runner has no
+      # ug's seat relay runs in ug's background service, a systemd user unit; a hosted runner has no
       # user manager until the runner user lingers.
-      - name: Start a systemd user manager for ug's login service
+      - name: Start a systemd user manager for ug's background service
         if: runner.os == 'Linux'
         run: |
           sudo loginctl enable-linger "$USER"

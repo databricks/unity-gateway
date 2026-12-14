@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from ucode import custom_oauth, login_service
+from ucode import background_service, custom_oauth
 from ucode.agents import copilot, model_sources
 from ucode.databricks import (
     AnthropicModelCatalog,
@@ -31,7 +31,7 @@ GPT = "system.ai.gpt-5-4"
 SONNET_REF = "databricks/claude-sonnet-5-5"
 GPT_REF = "databricks-responses/gpt-5-4"
 
-_PROBE = login_service.probe
+_PROBE = background_service.probe
 
 
 def catalog(*ids: str) -> list[copilot.CopilotModel]:
@@ -2257,19 +2257,19 @@ SEAT_SERVICE = {"provider_type": "github_copilot", "targets": ["gpt-5.5"], "rela
 
 @contextlib.contextmanager
 def _seat_relay(monkeypatch, workspace: str = "https://example.cloud.databricks.com"):
-    """ug's seat relay served by the real login-service router on a free port, as `ug configure`
+    """ug's seat relay served by the real background-service router on a free port, as `ug configure`
     sets it up, minting the fake Databricks token ``dbx-token``."""
     import socket
     from dataclasses import asdict
 
     from ucode import copilot_seat_relay
 
-    monkeypatch.setattr(login_service, "probe", _PROBE)
+    monkeypatch.setattr(background_service, "probe", _PROBE)
     config = copilot_seat_relay.new_config(workspace, None, SEAT_MPS)
     with socket.socket() as probe_socket:
         probe_socket.bind(("127.0.0.1", 0))
         port = probe_socket.getsockname()[1]
-    login_service._save(
+    background_service._save(
         {"port": port, "key": "k3y", "listeners": {"copilot-seat-relay": asdict(config.listener())}}
     )
 
@@ -2283,8 +2283,10 @@ def _seat_relay(monkeypatch, workspace: str = "https://example.cloud.databricks.
         )
         return server
 
-    monkeypatch.setattr(login_service, "_start_route", route)
-    host = login_service.start([config.listener()], port, "k3y", caller_allowed=lambda *_: True)
+    monkeypatch.setattr(background_service, "_start_route", route)
+    host = background_service.start(
+        [config.listener()], port, "k3y", caller_allowed=lambda *_: True
+    )
     import threading
 
     threading.Thread(target=host.serve_forever, daemon=True).start()
@@ -2581,10 +2583,10 @@ class TestSeatRelay:
     def test_vscode_runtime_without_the_seat_relay_says_so_on_stderr(
         self, tmp_path, monkeypatch, capsys
     ):
-        from ucode import login_service
+        from ucode import background_service
 
         isolate_copilot_config_paths(monkeypatch, tmp_path)
-        login_service.config_path().unlink()
+        background_service.config_path().unlink()
         started = []
         monkeypatch.setattr(
             copilot.subprocess_cross_os, "popen", lambda argv, *, env: started.append(argv)
@@ -2599,11 +2601,11 @@ class TestSeatRelay:
     def test_launch_refuses_while_another_program_holds_the_port(
         self, tmp_path, monkeypatch, capsys
     ):
-        from ucode import login_service
+        from ucode import background_service
 
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         _stub_provider_service(monkeypatch, SEAT_SERVICE)
-        monkeypatch.setattr(login_service, "probe", lambda **_: ("other", frozenset()))
+        monkeypatch.setattr(background_service, "probe", lambda **_: ("other", frozenset()))
         started = []
         monkeypatch.setattr(
             copilot.subprocess_cross_os, "popen", lambda argv, *, env: started.append(argv)

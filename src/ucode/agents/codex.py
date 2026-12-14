@@ -21,7 +21,7 @@ from xml.sax.saxutils import unescape
 import tomlkit
 from tomlkit.exceptions import ParseError
 
-from ucode import agents, config_io, databricks, login_service, metrics
+from ucode import agents, background_service, config_io, databricks, metrics
 from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
     catalog_slugs,
@@ -676,7 +676,7 @@ def write_tool_config(
                 desktop_model_service_relay = True
                 desktop_catalog = schema_catalog
         except RuntimeError as exc:
-            relay = login_service.listener(CODEX_RELAY_LISTENER)
+            relay = background_service.listener(CODEX_RELAY_LISTENER)
             if relay is not None and relay.args.get("model_service"):
                 raise RuntimeError(
                     f"Could not refresh the Codex Desktop model location: {exc}. "
@@ -930,8 +930,8 @@ def _selected_workspace_id(workspace: str) -> str | None:
     return args[1] if args else None
 
 
-def _otel_listener(host: str, workspace_id: str | None) -> login_service.Listener:
-    return login_service.Listener(
+def _otel_listener(host: str, workspace_id: str | None) -> background_service.Listener:
+    return background_service.Listener(
         CODEX_OTEL_LISTENER,
         "/codex-otel/",
         "ucode.agents.codex:otel_route",
@@ -945,8 +945,8 @@ def _otel_listener(host: str, workspace_id: str | None) -> login_service.Listene
 
 def _relay_listener(
     host: str, workspace_id: str | None, *, model_service: bool
-) -> login_service.Listener:
-    return login_service.Listener(
+) -> background_service.Listener:
+    return background_service.Listener(
         CODEX_RELAY_LISTENER,
         "/codex-relay/",
         "ucode.agents.codex:relay_route",
@@ -959,11 +959,11 @@ def _relay_listener(
 
 
 def _service_url(path: str) -> str | None:
-    return login_service.url(path) if login_service.port() is not None else None
+    return background_service.url(path) if background_service.port() is not None else None
 
 
 def _saved_service_state(host: str, workspace_id: str | None, *, export_pat: bool = True) -> dict:
-    """The saved state a login service helper for ``host`` authenticates with."""
+    """The saved state a background service helper for ``host`` authenticates with."""
     state = load_full_state().get("workspaces", {}).get(workspace_key(host, workspace_id))
     if workspace_id:
         pin(host, workspace_id)
@@ -989,14 +989,14 @@ def _route_args(args: dict) -> tuple[str, str | None]:
 
 
 def otel_route(args: dict, port: int) -> object:
-    """The login service's entry point for the Codex app's trace exporter."""
+    """The background service's entry point for the Codex app's trace exporter."""
     from ucode import gateway_proxy
 
     host, workspace_id = _route_args(args)
     state = _saved_service_state(host, workspace_id, export_pat=False)
     server, _cache, _client = gateway_proxy.start_otel_proxy(
         host,
-        login_service.listener_token(state, _otel_token_provider(state, host)),
+        background_service.listener_token(state, _otel_token_provider(state, host)),
         port=port,
         bind=False,
     )
@@ -1004,14 +1004,14 @@ def otel_route(args: dict, port: int) -> object:
 
 
 def relay_route(args: dict, port: int) -> object:
-    """The login service's entry point for the Codex app's ChatGPT or model service relay."""
+    """The background service's entry point for the Codex app's ChatGPT or model service relay."""
     from ucode import gateway_proxy
 
     host, workspace_id = _route_args(args)
     state = _saved_service_state(host, workspace_id, export_pat=False)
     server, _cache, _client = gateway_proxy.start_relay_proxy(
         host,
-        login_service.listener_token(state, _otel_token_provider(state, host)),
+        background_service.listener_token(state, _otel_token_provider(state, host)),
         port,
         agent=AGENT_CODEX,
         fallback_on_bind_error=False,
@@ -1044,11 +1044,11 @@ def _legacy_service_flags(path: Path) -> dict[str, str]:
 
 def _migrate_legacy_service(*, removing: bool = False) -> None:
     """Move the Codex app's tracing and relay from the service earlier ug versions installed for
-    them onto ug's login service, once; with ``removing``, only take ug's exporter out."""
-    legacy = login_service.LEGACY_SERVICES[0]
-    if not login_service.installed(legacy):
+    them onto ug's background service, once; with ``removing``, only take ug's exporter out."""
+    legacy = background_service.LEGACY_SERVICES[0]
+    if not background_service.installed(legacy):
         return
-    flags = _legacy_service_flags(login_service.service_path(legacy))
+    flags = _legacy_service_flags(background_service.service_path(legacy))
     host, workspace_id = flags.get("host"), flags.get("workspace-id")
     relay_port = flags.get("model-service-relay-port") or flags.get("relay-port")
     doc = _read_app_config()
@@ -1070,29 +1070,31 @@ def _migrate_legacy_service(*, removing: bool = False) -> None:
     )
     if host and not removing:
         if relay_port:
-            login_service.enable(
+            background_service.enable(
                 _relay_listener(
                     host, workspace_id, model_service="model-service-relay-port" in flags
                 )
             )
         if traced:
-            login_service.enable(_otel_listener(host, workspace_id))
+            background_service.enable(_otel_listener(host, workspace_id))
     if traced and isinstance(otel, dict):
         if removing:
             del otel["trace_exporter"]
             if not otel:
                 del doc["otel"]
         else:
-            otel["trace_exporter"] = _desktop_trace_exporter(login_service.url(_OTEL_TRACES_PATH))
+            otel["trace_exporter"] = _desktop_trace_exporter(
+                background_service.url(_OTEL_TRACES_PATH)
+            )
     if relayed and not removing and isinstance(block, dict):
-        block["base_url"] = login_service.url(_RELAY_BASE_PATH)
+        block["base_url"] = background_service.url(_RELAY_BASE_PATH)
     if traced or (relayed and not removing):
         write_toml_file(_legacy_config_path(), doc)
         if not removing:
             print_warning_err(
-                "Restart the Codex app once: ug moved its tracing and relay to ug's login service."
+                "Restart the Codex app once: ug moved its tracing and relay to ug's background service."
             )
-    login_service.remove(legacy)
+    background_service.remove(legacy)
 
 
 def _desktop_trace_exporter(endpoint: str) -> dict:
@@ -1100,7 +1102,7 @@ def _desktop_trace_exporter(endpoint: str) -> dict:
 
 
 def _sync_desktop_tracing(workspace: str | None) -> bool:
-    """Point Codex desktop's trace exporter at ug's login service; None removes both.
+    """Point Codex desktop's trace exporter at ug's background service; None removes both.
 
     It goes in the Codex App settings, which a ``ug codex`` session's own ``-c`` exporter outranks.
     Returns whether that file changed; setup problems only warn.
@@ -1113,14 +1115,14 @@ def _sync_desktop_tracing(workspace: str | None) -> bool:
         otel = doc.setdefault("otel", {})
         if not isinstance(otel, dict):
             raise RuntimeError(f"otel in {_legacy_config_path()} is not a table")
-        # Only an exporter at the login service's Codex path is ug's.
+        # Only an exporter at the background service's Codex path is ug's.
         endpoint = _service_url(_OTEL_TRACES_PATH)
         ours = endpoint is not None and otel.get("trace_exporter") == _desktop_trace_exporter(
             endpoint
         )
-        relay = login_service.listener(CODEX_RELAY_LISTENER)
+        relay = background_service.listener(CODEX_RELAY_LISTENER)
         if workspace is None:
-            login_service.disable(CODEX_OTEL_LISTENER)
+            background_service.disable(CODEX_OTEL_LISTENER)
             if ours:
                 del otel["trace_exporter"]
                 if not otel:
@@ -1159,10 +1161,10 @@ def _sync_desktop_tracing(workspace: str | None) -> bool:
             )
             return False
         # Before the exporter, so a service that can't start leaves Codex settings untouched.
-        login_service.enable(_otel_listener(workspace, workspace_id))
+        background_service.enable(_otel_listener(workspace, workspace_id))
         if ours:
             return False
-        otel["trace_exporter"] = _desktop_trace_exporter(login_service.url(_OTEL_TRACES_PATH))
+        otel["trace_exporter"] = _desktop_trace_exporter(background_service.url(_OTEL_TRACES_PATH))
         write_toml_file(_legacy_config_path(), doc)
         print_warning_err("Restart the Codex app server once to start exporting desktop traces.")
         return True
@@ -1194,7 +1196,7 @@ def _sync_desktop_relay(
     catalog: dict | None,
     model_service_relay: bool,
 ) -> bool:
-    """Point the Codex app at ug's login service as a ChatGPT relay for ``provider``; None removes.
+    """Point the Codex app at ug's background service as a ChatGPT relay for ``provider``; None removes.
 
     It goes in the Codex App settings (``ug codex`` sessions' own ``-c`` provider outranks it and
     keeps a per-session proxy). Its own provider name is ug's, like Claude Desktop's reserved
@@ -1247,7 +1249,7 @@ def _sync_desktop_relay(
             changed = selected or isinstance(current, dict) or previous_catalog == str(catalog_path)
             if changed:
                 write_toml_file(_legacy_config_path(), doc)
-            login_service.disable(CODEX_RELAY_LISTENER)
+            background_service.disable(CODEX_RELAY_LISTENER)
             (config_io.APP_DIR / "codex-desktop-relay.json").unlink(missing_ok=True)
             catalog_path.unlink(missing_ok=True)
             return changed
@@ -1262,12 +1264,12 @@ def _sync_desktop_relay(
             relayed=bool(provider or model_service_relay),
         )
         if provider or model_service_relay:
-            login_service.enable(
+            background_service.enable(
                 _relay_listener(
                     workspace, _selected_workspace_id(workspace), model_service=not provider
                 )
             )
-            block["base_url"] = login_service.url(_RELAY_BASE_PATH)
+            block["base_url"] = background_service.url(_RELAY_BASE_PATH)
         catalog_changed = False
         if (
             model_service_relay

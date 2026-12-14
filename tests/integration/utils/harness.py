@@ -63,7 +63,7 @@ def clean_environment(home: Path) -> dict[str, str]:
         "NO_PROXY",
         # Public package downloads can be shared without inheriting npm auth or settings.
         "NPM_CONFIG_CACHE",
-        # ug's login service is installed with the session's systemd user manager or, on
+        # ug's background service is installed with the session's systemd user manager or, on
         # Windows, as the session user's logon task.
         "XDG_RUNTIME_DIR",
         "DBUS_SESSION_BUS_ADDRESS",

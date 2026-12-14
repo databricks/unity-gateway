@@ -1,6 +1,6 @@
 """Loopback relay for GitHub Copilot signed in with the developer's own Copilot seat.
 
-ug's login service runs one of these for every Copilot client on the machine
+ug's background service runs one of these for every Copilot client on the machine
 (:mod:`ucode.copilot_seat_relay`), at ``http://127.0.0.1:<port>/copilot-seat-relay``: Copilot CLI
 and VS Code send every Copilot API call there (``COPILOT_API_URL``), and the GitHub Copilot app its
 inference (the managed ``copilotInferenceUrl``). Inference, the model catalog and Fusion's model
@@ -13,7 +13,7 @@ get an empty success. Responses are relayed as they arrive, except that a gatewa
 carrying the gateway's message, because Copilot hides 401 and 403 bodies but shows 400 bodies.
 
 Security invariants:
-  - The login service passes it only connections addressed to ``127.0.0.1:<port>``, from no
+  - The background service passes it only connections addressed to ``127.0.0.1:<port>``, from no
     browser origin, by processes of the user it runs as. The relay checks the address and origin
     again, and serves only paths below its base path segment (``session_secret``, a fixed name,
     not a secret: the managed settings file that names it is readable by every local user).
@@ -753,7 +753,7 @@ def start_copilot_relay_proxy(
     :class:`CopilotHostResolver` by default), at ``direct_base_url(host)``.
     ``on_direct_request(method, path)`` sees each direct call's method and path, never its headers
     or body. ``port`` 0 binds an OS-assigned port; any other port fails when it is taken. Without
-    ``bind``, ug's login service serves it on its shared ``port``."""
+    ``bind``, ug's background service serves it on its shared ``port``."""
     return _start_proxy(
         workspace,
         token_provider,
