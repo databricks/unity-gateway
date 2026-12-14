@@ -24,7 +24,8 @@ ug --help
 
 Upgrade later with `ug upgrade` or `uv tool install --reinstall unity-gateway`. If you
 installed from `main` and want to keep tracking it, use `ug upgrade --from-git`; plain
-`ug upgrade` switches the installation to the latest PyPI release.
+`ug upgrade` switches the installation to the latest PyPI release — which can be older
+than a `main` build, or older than what a cooldown proxy already has.
 
 New releases can take some time to reach environments behind a PyPI proxy with a release
 cooldown (for example Databricks' internal PyPI proxy). To install the newest build from

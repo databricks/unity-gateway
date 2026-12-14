@@ -7271,18 +7271,23 @@ def _migrate_legacy_tool(legacy_distribution: str, requirement: str) -> tuple[bo
     The legacy tool owns the ``ug``/``ucode`` shims, so it is uninstalled before the
     new install takes them over; the install runs with ``--force --reinstall`` for
     the same reason. Returns ``(removed, warning)``: ``removed`` is False when the
-    legacy tool could not be uninstalled, in which case ``warning`` carries the
-    failure detail and the caller reports it instead of a clean migration.
+    legacy tool could not be uninstalled — the caller must not then suggest
+    ``uv tool uninstall`` for the legacy name, since that would remove the shims the
+    new install owns — and ``warning`` carries the detail for the caller to surface.
     """
     removal = _uninstall_tool(legacy_distribution)
     removed = removal.returncode == 0
     warning = None
     if not removed:
         detail = _upgrade_failure_detail(removal)
+        # print_note lines are cropped to the console width, so keep each line short.
         warning = (
             f"Removing the legacy `{legacy_distribution}` tool failed"
-            f"{f': {detail}' if detail else '.'} "
-            f"Remove it with `uv tool uninstall {legacy_distribution}`."
+            f"{f': {detail}' if detail else '.'}\n"
+            "The legacy tool record remains installed alongside the new release.\n"
+            f"Do not run `uv tool uninstall {legacy_distribution}` now: that would\n"
+            "remove the shims the new install owns. Re-running\n"
+            f"`uv tool install --force --reinstall {requirement}` is always safe."
         )
     # --force takes over the shims even when the uninstall failed; the warning
     # tells the caller the legacy entry is still installed.
@@ -7294,7 +7299,7 @@ def _migrate_legacy_tool(legacy_distribution: str, requirement: str) -> tuple[bo
         )
         if removed:
             print_err(f"The legacy `{legacy_distribution}` tool was removed.")
-            print_note("Recover by running `uv tool install --force --reinstall unity-gateway`.")
+            print_note(f"Recover by running `uv tool install --force --reinstall {requirement}`.")
         else:
             print_note("The existing installation was left unchanged.")
         raise typer.Exit(1)
@@ -7320,6 +7325,9 @@ def upgrade_cmd(
     source = f"{current_distribution} @ {git_url}" if from_git else current_distribution
     legacy = installed_distribution == legacy_distribution
     legacy_warning = None
+    # Verification runs only when the migration replaced the tool that owns the
+    # ug/ucode shims; a plain upgrade of an already-current install can't break them.
+    shims_replaced = False
 
     print_section("Upgrade")
     print_kv("Source", git_url if from_git else "PyPI (latest release)")
@@ -7328,7 +7336,10 @@ def upgrade_cmd(
         if legacy:
             # Shared by both sources: the legacy tool owns the shims, so it is
             # uninstalled first and the new install runs with --force --reinstall.
-            migrated, legacy_warning = _migrate_legacy_tool(legacy_distribution, source)
+            shims_replaced, legacy_warning = _migrate_legacy_tool(legacy_distribution, source)
+            # The shims were replaced whether or not the uninstall succeeded; only
+            # claim success once ug and ucode are verified on PATH.
+            _verify_upgraded_commands()
         else:
             result = _install_tool(source, force=False)
             if result.returncode != 0:
@@ -7339,9 +7350,6 @@ def upgrade_cmd(
                 )
                 print_note("The existing installation was left unchanged.")
                 raise typer.Exit(1)
-            migrated = True
-        if migrated:
-            _verify_upgraded_commands()
     except typer.Exit:
         raise
     except FileNotFoundError:
@@ -7354,11 +7362,11 @@ def upgrade_cmd(
 
     if legacy_warning:
         print_note(legacy_warning)
-    if legacy and migrated:
+    if legacy and shims_replaced:
         print_success("Migrated to `unity-gateway`; both `ug` and `ucode` are working")
     else:
         print_success(
-            f"{installed_distribution if not legacy else current_distribution} upgraded; "
+            f"{current_distribution if legacy else installed_distribution} upgraded; "
             "both `ug` and `ucode` are working"
         )
 

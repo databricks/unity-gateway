@@ -66,8 +66,9 @@ override=()
 PREFIX=/usr/local/unity-gateway
 NODE_VERSION=22.23.5
 NODE_SHA256=89fadefd7798158d8990ca9ed7dbb58f8ca7593adb92fe3da8a445db99415533
-# ug release: latest PyPI release by default; pin a version with UG_VERSION
-# (e.g. 0.2.3) or install a git ref (tag or commit) with UG_REF instead.
+# ug release: latest PyPI release by default. Production fleets should pin a
+# version with UG_VERSION (e.g. 0.2.3): releases ship daily and this installs
+# as root. UG_REF installs a git ref (tag or commit) instead.
 UG_REPO=https://github.com/databricks/unity-gateway
 UG_VERSION="${UG_VERSION:-}"
 UG_REF="${UG_REF:-}"

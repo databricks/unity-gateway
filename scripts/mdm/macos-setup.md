@@ -9,7 +9,7 @@ your workspace's coding-agent policy machine-wide. Users then run `ug claude` an
 Unity Gateway with no sudo, signing in with their own Databricks account.
 
 A service principal is used only while the Jamf policy runs, to download the workspace policy.
-The script installs the latest Unity Gateway release from PyPI. To pin a version, edit its `UG_VERSION` line
+The script installs the latest Unity Gateway release from PyPI. **For production fleets, pin a version**: releases ship daily and the script installs as root. To pin, edit the script's `UG_VERSION` line
 before uploading `macos-provision.sh` to Jamf; Jamf policy parameters do not set script environment
 variables.
 

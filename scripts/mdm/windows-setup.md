@@ -99,8 +99,9 @@ neither, the device gets the base configuration. All matching overrides compose 
 earlier entries win conflicts. The provisioning fails if the gateway can't resolve the overrides.
 
 The workspace URL is the complete `https://` origin without a trailing path. Enter the populated
-command only in Intune. This command installs the latest Unity Gateway release from PyPI. To pin a version instead,
-pass `-UgVersion <version>` (for example `-UgVersion 0.2.3`). To install a git ref (tag or commit)
+command only in Intune. This command installs the latest Unity Gateway release from PyPI. **For production fleets, pin a
+version**: releases ship daily and the script installs as SYSTEM — pass `-UgVersion <version>`
+(for example `-UgVersion 0.2.3`). To install a git ref (tag or commit)
 rather than a PyPI release, pass `-UgRef <ref>` and package the script from that ref; the ref must
 include `windows-provision.ps1`.
 

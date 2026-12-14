@@ -208,13 +208,25 @@ try {
     Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $Tmp 'uv')
     Copy-Item (Join-Path $Tmp 'uv\uv.exe') $BinDir
   }
-  # Latest PyPI release by default; -UgVersion pins a release, -UgRef installs a
+  # Latest PyPI release by default. Production fleets should pin a version with
+  # -UgVersion (releases ship daily and this installs as SYSTEM); -UgRef installs a
   # git ref (tag or commit) instead.
   $ugPackage = 'unity-gateway'
   if ($UgRef) { $ugPackage = "git+$UgRepo@$UgRef" }
   elseif ($UgVersion) { $ugPackage = "unity-gateway==$UgVersion" }
   & $uv tool install --force --reinstall --python cpython-3.13-windows-x86_64-none $ugPackage
   if ($LASTEXITCODE -ne 0) { throw "uv tool install failed: $LASTEXITCODE" }
+
+  # Record the resolved installed version for later audits. A parse problem must
+  # not fail provisioning, so a null value is recorded instead.
+  $installedVersion = $null
+  $ugExe = Join-Path $BinDir 'ug.exe'
+  if (Test-Path -LiteralPath $ugExe) {
+    $versionOutput = & $ugExe --version 2>$null
+    if ($LASTEXITCODE -eq 0 -and $versionOutput) {
+      $installedVersion = ($versionOutput | Select-Object -First 1).ToString().Trim()
+    }
+  }
 
   # Install the Databricks CLI
   if (-not (Test-Path -LiteralPath (Join-Path $BinDir 'databricks.exe'))) {
@@ -302,6 +314,7 @@ if ([IO.Path]::GetFullPath($PSCommandPath) -ne [IO.Path]::GetFullPath($installed
 }
 @{
   workspace = $Workspace
+  installedVersion = $installedVersion
   ugVersion = $UgVersion
   ugRef = $UgRef
   scriptSha256 = $scriptHash

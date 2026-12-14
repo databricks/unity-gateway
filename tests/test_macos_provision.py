@@ -261,7 +261,13 @@ def test_provision_installs_the_latest_pypi_release_by_default(provision):
     run, root = provision
     result = run()
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (root / "uv-args").read_text().split() == ["tool", "install", "--force", "--reinstall", "unity-gateway"]
+    assert (root / "uv-args").read_text().split() == [
+        "tool",
+        "install",
+        "--force",
+        "--reinstall",
+        "unity-gateway",
+    ]
 
 
 def test_provision_pins_the_pypi_version_when_asked(provision):
@@ -295,3 +301,4 @@ def test_provision_rejects_version_and_ref_together(provision):
     result = run(UG_VERSION="0.2.3", UG_REF="v0.2.2")
     assert result.returncode == 1
     assert "Set either UG_VERSION or UG_REF, not both." in result.stderr
+    assert not (root / "uv-args").exists()

@@ -456,13 +456,11 @@ class TestUpgrade:
     def test_pypi_upgrade_installs_the_latest_release(self):
         with (
             patch("ucode.cli._installed_cli_distribution", return_value="unity-gateway"),
-            patch("ucode.cli._verify_upgraded_commands") as verify,
             patch("ucode.cli.subprocess_cross_os.run", return_value=self._ok()) as run,
         ):
             result = runner.invoke(app, ["upgrade"], prog_name="ug")
 
         assert result.exit_code == 0, result.output
-        verify.assert_called_once()
         run.assert_called_once_with(
             ["uv", "tool", "install", "--reinstall", "unity-gateway"],
             env=self._UV_ENV,
@@ -535,13 +533,14 @@ class TestUpgrade:
             "unity-gateway",
         ] in fake.calls
 
-    def test_pypi_legacy_uninstall_failure_warns_instead_of_migrating(self):
+    def test_pypi_legacy_uninstall_failure_warns_and_still_verifies(self):
         failed = subprocess.CompletedProcess([], 1, stdout="", stderr="tool is busy")
         with (
             patch("ucode.cli._installed_cli_distribution", return_value="ucode"),
+            patch("ucode.cli.shutil.which", side_effect=self._which),
             patch(
                 "ucode.cli.subprocess_cross_os.run",
-                side_effect=[failed, self._ok()],
+                side_effect=[failed, self._ok(), self._ok(), self._ok()],
             ) as run,
         ):
             result = runner.invoke(app, ["upgrade"], prog_name="ug")
@@ -549,6 +548,9 @@ class TestUpgrade:
         assert result.exit_code == 0, result.output
         assert "Removing the legacy `ucode` tool failed" in result.output
         assert "tool is busy" in result.output
+        # The stale record must NOT be cleaned with `uv tool uninstall ucode`: that
+        # would remove the shims the new install owns.
+        assert "Do not run `uv tool uninstall ucode`" in result.output
         assert "Migrated to `unity-gateway`" not in result.output
         assert "unity-gateway upgraded" in result.output
         assert run.call_args_list == [
@@ -560,7 +562,51 @@ class TestUpgrade:
                 capture_output=True,
                 text=True,
             ),
+            call(
+                ["/tools/ug", "--help"],
+                check=False,
+                capture_output=True,
+                text=True,
+            ),
+            call(
+                ["/tools/ucode", "--help"],
+                check=False,
+                capture_output=True,
+                text=True,
+            ),
         ]
+
+    def test_legacy_install_failure_after_uninstall_has_recovery_note(self):
+        failure = subprocess.CompletedProcess([], 7, stdout="", stderr="no route to pypi.org")
+        with (
+            patch("ucode.cli._installed_cli_distribution", return_value="ucode"),
+            patch(
+                "ucode.cli.subprocess_cross_os.run",
+                side_effect=[self._ok(), failure],
+            ),
+        ):
+            result = runner.invoke(app, ["upgrade"], prog_name="ug")
+
+        assert result.exit_code == 1
+        assert "The legacy `ucode` tool was removed." in result.output
+        assert "uv tool install --force --reinstall unity-gateway" in re.sub(
+            r"\s+", " ", result.output
+        )
+        assert "left unchanged" not in result.output
+
+    def test_verify_failure_after_migration_is_actionable(self):
+        with (
+            patch("ucode.cli._installed_cli_distribution", return_value="ucode"),
+            patch("ucode.cli.shutil.which", return_value=None),
+            patch(
+                "ucode.cli.subprocess_cross_os.run",
+                side_effect=[self._ok(), self._ok()],
+            ),
+        ):
+            result = runner.invoke(app, ["upgrade"], prog_name="ug")
+
+        assert result.exit_code == 1
+        assert "`ug` is not available on PATH" in result.output
 
     def test_pypi_upgrade_failure_leaves_the_install_unchanged(self):
         failure = subprocess.CompletedProcess([], 7, stdout="", stderr="no route to pypi.org")
@@ -584,13 +630,11 @@ class TestUpgrade:
     def test_from_git_upgrades_the_installed_distribution_from_git(self):
         with (
             patch("ucode.cli._installed_cli_distribution", return_value="unity-gateway"),
-            patch("ucode.cli._verify_upgraded_commands") as verify,
             patch("ucode.cli.subprocess_cross_os.run", return_value=self._ok()) as run,
         ):
             result = runner.invoke(app, ["upgrade", "--from-git"], prog_name="ug")
 
         assert result.exit_code == 0, result.output
-        verify.assert_called_once()
         run.assert_called_once_with(
             ["uv", "tool", "install", "--reinstall", f"unity-gateway @ {self.git_url}"],
             env=self._UV_ENV,
@@ -643,7 +687,7 @@ class TestUpgrade:
         ]
         assert "Migrated to `unity-gateway`" in result.output
 
-    def test_from_git_unrelated_failure_does_not_uninstall_ucode(self):
+    def test_from_git_install_failure_leaves_the_install_unchanged(self):
         failure = subprocess.CompletedProcess(
             [], 7, stdout="", stderr="Could not resolve host: github.com"
         )
@@ -673,10 +717,12 @@ class TestUpgrade:
         assert result.exit_code == 1
         assert "uv" in result.output.lower()
 
-    def test_real_uv_migration_ordering_with_local_wheels(self, tmp_path):
-        # Prove the migration ordering against real uv: uninstall the legacy tool
-        # first, then --force --reinstall the current distribution, and the ug shim
-        # keeps working. Skipped when uv is unavailable; never touches the network.
+    @pytest.mark.skipif(sys.platform == "win32", reason="asserts the POSIX `ug` shim name")
+    def test_real_uv_install_ordering_keeps_the_ug_shim_working(self, tmp_path):
+        # A uv-ordering proof: after installing a legacy-named wheel, uninstalling it
+        # and re-installing the current distribution with --force --reinstall keeps
+        # the `ug` shim working. Skipped when uv is unavailable; never touches the
+        # network.
         if shutil.which("uv") is None:
             pytest.skip("uv is not available")
 

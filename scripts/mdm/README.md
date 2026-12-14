@@ -2,10 +2,19 @@
 
 Use mobile device management (MDM) to install Unity Gateway on a pilot device, apply the
 workspace's coding-agent configuration, and let developers sign in with their own accounts.
-The provisioning scripts install the latest Unity Gateway release from PyPI by default. To pin a
-version, edit the `UG_VERSION` default in the macOS script before uploading it to Jamf, set
-`UG_VERSION` when running the Linux script, or pass `-UgVersion <version>` on Windows. To install a
-specific git ref (tag or commit) instead, use `UG_REF` / `-UgRef` the same way.
+The provisioning scripts install the latest Unity Gateway release from PyPI by default.
+**For production fleets, pin a version**: releases ship daily, and the scripts install as root or
+SYSTEM, so pin the release your fleet has been validated on. Edit the `UG_VERSION` default in the
+macOS script before uploading it to Jamf, set `UG_VERSION` when running the Linux script, or pass
+`-UgVersion <version>` on Windows:
+
+```bash
+# Linux (macOS: edit the UG_VERSION default; Windows: pass -UgVersion <version>)
+sudo env UG_VERSION=0.2.3 bash linux-provision.sh _ _ _ https://myws.cloud.databricks.com "$CLIENT_ID" "$CLIENT_SECRET"
+```
+
+To install a specific git ref (tag or commit) instead, use `UG_REF` / `-UgRef` the same way. The two
+are mutually exclusive; setting both fails the provisioning run.
 
 ## 1. Publish the workspace configuration
 
