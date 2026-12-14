@@ -209,24 +209,7 @@ first test task, and its reply does not satisfy any functional assertion.
 MCP checks wait for a new `web_search` connection from the current Desktop launch and
 recheck VM health after connector readiness, before preparing or opening the functional MCP
 task. Every launch, including one started by another check, saves its connector log checkpoint
-before Desktop starts. The connector warm-up keeps stdin open for a bounded, validated MCP
-initialize response and records only status and local backend identifiers. `mcp-backend-reuse.json`
-reports a match only when a Desktop descendant connects to the same backend PID and port.
-Sampling starts at the Desktop launch and preserves a match across the shared session; separate
-early and late artifacts retain the observations. Transient process-inspection failures retry
-within the original 60-second sampling deadline; missing prerequisites stop sampling.
-Missing socket evidence is not proof of a
-different backend. The macOS-only, best-effort warm-up uses the account login shell's bounded `-lc` PATH followed
-by the caller PATH with duplicates removed; native Hosted and relay observations matched
-this candidate, but Desktop's construction method is not established. Profile server
-environment overrides still take precedence. Empty or relative PATH components (including
-a trailing colon such as `/bin:`) are unsupported in either PATH. A shell timeout or an
-unavailable PATH skips connector warm-up, and Desktop launches normally. Entries are not
-dropped or made absolute, and inherited PATH alone is not a fallback: native observations
-showed it could warm a different backend. No PATH values are recorded. Only a backend
-PID and port match proves reuse for a launch.
-The warm-up remains diagnostic and
-does not replace the MCP tool assertion. After VM readiness, warm-up completion gets its separate 240-second
+before Desktop starts. After VM readiness, warm-up completion gets its separate 240-second
 allowance, capped at startup's absolute deadline plus 240 seconds. A warm-up retry still needs
 remaining startup time; functional work starts only after warm-up completes and is never
 replayed. The probe-wide alarm continues to bound the full journey.

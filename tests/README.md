@@ -4,20 +4,6 @@ The macOS Cowork harness submits a setup-only warm-up task to request VM startup
 then requires current-launch readiness before every actual test prompt. MCP tasks also
 wait for a current-launch `web_search` connection before preparing or opening the test task.
 The warm-up reply must finish before the first test starts; it does not count as test coverage.
-Connector component tests check bounded login-shell PATH construction, override precedence,
-cleanup, and a real MCP initialize response before stdin closes. They also
-match a subsequent relay's backend using process/socket metadata. Native Desktop backend
-reuse still requires a macOS CI run; missing metadata does not establish reuse.
-Sampler component tests cover transient inspection recovery, the fixed deadline, terminal
-prerequisites and stop safety. Owned-launch cases exercise default-environment mapping,
-sampler shutdown on relaunch and current-launch-only evidence. Unsupported empty/relative
-PATH components skip warm-up; unavailable/timed-out warm-up still permits the functional task.
-Warm-up initialization and signal tests control the external account shell and PATH in child
-processes. Real signal regressions cover cancellation during the outer checker spawn as well
-as the inner connector and login-shell spawns, requiring process cleanup before propagation.
-Without a warm candidate, late process inspection is skipped and its evidence is
-unavailable. Backend variants run through successful gates; representative connector/VM
-failures still prevent submission even with early reuse evidence.
 Recognized native startup failures permit five launch attempts within a 1,500-second budget;
 functional failures are never retried. Component coverage checks recovery, exhaustion,
 cleanup failures, stale readiness, MCP gate ordering and onboarding appearing after a

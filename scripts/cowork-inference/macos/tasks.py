@@ -22,14 +22,10 @@ from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 session_evidence = runpy.run_path(str(Path(__file__).parents[1] / "session-evidence.py"))
 inspect_sessions = session_evidence["inspect_sessions"]
 connector_readiness = runpy.run_path(str(Path(__file__).parents[1] / "connector-readiness.py"))
-backend_observer = runpy.run_path(str(Path(__file__).parents[1] / "mcp-backend-observer.py"))
 ConnectorTimeout = connector_readiness["ConnectorTimeout"]
 wait_for_connector = connector_readiness["wait_for_connector"]
 log_checkpoint = connector_readiness["log_checkpoint"]
 warm_shared_backend = connector_readiness["warm_shared_backend"]
-connected_backends = backend_observer["connected_backends"]
-compare_backends = backend_observer["compare_backends"]
-StartupBackendSampler = backend_observer["StartupBackendSampler"]
 FIXTURE = json.loads((Path(__file__).parents[1] / "task-fixture.json").read_text())
 PLUGIN_ID = FIXTURE["pluginId"]
 # Desktop may ask before a connector tool's first use; the prompt label is not pinned.
