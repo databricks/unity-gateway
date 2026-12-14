@@ -5476,18 +5476,23 @@ def test_release_api_jobs_run_on_the_protected_runner_group():
 
 
 def test_release_schedule_auto_bumps_the_patch_version():
-    # The scheduled weekday run auto-bumps the patch of the newest stable tag and
-    # skips itself when main has no new commits; manual dispatch keeps an explicit
-    # version (including pre-releases). Downstream jobs read the resolved version
-    # from validate's outputs and all stay off when the run is skipped.
+    # The scheduled weekday run is the only auto-bump path: it bumps the patch of
+    # the newest stable tag and skips itself when ANY v* tag (stable or
+    # pre-release, annotated included) already points at the dispatched commit.
+    # Manual dispatch requires an explicit version. Downstream jobs read the
+    # resolved version from validate's outputs and all stay off when skipped.
     release = _workflow("release.yml")
     trigger = release.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
     assert "cron: '0 15 * * 1-5'" in trigger
-    assert "required: false" in trigger
-    assert "required: true" not in trigger
+    assert "required: true" in trigger
+    assert "required: false" not in trigger
     validate = release.split("\n  validate:\n", 1)[1].split("\n  ci:\n", 1)[0]
     assert "version: ${{ steps.resolve.outputs.version }}" in validate
     assert "skip: ${{ steps.resolve.outputs.skip }}" in validate
+    assert '[ "$EVENT_NAME" != schedule ] && [ -z "$VERSION_INPUT" ]' in validate
+    assert "the scheduled run bumps the patch automatically" in validate
+    assert "refs/tags/v*) ;; *) continue ;; esac" in validate  # skip scan: any v* tag
+    assert "set -euo pipefail" in validate
     rest = release.split("\n  validate:\n", 1)[1]
     for name, version_expected in (("ci:", False), ("build:", True), ("github-release:", True)):
         job = re.split(r"\n  [a-z][a-z0-9-]*:\n", rest.split(f"\n  {name}", 1)[1], maxsplit=1)[0]

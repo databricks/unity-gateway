@@ -11,8 +11,8 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to release, e.g. 0.2.2. Leave empty to auto-bump the patch version.'
-        required: false
+        description: 'Version to release, e.g. 0.2.2 (scheduled runs bump the patch automatically)'
+        required: true
         type: string
 
 permissions: {}
@@ -43,41 +43,52 @@ jobs:
       - name: Resolve and validate the release version
         id: resolve
         run: |
+          set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main || {
             echo "::error::Releases must be dispatched from main, not $GITHUB_REF."
             exit 1
           }
-          # Scheduled runs and an empty version input auto-bump the patch of the
-          # newest stable tag (vX.Y.Z only: pre-releases, non-v and junk tags are
-          # ignored), ordered by version rather than tag creation date.
-          if [ "$EVENT_NAME" = schedule ] || [ -z "$VERSION_INPUT" ]; then
-            tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/" --jq '.[].ref' | sed 's|^refs/tags/||')
-            stable=$(printf '%s\n' "$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          if [ "$EVENT_NAME" != schedule ] && [ -z "$VERSION_INPUT" ]; then
+            echo "::error::An explicit version is required for manual dispatch; the scheduled run bumps the patch automatically."
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = schedule ]; then
+            # One listing of every tag ref (name, object type, object SHA).
+            if ! refs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/" \
+                  --jq '.[] | [.ref, .object.type, .object.sha] | @tsv' 2>&1); then
+              echo "::error::Could not list tags: $refs"
+              exit 1
+            fi
+            # Skip when ANY v* tag already points at the dispatched commit — a manual
+            # pre-release tag (e.g. v0.3.0rc1) counts too, so a scheduled run never
+            # stacks a second tag on the same commit. Lightweight tags match on the
+            # object SHA directly; annotated tags are dereferenced.
+            while IFS=$'\t' read -r ref obj_type obj_sha; do
+              case $ref in refs/tags/v*) ;; *) continue ;; esac
+              if [ "$obj_type" = tag ]; then
+                obj_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$obj_sha" --jq .object.sha) || {
+                  echo "::error::Could not dereference annotated tag ${ref#refs/tags/}."
+                  exit 1
+                }
+              fi
+              if [ "$obj_sha" = "$GITHUB_SHA" ]; then
+                echo "::notice::No new commits since ${ref#refs/tags/}; skipping the release."
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done <<<"$refs"
+            # Bump the patch of the newest stable tag (vX.Y.Z only: pre-releases,
+            # non-v and junk tags are ignored), ordered by version rather than tag
+            # creation date.
+            stable=$(printf '%s\n' "$refs" \
+              | awk -F'\t' '$1 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ {print $1}' \
+              | sed 's|^refs/tags/||' | sort -V | tail -1)
             if [ -z "$stable" ]; then
               echo "::error::No stable v(X.Y.Z) tag found; dispatch manually with an explicit version."
               exit 1
             fi
             IFS=. read -r major minor patch <<<"${stable#v}"
             VERSION="$major.$minor.$((patch + 1))"
-            # No commits since the last release: skip the run entirely.
-            if ! tag_json=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$stable" 2>&1); then
-              echo "::error::Could not look up tag $stable: $tag_json"
-              exit 1
-            fi
-            tag_type=$(printf '%s' "$tag_json" | jq -r .object.type)
-            tag_sha=$(printf '%s' "$tag_json" | jq -r .object.sha)
-            if [ "$tag_type" = tag ]; then
-              tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" --jq .object.sha) || {
-                echo "::error::Could not dereference annotated tag $stable."
-                exit 1
-              }
-            fi
-            if [ "$tag_sha" = "$GITHUB_SHA" ]; then
-              echo "::notice::No commits since $stable; skipping the release."
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
           else
             VERSION="$VERSION_INPUT"
           fi
