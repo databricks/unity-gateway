@@ -34,7 +34,7 @@ from ucode import metrics
 from ucode.config_io import APP_DIR, is_dry_run
 from ucode.env import env_bool
 from ucode.os_compatibility import subprocess_cross_os, system_cross_os
-from ucode.ui import console, print_note, print_success, print_warning
+from ucode.ui import console, print_important, print_success, print_warning
 
 # Absolute path so a stripped PATH (desktop/GUI launchers) still finds it.
 _SUDO = "/usr/bin/sudo"
@@ -591,7 +591,8 @@ def _sudo_needs_password() -> bool:
 
 def _print_password_note(message: str) -> None:
     if _sudo_needs_password():
-        print_note(message)
+        # print_important, not print_note: a headless Sandbox run must still see the prompt.
+        print_important(message)
 
 
 def request_explicit_managed_writes(command: str | None = "ug configure") -> None:

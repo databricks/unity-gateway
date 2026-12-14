@@ -36,7 +36,7 @@ def provision(tmp_path):
         assert executable is not None
         (mocks / name).symlink_to(executable)
     _executable(mocks / "xcode-select", "exit 0\n")
-    _executable(bin_dir / "uv", "exit 0\n")
+    _executable(bin_dir / "uv", 'printf "%s\\n" "$@" > "$TEST_ROOT/uv-args"\nexit 0\n')
     _executable(bin_dir / "databricks", "exit 0\n")
     _executable(
         mocks / "sed",
@@ -67,6 +67,7 @@ def provision(tmp_path):
     )
     _executable(
         bin_dir / "ug",
+        'if [ "$1" = --version ]; then echo "9.9.9"; exit 0; fi\n'
         'printf "%s\\n" "$*" > "$TEST_ROOT/configure-args"\n'
         'printf "%s\\n" "$npm_config_prefix" "$HOME" "$DATABRICKS_BEARER" '
         '> "$TEST_ROOT/configure-env"\n'
@@ -137,6 +138,7 @@ def test_provision_delegates_agents_and_marks_mdm(provision):
         "test-token",
     ]
     assert (root / "node-install").read_text() == "installed\n"
+    assert "Installed Unity Gateway version: 9.9.9" in result.stdout
     assert list((root / "downloads").iterdir()) == []
     for name in ("zshrc", "bashrc"):
         content = (root / "etc" / name).read_text()
@@ -255,3 +257,50 @@ def test_provision_rejects_bad_node_checksum(provision):
     assert not (root / "node-install").exists()
     assert not (root / "configure-args").exists()
     assert list((root / "downloads").iterdir()) == []
+
+
+def test_provision_installs_the_latest_pypi_release_by_default(provision):
+    run, root = provision
+    result = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "uv-args").read_text().split() == [
+        "tool",
+        "install",
+        "--force",
+        "--reinstall",
+        "unity-gateway",
+    ]
+
+
+def test_provision_pins_the_pypi_version_when_asked(provision):
+    run, root = provision
+    result = run(UG_VERSION="0.2.3")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "uv-args").read_text().split() == [
+        "tool",
+        "install",
+        "--force",
+        "--reinstall",
+        "unity-gateway==0.2.3",
+    ]
+
+
+def test_provision_installs_a_git_ref_when_asked(provision):
+    run, root = provision
+    result = run(UG_REF="v0.2.2")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "uv-args").read_text().split() == [
+        "tool",
+        "install",
+        "--force",
+        "--reinstall",
+        "git+https://github.com/databricks/unity-gateway@v0.2.2",
+    ]
+
+
+def test_provision_rejects_version_and_ref_together(provision):
+    run, root = provision
+    result = run(UG_VERSION="0.2.3", UG_REF="v0.2.2")
+    assert result.returncode == 1
+    assert "Set either UG_VERSION or UG_REF, not both." in result.stderr
+    assert not (root / "uv-args").exists()

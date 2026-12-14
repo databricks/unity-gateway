@@ -4,10 +4,14 @@ name: Release
 # databricks/secure-public-registry-releases-eng pipeline, which checks out this
 # repository at the tag this workflow creates and builds/uploads from there.
 on:
+  # Weekdays at 15:00 UTC: patch bump (0.2.3 -> 0.2.4 -> ...). Runs with no new
+  # commits since the last release skip themselves.
+  schedule:
+    - cron: '0 15 * * 1-5'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to release, e.g. 0.2.2'
+        description: 'Version to release, e.g. 0.2.2 (scheduled runs bump the patch automatically)'
         required: true
         type: string
 
@@ -28,16 +32,66 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      skip: ${{ steps.resolve.outputs.skip }}
     env:
       GH_TOKEN: ${{ github.token }}
-      VERSION: ${{ inputs.version }}
+      VERSION_INPUT: ${{ inputs.version }}
+      EVENT_NAME: ${{ github.event_name }}
     steps:
-      - name: Check the dispatch source, version and tag
+      - name: Resolve and validate the release version
+        id: resolve
         run: |
+          set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main || {
             echo "::error::Releases must be dispatched from main, not $GITHUB_REF."
             exit 1
           }
+          if [ "$EVENT_NAME" != schedule ] && [ -z "$VERSION_INPUT" ]; then
+            echo "::error::An explicit version is required for manual dispatch; the scheduled run bumps the patch automatically."
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = schedule ]; then
+            # One listing of every tag ref (name, object type, object SHA).
+            if ! refs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/" \
+                  --jq '.[] | [.ref, .object.type, .object.sha] | @tsv' 2>&1); then
+              echo "::error::Could not list tags: $refs"
+              exit 1
+            fi
+            # Skip when ANY v* tag already points at the dispatched commit — a manual
+            # pre-release tag (e.g. v0.3.0rc1) counts too, so a scheduled run never
+            # stacks a second tag on the same commit. Lightweight tags match on the
+            # object SHA directly; annotated tags are dereferenced.
+            while IFS=$'\t' read -r ref obj_type obj_sha; do
+              case $ref in refs/tags/v*) ;; *) continue ;; esac
+              if [ "$obj_type" = tag ]; then
+                obj_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$obj_sha" --jq .object.sha) || {
+                  echo "::error::Could not dereference annotated tag ${ref#refs/tags/}."
+                  exit 1
+                }
+              fi
+              if [ "$obj_sha" = "$GITHUB_SHA" ]; then
+                echo "::notice::No new commits since ${ref#refs/tags/}; skipping the release."
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done <<<"$refs"
+            # Bump the patch of the newest stable tag (vX.Y.Z only: pre-releases,
+            # non-v and junk tags are ignored), ordered by version rather than tag
+            # creation date.
+            stable=$(printf '%s\n' "$refs" \
+              | awk -F'\t' '$1 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ {print $1}' \
+              | sed 's|^refs/tags/||' | sort -V | tail -1)
+            if [ -z "$stable" ]; then
+              echo "::error::No stable v(X.Y.Z) tag found; dispatch manually with an explicit version."
+              exit 1
+            fi
+            IFS=. read -r major minor patch <<<"${stable#v}"
+            VERSION="$major.$minor.$((patch + 1))"
+          else
+            VERSION="$VERSION_INPUT"
+          fi
           if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]; then
             echo "::error::Version '$VERSION' is not a release or pre-release (e.g. 0.2.2, 0.2.2rc1)."
             exit 1
@@ -52,12 +106,15 @@ jobs:
             echo "::error::Could not check whether tag v$VERSION exists: $api_error"
             exit 1
           fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Releasing $VERSION from $GITHUB_SHA."
 
   # The full CI gate, including the required `test` and `e2e` rollup checks. Called
   # workflows cannot exceed this job's permissions: security-gate needs actions:read.
   ci:
     needs: validate
+    if: needs.validate.outputs.skip != 'true'
     uses: ./.github/workflows/ci.yml
     secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
     permissions:
@@ -68,7 +125,8 @@ jobs:
   # same constraints, same uv-dynamic-versioning flow, same smoke tests.
   build:
     name: Build distributions
-    needs: ci
+    needs: [validate, ci]
+    if: needs.validate.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -84,7 +142,7 @@ jobs:
       # only after the CI-gated build succeeds.
       - name: Tag the tested commit locally for versioning
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: git tag "v$VERSION" "$GITHUB_SHA"
       - uses: ./.github/actions/setup-test-tools
         with:
@@ -100,7 +158,7 @@ jobs:
         run: uv build --no-sources --build-constraint build-constraints.txt --require-hashes --out-dir dist
       - name: Check the built distributions
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           test -f "dist/unity_gateway-$VERSION-py3-none-any.whl" || { ls -la dist; exit 1; }
           test -f "dist/unity_gateway-$VERSION.tar.gz" || { ls -la dist; exit 1; }
@@ -115,7 +173,7 @@ jobs:
       # on PyPI.
       - name: Smoke test the wheel
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           dist="dist/unity_gateway-$VERSION-py3-none-any.whl"
           test "$(uv run --isolated --no-project --with "$dist" -- ug --version)" = "$VERSION"
@@ -124,7 +182,7 @@ jobs:
           test -n "$help_output"
       - name: Smoke test the sdist
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           # Rebuild the wheel from the sdist under the same hash-pinned constraints:
           # `uv run --with <sdist>` would rebuild the sdist with unpinned build deps
@@ -148,7 +206,8 @@ jobs:
   # built ones would put two different artifacts on one version.
   github-release:
     name: GitHub release
-    needs: build
+    needs: [validate, build]
+    if: needs.validate.outputs.skip != 'true'
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
@@ -159,7 +218,7 @@ jobs:
       - name: Create the GitHub release and tag
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           # Safe to re-run: an existing tag is only tolerated when it points at the
           # tested commit (annotated tags are dereferenced first); a different SHA

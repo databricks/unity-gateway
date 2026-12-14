@@ -7,7 +7,8 @@ param(
   [string]$ClientSecret = $env:DATABRICKS_CLIENT_SECRET,
   [string]$Principal = $env:UG_PRINCIPAL,
   [string]$Group = $env:UG_GROUPS,
-  [string]$UgRef = 'main',
+  [string]$UgVersion = $env:UG_VERSION,
+  [string]$UgRef = $env:UG_REF,
   [switch]$Uninstall
 )
 
@@ -49,7 +50,12 @@ if (-not $Uninstall) {
       $uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or
       $uri.AbsolutePath -ne '/') { throw 'Workspace must be an https:// workspace origin.' }
   $null = Get-OverrideArgs $Principal $Group
-  if (-not $UgRef) { throw 'Supply a ug release tag or commit with -UgRef.' }
+  $UgVersion = $UgVersion.Trim()
+  $UgRef = $UgRef.Trim()
+  if ($UgVersion -and $UgRef) { throw 'Set either UgVersion or UgRef, not both.' }
+  if ($UgVersion -and $UgVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$') {
+    throw "UgVersion '$UgVersion' is not a release or pre-release version (e.g. 0.2.3, 0.2.3rc1)."
+  }
   $Workspace = $Workspace.TrimEnd('/')
 }
 $nativeArch = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
@@ -182,8 +188,8 @@ Set-MachinePath $NpmDir
 $Tmp = Join-Path $Prefix ".tmp-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $Tmp | Out-Null
 try {
-  # Install Git
-  if (-not (Get-Command git.exe -ErrorAction SilentlyContinue)) {
+  # Install Git: only the git override path (-UgRef) needs it.
+  if ($UgRef -and -not (Get-Command git.exe -ErrorAction SilentlyContinue)) {
     $suffix = if ($Arm) { 'arm64' } else { '64-bit' }
     $name = "Git-2.56.0.4-$suffix.exe"
     $setup = Join-Path $Tmp $name
@@ -205,8 +211,25 @@ try {
     Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $Tmp 'uv')
     Copy-Item (Join-Path $Tmp 'uv\uv.exe') $BinDir
   }
-  & $uv tool install --force --python cpython-3.13-windows-x86_64-none "git+$UgRepo@$UgRef"
+  # Latest PyPI release by default. Production fleets should pin a version with
+  # -UgVersion (releases ship daily and this installs as SYSTEM); -UgRef installs a
+  # git ref (tag or commit) instead.
+  $ugPackage = 'unity-gateway'
+  if ($UgRef) { $ugPackage = "git+$UgRepo@$UgRef" }
+  elseif ($UgVersion) { $ugPackage = "unity-gateway==$UgVersion" }
+  & $uv tool install --force --reinstall --python cpython-3.13-windows-x86_64-none $ugPackage
   if ($LASTEXITCODE -ne 0) { throw "uv tool install failed: $LASTEXITCODE" }
+
+  # Record the resolved installed version for later audits. A parse problem must
+  # not fail provisioning, so a null value is recorded instead.
+  $installedVersion = $null
+  $ugExe = Join-Path $BinDir 'ug.exe'
+  if (Test-Path -LiteralPath $ugExe) {
+    $versionOutput = & $ugExe --version 2>$null
+    if ($LASTEXITCODE -eq 0 -and $versionOutput) {
+      $installedVersion = ($versionOutput | Select-Object -First 1).ToString().Trim()
+    }
+  }
 
   # Install the Databricks CLI
   if (-not (Test-Path -LiteralPath (Join-Path $BinDir 'databricks.exe'))) {
@@ -294,6 +317,8 @@ if ([IO.Path]::GetFullPath($PSCommandPath) -ne [IO.Path]::GetFullPath($installed
 }
 @{
   workspace = $Workspace
+  installedVersion = $installedVersion
+  ugVersion = $UgVersion
   ugRef = $UgRef
   scriptSha256 = $scriptHash
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Prefix 'provisioned.json') -Encoding UTF8

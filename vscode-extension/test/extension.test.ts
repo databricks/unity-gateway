@@ -171,6 +171,8 @@ describe("readConfig", () => {
         null,
         { id: "c", name: " Model C ", api: "completions", maxInputTokens: 936_000, maxOutputTokens: "32000", extra: true },
         { id: "d", name: 7, api: "completions", maxInputTokens: 0, maxOutputTokens: 1.5 },
+        { id: "f", api: "anthropic", reasoningEfforts: ["low", 3, "", "max"] },
+        { id: "g", api: "responses", reasoningEfforts: "high" },
       ],
     };
     assert.deepEqual(readConfig(JSON.stringify(config)), {
@@ -183,6 +185,8 @@ describe("readConfig", () => {
         { id: "e", api: "anthropic" },
         { id: "c", name: "Model C", api: "completions", maxInputTokens: 936_000 },
         { id: "d", api: "completions" },
+        { id: "f", api: "anthropic", reasoningEfforts: ["low", "max"] },
+        { id: "g", api: "responses" },
       ],
     });
   });
@@ -234,8 +238,15 @@ describe("DatabricksModels", () => {
     authCommand: command,
     provider,
     models: [
-      { id: "system.ai.claude-sonnet-5-5", name: "Claude Sonnet 5.5", api: "anthropic", maxInputTokens: 872_000, maxOutputTokens: 128_000 },
-      { id: "system.ai.gpt-6-luna", api: "responses" },
+      {
+        id: "system.ai.claude-sonnet-5-5",
+        name: "Claude Sonnet 5.5",
+        api: "anthropic",
+        maxInputTokens: 872_000,
+        maxOutputTokens: 128_000,
+        reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+      },
+      { id: "system.ai.gpt-6-luna", api: "responses", reasoningEfforts: ["low", "high"] },
       { id: "gpt-4.1", family: "gpt-4.1", api: "completions" },
     ],
   });
@@ -269,13 +280,51 @@ describe("DatabricksModels", () => {
     [200, sse('{"choices":[{"delta":{"content":"hey"},"finish_reason":"stop"}]}', "[DONE]")],
   ];
 
-  const askEach = async (provider: DatabricksModels, modelOptions?: Record<string, unknown>) => {
+  it("offers each model's reasoning efforts in the picker, defaulting to medium or else the lowest", async () => {
+    const models = await new DatabricksModels(() => settings("cmd"), () => {}).provideLanguageModelChatInformation();
+    const schemas = models.map((model) => (model as { configurationSchema?: { properties: Record<string, Record<string, unknown>> } }).configurationSchema);
+    assert.deepEqual(schemas[0]?.properties.reasoningEffort, {
+      type: "string",
+      title: "Effort Level",
+      enum: ["low", "medium", "high", "xhigh", "max"],
+      enumItemLabels: ["Low", "Medium", "High", "Extra High", "Max"],
+      default: "medium",
+      group: "navigation",
+    });
+    assert.equal(schemas[1]?.properties.reasoningEffort?.default, "low");
+    assert.equal(schemas[2], undefined);
+  });
+
+  it("sends the picked effort a model accepts, and none otherwise", async () => {
+    let requests = stubFetch(...answers);
+    await askEach(new DatabricksModels(() => settings(tokenCommand(["t"]).command), () => {}), undefined, { reasoningEffort: "high" });
+    assert.deepEqual(
+      requests.map((request) => [request.body.output_config, request.body.reasoning, request.body.reasoning_effort]),
+      [
+        [{ effort: "high" }, undefined, undefined],
+        [undefined, { effort: "high" }, undefined],
+        [undefined, undefined, undefined],
+      ],
+    );
+    requests = stubFetch(...answers);
+    await askEach(new DatabricksModels(() => settings(tokenCommand(["t"]).command), () => {}), undefined, { reasoningEffort: "medium" });
+    assert.deepEqual(
+      requests.map((request) => [request.body.output_config, request.body.reasoning]),
+      [
+        [{ effort: "medium" }, undefined],
+        [undefined, undefined],
+        [undefined, undefined],
+      ],
+    );
+  });
+
+  const askEach = async (provider: DatabricksModels, modelOptions?: Record<string, unknown>, modelConfiguration?: Record<string, unknown>) => {
     const reported: unknown[] = [];
     for (const model of await provider.provideLanguageModelChatInformation()) {
       await provider.provideLanguageModelChatResponse(
         model,
         [message(USER, text("hi"))],
-        { toolMode: LanguageModelChatToolMode.Auto, modelOptions } as unknown as vscode.ProvideLanguageModelChatResponseOptions,
+        { toolMode: LanguageModelChatToolMode.Auto, modelOptions, modelConfiguration } as unknown as vscode.ProvideLanguageModelChatResponseOptions,
         { report: (part) => reported.push(part) },
         { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) } as unknown as vscode.CancellationToken,
       );
