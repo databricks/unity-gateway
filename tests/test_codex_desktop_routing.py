@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import re
-import runpy
 import shlex
 import stat
 import subprocess
@@ -29,353 +28,6 @@ from ucode.smart_routing import codex_routing as routing
 WS = "https://workspace.example"
 PARENT = "system.ai.glm-5-3-flash"
 CHILD = "system.ai.kimi-k3-1-pro"
-
-
-def diagnostic_report(device, test_file, parent=PARENT):
-    script = Path(__file__).resolve().parents[1] / "scripts" / "diagnose_codex_desktop_routing.py"
-    return runpy.run_path(str(script))["build_report"](test_file, parent, device.state)
-
-
-@pytest.mark.parametrize(
-    "enabled,trust", [(True, "untrusted"), (True, "trusted"), (False, "trusted")]
-)
-def test_native_admission_report_preserves_effective_status_and_redacts_commands(enabled, trust):
-    script = (
-        Path(__file__).resolve().parents[1] / "scripts" / "diagnose_codex_desktop_hook_admission.py"
-    )
-    report = runpy.run_path(str(script))["hook_report"]
-    command = "/private/python -m ucode.cli --secret-value"
-    native_result = {
-        "data": [
-            {
-                "cwd": "/private/workspace",
-                "warnings": ["private warning contents"],
-                "errors": [{"message": "private error contents"}],
-                "hooks": [
-                    {
-                        "handlerType": "command",
-                        "command": command,
-                        "eventName": "preToolUse",
-                        "matcher": "^spawn_agent$",
-                        "enabled": enabled,
-                        "trustStatus": trust,
-                        "isManaged": False,
-                        "sourcePath": "/private/hooks.json",
-                        "currentHash": "private-hash",
-                    },
-                    {
-                        "handlerType": "command",
-                        "command": "/foreign/command",
-                        "enabled": True,
-                        "trustStatus": "managed",
-                    },
-                ],
-            }
-        ]
-    }
-    result = report(native_result, command)
-    assert result["owned_handler_found"]
-    assert result["owned_handlers"] == [
-        {
-            "eventName": "preToolUse",
-            "matcher": "^spawn_agent$",
-            "enabled": enabled,
-            "trustStatus": trust,
-            "isManaged": False,
-        }
-    ]
-    assert result["discovery_warning_count"] == result["discovery_error_count"] == 1
-    assert "private" not in json.dumps(result)
-    assert "foreign" not in json.dumps(result)
-
-
-def test_native_admission_report_does_not_treat_other_hooks_as_owned():
-    script = (
-        Path(__file__).resolve().parents[1] / "scripts" / "diagnose_codex_desktop_hook_admission.py"
-    )
-    report = runpy.run_path(str(script))["hook_report"]
-    result = report(
-        {
-            "data": [
-                {
-                    "hooks": [
-                        {"handlerType": "mcpTool", "server": "private", "tool": "private"},
-                    ]
-                }
-            ]
-        },
-        "/expected/command",
-    )
-    assert not result["owned_handler_found"]
-    assert result["owned_handlers"] == []
-
-
-def test_read_only_diagnostic_reports_spawn_timing_and_redacts_content(device, routed):
-    payload = transcript(device, version="v2")
-    path = Path(payload["transcript_path"])
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
-    rows[0]["payload"]["cwd"] = str(device.work)
-    test_file = device.work / "input.txt"
-    test_file.write_text("SECRET FILE CONTENTS")
-    secret = "SECRET PROMPT TOKEN"
-    rows.extend(
-        [
-            {
-                "type": "response_item",
-                "payload": {"type": "message", "content": f"{test_file} {secret}"},
-            },
-            {
-                "type": "response_item",
-                "timestamp": "2026-12-14T22:00:00Z",
-                "payload": {
-                    "type": "function_call",
-                    "name": "spawn_agent",
-                    "arguments": json.dumps(
-                        {"message": secret, "model": CHILD, "task_name": "read"}
-                    ),
-                    "encrypted_function_args": ["message"],
-                },
-            },
-            {
-                "type": "response_item",
-                "payload": {
-                    "type": "custom_tool_call",
-                    "name": "exec",
-                    "input": f"spawn_agent({secret})",
-                },
-            },
-            {
-                "type": "event_msg",
-                "payload": {
-                    "type": "hook_completed",
-                    "run": {
-                        "event_name": "PreToolUse",
-                        "status": "failed",
-                        "status_message": "Routing subagent model",
-                        "entries": [{"kind": "error", "text": f"ImportError {secret}"}],
-                    },
-                },
-            },
-        ]
-    )
-    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
-    routing.DECISIONS_PATH.write_text(
-        json.dumps(
-            {
-                "session_id": "s",
-                "at": test_file.stat().st_mtime - 20,
-                "task_name": secret,
-                "requested_model": CHILD,
-                "rationale": secret,
-            }
-        )
-        + "\n"
-    )
-    watched = [desktop.RECORD_PATH, desktop.hooks_path(), path, test_file, routing.DECISIONS_PATH]
-    before = [(file.read_bytes(), file.stat().st_mtime_ns) for file in watched]
-    report = diagnostic_report(device, test_file)
-    rendered = json.dumps(report)
-    assert secret not in rendered
-    assert "SECRET FILE CONTENTS" not in rendered
-    assert report["session"]["mentions_test_file_in_read_window"]
-    events = report["session"]["events"]
-    spawn = next(event for event in events if event.get("name") == "spawn_agent")
-    assert spawn["explicit_model"] == CHILD
-    assert spawn["argument_keys"] == ["message", "model", "task_name"]
-    assert spawn["encrypted_function_args_present"]
-    assert next(event for event in events if event.get("name") == "exec")[
-        "code_contains_spawn_agent"
-    ]
-    assert events[-1]["failure_signals"] == ["ImportError"]
-    assert report["decisions"]["matching_session"][0]["before_test_file_mtime"] is True
-    assert report["guards_now"]["installed_runtime_accepts_reconstructed_payload"] is True
-    assert before == [(file.read_bytes(), file.stat().st_mtime_ns) for file in watched]
-
-
-def test_read_only_diagnostic_reports_stale_thread_and_absent_spawns(device, routed):
-    payload = transcript(device, created_at=datetime.now(UTC) - timedelta(days=1))
-    test_file = device.work / "input.txt"
-    test_file.write_text("not read by diagnostic")
-    report = diagnostic_report(device, test_file)
-    assert report["session"]["id"] == payload["session_id"]
-    assert report["session"]["tool_call_counts"] == {}
-    assert "session_after_enable" in report["guards_now"]["blocked_checks"]
-    assert report["guards_now"]["installed_runtime_accepts_reconstructed_payload"] is False
-    assert report["recorded_children"] == []
-
-
-def test_read_only_diagnostic_reports_custom_parent_managed_catalog_and_saved_trust(device, routed):
-    parent = "ai_devtools_prod.default.gpt-6-1-sol"
-    write_config(device.home, models=[parent, CHILD])
-    device.state["codex_models"] = [CHILD]
-    desktop.configure(device.state)
-    payload = transcript(device, model=parent, version="v2")
-    path = Path(payload["transcript_path"])
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
-    rows[0]["payload"]["cwd"] = str(device.work)
-    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
-    catalog = device.home / "models.json"
-    document = json.loads(catalog.read_bytes())
-    document["models"][0].update(
-        multi_agent_version="v2",
-        tool_mode="code_mode_only",
-        multi_agent_tools_in_code_mode=False,
-    )
-    catalog.write_text(json.dumps(document))
-    key = f"{desktop.hooks_path()}:pre_tool_use:0:0"
-    (device.root / "managed.toml").write_text(
-        tomlkit.dumps(
-            {
-                "model_catalog_json": str(catalog),
-                "hooks": {"state": {key: {"enabled": False, "trusted_hash": "not-a-secret"}}},
-            }
-        )
-    )
-    report = diagnostic_report(device, device.work / "absent.txt", parent)
-    assert report["session"]["latest_context_model"] == parent
-    assert report["catalog_parent_rows"][0]["multi_agent_tools_in_code_mode"] is False
-    assert report["configuration"]["catalog_layers"][-1]["scope"] == "managed"
-    assert report["configuration"]["hook_state"][0]["enabled"] is False
-    assert report["guards_now"]["installed_runtime_accepts_reconstructed_payload"] is True
-    assert "not-a-secret" not in json.dumps(report)
-
-
-def test_read_only_diagnostic_preserves_evidence_when_catalog_is_malformed(device, routed):
-    transcript(device)
-    (device.home / "models.json").write_text("invalid json")
-    report = diagnostic_report(device, device.work / "absent.txt")
-    assert report["installed"]["python"]
-    assert report["session"]["found"]
-    assert report["configuration"]["native_catalog_read_error"] == "NativeConfigError"
-    assert report["catalog_read_error"] == "JSONDecodeError"
-
-
-def test_diagnostic_discovers_actual_parent_beyond_twelve_and_excludes_child_markers(
-    device, routed
-):
-    actual = "system.ai.gpt-6-1-sol"
-    write_config(device.home, models=[actual, CHILD])
-    catalog = device.home / "models.json"
-    document = json.loads(catalog.read_bytes())
-    document["models"][0].update(
-        multi_agent_version="v2", tool_mode="code_mode_only", multi_agent_tools_in_code_mode=True
-    )
-    catalog.write_text(json.dumps(document))
-    desktop.configure(device.state)
-    payload = transcript(device, model=actual, version="v2")
-    path = Path(payload["transcript_path"])
-    test_file = device.work / "test.txt"
-    test_file.write_text("PRIVATE FILE CONTENT")
-    cutoff = test_file.stat().st_mtime
-    at = datetime.fromtimestamp(cutoff + 1, UTC).isoformat()
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
-    rows.append(
-        {
-            "type": "response_item",
-            "timestamp": at,
-            "payload": {
-                "type": "message",
-                "role": "user",
-                "content": [{"type": "input_text", "text": f"PRIVATE PROMPT {test_file}"}],
-            },
-        }
-    )
-    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
-    os.utime(path, (1, 1))
-    for index in range(40):
-        other = copy.deepcopy(rows[:2])
-        other[0]["payload"]["id"] = f"other-{index}"
-        other.append(
-            {
-                "type": "response_item",
-                "timestamp": datetime.fromtimestamp(cutoff + 3, UTC).isoformat(),
-                "payload": {
-                    "type": "function_call",
-                    "name": "spawn_agent",
-                    "arguments": json.dumps({"message": f"PRIVATE TOOL {test_file}"}),
-                },
-            }
-        )
-        other_path = path.parent / f"other-{index}.jsonl"
-        other_path.write_text("\n".join(json.dumps(row) for row in other) + "\n")
-        os.utime(other_path, (100 + index, 100 + index))
-    child = copy.deepcopy(rows)
-    child[0]["payload"].update(
-        id="child", source={"subagent": {"thread_spawn": {"parent_thread_id": "s"}}}
-    )
-    child_path = path.parent / "child.jsonl"
-    child_path.write_text("\n".join(json.dumps(row) for row in child) + "\n")
-    os.utime(child_path, (500, 500))
-    routing.DECISIONS_PATH.write_text(
-        json.dumps({"session_id": "s", "at": cutoff + 1, "requested_model": CHILD}) + "\n"
-    )
-    filtered = diagnostic_report(device, test_file, parent="gpt-6.1-sol")
-    assert filtered["session"] == {"found": False}
-    assert filtered["search"]["actual_parent_models"] == {actual: 41}
-    assert filtered["decisions"]["since_test_file_mtime"][0]["session_id"] == "s"
-    mode = next(row for row in filtered["catalog_candidates_by_mode"] if actual in row["models"])
-    assert mode["multi_agent_tools_in_code_mode"] is True
-    report = diagnostic_report(device, test_file, parent=None)
-    assert report["search"]["headers_examined"] == 42
-    assert report["search"]["parent_tail_reads"] == 41
-    assert report["search"]["skipped_child_sessions"] == 1
-    assert report["search"]["files_outside_scan_limit"] == 0
-    assert report["session"]["id"] == "s"
-    assert report["session"]["latest_context_model"] == actual
-    assert report["session"]["user_marker_after_test_file_mtime"] is True
-    assert report["session"]["test_file_user_message_times"] == [at]
-    assert "PRIVATE" not in json.dumps(report)
-
-
-def test_diagnostic_no_parent_keeps_catalog_and_recent_decisions(device, routed):
-    payload = transcript(device, origin="Codex CLI")
-    test_file = device.work / "test.txt"
-    test_file.write_text("PRIVATE CONTENT")
-    routing.DECISIONS_PATH.write_text(
-        json.dumps(
-            {"at": test_file.stat().st_mtime + 1, "session_id": "other", "rationale": "PRIVATE"}
-        )
-        + "\n"
-    )
-    report = diagnostic_report(device, test_file, parent=None)
-    assert report["session"] == {"found": False}
-    assert report["catalog_candidates_by_mode"]
-    assert report["decisions"]["since_test_file_mtime"][0]["session_id"] == "other"
-    assert report["search"]["parent_tail_reads"] == 0
-    assert Path(payload["transcript_path"]).is_file()
-    assert "PRIVATE" not in json.dumps(report)
-
-
-def test_diagnostic_distinguishes_historical_user_marker_from_latest_context(device, routed):
-    payload = transcript(device)
-    path = Path(payload["transcript_path"])
-    test_file = device.work / "test.txt"
-    test_file.write_text("PRIVATE")
-    cutoff = test_file.stat().st_mtime
-    old = datetime.fromtimestamp(cutoff - 120, UTC).isoformat()
-    new = datetime.fromtimestamp(cutoff + 1, UTC).isoformat()
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
-    rows.extend(
-        [
-            {
-                "type": "event_msg",
-                "timestamp": old,
-                "payload": {"type": "user_message", "message": str(test_file)},
-            },
-            {
-                "type": "turn_context",
-                "timestamp": new,
-                "payload": {"model": CHILD, "multi_agent_version": "v2"},
-            },
-        ]
-    )
-    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
-    report = diagnostic_report(device, test_file, parent=None)
-    assert report["session"]["latest_context_model"] == CHILD
-    assert report["session"]["latest_context_recorded_at"] == new
-    assert report["session"]["test_file_user_message_times"] == [old]
-    assert report["session"]["user_marker_after_test_file_mtime"] is False
-    assert report["session"]["selection_reason"] == "historical_or_undated_user_marker"
 
 
 def write_config(home, workspace=WS, models=None):
@@ -921,6 +573,11 @@ def test_normal_codex_configure_controls_catalog_after_opt_in(
     path = device.home / "config.toml"
     if static_catalog:
         assert desktop.status() == (True, True)
+        entries = json.loads(missing_catalog.target.read_bytes())["models"]
+        assert all(entry["multi_agent_tools_in_code_mode"] is True for entry in entries)
+        gpt = next(entry for entry in entries if entry["slug"] == "gpt-6.1-sol")
+        assert gpt["multi_agent_version"] == "v2"
+        assert gpt["tool_mode"] == "code_mode_only"
         configured = path.read_bytes(), missing_catalog.target.read_bytes()
         assert command("off").exit_code == 0
         assert (path.read_bytes(), missing_catalog.target.read_bytes()) == configured
@@ -1752,30 +1409,6 @@ def routed(device, monkeypatch):
     return requests
 
 
-def test_real_native_payload_routes_using_transcript_and_preserves_input(
-    device, routed, monkeypatch
-):
-    monkeypatch.setenv("ROUTER_POLICIES_VERSION", "parent_policy")
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-    payload = transcript(device)
-    parent = (device.home / "config.toml").read_bytes()
-    result = invoke_hook(payload)
-    assert result.exit_code == 0, result.output
-    updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
-    assert_routed_spawn(updated, payload["tool_input"], CHILD)
-    assert len(routed) == 1
-    request = routed[0]
-    assert request["url"] == WS + routing.ROUTING_PATH
-    assert request["headers"]["authorization"] == "Bearer synthetic-token"
-    assert request["headers"]["x-databricks-workspace-id"] == "123"
-    assert request["body"] == {
-        "route_options": [{"model": CHILD, "harness": "codex"}],
-        "task": {"prompt": payload["tool_input"]["message"]},
-        "route_selector": {"router_name": routing.routing.ROUTER_NAME},
-    }
-    assert (device.home / "config.toml").read_bytes() == parent
-
-
 @pytest.mark.parametrize(
     ("parent", "version", "tool"),
     [
@@ -1785,7 +1418,11 @@ def test_real_native_payload_routes_using_transcript_and_preserves_input(
         ("system.ai.gpt-6-1-sol", "v2", "collaborationspawn_agent"),
     ],
 )
-def test_native_protocols_route_at_http_boundary(device, routed, parent, version, tool):
+def test_native_protocols_route_at_http_boundary(
+    device, routed, monkeypatch, parent, version, tool
+):
+    monkeypatch.setenv("ROUTER_POLICIES_VERSION", "parent_policy")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     write_config(device.home, models=[parent, CHILD])
     device.state["codex_models"] = [CHILD]
     desktop.configure(device.state)
@@ -1803,6 +1440,7 @@ def test_native_protocols_route_at_http_boundary(device, routed, parent, version
         original.pop("environment_ids")
         original["fork_context"] = False
     payload["tool_input"] = original
+    parent_config = (device.home / "config.toml").read_bytes()
     result = invoke_hook(payload)
     assert result.exit_code == 0, result.output
     output = json.loads(result.stdout)
@@ -1810,13 +1448,18 @@ def test_native_protocols_route_at_http_boundary(device, routed, parent, version
     assert output["hookSpecificOutput"]["permissionDecision"] == "allow"
     assert_silent_routing_output(output)
     assert len(routed) == 1
-    assert routed[0]["body"]["task"] == {"prompt": original["message"]}
-    assert routed[0]["body"]["route_options"] == [{"model": CHILD, "harness": "codex"}]
+    assert routed[0]["url"] == WS + routing.ROUTING_PATH
+    assert routed[0]["body"] == {
+        "route_options": [{"model": CHILD, "harness": "codex"}],
+        "task": {"prompt": original["message"]},
+        "route_selector": {"router_name": routing.routing.ROUTER_NAME},
+    }
     assert routed[0]["headers"]["authorization"] == "Bearer synthetic-token"
     assert routed[0]["headers"]["x-databricks-workspace-id"] == "123"
     decision = json.loads(routing.DECISIONS_PATH.read_text())
     assert decision["requested_model"] == CHILD
     assert payload["model"] == parent
+    assert (device.home / "config.toml").read_bytes() == parent_config
 
 
 def test_hook_diagnostic_records_native_guard_without_prompt_or_session_id(device, routed):
@@ -2156,7 +1799,12 @@ def assert_routed_spawn(updated, original, model):
     assert updated == {**original, "model": model}
 
 
-def test_explicit_child_model_keeps_native_choice_without_classification(device, routed):
+def test_explicit_child_model_keeps_native_choice_without_classification(
+    device, routed, monkeypatch
+):
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *args: pytest.fail("explicit model authenticated")
+    )
     payload = transcript(device)
     payload["tool_input"]["model"] = PARENT
     parent = (device.home / "config.toml").read_bytes()

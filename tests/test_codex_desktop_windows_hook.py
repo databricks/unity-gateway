@@ -128,6 +128,9 @@ def windows_hook(tmp_path, spaced_python):
         f'base_url = "{WORKSPACE}/ai-gateway/codex/v1"\n',
         encoding="utf-8",
     )
+    managed = Path(env["ProgramData"]) / "OpenAI" / "Codex" / "requirements.toml"
+    managed.parent.mkdir(parents=True, exist_ok=True)
+    managed.write_text(f"model_catalog_json = {json.dumps(str(catalog))}\n", encoding="utf-8")
     device = SimpleNamespace(
         python=spaced_python, env=env, work=work, home=home, state_path=state_path
     )

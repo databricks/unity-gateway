@@ -2796,7 +2796,9 @@ Dry-run and global refusal leave an expanded catalog unchanged. Off restores cat
 contents/references changed by opt-in while fingerprints and workspace policy still match;
 later edits are preserved and failed restoration retains a disabled backup for retry. Real
 Codex configure cases cover retained static catalogs and a return to native discovery without
-Desktop refresh recreating the removed catalog. No live Mac validation is claimed.
+Desktop refresh recreating the removed catalog. Reconfigure retains code-mode collaboration
+for UG-owned user catalogs while preserving native GPT protocol metadata. Explicit child models
+bypass authentication as well as route selection. No live Mac validation is claimed.
 `test_codex_desktop_windows_hook.py` executes generated `command_windows` through the native
 default `cmd.exe /C` convention, using a real Python venv path containing spaces. It exercises
 real CLI setup/help/dispatch plus disabled, malformed-input, and malformed-auth fallbacks in
@@ -2820,19 +2822,9 @@ namespace edits during selection, and upgrading the owned matcher without changi
 Loopback HTTP cases route the exact system.ai GPT/v2 parent with missing/null model and preserve
 explicit child models, disabled routing, and HTTP-error fallback. They exercise UG's real routing
 request/response and decision writer, not native inference or the code-mode engine.
-Native hook-admission diagnostic cases preserve the native enabled/trust result and redact
-commands, unrelated hooks, source paths, hashes, and discovery message bodies. This covers report
-handling, not native nested code-mode dispatch or the running Desktop thread's admission state.
 The Desktop hook trace records bounded guard, authentication, routing, and exception outcomes with
 only fixed reason codes and a hashed session ID; component tests verify fallback, redaction, and
 bounded retention. These checks do not establish a live Mac hook invocation.
-Read-only diagnostic cases cover secret/prompt redaction, unchanged files and mtimes, native
-spawn/hook evidence, pre-file-mtime decisions, stale-thread rejection, exact custom GPT parents,
-managed code-mode exclusions, saved trust versus runtime guards, and malformed catalogs. They
-do not establish native hook invocation, effective hook approval, or live routing.
-Lookup regressions cover optional exact-model filtering, all 42 parent/child paths beyond the
-former 12-tail limit, user versus inherited/tool markers, historical marker versus latest-context
-timing, and catalog/recent-decision evidence retained when no parent matches.
 Malformed custom-OAuth state and unexpected runtime helper failures must preserve native
 delegation without a traceback. Changed refreshes announce the fresh-conversation requirement
 and reject older threads before authentication; unchanged refreshes retain their snapshot.

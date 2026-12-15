@@ -1,6 +1,5 @@
 """User-authored skill input and native rollout evidence for the desktop journeys."""
 
-import re
 import time
 import tomllib
 from pathlib import Path
@@ -13,7 +12,6 @@ MCP_SERVICE = "system.ai.web_search"
 MCP_SERVER = "system-ai-web_search"
 SKILL_NAME = "ug-desktop-search"
 SEARCH_APPROVAL = f'Allow the {MCP_SERVER} MCP server to run tool "web_search"?'
-ROUTING_SELECTION_LABEL = "Smart Router · Selected:"
 
 
 def _desktop_row_text(row: list[str]) -> str:
@@ -22,35 +20,6 @@ def _desktop_row_text(row: list[str]) -> str:
 
 def _wrapped_terminal_text(text: str) -> str:
     return "".join(text.split())
-
-
-def wait_for_desktop_text(app, predicate, description: str, timeout: float = 120):
-    """Wait for predicate over any visible macOS Desktop accessibility row."""
-    deadline = time.monotonic() + timeout
-    while True:
-        tree = app.read_tree()
-        matches = [row for row in tree if predicate(_desktop_row_text(row))]
-        if matches:
-            return matches
-        if time.monotonic() >= deadline:
-            app.session.record(f"{app.name}-tree.json", {"waiting_for": description, "tree": tree})
-            raise AssertionError(f"{app.name} never showed {description}")
-        time.sleep(2)
-
-
-def selected_desktop_model(app, timeout: float = 120) -> str:
-    """Read the native model ID from the routed-child assignment preview."""
-    rows = wait_for_desktop_text(
-        app,
-        lambda text: ROUTING_SELECTION_LABEL in text,
-        "the routed child's selected-model preview",
-        timeout,
-    )
-    text = "\n".join(_desktop_row_text(row) for row in rows)
-    match = re.search(rf"{re.escape(ROUTING_SELECTION_LABEL)}\s*(\S+)", text)
-    assert match, text
-    app.session.record("desktop-routing-selection.json", {"rows": rows, "model": match.group(1)})
-    return match.group(1)
 
 
 def wait_for_desktop_file_task(app, session, task, timeout: float = 300) -> None:

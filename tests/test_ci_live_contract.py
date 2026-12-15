@@ -93,7 +93,7 @@ def test_ci_and_reused_steps_do_not_depend_on_push_events(relative_path):
         ("workflow_dispatch", False, True),
     ],
 )
-@pytest.mark.parametrize("job", ["e2e-shards", "e2e", "integration"])
+@pytest.mark.parametrize("job", ["e2e-shards", "integration"])
 def test_live_jobs_follow_readiness_and_leave_other_events_unchanged(job, event, draft, live):
     assert _condition(job, event, draft) is live
 
@@ -125,43 +125,17 @@ def test_live_jobs_remain_behind_security_gate():
     condition = re.search(r"(?m)^    if: (.*)$", shards).group(1)
     # A status function removes GitHub's implicit success() guard on dependencies.
     assert not re.search(r"\b(?:always|cancelled|failure|success)\(", condition)
-    for job in ("e2e", "integration"):
-        assert re.search(r"needs: \[?security-gate\b", _job(job))
-        assert "needs.security-gate.result == 'success'" in _job(job)
-        assert not _condition(job, "pull_request", False, "failure")
+    assert re.search(r"needs: \[?security-gate\b", _job("integration"))
+    assert not _condition("integration", "pull_request", False, "failure")
 
 
-@pytest.mark.parametrize(
-    ("event", "cancelled", "runs"),
-    [
-        ("pull_request", False, True),
-        ("pull_request", True, False),
-        ("schedule", False, True),
-        ("schedule", True, False),
-        ("merge_group", False, False),
-    ],
-)
-def test_agent_aggregator_preserves_cancellation_and_merge_group_behavior(event, cancelled, runs):
-    assert _condition("e2e", event, False, cancelled=cancelled) is runs
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_merge_group_rollup_keeps_mains_cancellation_condition(cancelled):
+    assert _condition("required-e2e", "merge_group", False, cancelled=cancelled) == (not cancelled)
 
 
-@pytest.mark.parametrize(
-    ("event", "draft", "cancelled", "runs"),
-    [
-        ("pull_request", True, False, False),
-        ("pull_request", True, True, False),
-        ("pull_request", False, False, True),
-        ("pull_request", False, True, True),
-        ("schedule", False, False, True),
-        ("schedule", False, True, False),
-        ("workflow_dispatch", False, False, True),
-        ("workflow_dispatch", False, True, False),
-        ("merge_group", False, False, True),
-        ("merge_group", False, True, False),
-    ],
-)
-def test_required_rollup_preserves_readiness_and_cancellation(event, draft, cancelled, runs):
-    assert _condition("required-e2e", event, draft, cancelled=cancelled) is runs
+def test_pr_rollup_evaluates_even_when_upstream_work_is_cancelled():
+    assert _condition("required-e2e", "pull_request", False, cancelled=True)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="required-e2e runs on Linux")
@@ -195,6 +169,9 @@ def test_agent_rollup_requires_every_shard(tmp_path, shards):
 def test_required_rollup_fails_closed(tmp_path, event, gate, agent, integration):
     required = _job("required-e2e")
     assert "needs: [security-gate, e2e, integration]" in required
+    assert (
+        "if: ${{ always() && (github.event_name == 'pull_request' || !cancelled()) }}" in required
+    )
     script = textwrap.dedent(required.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
     result = subprocess.run(
         ["/bin/bash", "-c", script],

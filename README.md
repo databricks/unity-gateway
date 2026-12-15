@@ -304,8 +304,8 @@ catalog choices. `--global` is rejected because native Desktop hooks are user-on
 [Codex Desktop subagent Smart Routing](docs/codex-desktop-smart-routing.md).
 Managed wildcard sources such as `system.ai.*` are unsupported for Desktop routing;
 the workspace policy must list exact model IDs.
-Routed agent instructions begin with `Smart Router · Selected: <model>` so the created-agent
-details identify the selection. Native v1 still assigns the agent's nickname.
+Routing changes only the child model; task text and native nicknames stay unchanged.
+The selected model and rationale remain in routing logs.
 
 For macOS and Windows MDM deployment, run `ug configure --agents claude --global --workspace <url>`
 with a preinstalled shared runtime (on macOS, machine writes request `sudo` when needed; on

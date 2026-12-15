@@ -3283,8 +3283,8 @@ candidate-only catalogs, repair of expanded UG-owned catalogs, foreign-catalog p
 transactional rollback. Bundled-only models are excluded from the picker; bundled metadata remains
 available to configured candidates. The macOS Desktop journey now extends the installed app
 workflow: it approves only UG's owned `PreToolUse` handler through Codex's native hooks browser,
-requires a readable selected-model assignment, completes a real child file read, and correlates
-the decision with the native child model. It also verifies that an explicit child model bypasses
+completes a real child file read and correlates the decision with the native transcript
+model. Native child-header rendering is not asserted. It also verifies that an explicit child model bypasses
 routing and that `off` preserves native delegation without a new decision. The manual journey in
 `../docs/codex-desktop-smart-routing.md` remains the user-level procedure, including a
 controlled router-failure fallback that the automated journey does not force.

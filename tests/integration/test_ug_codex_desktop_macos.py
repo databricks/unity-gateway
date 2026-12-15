@@ -12,7 +12,6 @@ from utils.codex_desktop import (
     approve_only_desktop_routing_hook,
     assert_desktop_skill_mcp_session,
     configure_databricks_token_profile,
-    selected_desktop_model,
     wait_for_desktop_file_task,
     wait_for_skill_answer,
     wait_for_submitted_prompt,
@@ -147,44 +146,13 @@ def assert_desktop_v1_parent(session) -> None:
     )
 
 
-def expand_agent_activity(app: MacApp) -> None:
-    deadline = time.monotonic() + 120
-    while True:
-        labels = [
-            value
-            for row in app.read_tree()
-            if row[0] == "AXButton"
-            for value in row[1:]
-            if isinstance(value, str)
-        ]
-        label = next(
-            (
-                value
-                for value in labels
-                if value == "Created an agent"
-                or value.startswith("Worked for")
-                or value in {"Resumed an agent", "Messaged an agent", "Closed an agent"}
-            ),
-            None,
-        )
-        if label:
-            app.click("AXButton", label)
-            return
-        if time.monotonic() >= deadline:
-            app.session.record(
-                f"{app.name}-tree.json", {"waiting_for": "agent activity", "tree": app.read_tree()}
-            )
-            raise AssertionError("The desktop app never showed agent activity")
-        time.sleep(2)
-
-
 def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace):
     """Scenario: configure managed Codex, then route and preserve native Desktop children.
 
     Expected: the app completes a gateway turn, approves only UG's owned PreToolUse handler through
     Codex's native hooks browser, routes one fresh child without an explicit model, and keeps the
-    parent on the v1 GLM model. The routed child's visible assignment names the selected native
-    model, completes a real file read, and matches the recorded decision and native child model.
+    parent on the v1 GLM model. The routed child completes a real file read, and its native
+    transcript model matches the recorded decision.
     An explicit child model bypasses routing, and turning Desktop routing off preserves another
     native child without a new decision. Onboarding, prompts, Send, hook trust, and any read-only
     file permission use visible native controls; nothing is seeded. GUI rendering of unrelated
@@ -245,13 +213,11 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         routed_task = FileTask(session)
         decisions_before = routing_decisions(session)
         run_desktop_child_task(app, session, routed_task, desktop_child_prompt(routed_task))
-        expand_agent_activity(app)
-        visible_model = selected_desktop_model(app)
         decisions_after = routing_decisions(session)
         new_decisions = decisions_after[len(decisions_before) :]
         assert len(new_decisions) == 1, new_decisions
         decision = new_decisions[0]
-        assert visible_model == decision["requested_model"], (visible_model, decision)
+        assert_child_task_model(session, routed_task, decision["requested_model"])
         assert_completed_task_model(session, "codex", routed_task.value, DESKTOP_V1_PARENT_MODEL)
         assert_subagent_routed(
             session,

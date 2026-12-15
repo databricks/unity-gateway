@@ -36,7 +36,7 @@ from ucode.smart_routing.codex_routing import (
     is_spawn_agent_tool,
     route_pre_tool_use,
 )
-from ucode.smart_routing.routing import spawn_assignment
+from ucode.smart_routing.routing import explicit_spawn_model, spawn_assignment
 from ucode.ui import print_note, print_warning
 
 HOOK_MARKER = "--desktop-routing-v1"
@@ -519,7 +519,7 @@ def _restore_catalog_changes(
 
 
 def _prepare_native_catalog(
-    state: dict, home: Path, names: list[str]
+    state: dict, home: Path, names: list[str], *, rebuild: bool = True
 ) -> tuple[
     list[str],
     list[tuple[Path, bytes | None, bytes | None]],
@@ -540,6 +540,8 @@ def _prepare_native_catalog(
     document = tomlkit.parse(before.decode("utf-8-sig")) if before else tomlkit.document()
     replacing_user_reference = False
     if reference is not None and not codex._is_ucode_catalog_reference(reference):
+        if not rebuild:
+            return configured_native_models(home), [], []
         user_reference = document.get("model_catalog_json")
         if not isinstance(user_reference, str):
             return configured_native_models(home), [], []
@@ -556,6 +558,8 @@ def _prepare_native_catalog(
             if catalog_before is not None
             else {}
         )
+        if not rebuild:
+            catalog = existing_catalog
         if _catalog_matches_candidates(existing_catalog, names):
             if all(
                 model.get("multi_agent_tools_in_code_mode") is True
@@ -563,6 +567,8 @@ def _prepare_native_catalog(
             ):
                 return _catalog_native_models(existing_catalog), [], []
             catalog = existing_catalog
+    if catalog is None and not rebuild:
+        return configured_native_models(home), [], []
     if not names:
         raise RuntimeError("No configured routing models are available; configure Codex first.")
     fences = [
@@ -811,10 +817,9 @@ def _configure_locked(state: dict, *, prepare_catalog: bool = True) -> bool:
         raise RuntimeError(
             "Desktop must use the configured Databricks gateway provider before enabling routing."
         )
-    if prepare_catalog:
-        native_models, changes, fences = _prepare_native_catalog(state, home, names)
-    else:
-        native_models, changes, fences = configured_native_models(home), [], []
+    native_models, changes, fences = _prepare_native_catalog(
+        state, home, names, rebuild=prepare_catalog
+    )
     models = native_compatible_models(names, native_models)
     if not models:
         raise RuntimeError(
@@ -1087,6 +1092,9 @@ def route_hook(
         ):
             diagnostic["reason"] = "spawn_assignment_unreadable"
             return None
+        if explicit_spawn_model(tool_input.get("model")) is not None:
+            diagnostic["reason"] = "explicit_child_model"
+            return None
 
         diagnostic["stage"] = "runtime_guard"
         guard_rejection: str | None = None
@@ -1138,13 +1146,7 @@ def route_hook(
             diagnostic["outcome"] = "routed"
             diagnostic["reason"] = "decision_applied"
         else:
-            diagnostic["reason"] = guard_rejection or (
-                "explicit_child_model"
-                if isinstance(tool_input.get("model"), str)
-                and tool_input["model"].strip()
-                and tool_input["model"].strip().lower() != "inherit"
-                else "router_returned_no_selection"
-            )
+            diagnostic["reason"] = guard_rejection or "router_returned_no_selection"
         return output
     except Exception as exc:
         diagnostic["outcome"] = "error"
