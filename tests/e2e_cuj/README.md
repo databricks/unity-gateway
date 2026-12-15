@@ -23,15 +23,6 @@ Claude discovery aliases must be enabled;
 Kimi, GPT Luna and Gemini use `anthropic-aigw-<8-character SHA-256 prefix>-<service FQN>`.
 
 Twelve independently configured model cases cover picker discovery, default launches, and explicit models.
-The Smart Routing usage case in `test_cuj7_model_discovery.py` selects the existing custom
-`ug_e2e.models.gpt_luna` service as its main model and delegates a file task through the
-hosted routing catalog, then invokes `$smart-router usage`. It requires completed native
-parent/child turns, paired gateway responses and a priced report, retaining the native
-color capture. It does not change workspace configuration or create model services.
-The case uses the existing Codex 0.171.0 lane and unmanaged workspace. Its startup
-validation rejects unsupported routing candidates before inference. See the
-[detailed savings coverage](../README.md#smart-routing-savings) for accounting
-artifacts, report validation and the remaining custom-child billing gap.
 Picker cases dismiss the menu without changing selection, then complete a task on the default.
 Separate cases cover bare `ug`, `ug claude`, and `ug codex` TUI first tasks and Claude print/Codex
 exec defaults. Each additional compatible model gets its own headless task case.
@@ -51,16 +42,13 @@ inspect recorded traffic without modifying or replaying requests.
 Retries match system context and session metadata to exclude concurrent parent traffic.
 
 The catalog test classes select the CUJ3 workspace, `https://dbc-bbdd5508-648e.cloud.databricks.com`.
-The routed usage case uses CUJ7's unmanaged workspace,
-`https://dbc-14e376e8-6541.cloud.databricks.com`, with fresh local launch evidence.
 The shared `cuj` fixture supplies an authenticated SDK client and isolated local session;
 workspace configuration remains read-only. Each case cleans up with public `ug revert` before
 the next case configures, including after failures. Set `UG_CUJ_SP_CLIENT_ID` and
 `UG_CUJ_SP_CLIENT_SECRET` before a live run.
 
-CI discovers each test file and runs it on its own runner. The usage case shares
-CUJ7's existing Codex 0.171.0 lane and time limits; catalog tests retain the requested
-version (0.156.0 by default).
+CI discovers each test file and runs it on its own runner. Catalog tests retain the
+requested version (0.156.0 by default).
 No catalog-specific workspace secret is needed. Locally,
 install ug, both agents, and the Databricks CLI on a clean POSIX host, then run:
 
@@ -77,6 +65,31 @@ Collection only (no authentication or inference):
 uv run pytest -c tests/e2e_cuj/pytest.ini --confcutdir=tests/e2e_cuj \
   --collect-only tests/e2e_cuj
 ```
+
+## Custom-model usage in CUJ7
+
+`test_ug_codex_custom_main_smart_router_usage` in `test_cuj7_model_discovery.py` selects
+the existing custom `ug_e2e.models.gpt_luna` service as its main model, delegates a file
+task through the hosted routing catalog, then invokes `$smart-router usage`. It requires
+completed native parent/child turns, paired successful gateway responses and a priced
+report, retaining the native color capture.
+
+The case uses CUJ7's unmanaged workspace, `https://dbc-14e376e8-6541.cloud.databricks.com`,
+with fresh local launch evidence and isolated session fixtures. It shares the existing
+Codex 0.171.0 lane and time limits. It does not change workspace configuration or create
+model services. Startup validation rejects unsupported routing candidates before
+inference and retains the gateway validation result. The earlier CUJ3 custom catalog
+rejected its Kimi candidate before inference; it cannot validate savings until that
+catalog supports routing.
+
+The journey saves service routing metadata, actual price responses and the session's
+usage and price snapshots before routing assertions and again before checking the report,
+so an unavailable estimate is diagnosable. Hosted gateway selections match the receipt
+exactly, while native Codex aliases and report names must identify the same models.
+Report evidence requires a new completed answer preserving all visible text and layout;
+invisible trailing table padding may be trimmed by native Markdown. Its current live
+result must be checked separately from component tests. Custom child billing retains
+[component coverage](../README.md#smart-routing-savings), not a live pass.
 
 ## Model sources in CUJ9
 

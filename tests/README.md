@@ -3105,12 +3105,8 @@ saves until the next main turn. Existing `test_claude_statusline.py` tests retai
 compatibility coverage for older launchers. These component
 checks use controlled responses and do not establish a live UI pass.
 
-The custom-service native journey in `test_cuj7_model_discovery.py` selects the existing
-custom GPT main model and routes children from the hosted catalog in the unmanaged workspace.
-It uses the existing Codex 0.171.0 lane and isolated session fixtures. Startup routing rejection
-fails before inference and retains the gateway validation result. The earlier CUJ3 custom
-catalog rejected its Kimi candidate before inference; it cannot validate savings until that
-catalog supports routing. Custom child billing retains component coverage, not a live pass.
+For the native custom-main journey, see
+[Custom-model usage in CUJ7](e2e_cuj/README.md#custom-model-usage-in-cuj7).
 `test_cuj_evidence.py` retains its report negative controls through the shared reader.
 Its offline HTML and invalid UTF-8 cases verify that CUJ accounting diagnostics
 retain non-JSON gateway errors alongside native usage.
@@ -3142,6 +3138,23 @@ and fully observed work after disabled-only overflow remains priceable.
 Asynchronous footer polls retry transient read-sharing errors
 within their unchanged four-second deadline, preserve persistent permission errors, and still fail
 invalid JSON immediately. Fresh-session checks use one polled snapshot for both identity and values.
+Collector tests join their background worker before fixture teardown releases the shared locks.
+
+Custom-service coverage in `test_codex_savings.py` resolves every primary, error fallback and
+budget fallback to the same hosted billing model before using its endpoint prices. A completed
+GPT/GLM task remains priceable when metadata arrives after the native usage events. External
+services, differing fallback models and failed lookups without verified cached prices remain
+unpriced; custom namespaces remain distinct in the cache. Lookup failures retain previously
+verified prices only until their original expiry; confirmed unpriceable destinations remove old
+prices. If the rates API fails, confirmed changed or unpriceable billing still removes the old
+custom price; unchanged verified billing preserves its original expiry.
+Dotted hosted destination IDs are sent unchanged to endpoint-rates; the failed-lookup
+retention cases also verify fallback telemetry for failed and timed-out lookups.
+Native GPT and Claude IDs with numeric dotted versions match their hosted prices while
+custom namespaces, including numeric schemas and names, retain distinct prices and costs.
+Older caches with ambiguous numeric keys are discarded before refreshing prices.
+Verified non-GPT billing does not price unknown cache-write TTLs, and an external destination
+with a hosted-looking name remains unpriced.
 
 `test_codex_smart_routing_v2.py` covers launch lifecycle cases with explicit custom
 `--model` and `-m` values in the asynchronous price refresh without adding them to
@@ -3158,30 +3171,6 @@ including the main-model comparison label,
 warning priority, toggles, expiry, wrong-thread suppression and a validation update
 during rendering. These checks use controlled native events; they do not establish
 live Codex savings or Windows rendering coverage.
-Custom-service coverage resolves every primary, error fallback and budget fallback to
-the same hosted billing model before using its endpoint prices. A completed GPT/GLM task
-remains priceable when metadata arrives after the native usage events. External services, differing fallback
-models and failed lookups without verified cached prices remain unpriced;
-custom namespaces remain distinct in the cache. Lookup failures retain previously verified
-prices only until their original expiry; confirmed unpriceable destinations remove old prices.
-If the rates API fails, confirmed changed or unpriceable billing still removes the old
-custom price; unchanged verified billing preserves its original expiry.
-Dotted hosted destination IDs are sent unchanged to endpoint-rates; the failed-lookup
-retention cases also verify fallback telemetry for failed and timed-out lookups.
-Native GPT and Claude IDs with numeric dotted versions match their hosted prices while
-custom namespaces, including numeric schemas and names, retain distinct prices and costs.
-Older caches with ambiguous numeric keys are discarded before refreshing prices.
-Verified non-GPT billing does not price unknown cache-write TTLs, and an external destination with a
-hosted-looking name remains unpriced.
-CUJ7 adds a native routed task and `$smart-router usage` with a custom main-model baseline
-and hosted children. Its current live result must be checked separately from component tests.
-The journey saves service routing metadata, actual price responses and the session's
-usage and price snapshots before routing assertions and again before checking the report,
-so an unavailable estimate is diagnosable. Hosted gateway selections match the receipt
-exactly, while native Codex aliases and report names must identify the same models.
-Report evidence requires a new completed answer preserving all visible text and
-layout; invisible trailing table padding may be trimmed by native Markdown.
-Collector tests join their background worker before fixture teardown releases the shared locks.
 
 `$smart-router usage` has component coverage through the native `ug_smart_router`
 tool, including an Auto session with real model identities behind its display alias.
