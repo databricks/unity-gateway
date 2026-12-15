@@ -106,7 +106,12 @@ def _model_effort_levels(model: str, *, read_catalog: bool, claude_route: bool) 
             return levels
     levels = match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS)
     if levels is not None:
-        return levels
+        # Claude Code's routed spawns are only proven on `low`, `medium` and `high`.
+        return (
+            tuple(level for level in levels if level in GPT_FALLBACK_EFFORTS)
+            if claude_route
+            else levels
+        )
     # A custom endpoint named like a family model is no family model: dots that
     # are not version separators, as in `gpt.prod.chat`, name a service path.
     stripped = model.removeprefix("system.ai.").removeprefix("databricks-")

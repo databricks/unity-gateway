@@ -263,3 +263,12 @@ def test_claude_route_record_without_the_effort_preset_changes_nothing(monkeypat
     output = _claude_route_record(monkeypatch, "claude-haiku-5-5", "max", effort_enabled=False)
     assert output is not None
     assert "effort" not in output
+
+
+@pytest.mark.parametrize("model", ["system.ai.glm-5-2", "system.ai.kimi-k3"])
+def test_claude_route_clamps_hosted_levels_to_proven_spawn_levels(model):
+    # Claude Code's routed spawns are only proven on low, medium and high.
+    assert (
+        routing.routed_effort_level("max", model, read_catalog=False, claude_route=True) == "high"
+    )
+    assert routing.routed_effort_level("max", model) == "max"

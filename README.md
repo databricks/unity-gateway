@@ -686,8 +686,8 @@ Managed smart routing and `--enable-smart-routing` select `subagent_orch_savings
 With the Auto version and managed Claude smart routing, configure keeps
 `replaceBuiltInOptions=true` on the UG-owned static catalog and serves Auto from
 one row inside it, listed first after Claude's native Default row. The row uses the
-default variant's alias, with its `modelOverrides` mapping and (when an admin sets
-`availableModels`) aliases and targets in `availableModels`. With the Auto version but no managed routing, configure exposes
+default variant's alias, with its `modelOverrides` mapping and aliases and targets
+in `availableModels`. With the Auto version but no managed routing, configure exposes
 Auto through the native custom-model slot. With an explicitly selected non-Auto version,
 configure keeps the ordinary replacement picker.
 
@@ -967,19 +967,27 @@ that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 `subagent_orch_savings_v0_blind_subagent_model` preserves blinded subagent routing
 and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. Its revision
 `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` adds routed
-reasoning effort. On the Claude route, Claude models clamp to `low`, `medium` and
-`high`, GPT and hosted models clamp to their listed levels, and custom endpoints
-get none. On the Codex route, the Codex catalog levels apply
-first, an unlisted Claude model gets none, and catalog-listed model services keep
-their levels. Unlisted gateway GPT models get `low`, `medium` and `high` on both
-routes. Pre-reasoning `gpt-3` and `gpt-4` models get no routed level.
-The router proposes only `high` or `max`. Claude's legacy hook records the level
-without applying it. An effort explicitly set on the call wins over the router's; Codex likewise preserves an
-effort already set on its spawn. Cowork never applies routed effort. This preset
-hides subagent details, so it does not show the effort on a routing card.
+reasoning effort. Codex applies a supported level to its spawned agent: the routed
+level is checked against the selected model's levels and clamps to the nearest one it
+lists, and a custom endpoint gets none. This preset
+hides subagent details, so it does not show the effort on a routing card. Claude's
+legacy hook records the routed level without applying it. For versioned Claude model IDs,
+the native mod replaces an existing native effort only when the routed model matches the
+resolved parent model and the routed level is `low`, `medium`, or `high`. A routed `xhigh`
+or `max`, an unset native effort, or a different or non-Claude model leaves native effort
+unchanged. An effort explicitly set on the call wins over the router's; unlike the Claude
+mod, Codex also preserves an effort already set on its spawn.
 Launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0 ug codex`
 or `ug claude`.
+
+Where a level applies:
+
+- The router currently proposes only `high` or `max`; other values leave native effort unchanged.
+- Codex spawns send the level only for hosted models listed in the catalog.
+- Claude's legacy hook records `high` without applying it. The native mod may apply
+  `high` under the conditions above; a routed `max` leaves native effort unchanged.
+- Cowork never applies the routed effort.
 
 A preset owns the flag at launch, so opting back out means launching the preset
 without the revision — `subagent_orch_savings_v0_blind_subagent_model`. With no

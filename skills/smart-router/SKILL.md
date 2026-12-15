@@ -126,14 +126,13 @@ For Claude launches with `ENABLE_SMART_ROUTING_SAVINGS=1`, off/on also disables/
 savings tracking and its usage pane. The savings presets are
 `subagent_orch_savings_v0_blind_subagent_model` for blinded subagent routing with orchestration,
 `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` for the same with the routed
-reasoning effort (the router proposes only `high` or `max`. On the Claude route, Claude
-models clamp to `low`, `medium` and `high`, GPT and hosted models clamp to their listed
-levels, and custom endpoints get none; on the Codex route, the Codex catalog levels
-apply first, an unlisted Claude model gets none, and catalog-listed model services keep their
-levels. Unlisted gateway GPT models get `low`, `medium` and `high` on both routes, and
-pre-reasoning `gpt-3` and `gpt-4` models get no routed level. Claude's legacy hook records the
-level without applying it. Codex likewise
-preserves an effort already set on its spawn. Cowork never applies it),
+reasoning effort applied on Codex (Claude's legacy hook only records it; for versioned Claude
+model IDs, the native mod replaces an existing native effort only when the routed model matches
+the resolved parent model and the routed level is `low`, `medium`, or `high`. The router
+currently proposes only `high` or `max`, so only `high` can apply. A routed `xhigh` or `max`,
+an unset native effort, or a different or non-Claude model leaves native effort unchanged;
+Codex checks the routed level against the selected model's levels, clamping to the nearest one it
+lists, and custom endpoints get none; Cowork never applies it),
 `subagent_orch_savings_v1_blind_subagent_model` for the same with the router policy layer (the default),
 `subagent_auto_savings_v0` for Claude and Codex Auto,
 and `subagent_auto_savings_v0_claude_only` for Claude Auto only. Other presets disable savings.
