@@ -3804,7 +3804,6 @@ _PERMISSION_MODE_FLAGS = frozenset(
     {
         "--permission-mode",
         "--dangerously-skip-permissions",
-        "--allow-dangerously-skip-permissions",
     }
 )
 

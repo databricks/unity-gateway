@@ -340,7 +340,6 @@ def test_headless_sandbox_claude_defaults_to_auto_permission_mode(monkeypatch, t
         ["--permission-mode", "plan"],
         ["--permission-mode=acceptEdits"],
         ["--dangerously-skip-permissions"],
-        ["--allow-dangerously-skip-permissions"],
     ],
 )
 def test_headless_sandbox_claude_keeps_a_permission_mode_the_caller_chose(
@@ -349,6 +348,14 @@ def test_headless_sandbox_claude_keeps_a_permission_mode_the_caller_chose(
     seen = _launch_for_sandbox(monkeypatch, tmp_path, [*caller_flags, "-p", "task"])
     assert "auto" not in seen["argv"]
     assert all(flag in seen["argv"] for flag in caller_flags)
+
+
+def test_headless_sandbox_claude_allow_bypass_still_defaults_to_auto(monkeypatch, tmp_path):
+    caller_args = ["--allow-dangerously-skip-permissions", "-p", "task"]
+    seen = _launch_for_sandbox(monkeypatch, tmp_path, caller_args)
+    argv = seen["argv"]
+    assert argv[argv.index("--permission-mode") + 1] == "auto"
+    assert argv[-len(caller_args) :] == caller_args
 
 
 @pytest.mark.parametrize("source", ["ucode", "user", "caller"])
