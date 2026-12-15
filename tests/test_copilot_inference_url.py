@@ -221,6 +221,6 @@ def test_a_session_refuses_a_managed_url_on_another_port(managed):
     assert _setup() is None
     managed.seed({inference.URL_KEY: "http://127.0.0.1:24681/copilot-seat-relay"})
 
-    url, refusal = copilot_seat_relay.launch_url()
+    url, refusal = copilot_seat_relay.launch_url(STATE, MPS)
 
     assert url is None and refusal is not None and "24681" in refusal

@@ -1609,7 +1609,7 @@ def _launch_seat_relay(
         )
     from ucode import copilot_seat_relay
 
-    relay, refusal = copilot_seat_relay.launch_url()
+    relay, refusal = copilot_seat_relay.launch_url(state, provider_service)
     if refusal or relay is None:
         print_err(refusal or "ug's GitHub Copilot seat relay isn't set up.")
         raise SystemExit(1)
@@ -1675,7 +1675,7 @@ def run_seat_runtime(
     written to stdout. Its OTLP settings are VS Code's, so they're kept."""
     from ucode import copilot_seat_relay
 
-    api_url, refusal = copilot_seat_relay.launch_url()
+    api_url, refusal = copilot_seat_relay.launch_url(state, provider_service)
     if refusal or api_url is None:
         sys.stderr.write(f"[ucode] {refusal}\n")
         return 1

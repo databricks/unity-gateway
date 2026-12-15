@@ -175,19 +175,43 @@ def remove() -> bool:
     return removed
 
 
-def launch_url() -> tuple[str | None, str | None]:
-    """The relay URL a Copilot CLI or VS Code seat session sends all its Copilot API calls to, or
-    why the session must not start, as ``(url, refusal)``.
+def _same_workspace(left: str, right: object) -> bool:
+    return isinstance(right, str) and left.rstrip("/").lower() == right.rstrip("/").lower()
 
-    The session refuses to start when the relay isn't configured, when another program holds the
+
+def launch_url(state: dict, provider_service: str) -> tuple[str | None, str | None]:
+    """The relay URL a Copilot CLI or VS Code seat session for ``provider_service`` on ``state``'s
+    workspace sends all its Copilot API calls to, or why the session must not start, as
+    ``(url, refusal)``.
+
+    A relay that isn't registered yet (a first launch, or one set up before the relay moved into
+    ug's background service) is registered here, as `ug configure` does. The session refuses to
+    start when the one relay serves another provider or workspace, when another program holds the
     background service's port (it would receive the session's GitHub token), when the app's managed
     ``copilotInferenceUrl`` names another port, or when ug's background service can't be started."""
     from ucode.agents.desktop.copilot_inference_url import managed_port
 
     config = load_config()
     if config is None or background_service.listener(LISTENER) is None:
+        if problem := configure(state, provider_service):
+            return None, (
+                f"ug couldn't set up its {DISPLAY} for {provider_service}: {problem}. Run `ug "
+                "configure --agents copilot`."
+            )
+        config = load_config()
+        if config is None:
+            return None, (
+                f"ug's {DISPLAY} isn't set up for this machine. Run `ug configure --agents copilot`."
+            )
+    # One relay serves every Copilot client on this machine, so a launch doesn't re-point it.
+    if config.provider_service != provider_service or not _same_workspace(
+        config.workspace, state.get("workspace")
+    ):
         return None, (
-            f"ug's {DISPLAY} isn't set up for this machine. Run `ug configure --agents copilot`."
+            f"ug's {DISPLAY} is set up for {config.provider_service} on {config.workspace}, and it "
+            "serves every GitHub Copilot client on this machine, so ug won't send this session's "
+            f"turns there. Run `ug configure --agents copilot --provider {provider_service}` to use "
+            f"{provider_service} for all of them."
         )
     relay = url(config)
     where = relay.split("/")[2]
@@ -198,13 +222,13 @@ def launch_url() -> tuple[str | None, str | None]:
             f"background service runs on {where}, so GitHub Copilot would send your GitHub token to "
             "whatever holds that port. Run `ug configure --agents copilot`."
         )
-    state = background_service.ensure_running(LISTENER)
-    if state == "other":
+    served = background_service.ensure_running(LISTENER)
+    if served == "other":
         return None, (
             f"Another program holds {where}, the port of ug's {DISPLAY}, so it would receive "
             "your GitHub token. ug won't start Copilot: stop that program, then run `ug status`."
         )
-    if state == "down":
+    if served == "down":
         return None, (
             f"ug's background service isn't answering on {where}, so ug's {DISPLAY} can't serve "
             "Copilot. Run `ug status`, then `ug configure --agents copilot`."

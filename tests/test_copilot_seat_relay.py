@@ -292,14 +292,49 @@ class TestLifecycle:
 class TestLaunchUrl:
     """`ug copilot` and VS Code's seat sessions send every Copilot API call to the shared relay."""
 
-    def test_needs_the_relay_set_up(self, service):
-        url, refusal = copilot_seat_relay.launch_url()
-        assert url is None and "ug configure --agents copilot" in refusal
+    def test_a_launch_with_no_relay_registers_it(self, service):
+        url, refusal = copilot_seat_relay.launch_url(STATE, MPS)
+
+        assert refusal is None
+        assert url == f"http://127.0.0.1:{background_service.port()}/copilot-seat-relay"
+        config = copilot_seat_relay.load_config()
+        assert config is not None and config.provider_service == MPS
+        assert config.workspace == STATE["workspace"]
+        assert any(call[0] == "ensure" for call in service.calls)
+
+    def test_refuses_with_the_reason_when_the_relay_cant_be_set_up(self, service, monkeypatch):
+        monkeypatch.setattr(background_service, "wait_until_up", lambda name, **_: "other")
+
+        url, refusal = copilot_seat_relay.launch_url(STATE, MPS)
+
+        assert url is None
+        assert "couldn't set up" in refusal and "another program holds its port" in refusal
+
+    def test_refuses_a_session_for_another_provider(self, service):
+        assert copilot_seat_relay.configure(STATE, MPS) is None
+
+        url, refusal = copilot_seat_relay.launch_url(STATE, "main.ai.other_seats")
+
+        assert url is None
+        assert f"set up for {MPS} on {STATE['workspace']}" in refusal
+        assert "ug configure --agents copilot --provider main.ai.other_seats" in refusal
+        assert copilot_seat_relay.load_config().provider_service == MPS
+
+    def test_refuses_a_session_on_another_workspace(self, service):
+        assert copilot_seat_relay.configure(STATE, MPS) is None
+        other = {**STATE, "workspace": "https://other.cloud.databricks.com"}
+
+        url, refusal = copilot_seat_relay.launch_url(other, MPS)
+
+        assert url is None and f"on {STATE['workspace']}" in refusal
+        assert copilot_seat_relay.launch_url({**STATE, "workspace": STATE["workspace"] + "/"}, MPS)[
+            0
+        ]
 
     def test_the_running_relay_serves_the_session(self, service, capsys):
         assert copilot_seat_relay.configure(STATE, MPS) is None
         capsys.readouterr()
-        url, refusal = copilot_seat_relay.launch_url()
+        url, refusal = copilot_seat_relay.launch_url(STATE, MPS)
         assert refusal is None
         assert url == f"http://127.0.0.1:{background_service.port()}/copilot-seat-relay"
         assert capsys.readouterr().out == ""
@@ -309,7 +344,7 @@ class TestLaunchUrl:
         service.up = False
         service.calls.clear()
 
-        assert copilot_seat_relay.launch_url()[0] is not None
+        assert copilot_seat_relay.launch_url(STATE, MPS)[0] is not None
         assert service.calls == [("ensure", "background-service", False)]
 
     def test_refuses_when_the_service_does_not_come_up(self, service, monkeypatch):
@@ -317,7 +352,7 @@ class TestLaunchUrl:
         service.up = False
         monkeypatch.setattr(background_service, "ensure", lambda *a, **k: None)
 
-        url, refusal = copilot_seat_relay.launch_url()
+        url, refusal = copilot_seat_relay.launch_url(STATE, MPS)
 
         assert url is None and "isn't answering" in refusal and "ug status" in refusal
 
@@ -325,7 +360,7 @@ class TestLaunchUrl:
         assert copilot_seat_relay.configure(STATE, MPS) is None
         monkeypatch.setattr(background_service, "probe", lambda **_: ("other", frozenset()))
 
-        url, refusal = copilot_seat_relay.launch_url()
+        url, refusal = copilot_seat_relay.launch_url(STATE, MPS)
 
         assert url is None and "Another program holds" in refusal
         assert "GitHub token" in refusal and "ug status" in refusal
@@ -337,7 +372,7 @@ class TestLaunchUrl:
         monkeypatch.setenv("UG_HEADERS", "X-Team: other")
         capsys.readouterr()
 
-        assert copilot_seat_relay.launch_url()[0] is not None
+        assert copilot_seat_relay.launch_url(STATE, MPS)[0] is not None
         assert "UG_HEADERS" in capsys.readouterr().out
 
 

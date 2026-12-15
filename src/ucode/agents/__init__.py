@@ -870,8 +870,10 @@ def configure_single_tool(
             )
     with managed_write_batch(_managed_settings_displays([tool])):
         state = _configure_one(tool, state, provider, parent_schema=parent_schema)
-    if with_vscode and tool == AGENT_COPILOT:
+    if tool == AGENT_COPILOT:
+        # Every Copilot launch through a seat relay needs it, the first-run auto-configure too.
         configure_copilot_seat_relay(state, provider=provider)
+    if with_vscode and tool == AGENT_COPILOT:
         configure_vscode(state, provider=provider, parent_schema=parent_schema)
         configure_copilot_app(state, provider=provider, parent_schema=parent_schema)
     available_tools = list(set((state.get("available_tools") or []) + [tool]))

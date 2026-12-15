@@ -2285,7 +2285,7 @@ SEAT_SERVICE = {"provider_type": "github_copilot", "targets": ["gpt-5.5"], "rela
 
 
 @contextlib.contextmanager
-def _seat_relay(monkeypatch, workspace: str = "https://example.cloud.databricks.com"):
+def _seat_relay(monkeypatch, workspace: str = STATE["workspace"]):
     """ug's seat relay served by the real background-service router on a free port, as `ug configure`
     sets it up, minting the fake Databricks token ``dbx-token``."""
     import socket
@@ -2609,13 +2609,18 @@ class TestSeatRelay:
         assert captured.out == ""
         assert "Couldn't start the Copilot runtime /missing" in captured.err
 
-    def test_vscode_runtime_without_the_seat_relay_says_so_on_stderr(
+    def test_vscode_runtime_that_cant_set_up_the_seat_relay_says_why_on_stderr(
         self, tmp_path, monkeypatch, capsys
     ):
         from ucode import background_service
 
         isolate_copilot_config_paths(monkeypatch, tmp_path)
         background_service.config_path().unlink()
+
+        def enable(entry, **_):
+            raise RuntimeError("no systemd user manager")
+
+        monkeypatch.setattr(background_service, "enable", enable)
         started = []
         monkeypatch.setattr(
             copilot.subprocess_cross_os, "popen", lambda argv, *, env: started.append(argv)
@@ -2624,6 +2629,7 @@ class TestSeatRelay:
         assert copilot.run_seat_runtime(dict(STATE), SEAT_MPS, "/vscode/copilot-runtime", []) == 1
         captured = capsys.readouterr()
         assert captured.out == ""
+        assert "couldn't set up" in captured.err and "no systemd user manager" in captured.err
         assert "Run `ug configure --agents copilot`." in captured.err
         assert started == []
 
