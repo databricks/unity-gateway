@@ -13,10 +13,12 @@ import time
 import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from ucode import metrics
 from ucode.config_io import APP_DIR
 from ucode.databricks import (
     build_databricks_cli_env,
@@ -51,6 +53,7 @@ _MIN_TOKEN_REMAINING_SECONDS = CLAUDE_DESKTOP_AUTH_TTL_SECONDS + _TOKEN_EXPIRY_M
 _HELPER_BUDGET_SECONDS = 270
 # A proactive refresh still holds a usable token, so it must not stall behind a browser sign-in.
 _PROACTIVE_REFRESH_LOCK_WAIT_SECONDS = 5
+_SHORT_TTL_CACHE_SECONDS = 3600
 _AUTH_LOCK_PATH = APP_DIR / "claude-desktop-auth.lock"
 _CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials"
 _CLAUDE_CREDENTIALS_FILENAME = ".credentials.json"
@@ -134,6 +137,13 @@ def _profile_args(profile: str | None) -> list[str]:
     return ["--profile", profile] if profile else []
 
 
+@dataclass(frozen=True)
+class _FetchedToken:
+    token: str
+    expires_at: float | None
+    issued_lifetime_s: float | None
+
+
 def _expiry_epoch(payload: dict) -> float | None:
     raw_expiry = payload.get("expiry")
     if not isinstance(raw_expiry, str) or not raw_expiry.strip():
@@ -148,13 +158,78 @@ def _expiry_epoch(payload: dict) -> float | None:
     return parsed.timestamp()
 
 
-def _token_needs_refresh(expires_at: float | None) -> bool:
-    if expires_at is None:
+def _issued_lifetime_seconds(payload: dict) -> float | None:
+    raw = payload.get("expires_in")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    value = float(raw)
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def _short_ttl_cache_path() -> Path:
+    return _AUTH_LOCK_PATH.with_name("claude-desktop-auth-short-ttl.json")
+
+
+def _short_ttl_key(host: str, profile: str | None) -> str:
+    return hashlib.sha256(f"{host}\0{profile or ''}".encode()).hexdigest()[:16]
+
+
+def _is_known_short_ttl(host: str, profile: str | None, *, now: float) -> bool:
+    try:
+        data = json.loads(_short_ttl_cache_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return False
-    return (expires_at - time.time()) < _MIN_TOKEN_REMAINING_SECONDS
+    if not isinstance(data, dict):
+        return False
+    recorded_at = data.get(_short_ttl_key(host, profile))
+    if isinstance(recorded_at, bool) or not isinstance(recorded_at, (int, float)):
+        return False
+    return 0 <= (now - float(recorded_at)) < _SHORT_TTL_CACHE_SECONDS
 
 
-def _read_token(result: subprocess.CompletedProcess[str]) -> tuple[str, float | None]:
+def _record_short_ttl(host: str, profile: str | None, *, now: float) -> None:
+    path = _short_ttl_cache_path()
+    try:
+        existing = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        existing = {}
+    entries = {
+        k: float(v)
+        for k, v in (existing.items() if isinstance(existing, dict) else ())
+        if isinstance(k, str)
+        and not isinstance(v, bool)
+        and isinstance(v, (int, float))
+        and 0 <= (now - float(v)) < _SHORT_TTL_CACHE_SECONDS
+    }
+    entries[_short_ttl_key(host, profile)] = now
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(entries), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _token_needs_refresh(fetched: _FetchedToken, host: str, profile: str | None) -> bool:
+    if fetched.expires_at is None:
+        return False
+    now = time.time()
+    remaining = fetched.expires_at - now
+    if remaining <= 0:
+        return True
+    if remaining >= _MIN_TOKEN_REMAINING_SECONDS:
+        return False
+    # Skip proactive refresh when the IdP's full token lifetime cannot clear the threshold.
+    if (
+        fetched.issued_lifetime_s is not None
+        and fetched.issued_lifetime_s <= _MIN_TOKEN_REMAINING_SECONDS
+    ):
+        return False
+    if _is_known_short_ttl(host, profile, now=now):
+        return False
+    return True
+
+
+def _read_token(result: subprocess.CompletedProcess[str]) -> _FetchedToken:
     stdout = _as_text(result.stdout)
     if result.returncode != 0:
         raise ClaudeDesktopAuthError(
@@ -174,7 +249,11 @@ def _read_token(result: subprocess.CompletedProcess[str]) -> tuple[str, float | 
     token = raw_token.strip()
     if not token or any(character.isspace() or ord(character) < 0x20 for character in token):
         raise ClaudeDesktopAuthError()
-    return token, _expiry_epoch(payload)
+    return _FetchedToken(
+        token=token,
+        expires_at=_expiry_epoch(payload),
+        issued_lifetime_s=_issued_lifetime_seconds(payload),
+    )
 
 
 def _fetch_token(
@@ -184,7 +263,7 @@ def _fetch_token(
     *,
     force_refresh: bool,
     timeout: float,
-) -> tuple[str, float | None]:
+) -> _FetchedToken:
     command = [
         cli_path,
         "auth",
@@ -284,37 +363,48 @@ def _refresh_expiring_token(
     host: str,
     profile: str | None,
     *,
-    token: str,
-    expires_at: float,
+    fetched: _FetchedToken,
     deadline: float,
 ) -> str:
     # Serialize forced refreshes so concurrent helpers don't race single-use refresh tokens.
-    best_token, best_expires_at = token, expires_at
+    assert fetched.expires_at is not None
+    best_token, best_expires_at = fetched.token, fetched.expires_at
     try:
-        lock_wait = min(_PROACTIVE_REFRESH_LOCK_WAIT_SECONDS, max(0.0, expires_at - time.time()))
+        lock_wait = min(
+            _PROACTIVE_REFRESH_LOCK_WAIT_SECONDS, max(0.0, best_expires_at - time.time())
+        )
         with _auth_lock(deadline, max_wait=lock_wait):
-            rechecked_token, rechecked_expires_at = _fetch_token(
+            rechecked = _fetch_token(
                 cli_path,
                 host,
                 profile,
                 force_refresh=False,
                 timeout=_remaining_budget(deadline, _TOKEN_TIMEOUT_SECONDS),
             )
-            if not _token_needs_refresh(rechecked_expires_at):
-                return rechecked_token
-            if rechecked_expires_at is not None and rechecked_expires_at > best_expires_at:
-                best_token, best_expires_at = rechecked_token, rechecked_expires_at
+            if not _token_needs_refresh(rechecked, host, profile):
+                return rechecked.token
+            if rechecked.expires_at is not None and rechecked.expires_at > best_expires_at:
+                best_token, best_expires_at = rechecked.token, rechecked.expires_at
 
-            refreshed_token, _ = _fetch_token(
+            before_refresh = time.time()
+            refreshed = _fetch_token(
                 cli_path,
                 host,
                 profile,
                 force_refresh=True,
                 timeout=_remaining_budget(deadline, _TOKEN_TIMEOUT_SECONDS),
             )
-            return refreshed_token
-    except ClaudeDesktopAuthError:
+            if (
+                refreshed.expires_at is not None
+                and (refreshed.expires_at - before_refresh) <= _MIN_TOKEN_REMAINING_SECONDS
+            ):
+                _record_short_ttl(host, profile, now=time.time())
+            return refreshed.token
+    except ClaudeDesktopAuthError as exc:
         if best_expires_at > time.time():
+            metrics.failure(
+                metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True
+            )
             return best_token
         raise
 
@@ -352,10 +442,9 @@ def get_claude_desktop_databricks_token(
             kind="cli",
         )
     deadline = time.monotonic() + _HELPER_BUDGET_SECONDS
-    token: str | None = None
-    expires_at: float | None = None
+    fetched: _FetchedToken | None = None
     try:
-        token, expires_at = _fetch_token(
+        fetched = _fetch_token(
             cli_path,
             host,
             profile,
@@ -366,11 +455,11 @@ def get_claude_desktop_databricks_token(
         if exc.kind != "auth" or not _interactive_context():
             raise
 
-    if token is None:
+    if fetched is None:
         with _auth_lock(deadline):
             # Another helper may have completed sign-in while we waited for the lock.
             try:
-                token, expires_at = _fetch_token(
+                fetched = _fetch_token(
                     cli_path,
                     host,
                     profile,
@@ -381,7 +470,7 @@ def get_claude_desktop_databricks_token(
                 if exc.kind != "auth":
                     raise
 
-            if token is None:
+            if fetched is None:
                 try:
                     _run_login(
                         cli_path,
@@ -389,7 +478,7 @@ def get_claude_desktop_databricks_token(
                         profile,
                         timeout=_remaining_budget(deadline, CLAUDE_DESKTOP_AUTH_TIMEOUT_SECONDS),
                     )
-                    token, expires_at = _fetch_token(
+                    fetched = _fetch_token(
                         cli_path,
                         host,
                         profile,
@@ -403,16 +492,15 @@ def get_claude_desktop_databricks_token(
                         "Databricks sign-in did not complete. Start a new Cowork task and sign in again."
                     ) from None
 
-    if not force_refresh and expires_at is not None and _token_needs_refresh(expires_at):
+    if not force_refresh and _token_needs_refresh(fetched, host, profile):
         return _refresh_expiring_token(
             cli_path,
             host,
             profile,
-            token=token,
-            expires_at=expires_at,
+            fetched=fetched,
             deadline=deadline,
         )
-    return token
+    return fetched.token
 
 
 def _claude_credentials_path() -> Path:
