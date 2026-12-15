@@ -1525,6 +1525,16 @@ Runtime checks retain isolated Python import probing, shared virtualenv paths, e
 Databricks/Claude CLI trust validation within MDM, and provisioning-credential scrubbing. Global
 Desktop skips unsupported PAT/custom OAuth and shared-host selections with warnings,
 while CLI configuration continues.
+Claude profile refresh tests retain five validated local preference fields across repeated
+same-workspace default and `--user` configure routes: egress hosts (including an empty deny-all
+list), allowed folders, disabled tools, browser domains, and proxy preferences. Workspace URL or
+selector changes clear the network preferences while preserving folder and disabled-tool choices.
+Unknown, malformed, legacy, and stale workspace-bound fields are dropped while connection/model/auth
+values refresh. Malformed values are skipped with a warning so configure can continue. A repeated
+`ug configure --global
+--mdm` CLI test verifies the Desktop machine policy refreshes its workspace, models, headers,
+and MCP list while the user's platform-specific `configLibrary` profile remains byte-for-byte
+unchanged.
 Existing auth/MCP/tracing command behavior is unchanged. Global configure authentication
 routing matches Claude and Codex for external bearers, bearer commands, and the normal
 login path. MDM calls the common token helper and preserves its errors. These checks
@@ -2721,6 +2731,7 @@ verify that neither a sudo capability probe nor a prompting worker is started.
 | Relayed launch from a managed static model-service list | Unit/component checks in `test_databricks.py` (relay detection), `test_agent_claude.py` (state helper, signed-in gating, static picker kept when relayed without a provider) and `test_cli.py` (`relayed` reaches configure). No dedicated live journey; checked manually against a relayed workspace. |
 | Codex ChatGPT subscription through a model service | `test_cli.py` covers managed list selection and an explicit seat service outside the saved or selected discovery schema, and skipping the managed smart-routing upgrade prompt when that seat is selected. `test_agent_codex.py`, `test_databricks.py` and `test_gateway_proxy.py` cover browser and personal-access-token login detection, automatic browser login only for an explicitly selected seat service, a generic manual-login warning and workspace authentication for signed-out list/default launches and configure, interactive and exec launches retaining the full catalog and configured default, launch cancellation on explicit-login failure/timeout, signed-out explicit configure relaxing unchanged ug-owned provider-selection locks while preserving gateway authentication, native defaults, the catalog and MCP settings, later login/logout/relogin launches without reconfiguration or privileged authentication writes, revert preserving independent MCP additions and edits through migration and subsequent configure for new and pre-existing files, failed login or privilege acquisition preserving the previous authentication, preservation of original/modified/published policy and incomplete ownership records, rejection of concurrent policy changes, and independent managed authentication remaining authoritative, OpenAI seat discovery in primary and fallback destinations, 24-hour relay detection reuse and explicit configure refresh, retry after invalid cache data or unavailable credentials, reuse of the existing subscription relay, and switching between a saved provider, a relay-backed service, and a stored-auth service within one Codex session. Explicit and managed provider pins retain their targets. |
 | Saved Claude picker selection | Unit/component checks in `test_agent_claude.py` cover mapped family aliases, `[1m]`/`[200k]` variants, and unavailable-model fallback without changing saved settings. No dedicated live journey. |
+| Claude debug-file launch marker | `test_debug_file_*`, `test_debug_fifo_does_not_signal_reader`, and `test_unsafe_debug_files_do_not_stop_launch` in `test_agent_claude.py` cover marker writes, argument forwarding, unsafe files, and skipping the marker without `O_NOFOLLOW`. `test_codex_launch_does_not_write_claude_marker` covers Codex isolation. No live integration journey checks the marker. |
 | Fresh provider/parent validation and mixed Bedrock filtering | Not covered after removing the duplicate model-discovery suites |
 | TUI initial prompt supplied on the launch command line | Not yet covered; headless prompt arguments are covered |
 | Follow-up turns and conversation resume | Not covered; reopen proves startup, not conversation resume |
