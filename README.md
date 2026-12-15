@@ -961,7 +961,10 @@ first, an unlisted Claude model gets none, and catalog-listed model services kee
 their levels. Unlisted gateway GPT models get `low`, `medium` and `high` on both
 routes. Pre-reasoning `gpt-3` and `gpt-4` models get no routed level.
 The router proposes only `high` or `max`. Claude's legacy hook records the level
-without applying it. An effort explicitly set on the call wins over the router's; Codex likewise preserves an
+without applying it. The native Claude mod applies the routed level whenever the
+call sets no effort of its own and the spawn runs the selected model, replacing an
+inherited effort; an effort in the spawned agent's definition still wins, because
+Claude Code applies it. An effort explicitly set on the call wins over the router's; Codex likewise preserves an
 effort already set on its spawn. Cowork never applies routed effort. This preset
 hides subagent details, so it does not show the effort on a routing card.
 Launch with
