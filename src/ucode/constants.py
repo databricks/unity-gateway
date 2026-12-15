@@ -71,7 +71,17 @@ CODEX_HOSTED_MODEL_EFFORTS = {
     "deepseek-v4-1-flash": ("low", "high", "xhigh", "max"),
 }
 
+# Fallback reasoning efforts for gateway GPT models no catalog lists natively;
+# pre-reasoning GPT-3/GPT-4 models accept none (see agents/codex_catalog.py).
+GPT_FALLBACK_EFFORTS = ("low", "medium", "high")
+PRE_REASONING_GPT_PREFIXES = ("gpt-3", "gpt-4")
+
 _NON_VERSION_DOT_RE = re.compile(r"(?<!\d)\.|\.(?!\d)")
+
+
+def has_non_version_dot(model: str) -> bool:
+    """Whether a dot in ``model`` names a service path rather than a version."""
+    return bool(_NON_VERSION_DOT_RE.search(model))
 
 
 def match_codex_hosted_model[T](model: str, table: Mapping[str, T]) -> T | None:
