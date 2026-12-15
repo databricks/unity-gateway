@@ -1015,7 +1015,7 @@ def _codex_5xx_exchange(*statuses):
     recorder = SimpleNamespace(
         requests_after=lambda checkpoint: requests,
         response_for=lambda request, timeout: responses[requests.index(request)],
-        recorded_response=lambda request: responses[requests.index(request)],
+        recorded_response=lambda request, timeout: responses[requests.index(request)],
     )
     return recorder, requests, responses
 
@@ -1064,7 +1064,7 @@ def test_served_inference_rejects_unverified_codex_5xx_recovery(failure):
     elif failure == "empty_retry":
         responses[1].body = b""
     elif failure == "retry_in_flight":
-        recorder.recorded_response = lambda request: None
+        recorder.recorded_response = lambda request, timeout: None
     elif failure == "changed_input":
         requests[1].payload["input"] = [{"role": "user", "content": "different task"}]
     elif failure == "changed_effort":

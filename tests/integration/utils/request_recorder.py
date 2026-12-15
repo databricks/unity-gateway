@@ -297,10 +297,17 @@ class TuiRequestRecorder:
                 self._condition.wait(remaining)
             return self._responses[request.sequence]
 
-    def recorded_response(self, request: RecordedRequest) -> RecordedResponse | None:
-        """The response already sent for a request; None while it is in flight or abandoned."""
+    def recorded_response(
+        self, request: RecordedRequest, *, timeout: float = 0
+    ) -> RecordedResponse | None:
+        """The response sent for a request, waiting up to `timeout`; None if none arrived."""
+        deadline = time.monotonic() + timeout
         with self._condition:
-            return self._responses.get(request.sequence)
+            while request.sequence not in self._responses:
+                if (remaining := deadline - time.monotonic()) <= 0:
+                    return None
+                self._condition.wait(remaining)
+            return self._responses[request.sequence]
 
     def _claude_response_protocol(self) -> list[dict]:
         with self._condition:
@@ -694,14 +701,16 @@ def assert_served(recorder, request, model):
 
 
 def _served_native_retry(recorder, requests, request):
-    """The later request that resent `request` unchanged and already has a non-empty HTTP 200."""
+    """The later request that resent `request` unchanged and got a non-empty HTTP 200."""
     for candidate in requests[requests.index(request) + 1 :]:
         if (
             candidate.method == request.method
             and candidate.path == request.path
             and candidate.payload == request.payload
         ):
-            response = recorder.recorded_response(candidate)
+            # A short wait covers a retry whose response is still being recorded; an abandoned
+            # one must not hold up the original 5xx failure.
+            response = recorder.recorded_response(candidate, timeout=10)
             if response and response.status_code == 200 and response.body:
                 return candidate
     return None
