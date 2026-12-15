@@ -1791,6 +1791,8 @@ class TestGlobalCli:
         assert result.exit_code == 0, result.output
         output = " ".join(result.output.split())
         assert "main.relay.sub" in output
+        # The service name also appears in previewed headers; this proves the warning ran.
+        assert "relays a subscription" in output
         assert written == {} and global_cli == []
 
     def test_run_without_token_signs_in_lazily_to_verify_provider_service(
