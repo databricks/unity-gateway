@@ -27,7 +27,9 @@ export const register: Register = (on) => {
     $.clock.every(25, async () => {
       if (!offRequested && await $.fs.exists(`${$.plugin.root}/request-off`)) {
         offRequested = true;
-        const result = await $.command.run({command:'smart-router', args:'off'});
+        let result: unknown;
+        try { result = await $.command.run({command:'smart-router', args:'off'}); }
+        catch (error) { result = {error: String(error)}; }
         await $.fs.write(`${$.plugin.root}/off-result.json`, JSON.stringify(result));
       }
       if (!await $.fs.exists(`${$.plugin.root}/inspect`)) return;

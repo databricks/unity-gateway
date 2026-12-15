@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -175,7 +176,9 @@ def queue_routing_off_observation(
                     json.dumps({**payload, "stage": stage}),
                 )
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-                pass
+                logging.getLogger(__name__).debug(
+                    "Could not queue routing-off observation (%s)", stage, exc_info=True
+                )
 
         send("prepare")
         return lambda: send("commit")

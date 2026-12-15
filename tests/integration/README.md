@@ -929,6 +929,9 @@ The Claude mod entry point has separate native component checks in
 TypeScript event-forwarding and launch-option tests in a dedicated CI job. The
 existing Claude skill-toggle journeys check the live recipe payload field (launch recipe at launch and after off/on, DISABLED after off).
 See the [Smart Router feedback coverage](../README.md) for bypass behavior and component-test limits.
+The Auto form component scenario installs the bundled Smart Router skill and checks the
+command's `/model` guidance before completing manual selection; command errors fail with their
+saved diagnostic. It uses fixture Messages responses, not live inference.
 
 Native routing-off component tests cover session/command binding,
 prepare/commit correlation, saved controls, duplicate events, collection failures,

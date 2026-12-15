@@ -19,6 +19,7 @@ import {
   MODEL_SET_PREFIX,
   MODEL_KEPT_PREFIX,
   CLI_MODULE,
+  SESSION_ENV_MODULE,
   DISABLE_ROUTING_FLAG,
   ENABLE_ROUTING_FLAG,
   envBool,
@@ -510,7 +511,7 @@ async function writeSessionControls(
     throw new Error('Native routing off does not accept feedback arguments.');
   }
   const args = nativeOff
-    ? [python, '-m', 'ucode.smart_routing.session_env', DISABLE_ROUTING_FLAG]
+    ? [python, '-m', SESSION_ENV_MODULE, DISABLE_ROUTING_FLAG]
     : [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
   const env = syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK:'0'} : undefined;
   const result = await $.process.run(args, env ? {env} : undefined);

@@ -6,6 +6,7 @@ export const DISABLED_RECIPE = 'DISABLED';
 // Matches `routing.ROUTER_NAME` in Python: the recipe when a launch carried none of its own.
 export const DEFAULT_RECIPE = 'stable';
 export const CLI_MODULE = 'ucode.cli';
+export const SESSION_ENV_MODULE = 'ucode.smart_routing.session_env';
 export const CLI_AGENT = 'claude';
 export const ENABLE_ROUTING_FLAG = '--enable-smart-routing';
 export const DISABLE_ROUTING_FLAG = '--disable-smart-routing';
