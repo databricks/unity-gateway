@@ -1151,7 +1151,6 @@ def test_copilot_seat_ci_is_its_own_non_blocking_lane(monkeypatch):
     assert "copilot-seat" not in {name.strip() for name in needs.group(1).split(",")}
 
 
-
 def test_copilot_app_ci_is_its_own_non_blocking_desktop_lane(monkeypatch):
     monkeypatch.setenv("UG_INTEGRATION_AGENTS", "copilot")
     jobs = _integration_jobs()
@@ -1172,7 +1171,9 @@ def test_copilot_app_ci_is_its_own_non_blocking_desktop_lane(monkeypatch):
     assert "UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app-deb" in app
     assert LIVE_STEPS_USE in app
     live_steps = LIVE_STEPS.read_text()
-    assert 'if [[ "${DESKTOP_APP:-}" == true ]]; then\n          args+=(--desktop-app)' in live_steps
+    assert (
+        'if [[ "${DESKTOP_APP:-}" == true ]]; then\n          args+=(--desktop-app)' in live_steps
+    )
     assert "Install a desktop session for the GitHub Copilot app" in live_steps
     app_cases = _collect_integration_cases(_ci_marker_expression(app, "copilot"))
     assert app_cases == {
@@ -1184,6 +1185,7 @@ def test_copilot_app_ci_is_its_own_non_blocking_desktop_lane(monkeypatch):
     needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
     assert needs is not None
     assert "copilot-app" not in {name.strip() for name in needs.group(1).split(",")}
+
 
 def test_anthropic_mps_ci_uses_staging_service_principal_and_preserves_coverage(monkeypatch):
     monkeypatch.setenv("UG_INTEGRATION_AGENTS", "claude,codex,copilot")
