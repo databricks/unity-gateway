@@ -33,6 +33,10 @@ RESOLVER_ENV_VAR = "ATTACHMENT_CONTEXT_DIR"
 # import is not retried until the file changes, and a resolver installed or
 # edited while this process runs is picked up by the next routing call.
 _loaded: tuple[tuple[str, int], Any] | None = None
+# Resolver file versions whose import is still running. The import runs outside
+# the lock, so one that never returns leaves its version here and later calls
+# skip it instead of waiting on the lock or importing it again.
+_loading: set[tuple[str, int]] = set()
 _load_lock = threading.Lock()
 
 
@@ -51,18 +55,23 @@ def _load_resolver(path: Path) -> Any:
     with _load_lock:
         if _loaded is not None and _loaded[0] == key:
             return _loaded[1]
+        if key in _loading:
+            return None
+        _loading.add(key)
+    module = None
+    try:
+        spec = importlib.util.spec_from_file_location("attachment_context_resolver", path)
+        if spec is not None and spec.loader is not None:
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+    except Exception:
         module = None
-        try:
-            spec = importlib.util.spec_from_file_location("attachment_context_resolver", path)
-            if spec is not None and spec.loader is not None:
-                module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
-        except Exception:
-            module = None
-        if module is not None and not callable(getattr(module, "routing_context", None)):
-            module = None
+    if module is not None and not callable(getattr(module, "routing_context", None)):
+        module = None
+    with _load_lock:
+        _loading.discard(key)
         _loaded = (key, module)
-        return module
+    return module
 
 
 def _plain_json(payload: Any) -> dict[str, Any] | None:

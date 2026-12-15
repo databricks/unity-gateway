@@ -12,6 +12,7 @@ degrading, and never logged.
 from __future__ import annotations
 
 import json
+import threading
 import time
 
 import pytest
@@ -34,22 +35,36 @@ PAYLOAD = {
 }
 
 
-def loaded_resolver():
-    """The resolver module the last routing call loaded."""
-    return attachment_context._loaded[1]
+@pytest.fixture(autouse=True)
+def drain_resolver_threads():
+    """Let resolver threads a test abandoned finish before the next test loads one."""
+    yield
+    for thread in threading.enumerate():
+        if thread.name == "attachment-context-resolver":
+            thread.join(2)
+
+
+def recorded_calls(tmp_path):
+    """The ``routing_context`` calls the recording resolver received, in order."""
+    calls = tmp_path / "resolver-calls.jsonl"
+    if not calls.exists():
+        return []
+    return [tuple(json.loads(line)) for line in calls.read_text("utf-8").splitlines()]
 
 
 def install_resolver(monkeypatch, tmp_path, body: str) -> None:
     directory = tmp_path / "resolver-dir"
     directory.mkdir()
-    (directory / "resolver.py").write_text(body, encoding="utf-8")
-    monkeypatch.setenv("ATTACHMENT_CONTEXT_DIR", str(directory))
+    calls = repr(str(tmp_path / "resolver-calls.jsonl"))
+    (directory / "resolver.py").write_text(body.replace("CALLS_PATH", calls), encoding="utf-8")
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
 
 
 CALL_RECORDING_RESOLVER = f"""
-calls = []
+import json
 def routing_context(prompt, session_id, parent_session_id=None):
-    calls.append((prompt, session_id, parent_session_id))
+    with open(CALLS_PATH, "a", encoding="utf-8") as calls:
+        calls.write(json.dumps([prompt, session_id, parent_session_id]) + "\\n")
     return {PAYLOAD!r}
 """
 
@@ -61,13 +76,13 @@ def routing_context(prompt, session_id, parent_session_id=None):
 SLEEPING_RESOLVER = """
 import time
 def routing_context(prompt, session_id, parent_session_id=None):
-    time.sleep(1)
+    time.sleep(0.5)
     return {"v": 4}
 """
 
 SLOW_IMPORT_RESOLVER = """
 import time
-time.sleep(1)
+time.sleep(0.5)
 def routing_context(prompt, session_id, parent_session_id=None):
     return {"v": 4}
 """
@@ -167,7 +182,7 @@ class TestPayloadTransport:
 
         assert decision is not None
         assert smart_router_config(captured[0]) == {"attachment_context": PAYLOAD}
-        assert loaded_resolver().calls == [("review https://example.com/pr/1", "sess-1", None)]
+        assert recorded_calls(tmp_path) == [("review https://example.com/pr/1", "sess-1", None)]
 
     def test_first_prompt_sends_the_payload_codex(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
@@ -188,7 +203,7 @@ class TestPayloadTransport:
 
         assert decision is not None
         assert smart_router_config(captured[0]) == {"attachment_context": PAYLOAD}
-        assert loaded_resolver().calls == [("review https://example.com/pr/1", "sess-2", None)]
+        assert recorded_calls(tmp_path) == [("review https://example.com/pr/1", "sess-2", None)]
 
     def test_claude_subagent_inherits_the_parent_session(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
@@ -208,7 +223,7 @@ class TestPayloadTransport:
 
         assert output is not None
         assert smart_router_config(captured[0]) == {"attachment_context": PAYLOAD}
-        assert loaded_resolver().calls == [("Inspect the parser", None, "parent-sess")]
+        assert recorded_calls(tmp_path) == [("Inspect the parser", None, "parent-sess")]
 
     def test_codex_subagent_inherits_the_parent_session(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
@@ -228,7 +243,7 @@ class TestPayloadTransport:
 
         assert output is not None
         assert smart_router_config(captured[0]) == {"attachment_context": PAYLOAD}
-        assert loaded_resolver().calls == [("do the thing", None, "codex-sess")]
+        assert recorded_calls(tmp_path) == [("do the thing", None, "codex-sess")]
 
     def test_cowork_child_route_inherits_the_parent_session(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
@@ -272,7 +287,7 @@ class TestPayloadTransport:
 
         assert output is not None and output.get("model") == COWORK_MODEL
         assert smart_router_config(captured[-1]) == {"attachment_context": PAYLOAD}
-        assert loaded_resolver().calls == [
+        assert recorded_calls(tmp_path) == [
             ("Read report.txt and return its value.", None, "cowork-sess")
         ]
 
@@ -321,7 +336,25 @@ class TestPayloadDegradation:
 
         elapsed = time.monotonic() - started
         assert "attachment_context" not in smart_router_config(body)
-        assert elapsed < 0.9, f"routing waited {elapsed:.2f}s for the resolver"
+        assert elapsed < 0.45, f"routing waited {elapsed:.2f}s for the resolver"
+
+    def test_hung_import_does_not_block_later_calls(self, monkeypatch, tmp_path):
+        install_resolver(
+            monkeypatch,
+            tmp_path,
+            "import time\ntime.sleep(1.5)\n"
+            "def routing_context(prompt, session_id, parent_session_id=None):\n"
+            "    return {}\n",
+        )
+        monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.1)
+
+        assert attachment_context.routing_payload("first") is None
+        assert attachment_context.routing_payload("second") is None
+        time.sleep(0.1)
+
+        # Only the hung import's thread is still running; the second call skipped it.
+        alive = [t for t in threading.enumerate() if t.name == "attachment-context-resolver"]
+        assert len(alive) == 1
 
     @pytest.mark.parametrize(
         "result",
@@ -377,7 +410,7 @@ class TestInterposerSession:
 
         assert decision is not None and error is None
         assert smart_router_config(captured[0]).get("attachment_context") == PAYLOAD
-        assert loaded_resolver().calls == [("review https://example.com/pr/1", "thread-1", None)]
+        assert recorded_calls(tmp_path) == [("review https://example.com/pr/1", "thread-1", None)]
 
 
 class TestFirstPromptEntryPoints:
@@ -393,7 +426,7 @@ class TestFirstPromptEntryPoints:
 
         assert decision is not None
         assert smart_router_config(captured[0]) == {"attachment_context": PAYLOAD}
-        assert loaded_resolver().calls == [("review https://example.com/pr/1", None, None)]
+        assert recorded_calls(tmp_path) == [("review https://example.com/pr/1", None, None)]
 
     def test_codex_app_server_first_prompt_sends_the_payload(self, monkeypatch, tmp_path):
         from ucode.smart_routing import codex_first_prompt_util
@@ -416,7 +449,7 @@ class TestFirstPromptEntryPoints:
 
         assert model is not None
         assert smart_router_config(captured[0]) == {"attachment_context": PAYLOAD}
-        assert loaded_resolver().calls == [("review https://example.com/pr/1", None, None)]
+        assert recorded_calls(tmp_path) == [("review https://example.com/pr/1", None, None)]
 
 
 class TestPayloadPrivacy:
@@ -445,3 +478,28 @@ class TestPayloadPrivacy:
             assert "attachment_context" not in line, line
         for record in caplog.records:
             assert MARKER not in record.getMessage()
+
+    def test_claude_hooks_log_no_payload(self, monkeypatch, tmp_path, caplog, capfd):
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+
+        with caplog.at_level("DEBUG"):
+            body = claude_first_prompt(monkeypatch)
+            output = v2.route_claude_subagent(
+                {
+                    "session_id": "parent-sess",
+                    "tool_name": "Agent",
+                    "tool_input": {
+                        "subagent_type": "general-purpose",
+                        "prompt": "Inspect the parser",
+                    },
+                },
+                workspace=WS,
+                token="token",
+                available_models=CLAUDE_MODELS,
+            )
+
+        assert smart_router_config(body).get("attachment_context") == PAYLOAD
+        assert output is not None
+        out, err = capfd.readouterr()
+        for text in [out, err, *(record.getMessage() for record in caplog.records)]:
+            assert MARKER not in text
