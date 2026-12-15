@@ -36,7 +36,11 @@ from ucode.agents import claude as claude_agent
 from ucode.agents import codex as codex_agent
 from ucode.agents.codex_catalog import prepare_codex_catalog
 from ucode.config_io import is_dry_run
-from ucode.databricks import get_databricks_token, get_model_provider_service
+from ucode.databricks import (
+    fetch_databricks_token_without_reauth,
+    get_databricks_token,
+    get_model_provider_service,
+)
 from ucode.managed_config import (
     ManagedConfigTargetError,
     _is_feature_disabled,
@@ -1053,11 +1057,20 @@ class SignInUnavailable(ManagedRunError):
     """No credential for the workspace yet; ``ug configure --global`` may sign in and merge."""
 
 
-def sign_in(host: str, profile: str | None) -> str:
-    """A token for ``host`` without signing anyone in. Raises :class:`SignInUnavailable`."""
+def sign_in(host: str, profile: str | None, *, require_existing: bool = False) -> str:
+    """Fetch a token for ``host``, optionally requiring an existing login."""
     try:
-        return get_databricks_token(host, profile)
+        get_token = (
+            fetch_databricks_token_without_reauth if require_existing else get_databricks_token
+        )
+        return get_token(host, profile)
     except (RuntimeError, OSError) as exc:
+        if require_existing:
+            raise SignInUnavailable(
+                EXIT_FETCH,
+                f"A cached Databricks credential for {host} is required to verify model provider "
+                "metadata during a dry run. Sign in before previewing this configuration.",
+            ) from exc
         raise SignInUnavailable(EXIT_FETCH, f"Could not authenticate to {host}: {exc}") from exc
 
 
@@ -1250,7 +1263,7 @@ def run(
         agent for agent in agents if agent in enabled and managed_provider_service(manifest, agent)
     ]
     if provider_agents:
-        token = token if token is not None else sign_in(host, profile)
+        token = token if token is not None else sign_in(host, profile, require_existing=dry_run)
         relayed_agents = _reject_relayed_services(
             manifest, [a for a in agents if a in enabled], host, token
         )
@@ -1266,7 +1279,9 @@ def run(
 
     # The files hold concrete model ids: Claude Code and Codex take no wildcard in a model list.
     # The saved policy copy below keeps the raw sources, so per-user runs expand them as before.
-    get_token = functools.cache(lambda: token if token is not None else sign_in(host, profile))
+    get_token = functools.cache(
+        lambda: token if token is not None else sign_in(host, profile, require_existing=dry_run)
+    )
     for agent in agents:
         if agent in enabled:
             try:

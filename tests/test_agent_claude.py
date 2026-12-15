@@ -1618,6 +1618,111 @@ class TestWriteToolConfigManagedSettings:
         else:
             assert fresh_state.get("claude_relay_fixed_port") is None
 
+    def test_fresh_user_does_not_adopt_a_foreign_managed_base_url(self, monkeypatch):
+        private_writes: list = []
+        managed_writes: list = []
+        self._patch(
+            monkeypatch,
+            private_writes,
+            managed_writes,
+            {
+                str(FAKE_MANAGED_PATH): {
+                    "env": {"ANTHROPIC_BASE_URL": "https://enterprise.example/anthropic"}
+                }
+            },
+        )
+        monkeypatch.setattr(claude, "machine_managed_file_is_trusted", lambda _path: True)
+        monkeypatch.setattr(managed_files, "_machine_wide_only", False)
+        monkeypatch.setattr(managed_files, "_config_scope", "global")
+        monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
+        state = {"workspace": WS, "codex_models": []}
+
+        with pytest.raises(
+            RuntimeError, match="enterprise managed settings define env.ANTHROPIC_BASE_URL"
+        ):
+            claude.write_tool_config(state, None, provider="main.relay.sub", relayed=True)
+
+        assert state.get("claude_relay_fixed_port") is None
+        assert managed_writes == []
+
+    @pytest.mark.parametrize("skip_os_settings", [False, True], ids=["normal", "skip-os-settings"])
+    def test_fresh_user_state_adopts_the_machine_fixed_relay_and_uses_its_own_profile(
+        self, monkeypatch, skip_os_settings
+    ):
+        fixed_url = f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        private_writes: list = []
+        managed_writes: list = []
+        self._patch(
+            monkeypatch,
+            private_writes,
+            managed_writes,
+            {str(FAKE_MANAGED_PATH): {"env": {"ANTHROPIC_BASE_URL": fixed_url}}},
+        )
+        monkeypatch.setattr(
+            claude, "machine_managed_file_is_trusted", lambda path: path == FAKE_MANAGED_PATH
+        )
+        monkeypatch.setattr(managed_files, "_machine_wide_only", False)
+        monkeypatch.setattr(managed_files, "_config_scope", "global")
+        monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
+        monkeypatch.delenv(managed_files.SKIP_OS_SETTINGS_ENV, raising=False)
+        if skip_os_settings:
+            monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+
+        state = {
+            "workspace": WS,
+            "workspace_id": "42",
+            "profile": "developer",
+            "codex_models": [],
+        }
+        assert "claude_relay_fixed_port" not in state
+
+        claude.write_tool_config(state, None, provider="main.relay.sub", relayed=True)
+
+        assert state["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
+        assert private_writes[0][1]["env"]["ANTHROPIC_BASE_URL"] == fixed_url
+        assert "apiKeyHelper" not in private_writes[0][1]
+
+        entries = []
+        monkeypatch.setattr(claude, "_ensure_subscription_login", lambda: None)
+        monkeypatch.setattr(claude, "published_agent_config_marker", lambda: None)
+        monkeypatch.setattr(
+            claude.background_service, "enable", lambda entry: entries.append(entry) or 24863
+        )
+        with claude._relayed_proxy(state):
+            pass
+        assert entries[0].fixed_port == claude.CLAUDE_RELAY_FIXED_PORT
+        assert entries[0].args == {"host": WS, "workspace_id": "42"}
+        assert "token" not in json.dumps(entries[0].args).lower()
+
+        from ucode import gateway_proxy
+
+        key = claude.workspace_key(WS, "42")
+        monkeypatch.setattr(claude, "load_full_state", lambda: {"workspaces": {key: state}})
+        monkeypatch.setattr(claude, "pin", lambda *_: None)
+        monkeypatch.setattr(
+            claude.background_service, "listener_token", lambda _state, provider: provider
+        )
+        token_calls = []
+
+        def get_developer_token(workspace, profile, *, force_refresh=False):
+            token_calls.append((workspace, profile, force_refresh))
+            return f"token:{profile}:{force_refresh}"
+
+        monkeypatch.setattr(claude, "get_databricks_token", get_developer_token)
+        captured = {}
+
+        def start_relay_proxy(workspace, token_provider, port, **kwargs):
+            captured.update(workspace=workspace, token_provider=token_provider, port=port)
+            return "server", "cache", "client"
+
+        monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start_relay_proxy)
+        assert (
+            claude.claude_relay_route(entries[0].args, claude.CLAUDE_RELAY_FIXED_PORT) == "server"
+        )
+        assert captured["workspace"] == WS
+        assert captured["token_provider"](True) == "token:developer:True"
+        assert token_calls == [(WS, "developer", True)]
+
     @pytest.mark.parametrize("opt_out", ["user", "skip-os-settings"])
     def test_unmanaged_opt_out_keeps_relay_dynamic_when_fixed_port_is_occupied(
         self, monkeypatch, opt_out

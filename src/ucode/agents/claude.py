@@ -89,6 +89,7 @@ from ucode.managed_files import (
     claude_header_mod_root,
     current_os,
     explicit_managed_writes,
+    machine_managed_file_is_trusted,
     machine_wide_only,
     managed_file_conflicts,
     managed_file_is_verified,
@@ -736,9 +737,13 @@ def _managed_relayed_conflicts(path: Path) -> list[str]:
 
 def _relay_conflicts_not_written_by_ug(path: Path, conflicts: list[str]) -> list[str]:
     """Keep relay auth conflicts unless the live value is still ug's last managed write."""
+    if "env.ANTHROPIC_BASE_URL" in conflicts and _machine_managed_fixed_relay_url(path):
+        conflicts = [conflict for conflict in conflicts if conflict != "env.ANTHROPIC_BASE_URL"]
+    if not conflicts:
+        return conflicts
     snapshots = managed_file_snapshots("claude", _parse_managed_settings)
     last_applied = snapshots.last_applied_by_ug
-    if not conflicts or last_applied is None:
+    if last_applied is None:
         return conflicts
     text = read_managed_file(path)
     if text is None:
@@ -753,6 +758,19 @@ def _relay_conflicts_not_written_by_ug(path: Path, conflicts: list[str]) -> list
         if _settings_path_value(existing, conflict.split("."))
         != _settings_path_value(last_applied, conflict.split("."))
     ]
+
+
+def _machine_managed_fixed_relay_url(path: Path) -> bool:
+    if not machine_managed_file_is_trusted(path):
+        return False
+    try:
+        text = read_managed_file(path)
+        settings = _parse_managed_settings(text) if text is not None else {}
+    except (RuntimeError, UnicodeError):
+        return False
+    env = settings.get("env")
+    fixed_url = background_service.url(CLAUDE_RELAY_PATH, port_number=CLAUDE_RELAY_FIXED_PORT)
+    return isinstance(env, dict) and env.get("ANTHROPIC_BASE_URL") == fixed_url
 
 
 def relayed_proxy_base_url(state: dict) -> str:
@@ -772,10 +790,12 @@ def relayed_proxy_base_url(state: dict) -> str:
 def _fixed_relay_required(state: dict) -> bool:
     if machine_wide_only() or published_agent_config_used():
         return True
-    if state.get("claude_relay_fixed_port") != CLAUDE_RELAY_FIXED_PORT:
-        return False
     path = _managed_settings_path()
     if path is None:
+        return False
+    if _machine_managed_fixed_relay_url(path):
+        return True
+    if state.get("claude_relay_fixed_port") != CLAUDE_RELAY_FIXED_PORT:
         return False
     try:
         text = read_managed_file(path)

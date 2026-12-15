@@ -1769,6 +1769,75 @@ class TestGlobalCli:
         assert catalogs == [["main.team.opaque"]]
         assert writes[0] == {} and global_cli == []
 
+    def test_preview_relay_provider_classification_uses_cached_token_without_reauth(
+        self, monkeypatch, writes, global_cli, tmp_path
+    ):
+        draft = tmp_path / "claude.json"
+        raw = _raw_config(
+            claude_config={
+                "models": {"model_provider_service": "main.relay.sub"},
+                "default_models": {"default_model": "main.relay.sub"},
+            }
+        )
+        draft.write_text(json.dumps({"workspace": WS, **raw}))
+        monkeypatch.setattr(machine, "fetch_databricks_token_without_reauth", lambda *_: "cached")
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda *_a, **_kw: pytest.fail("a dry-run must not try to re-authenticate"),
+        )
+        classifications = []
+
+        def provider_service(name, host, token):
+            classifications.append((name, host, token))
+            return {"name": name, "relayed": True}, None
+
+        monkeypatch.setattr(machine, "get_model_provider_service", provider_service)
+
+        result = _configure("--dry-run", "--agents", "claude", "--from-file", str(draft))
+
+        assert result.exit_code == 0, result.output
+        assert classifications == [("main.relay.sub", WS, "cached")]
+        assert (
+            f"127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}" in result.output
+        )
+        assert "apiKeyHelper" not in result.output
+        assert writes[0] == {} and global_cli == []
+
+    def test_preview_relay_provider_requires_cached_token_to_classify(
+        self, monkeypatch, writes, global_cli, tmp_path
+    ):
+        draft = tmp_path / "claude.json"
+        raw = _raw_config(
+            claude_config={
+                "models": {"model_provider_service": "main.relay.sub"},
+                "default_models": {"default_model": "main.relay.sub"},
+            }
+        )
+        draft.write_text(json.dumps({"workspace": WS, **raw}))
+
+        def no_cached_token(*_args):
+            raise RuntimeError("no cached token")
+
+        monkeypatch.setattr(machine, "fetch_databricks_token_without_reauth", no_cached_token)
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda *_a, **_kw: pytest.fail("a dry-run must not try to re-authenticate"),
+        )
+        monkeypatch.setattr(
+            machine,
+            "get_model_provider_service",
+            lambda *_a: pytest.fail("relay classification needs the unavailable cached token"),
+        )
+
+        result = _configure("--dry-run", "--agents", "claude", "--from-file", str(draft))
+
+        assert result.exit_code == machine.EXIT_FETCH
+        assert "cached Databricks credential" in result.output
+        assert "previewing this configuration" in result.output
+        assert writes[0] == {} and global_cli == []
+
     def test_from_file_accepts_utf8_bom(self, tmp_path):
         # Windows PowerShell 5.1's `Set-Content -Encoding UTF8` writes a leading UTF-8 BOM.
         draft = tmp_path / "draft.json"
