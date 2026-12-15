@@ -3859,7 +3859,11 @@ def _write_launch_marker(tool_args: list[str]) -> None:
         if not path:
             return
         flags = (
-            os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            os.O_WRONLY
+            | os.O_APPEND
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_BINARY", 0)
         )
         fd = os.open(path, flags)
         try:
