@@ -1075,6 +1075,8 @@ the real Python control writer. `test_smart_router_feedback.py` and
 `test_codex_metadata.py` cover Codex's automatic handoff and retained manual feedback.
 Codex permission cases require no collector dispatch for textual opt-outs; failed
 toggles leave routing on without requesting approval.
+The Omnigent Codex switch adapter is covered for successful and repeated off,
+off/on/off, collection opt-out, missing Isaac, failed writes and non-Omnigent launches.
 These component checks do not establish receiving-side acceptance; see the
 [live acceptance checks](integration/README.md).
 

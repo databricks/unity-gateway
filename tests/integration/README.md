@@ -943,6 +943,8 @@ Live acceptance requires an approved session running the matching UG and Isaac
 changes. Trigger off, open its feedback ID on the receiving side, and verify the
 native trace, surrounding context, empty manual text and analysis eligibility.
 In Omnigent, verify that its already-collected marker prevents an additional report.
+Also verify that switching off without a saved reason creates one automatic report,
+using the matching Omnigent server and runner release.
 Component tests and synthetic signed-upload fixtures do not establish this result.
 
 The live skill-toggle and metadata journeys require completed native results,

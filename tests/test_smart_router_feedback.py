@@ -13,7 +13,14 @@ from typer.testing import CliRunner
 
 from ucode import cli
 from ucode.constants import SMART_ROUTING_CONFIG_KEYS, SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
+from ucode.smart_routing import (
+    feedback,
+    omni_feedback,
+    route_validation,
+    session_env,
+    session_log,
+    v2,
+)
 from ucode.smart_routing.codex_feedback import (
     TOOL_NAME,
     TOOL_SPEC,
@@ -74,6 +81,71 @@ def off(reason=None, *, agent="codex", feedback_collected=False):
     if feedback_collected:
         args.append("--feedback-collected")
     return runner.invoke(cli.app, args)
+
+
+def test_omni_switch_captures_once_per_transition(inline_feedback, monkeypatch, capsys):
+    controls, run, _, calls = inline_feedback
+    monkeypatch.setenv("ISAAC_LAUNCH_MODE", "omni")
+    monkeypatch.setattr(sys, "argv", ["omni_feedback"])
+
+    assert omni_feedback.main() == 0
+    assert not session_env.session_routing_enabled(controls)
+    assert "Smart Router is off for this session" in capsys.readouterr().out
+    assert omni_feedback.main() == 0
+    assert "already off" in capsys.readouterr().out
+    session_env.set_session_environment({})
+    assert omni_feedback.main() == 0
+
+    run.assert_not_called()
+    observations = [json.loads(kwargs["input"]) for _, kwargs in calls]
+    assert [item["stage"] for item in observations] == ["prepare", "commit", "prepare", "commit"]
+    assert {item["session_id"] for item in observations} == {SESSION_ID}
+    assert observations[0]["feedback_id"] == observations[1]["feedback_id"]
+    assert observations[2]["feedback_id"] == observations[3]["feedback_id"]
+    assert observations[0]["feedback_id"] != observations[2]["feedback_id"]
+
+
+@pytest.mark.parametrize("disabled", ["feedback", "sampling", "collector"])
+def test_omni_switch_keeps_off_available_without_collection(inline_feedback, monkeypatch, disabled):
+    controls, run, popen, _ = inline_feedback
+    monkeypatch.setenv("ISAAC_LAUNCH_MODE", "omni")
+    monkeypatch.setattr(sys, "argv", ["omni_feedback"])
+    if disabled == "feedback":
+        monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "0")
+    elif disabled == "sampling":
+        monkeypatch.setenv("ISAAC_FEEDBACK_SAMPLING_DISABLED", "true")
+    else:
+        monkeypatch.setattr(feedback.shutil, "which", lambda _: None)
+
+    assert omni_feedback.main() == 0
+    assert not session_env.session_routing_enabled(controls)
+    run.assert_not_called()
+    popen.assert_not_called()
+
+
+def test_omni_switch_does_not_commit_a_failed_transition(inline_feedback, monkeypatch, capsys):
+    controls, _, _, calls = inline_feedback
+    monkeypatch.setenv("ISAAC_LAUNCH_MODE", "omni")
+    monkeypatch.setattr(sys, "argv", ["omni_feedback"])
+
+    def denied(*args, **kwargs):
+        raise PermissionError("controls are read-only")
+
+    monkeypatch.setattr(session_env, "atomic_write_json", denied)
+    assert omni_feedback.main() == 1
+    assert session_env.session_routing_enabled(controls)
+    assert "Permission denied" in capsys.readouterr().err
+    assert [json.loads(kwargs["input"])["stage"] for _, kwargs in calls] == ["prepare"]
+
+
+def test_omni_switch_rejects_other_launches(inline_feedback, monkeypatch):
+    controls, run, popen, _ = inline_feedback
+    monkeypatch.setattr(sys, "argv", ["omni_feedback"])
+    with pytest.raises(SystemExit, match="2"):
+        omni_feedback.main()
+    assert session_env.session_routing_enabled(controls)
+    run.assert_not_called()
+    popen.assert_not_called()
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
