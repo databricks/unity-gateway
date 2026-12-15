@@ -1151,6 +1151,40 @@ def test_copilot_seat_ci_is_its_own_non_blocking_lane(monkeypatch):
     assert "copilot-seat" not in {name.strip() for name in needs.group(1).split(",")}
 
 
+
+def test_copilot_app_ci_is_its_own_non_blocking_desktop_lane(monkeypatch):
+    monkeypatch.setenv("UG_INTEGRATION_AGENTS", "copilot")
+    jobs = _integration_jobs()
+    app = jobs["copilot-app"]
+    assert "COPILOT_APP_LOGIN: ${{ secrets.COPILOT_APP_LOGIN }}" in app
+    # Other jobs may clear the login before their budget steps, but only the app lane reads it.
+    assert not [
+        name for name in jobs if name != "copilot-app" and "secrets.COPILOT_APP" in jobs[name]
+    ]
+    assert "continue-on-error: true" in app
+    assert "DESKTOP_APP: 'true'" in app
+    pinned = re.search(
+        r'(?m)^PINNED_SHA256 = "([0-9a-f]{64})"$',
+        (WORKFLOW.parent.parent.parent / "tests/integration/utils/copilot_app.py").read_text(),
+    )
+    assert pinned is not None
+    assert f"key: copilot-app-deb-{pinned.group(1)}" in app
+    assert "UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app-deb" in app
+    assert LIVE_STEPS_USE in app
+    live_steps = LIVE_STEPS.read_text()
+    assert 'if [[ "${DESKTOP_APP:-}" == true ]]; then\n          args+=(--desktop-app)' in live_steps
+    assert "Install a desktop session for the GitHub Copilot app" in live_steps
+    app_cases = _collect_integration_cases(_ci_marker_expression(app, "copilot"))
+    assert app_cases == {
+        "test_ug_copilot_app.py::test_ug_configure_copilot_app_adds_databricks_models"
+    }
+    for name in ("copilot", "copilot-seat"):
+        lane = _collect_integration_cases(_ci_marker_expression(jobs[name], "copilot"))
+        assert not lane & app_cases, name
+    needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
+    assert needs is not None
+    assert "copilot-app" not in {name.strip() for name in needs.group(1).split(",")}
+
 def test_anthropic_mps_ci_uses_staging_service_principal_and_preserves_coverage(monkeypatch):
     monkeypatch.setenv("UG_INTEGRATION_AGENTS", "claude,codex,copilot")
     jobs = _integration_jobs()
@@ -1567,6 +1601,7 @@ SKIPPED_ON_FORK_PRS = {
     "opencode",
     "copilot",
     "copilot-seat",
+    "copilot-app",
     "antigravity",
     "vscode",
     "managed",
@@ -4366,6 +4401,7 @@ def test_integration_suite_holds_exactly_its_lanes():
         "opencode",
         "copilot",
         "copilot-seat",
+        "copilot-app",
         "vscode",
         "managed",
         "managed-smart",
@@ -4401,7 +4437,7 @@ def test_integration_suite_holds_exactly_its_lanes():
             assert condition.group(1) == f"${{{{ {FORK_GUARD} }}}}" or (
                 f"({FORK_GUARD})" in condition.group(1)
             ), name
-    assert _cujs_needs() == expected - {"cujs", "copilot-seat"}
+    assert _cujs_needs() == expected - {"cujs", "copilot-seat", "copilot-app"}
 
 
 def test_promoted_lanes_start_alongside_their_required_siblings():

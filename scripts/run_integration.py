@@ -106,8 +106,13 @@ WINDOWS_UNSUPPORTED_MODULES = {
     # Uses sudo and the Linux/macOS OS-managed settings paths.
     "test_ug_configure_scope.py",
 }
-# Drive the installed ChatGPT desktop app, so they run only with --desktop-app (the desktop CI jobs).
-DESKTOP_APP_MODULES = {"test_ug_codex_desktop_macos.py", "test_ug_codex_desktop_windows.py"}
+# Drive an installed desktop app (the ChatGPT app, or the GitHub Copilot app they install), so they
+# run only with --desktop-app (the desktop CI jobs).
+DESKTOP_APP_MODULES = {
+    "test_ug_codex_desktop_macos.py",
+    "test_ug_codex_desktop_windows.py",
+    "test_ug_copilot_app.py",
+}
 WINDOWS_UNSUPPORTED_NODES = {
     # Seeds machine-wide managed settings, which ug has no Windows path for.
     "test_ug_configure_claude_lifecycle.py::test_unmanaged_claude_preserves_preexisting_family_defaults",
@@ -1060,7 +1065,7 @@ def arguments(
         # /integration-test runs the default branch's workflow, which may still pass the old name.
         "--macos-desktop",
         action="store_true",
-        help="Also collect the journeys that drive the installed ChatGPT desktop app.",
+        help="Also collect the journeys that drive a desktop app (ChatGPT, GitHub Copilot).",
     )
     parser.add_argument(
         "--test-shard",

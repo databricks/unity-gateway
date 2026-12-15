@@ -13,6 +13,8 @@ on:
         required: false
       COPILOT_SEAT_GITHUB_TOKEN:
         required: false
+      COPILOT_APP_LOGIN:
+        required: false
       UG_ANTHROPIC_MPS_CLIENT_SECRET:
         required: false
       E2E_ADMIN_WORKSPACE:
@@ -129,6 +131,7 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ''
           CODEX_ACCESS_TOKEN: ''
           COPILOT_SEAT_GITHUB_TOKEN: ''
+          COPILOT_APP_LOGIN: ''
           UG_CUJ1_WORKSPACE: ''
           UG_CUJ_SP_CLIENT_ID: ''
           UG_CUJ_SP_CLIENT_SECRET: ''
@@ -210,6 +213,7 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ''
           CODEX_ACCESS_TOKEN: ''
           COPILOT_SEAT_GITHUB_TOKEN: ''
+          COPILOT_APP_LOGIN: ''
           UG_CUJ1_WORKSPACE: ''
           UG_CUJ_SP_CLIENT_ID: ''
           UG_CUJ_SP_CLIENT_SECRET: ''
@@ -749,6 +753,46 @@ jobs:
           ref: ${{ inputs.ref }}
       - *budget-check
 
+  # Non-blocking. Drives the pinned GitHub Copilot desktop app on a private display, signed in
+  # with the login secret of a dedicated test GitHub account.
+  copilot-app:
+    name: Full journeys · Copilot app · Linux (non-blocking)
+    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    needs: workspace
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BUDGET_WORKFLOW: integration
+      BUDGET_JOB_NAME: Full journeys · Copilot app · Linux
+      UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+      DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+      COPILOT_APP_LOGIN: ${{ secrets.COPILOT_APP_LOGIN }}
+      DEPENDENCY: ${{ inputs.dependency }}
+      AGENT: copilot
+      DESKTOP_APP: 'true'
+      TEST_MARKER: live and copilot_app
+      ARTIFACT_NAME: integration-copilot-app-ubuntu-24.04
+    steps:
+      - *budget-start
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Cache the pinned GitHub Copilot app package
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/copilot-app-deb
+          key: copilot-app-deb-aabaabfda84c065174be5f8cfdfd6be89af8a676868cad4e5750989dd1c26beb
+      - *live-steps-checkout
+      - uses: ./.ug-ci-trusted/.github/actions/live-steps
+        env:
+          UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app-deb
+        with:
+          ref: ${{ inputs.ref }}
+      - *budget-check
+
   # Blocking: part of the cujs gate. Linux only: Antigravity CLI's gateway mode supports macOS
   # and Linux, and ug installs no Windows build.
   antigravity:
@@ -827,7 +871,7 @@ jobs:
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
       DEPENDENCY: ${{ inputs.dependency }}
       AGENT: copilot
-      TEST_MARKER: live and copilot and not anthropic_mps and not copilot_seat
+      TEST_MARKER: live and copilot and not anthropic_mps and not copilot_seat and not copilot_app
       ARTIFACT_NAME: integration-full-copilot-${{ matrix.os }}
     steps:
       - *budget-start
