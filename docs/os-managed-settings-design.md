@@ -267,6 +267,22 @@ If ucode wrote those values during an earlier standard configuration, the user r
 interactively before switching to relay. External conflicting values require administrator action or
 standard Databricks authentication.
 
+## Relayed Model Provider Services Under Managed Configuration
+
+A model provider service that relays a developer's Claude subscription needs that developer's own
+sign-in and a credential swap (`X-Databricks-AI-Gateway-Token`) from a local proxy. Machine-wide
+files can't carry either, and a request that reaches the relay with only the Databricks token is
+rejected with HTTP 400.
+
+Therefore a managed run (`ug configure --global`, including the MDM path and Desktop MDM) refuses any
+relayed route in the published configuration: the provider field, model sources, model services, and
+Desktop's configured service. The check is fail-closed: a service that can't be read is refused too,
+and nothing is written. `--from-file` previews warn and skip the check; a real run signs in for it.
+
+Machines configured before this change keep the file until `ug revert` runs. `ug doctor` reports a
+machine-wide Claude file that names a relayed service, and says to run `sudo ug revert`. Developers
+who need a relayed service run `ug configure` for it, which keeps the relay local to their session.
+
 ## Status and Messages
 
 `ucode status` reports, for Claude and Codex:

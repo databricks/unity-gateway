@@ -203,6 +203,7 @@ exit code, not PowerShell stderr.
 | uv exists but ug does not | Check Git/PyPI reachability as SYSTEM and approved mirrors. Edit the package source and rebuild if settings need to change. |
 | `PermissionError` reading `ucode/managed_replace.sh` | Check the packaged script includes `Set-SharedReadAccess`. Standard users need RX, not write access; re-running that installer reapplies the permissions. |
 | Codex reports missing bundled models and its `.cmd` says Node is unrecognized | Sign out/restart, then verify `Get-Command node` resolves the shared runtime. |
+| `Model provider service '…' relays a subscription` in the Desktop policy step | The workspace's Claude configuration routes a subscription-relay model provider service, which the machine-wide policy can't carry. Remove it from the coding agent configuration, or have each developer run `ug configure` for it. A machine already set up this way: run `ug revert` elevated, then `ug doctor`. |
 | The app shows Installed but never ran | Check whether the marker already existed before assignment. |
 | Profile scripts are blocked | Check `Get-ExecutionPolicy -List`. Do not override organization policy; direct launch is `$env:UG_SKIP_OS_SETTINGS = '1'; ug claude` or `ug codex`. |
 

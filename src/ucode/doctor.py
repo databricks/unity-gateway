@@ -9,6 +9,7 @@ suggestion, and a declined or piped run (no tty) changes nothing.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from collections.abc import Callable
@@ -21,17 +22,23 @@ from ucode.agents import (
     tool_version_error,
     update_tool_binary,
 )
+from ucode.agents import (
+    claude as claude_agent,
+)
 from ucode.databricks import (
     MIN_DATABRICKS_CLI_VERSION,
     check_databricks_auth,
     databricks_cli_installed,
     databricks_cli_version,
+    get_databricks_token,
+    get_model_provider_service,
     has_valid_databricks_auth,
     install_databricks_cli,
     run_databricks_login,
     upgrade_databricks_cli,
 )
 from ucode.managed_config import load_managed_state
+from ucode.managed_files import read_managed_file
 from ucode.managed_resolve import resolve_state
 from ucode.state import get_model_location, get_provider_service, load_state
 from ucode.telemetry import ug_version
@@ -312,6 +319,67 @@ def _check_anthropic_env_collision() -> Check | None:
     )
 
 
+_MODEL_PROVIDER_SERVICE_HEADER = "Databricks-Model-Provider-Service"
+
+
+def _managed_claude_provider_service() -> str | None:
+    """The model provider service the machine-wide Claude file names in its headers, if any."""
+    path = claude_agent._managed_settings_path()
+    if path is None:
+        return None
+    try:
+        text = read_managed_file(path)
+        settings = json.loads(text) if text else {}
+    except (RuntimeError, ValueError):
+        return None
+    env = settings.get("env") if isinstance(settings, dict) else None
+    headers = env.get("ANTHROPIC_CUSTOM_HEADERS") if isinstance(env, dict) else None
+    for line in (headers or "").splitlines():
+        name, _, value = line.partition(":")
+        if name.strip() == _MODEL_PROVIDER_SERVICE_HEADER and value.strip():
+            return value.strip()
+    return None
+
+
+def _check_managed_relayed_service() -> Check | None:
+    """Flag a machine-wide Claude file that sends a subscription-relay service the Databricks token.
+
+    `ug configure --global` refuses to publish a relayed model provider service now, but a file
+    written before that still sends each request the Databricks token, which the relay rejects.
+    Returns None when the file names no service, or the service is not relayed.
+    """
+    service = _managed_claude_provider_service()
+    if service is None:
+        return None
+    workspace = load_state().get("workspace")
+    if not workspace:
+        return None
+    try:
+        token = get_databricks_token(workspace, load_state().get("profile"))
+        entry, reason = get_model_provider_service(service, workspace, token)
+    except RuntimeError as exc:
+        return Check(
+            "Managed Claude settings",
+            "info",
+            f"could not check whether {service} relays a subscription: {exc}",
+        )
+    if entry is None:
+        return Check(
+            "Managed Claude settings",
+            "info",
+            f"could not check whether {service} relays a subscription: {reason}",
+        )
+    if not entry.get("relayed"):
+        return None
+    return Check(
+        "Managed Claude settings",
+        "warn",
+        f"machine-wide Claude settings send relayed model provider service {service} the "
+        "Databricks token, which the gateway rejects. Run `sudo ug revert` on this machine, then "
+        "have each developer run `ug configure` for that service.",
+    )
+
+
 def _check_background_service() -> list[Check]:
     """One line per listener in ug's background service."""
     from ucode import background_service
@@ -349,6 +417,7 @@ def _gather_checks() -> list[Check]:
         _check_anthropic_env_collision(),
         _check_copilot_models(),
         _check_copilot_app(),
+        _check_managed_relayed_service(),
     ]
     checks.extend(c for c in optional if c is not None)
     checks.extend(_check_background_service())

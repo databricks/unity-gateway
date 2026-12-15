@@ -174,6 +174,7 @@ update the machine-wide settings with sudo and stop. To run Claude Code itself w
 | `Token request … failed` with an HTTP 403 page | The workspace blocks the Mac's network (IP access list or private link). |
 | `Connection refused` or a timeout fetching PyPI or GitHub | A network or DNS block on the Mac. See the access list in "Before you start". |
 | `None of the coding agents enabled by your workspace configuration are available` | No enabled agent has models the service principal can use, for example Claude Code configured with non-Claude models. |
+| `Could not check whether … relays a subscription` or `Model provider service '…' relays a subscription` | The workspace's Claude configuration routes a subscription-relay model provider service. The machine-wide Claude file can't carry each developer's sign-in, so the run refuses to publish it. Remove the relayed service from the coding agent configuration, or have each developer run `ug configure` for it. A machine already set up this way: run `sudo ug revert`, then `ug doctor` shows whether anything is left. |
 | `could not read Username for 'https://github.com'` | The `ug` repository URL in the script was cut off when pasted. |
 
 ## Security notes

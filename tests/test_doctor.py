@@ -428,3 +428,58 @@ class TestLegacyEncodingOutput:
         output = buffer.getvalue().decode("cp1252")
         assert "+ uv: found on PATH" in output
         assert "x npm: not installed" in output
+
+
+class TestManagedRelayedService:
+    def _state(self, monkeypatch, service, lookup):
+        monkeypatch.setattr(doctor_mod, "_managed_claude_provider_service", lambda: service)
+        monkeypatch.setattr(
+            doctor_mod, "load_state", lambda: {"workspace": "https://ws.example.com"}
+        )
+        monkeypatch.setattr(doctor_mod, "get_databricks_token", lambda workspace, profile: "tok")
+        monkeypatch.setattr(doctor_mod, "get_model_provider_service", lambda *a: lookup)
+
+    def test_relayed_service_in_machine_file_warns_and_names_revert(self, monkeypatch):
+        self._state(monkeypatch, "main.relay.sub", ({"relayed": True}, None))
+        check = doctor_mod._check_managed_relayed_service()
+        assert check is not None
+        assert check.status == "warn"
+        assert "sudo ug revert" in check.detail
+
+    def test_api_key_service_in_machine_file_is_not_reported(self, monkeypatch):
+        self._state(monkeypatch, "main.direct.key", ({"relayed": False}, None))
+        assert doctor_mod._check_managed_relayed_service() is None
+
+    def test_unreadable_lookup_is_reported_as_unverified(self, monkeypatch):
+        self._state(monkeypatch, "main.relay.sub", (None, "HTTP 403 Forbidden"))
+        check = doctor_mod._check_managed_relayed_service()
+        assert check is not None
+        assert check.status == "info"
+        assert "could not check" in check.detail
+
+    def test_no_service_in_machine_file_makes_no_lookup(self, monkeypatch):
+        monkeypatch.setattr(doctor_mod, "_managed_claude_provider_service", lambda: None)
+
+        def no_lookup(*_a):
+            raise AssertionError("no lookup without a service")
+
+        monkeypatch.setattr(doctor_mod, "get_model_provider_service", no_lookup)
+        assert doctor_mod._check_managed_relayed_service() is None
+
+    def test_service_header_is_read_from_the_managed_file(self, monkeypatch, tmp_path):
+        import json
+
+        path = tmp_path / "managed-settings.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "env": {
+                        "ANTHROPIC_CUSTOM_HEADERS": "x-databricks-use-coding-agent-mode: true\n"
+                        "Databricks-Model-Provider-Service: main.relay.sub"
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(doctor_mod.claude_agent, "_managed_settings_path", lambda: path)
+        assert doctor_mod._managed_claude_provider_service() == "main.relay.sub"
