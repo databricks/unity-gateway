@@ -1568,6 +1568,49 @@ class TestGlobalCli:
         assert "relays a subscription" in " ".join(result.output.split())
         assert written == {}
 
+    @pytest.mark.parametrize("agent", ["claude", "codex"])
+    @pytest.mark.parametrize("dry_run", [False, True])
+    @pytest.mark.parametrize(
+        "reason",
+        ["HTTP 403 Forbidden", "HTTP 404 Not Found", "Connection timed out"],
+        ids=["403", "404", "network"],
+    )
+    def test_an_unreadable_provider_service_fails_closed_before_any_write(
+        self, monkeypatch, writes, global_cli, agent, dry_run, reason
+    ):
+        written, _ = writes
+        config = {"models": {"model_provider_service": "main.relay.sub"}}
+        raw = _raw_config(**{f"{agent}_config": config})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        monkeypatch.setattr(
+            machine,
+            "get_model_provider_service",
+            lambda name, host, token: (None, reason),
+        )
+        result = _configure("--agents", agent, *(["--dry-run"] if dry_run else []))
+        assert result.exit_code == machine.EXIT_FETCH, result.output
+        output = " ".join(result.output.split())
+        assert "Could not check whether" in output
+        assert reason in output
+        assert written == {}
+
+    @pytest.mark.parametrize("agent", ["claude", "codex"])
+    def test_a_non_relayed_provider_service_still_writes(
+        self, monkeypatch, writes, global_cli, agent
+    ):
+        written, _ = writes
+        config = {"models": {"model_provider_service": "main.direct.apikey"}}
+        raw = _raw_config(**{f"{agent}_config": config})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        monkeypatch.setattr(
+            machine,
+            "get_model_provider_service",
+            lambda name, host, token: ({"name": name, "relayed": False}, None),
+        )
+        result = _configure("--agents", agent)
+        assert result.exit_code == 0, result.output
+        assert written != {}
+
     def test_a_failed_read_before_the_first_managed_run_merges(
         self, monkeypatch, writes, global_cli
     ):
@@ -1676,7 +1719,54 @@ class TestGlobalCli:
         result = _configure("--dry-run", "--agents", "claude", "--from-file", str(_draft(tmp_path)))
         assert result.exit_code == 0, result.output
         assert "apiKeyHelper" in result.output
+        assert "relays a subscription" not in result.output
         assert written == {} and global_cli == []
+
+    @pytest.mark.parametrize("agent", ["claude", "codex"])
+    def test_preview_from_file_with_provider_service_warns_without_sign_in(
+        self, monkeypatch, writes, global_cli, tmp_path, agent
+    ):
+        written, _ = writes
+        draft = tmp_path / f"{agent}-provider.json"
+        raw = _raw_config(
+            **{
+                f"{agent}_config": {
+                    "models": {"model_provider_service": "main.relay.sub"},
+                    "default_models": {"default_model": "claude-sonnet-4-5"},
+                }
+            }
+        )
+        if agent == "codex":
+            raw["default_agent"] = "CODING_AGENT_CODEX"
+        draft.write_text(json.dumps(raw))
+        monkeypatch.setattr(
+            machine, "get_databricks_token", lambda *a, **kw: pytest.fail("draft requested login")
+        )
+        monkeypatch.setattr(machine, "has_machine_privileges", lambda: False)
+
+        result = _configure("--dry-run", "--agents", agent, "--from-file", str(draft))
+
+        assert result.exit_code == 0, result.output
+        output = " ".join(result.output.split())
+        assert "doesn't sign in, so it can't check whether model provider service" in output
+        assert "main.relay.sub" in output
+        assert written == {} and global_cli == []
+
+    def test_run_without_token_refuses_real_write_for_provider_service(self, monkeypatch, writes):
+        written, _ = writes
+        raw = _raw_config(claude_config={"models": {"model_provider_service": "main.relay.sub"}})
+        with pytest.raises(machine.ManagedRunError) as exc_info:
+            machine.run(
+                key=WS,
+                raw=raw,
+                agents=["claude"],
+                dry_run=False,
+                token=None,
+                profile=None,
+            )
+        assert exc_info.value.code == machine.EXIT_FETCH
+        assert "main.relay.sub" in str(exc_info.value)
+        assert written == {}
 
     def test_preview_custom_codex_service_needs_no_credentials(
         self, monkeypatch, writes, global_cli, tmp_path

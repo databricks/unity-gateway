@@ -1917,9 +1917,7 @@ def _detect_relay_backed_services(state: dict, candidates: list[str]) -> list[st
 
 
 def _relay_blocking_managed_settings() -> list[str]:
-    """Managed settings that would override relayed auth; empty when ug doesn't manage the file."""
-    if managed_settings_skipped():
-        return []
+    """Managed settings that would override relayed auth, even when ug skips writing the file."""
     path = _managed_settings_path()
     if path is None:
         return []
@@ -2871,7 +2869,8 @@ def _reconcile_managed_settings(
     during `ucode claude`, so a bare `claude` could not reach the gateway anyway. Returns True when
     the managed file was created or updated.
     """
-    if managed_settings_skipped():
+    skipped = managed_settings_skipped()
+    if skipped and not relayed:
         # Opted out: trust whatever OS-managed file exists and leave it untouched.
         return False
     path = _managed_settings_path()
@@ -2881,10 +2880,11 @@ def _reconcile_managed_settings(
             "machine-wide Claude Code settings. Run `ug configure` without --global."
         )
     if path is None:
-        print_warning(
-            "Machine-wide Claude settings aren't supported on this platform; skipped the managed "
-            "settings."
-        )
+        if not skipped:
+            print_warning(
+                "Machine-wide Claude settings aren't supported on this platform; skipped the managed "
+                "settings."
+            )
         return False
     if path.is_symlink():
         raise RuntimeError(
@@ -2894,13 +2894,18 @@ def _reconcile_managed_settings(
     if relayed:
         conflicts = _managed_relayed_conflicts(path)
         if conflicts:
+            revert_hint = (
+                "If ug wrote them, an administrator can remove them with `sudo ug revert`."
+                if skipped
+                else "If ucode previously created them, run `ug revert` first."
+            )
             raise RuntimeError(
                 "Claude subscription relay cannot start because enterprise managed settings "
                 f"define {', '.join(conflicts)} at {path}. Ask your administrator to remove "
-                "those entries or use standard Databricks authentication. If ucode previously "
-                "created them, run `ug revert` first."
+                f"those entries or use standard Databricks authentication. {revert_hint}"
             )
-        mark_managed_file_verified(state, "claude", path, scope="relay-compatible")
+        if not skipped:
+            mark_managed_file_verified(state, "claude", path, scope="relay-compatible")
         return False
 
     current_text = read_managed_file(path)
