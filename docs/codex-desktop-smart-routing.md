@@ -7,6 +7,13 @@ spawns and native v2 spawns with plaintext arguments, including code-mode collab
 Leave the child's model unspecified to let the router
 choose; an explicitly named child model keeps that native choice.
 
+Native 0.177.4 gives v2 tools a namespace, defaulting to `collaboration`. Its hook payload
+concatenates that namespace and the function name: `collaborationspawn_agent`, not
+`collaboration.spawn_agent` or the JavaScript export `collaboration__spawn_agent`.
+Opt-in registers both legacy spawn names and this exact effective native name. A configured
+`features.multi_agent_v2.tool_namespace` is honored, including when managed; UG never changes it.
+Unrelated names ending in `spawn_agent` are not accepted by the Desktop runtime.
+
 For UG-owned user catalogs, opt-in exposes collaboration to native code mode, using the same
 preparation as routed Codex CLI launches. GPT parents such as 6.1 Sol keep their native v2 and
 `code_mode_only` metadata; their spawn calls can then run through code mode with readable task
@@ -122,7 +129,10 @@ do not press `t` at the top-level hook list, which trusts every hook.
 
 ### Native verification journey
 
-After upgrading, run `ug codex-desktop-smart-routing on --user` again. Quit and reopen Desktop.
+After upgrading, run `ug codex-desktop-smart-routing on --user` again. The v2 matcher correction
+changes the hook declaration, so native approval may need renewal for this one handler even when
+its command is unchanged. UG preserves saved native trust and never approves the changed handler.
+Approve only UG's handler, then quit and reopen Desktop.
 Select an available UG GPT model, then start a fresh conversation. Do not keep using a previous
 custom parent unless it is actually in UG's configured candidate list.
 

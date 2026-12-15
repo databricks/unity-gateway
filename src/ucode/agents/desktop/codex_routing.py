@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -30,7 +31,11 @@ from ucode.managed_files import codex_system_config_path, machine_wide_only
 from ucode.os_compatibility.file_io_cross_os import replace_file
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 from ucode.smart_routing.codex_hooks import routing_models
-from ucode.smart_routing.codex_routing import codex_model_id, route_pre_tool_use
+from ucode.smart_routing.codex_routing import (
+    codex_model_id,
+    is_spawn_agent_tool,
+    route_pre_tool_use,
+)
 from ucode.smart_routing.routing import spawn_assignment
 from ucode.ui import print_note, print_warning
 
@@ -535,10 +540,26 @@ def hook_argv(state: dict, models: list[str]) -> list[str]:
     return argv + [arg for model in models for arg in ("--model", model)]
 
 
+def _spawn_tool_names(home: Path) -> tuple[str, ...]:
+    settings = _native_config(home)
+    features = settings.get("features")
+    v2 = features.get("multi_agent_v2") if isinstance(features, dict) else None
+    namespace = (
+        v2.get("tool_namespace", "collaboration") if isinstance(v2, dict) else "collaboration"
+    )
+    if not isinstance(namespace, str) or re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", namespace) is None:
+        raise NativeConfigError("Invalid native v2 tool namespace.")
+    legacy = ("spawn_agent", "multi_agent_v1.spawn_agent")
+    # Native canonicalizes v1; other hook names concatenate namespace and name.
+    return legacy if namespace == "multi_agent_v1" else (*legacy, namespace + "spawn_agent")
+
+
 def _hook_group(state: dict, models: list[str]) -> dict:
     argv = hook_argv(state, models)
     return {
-        "matcher": "^spawn_agent$|^multi_agent_v1\\.spawn_agent$",
+        "matcher": "|".join(
+            f"^{re.escape(name)}$" for name in _spawn_tool_names(hooks_path().parent)
+        ),
         "hooks": [
             {
                 "type": "command",
@@ -894,10 +915,7 @@ def route_hook(
         if len(data) > HOOK_INPUT_LIMIT:
             return None
         payload = json.loads(data)
-        if not isinstance(payload, dict) or payload.get("tool_name") not in {
-            "spawn_agent",
-            "multi_agent_v1.spawn_agent",
-        }:
+        if not isinstance(payload, dict) or not is_spawn_agent_tool(payload.get("tool_name")):
             return None
         tool_input = payload.get("tool_input")
         if (
@@ -908,6 +926,8 @@ def route_hook(
             return None
 
         def current_native_models() -> list[str]:
+            if payload["tool_name"] not in _spawn_tool_names(hooks_path().parent):
+                return []
             return runtime_models(
                 payload,
                 state_loader(),

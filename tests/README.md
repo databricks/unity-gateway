@@ -2813,6 +2813,12 @@ model, and HTTP-error fallbacks without decisions. Catalog cases verify code-mod
 preserving GPT v2/tool-mode metadata, upgrading an existing owned catalog without discovery, and
 leaving managed catalog collaboration settings unchanged. These cases do not establish live GPT
 v2 routing or native v2 preview rendering.
+Native 0.177.4 source-derived v2 cases cover its flattened `collaborationspawn_agent` hook
+name, effective user/managed tool namespaces, unrelated-prefix rejection before authentication,
+namespace edits during selection, and upgrading the owned matcher without changing native trust.
+Loopback HTTP cases route the exact system.ai GPT/v2 parent with missing/null model and preserve
+explicit child models, disabled routing, and HTTP-error fallback. They exercise UG's real routing
+request/response and decision writer, not native inference or the code-mode engine.
 Native hook-admission diagnostic cases preserve the native enabled/trust result and redact
 commands, unrelated hooks, source paths, hashes, and discovery message bodies. This covers report
 handling, not native nested code-mode dispatch or the running Desktop thread's admission state.

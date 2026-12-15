@@ -3290,8 +3290,13 @@ routing and that `off` preserves native delegation without a new decision. The m
 controlled router-failure fallback that the automated journey does not force.
 The component suite also covers native-shaped GPT v2 and exact three-part parent IDs at the
 routing HTTP boundary, plus code-mode catalog preparation shared with CLI routing. Both v1 and
-v2 retain encrypted, explicit-model, off, and HTTP-failure fallbacks. Existing live macOS evidence
-is v1 only; native GPT v2 execution and selected-model rendering require a new Mac run.
+v2 retain encrypted, explicit-model, off, and HTTP-failure fallbacks. Successful live macOS
+routing evidence is v1 only. Latest GPT/v2 Mac evidence confirms native code-mode delegation
+but no UG decision. The namespace correction has source-derived matcher/payload and loopback
+HTTP component coverage for `collaborationspawn_agent`, null/missing model, explicit-model/off/
+HTTP-error fallbacks, effective user/managed namespaces, and unrelated-name rejection. It is
+not a successful native protocol replay; GPT/v2 routing and selected-model rendering still
+require Mac verification after the correction.
 Component cases additionally verify explicit routing opt-in selecting only effective UG
 candidates over a foreign user reference, source preservation/reference restoration, unchanged
 ordinary configure preservation, unrelated-file isolation and generated-catalog GPT/v2 requests.

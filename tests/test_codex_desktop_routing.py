@@ -1768,6 +1768,7 @@ def test_real_native_payload_routes_using_transcript_and_preserves_input(
         (PARENT, "v1", "multi_agent_v1.spawn_agent"),
         ("gpt-6.1-sol", "v2", "spawn_agent"),
         ("ai_devtools_prod.default.gpt-6-1-sol", "v2", "spawn_agent"),
+        ("system.ai.gpt-6-1-sol", "v2", "collaborationspawn_agent"),
     ],
 )
 def test_native_protocols_route_at_http_boundary(device, routed, parent, version, tool):
@@ -1802,6 +1803,188 @@ def test_native_protocols_route_at_http_boundary(device, routed, parent, version
     decision = json.loads(routing.DECISIONS_PATH.read_text())
     assert decision["requested_model"] == CHILD
     assert payload["model"] == parent
+
+
+@pytest.mark.parametrize("choice", ["absent", "null", "explicit", "off", "http-error"])
+def test_namespaced_v2_hook_routes_through_loopback_http(device, monkeypatch, choice):
+    """Source-derived native 0.177.4 payload, not a captured native transport replay."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from ucode.smart_routing import session_log
+
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            requests.append(
+                {
+                    "path": self.path,
+                    "body": json.loads(self.rfile.read(int(self.headers["Content-Length"]))),
+                    "authorization": self.headers.get("Authorization"),
+                    "workspace_id": self.headers.get("X-Databricks-Workspace-Id"),
+                }
+            )
+            response = json.dumps(
+                {
+                    "route_selection": [{"route_option": {"model": CHILD, "harness": "codex"}}],
+                    "rationale": "selected",
+                }
+            ).encode()
+            self.send_response(503 if choice == "http-error" else 200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        workspace = f"http://127.0.0.1:{server.server_port}"
+        parent = "system.ai.gpt-6-1-sol"
+        write_config(device.home, workspace=workspace, models=[parent, CHILD])
+        device.state.update(workspace=workspace, codex_models=[CHILD])
+        desktop.configure(device.state)
+        payload = transcript(device, version="v2", model=parent)
+        payload["tool_name"] = "collaborationspawn_agent"
+        payload["tool_input"] = {
+            "task_name": "read_manifest",
+            "message": "Read the project manifest.",
+            "fork_turns": "none",
+        }
+        if choice in {"null", "explicit"}:
+            payload["tool_input"]["model"] = CHILD if choice == "explicit" else None
+        group = json.loads(desktop.hooks_path().read_bytes())["hooks"]["PreToolUse"][0]
+        assert re.fullmatch(group["matcher"], payload["tool_name"])
+        before = copy.deepcopy(payload)
+        parent_config = (device.home / "config.toml").read_bytes()
+        monkeypatch.setattr(cli, "_router_hook_token", lambda *args: "local-fixture-token")
+        monkeypatch.setattr(routing, "DECISIONS_PATH", device.root / "decisions.jsonl")
+        # Session logging is independently covered; the real route writer stays enabled.
+        monkeypatch.setattr(session_log, "append_decision", lambda *args, **kwargs: None)
+        if choice == "off":
+            desktop.remove()
+        result = invoke_hook(payload, workspace=workspace)
+        assert result.exit_code == 0, result.output
+        assert payload == before
+        assert (device.home / "config.toml").read_bytes() == parent_config
+        if choice in {"explicit", "off", "http-error"}:
+            assert result.stdout == ""
+            assert not routing.DECISIONS_PATH.exists()
+        else:
+            updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+            assert_visible_spawn(updated, payload["tool_input"], CHILD)
+            decision = json.loads(routing.DECISIONS_PATH.read_text())
+            assert decision["requested_model"] == CHILD
+            assert decision["session_id"] == payload["session_id"]
+        assert len(requests) == (0 if choice in {"explicit", "off"} else 1)
+        for request in requests:
+            assert request["path"] == routing.ROUTING_PATH
+            assert request["authorization"] == "Bearer local-fixture-token"
+            assert request["workspace_id"] == "123"
+            assert request["body"]["task"] == {"prompt": payload["tool_input"]["message"]}
+            assert request["body"]["route_options"] == [{"model": CHILD, "harness": "codex"}]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("layer", ["user", "managed"])
+@pytest.mark.parametrize(
+    ("namespace", "tool_name"),
+    [("team_agents", "team_agentsspawn_agent"), ("multi_agent_v1", "spawn_agent")],
+)
+def test_v2_hook_uses_effective_native_namespace_without_accepting_other_prefixes(
+    device, routed, layer, namespace, tool_name
+):
+    path = device.home / "config.toml" if layer == "user" else device.root / "managed.toml"
+    document = tomlkit.parse(path.read_text())
+    document["features"] = {"multi_agent_v2": {"tool_namespace": namespace}}
+    path.write_text(tomlkit.dumps(document))
+    desktop.configure(device.state)
+    payload = transcript(device, version="v2")
+    payload["tool_name"] = tool_name
+    group = json.loads(desktop.hooks_path().read_bytes())["hooks"]["PreToolUse"][0]
+    assert re.fullmatch(group["matcher"], payload["tool_name"])
+    assert not re.fullmatch(group["matcher"], "collaborationspawn_agent")
+    if namespace == "multi_agent_v1":
+        assert not re.fullmatch(group["matcher"], "multi_agent_v1spawn_agent")
+    result = invoke_hook(payload)
+    assert result.exit_code == 0, result.output
+    updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+    assert_visible_spawn(updated, payload["tool_input"], CHILD)
+    assert routed
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "mcp__customspawn_agent",
+        "otherspawn_agent",
+        "collaboration.spawn_agent",
+        "collaboration__spawn_agent",
+    ],
+)
+def test_v2_hook_rejects_unconfigured_spawn_names_before_auth(device, routed, monkeypatch, tool):
+    payload = transcript(device, version="v2")
+    payload["tool_name"] = tool
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *args: pytest.fail("unconfigured tool authenticated")
+    )
+    result = invoke_hook(payload)
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert not routed
+    assert not routing.DECISIONS_PATH.exists()
+
+
+def test_v2_namespace_edit_during_selection_preserves_native_input(device, routed, monkeypatch):
+    payload = transcript(device, version="v2")
+    payload["tool_name"] = "collaborationspawn_agent"
+    urlopen = routing.urllib.request.urlopen
+
+    def select_then_change_namespace(request, timeout):
+        response = urlopen(request, timeout=timeout)
+        path = device.home / "config.toml"
+        document = tomlkit.parse(path.read_text())
+        document["features"] = {"multi_agent_v2": {"tool_namespace": "different"}}
+        path.write_text(tomlkit.dumps(document))
+        return response
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", select_then_change_namespace)
+    original = copy.deepcopy(payload)
+    result = invoke_hook(payload)
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert len(routed) == 1
+    assert payload == original
+    assert not routing.DECISIONS_PATH.exists()
+
+
+def test_upgrade_replaces_owned_v1_only_matcher_without_changing_native_approval(device, routed):
+    path = desktop.hooks_path()
+    hooks = json.loads(path.read_bytes())
+    old_group = hooks["hooks"]["PreToolUse"][0]
+    old_group["matcher"] = "^spawn_agent$|^multi_agent_v1\\.spawn_agent$"
+    path.write_text(json.dumps(hooks))
+    record = json.loads(desktop.RECORD_PATH.read_bytes())
+    record["group"] = old_group
+    desktop.RECORD_PATH.write_text(json.dumps(record))
+    config_path = device.home / "config.toml"
+    config = tomlkit.parse(config_path.read_text())
+    saved_approval = {"native-handler-key": {"enabled": True, "trusted_hash": "native-owned"}}
+    config["hooks"] = {"state": saved_approval}
+    config_path.write_text(tomlkit.dumps(config))
+    desktop.configure(device.state)
+    group = json.loads(path.read_bytes())["hooks"]["PreToolUse"][0]
+    assert re.fullmatch(group["matcher"], "collaborationspawn_agent")
+    assert tomlkit.parse(config_path.read_text())["hooks"]["state"].unwrap() == saved_approval
+    assert desktop.status().hook_installed
 
 
 @pytest.mark.parametrize(
@@ -2708,12 +2891,19 @@ def test_pending_route_cannot_audit_or_rewrite_after_invalidation(
         assert desktop.hooks_path().read_bytes() == post_selection_hook_bytes[0]
 
 
-@pytest.mark.parametrize("tool_name", ["spawn_agent", "multi_agent_v1.spawn_agent"])
+@pytest.mark.parametrize(
+    ("tool_name", "version"),
+    [
+        ("spawn_agent", "v1"),
+        ("multi_agent_v1.spawn_agent", "v1"),
+        ("collaborationspawn_agent", "v2"),
+    ],
+)
 @pytest.mark.parametrize("state", ["enabled", "off", "router-failure"])
 def test_installed_hook_dispatch_preserves_native_fallback(
-    device, routed, monkeypatch, tool_name, state
+    device, routed, monkeypatch, tool_name, version, state
 ):
-    payload = transcript(device)
+    payload = transcript(device, version=version)
     payload["tool_name"] = tool_name
     group = json.loads(desktop.hooks_path().read_bytes())["hooks"]["PreToolUse"][0]
     assert re.fullmatch(group["matcher"], tool_name)
