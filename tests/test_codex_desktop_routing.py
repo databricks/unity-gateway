@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import re
@@ -186,10 +187,11 @@ def installed_argv():
     return shlex.split(read_hooks()["hooks"]["PreToolUse"][-1]["hooks"][0]["command"])
 
 
-def test_reconfigure_migrates_only_unedited_legacy_windows_handler(device):
+@pytest.mark.parametrize("version", ["legacy_windows", "escaped_windows"])
+def test_reconfigure_migrates_only_unedited_legacy_windows_handler(device, version):
     assert command("on").exit_code == 0
     binding = desktop._installed_binding()
-    legacy = desktop._hook_group(binding, legacy_windows=True)
+    legacy = desktop._hook_group(binding, **{version: True})
     foreign = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo foreign"}]}
     desktop.hooks_path().write_text(json.dumps({"hooks": {"PreToolUse": [legacy, foreign]}}))
     assert command("on").exit_code == 0
@@ -205,6 +207,17 @@ def invoke(payload, argv=None):
     return CliRunner().invoke(
         cli.app, args[args.index("codex-router-hook") :], input=json.dumps(payload)
     )
+
+
+def test_encoded_windows_binding_routes_through_existing_hook(device, routed):
+    assert command("on").exit_code == 0
+    argv = installed_argv()
+    index = argv.index("--desktop-binding") + 1
+    argv[index] = "base64:" + base64.b64encode(argv[index].encode()).decode("ascii")
+    result = invoke(payload(device), argv)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["model"] == CHILD
+    assert len(routed) == 1
 
 
 def payload(device, *, parent="gpt-6.1-sol", version="v2", tool="collaborationspawn_agent"):

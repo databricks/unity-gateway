@@ -275,7 +275,9 @@ def _configuration(state: dict, *, managed: bool = False) -> dict:
     }
 
 
-def _hook_group(binding: dict, *, legacy_windows: bool = False) -> dict:
+def _hook_group(
+    binding: dict, *, legacy_windows: bool = False, escaped_windows: bool = False
+) -> dict:
     argv = [
         binding["python"],
         *(["-I"] if binding.get("managed") is True else []),
@@ -293,12 +295,16 @@ def _hook_group(binding: dict, *, legacy_windows: bool = False) -> dict:
         argv += ["--profile", binding["profile"]]
     if binding.get("workspace_id"):
         argv += ["--workspace-id", binding["workspace_id"]]
-    windows_argv = argv[:1]
-    for arg in argv[1:]:
-        encoded = subprocess.list2cmdline([arg]) if not legacy_windows else arg
-        if not legacy_windows and (not arg or any(char in arg for char in " \t")):
-            encoded = encoded[1:-1]
-        windows_argv.append(encoded)
+    windows_argv = argv.copy()
+    if escaped_windows:
+        for index, arg in enumerate(argv[1:], 1):
+            encoded = subprocess.list2cmdline([arg])
+            if not arg or any(char in arg for char in " \t"):
+                encoded = encoded[1:-1]
+            windows_argv[index] = encoded
+    elif not legacy_windows:
+        index = windows_argv.index("--desktop-binding") + 1
+        windows_argv[index] = "base64:" + base64.b64encode(argv[index].encode()).decode("ascii")
     script = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in windows_argv)
     script += "; exit $LASTEXITCODE"
     powershell = windows_system32_dir() / "WindowsPowerShell" / "v1.0" / "powershell.exe"
@@ -347,7 +353,12 @@ def _owned_binding(group: dict) -> dict | None:
         return (
             binding
             if binding["python"] == argv[0]
-            and group in (_hook_group(binding), _hook_group(binding, legacy_windows=True))
+            and group
+            in (
+                _hook_group(binding),
+                _hook_group(binding, legacy_windows=True),
+                _hook_group(binding, escaped_windows=True),
+            )
             else None
         )
     except (KeyError, IndexError, TypeError, ValueError):
@@ -690,6 +701,8 @@ def route_hook(
         if len(data) > HOOK_INPUT_LIMIT:
             return None
         payload = json.loads(data)
+        if binding and binding.startswith("base64:"):
+            binding = base64.b64decode(binding.removeprefix("base64:"), validate=True).decode()
         configuration = json.loads(binding) if binding else None
         if not isinstance(payload, dict) or not isinstance(configuration, dict):
             return None
