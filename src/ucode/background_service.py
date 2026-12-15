@@ -34,6 +34,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
@@ -48,6 +49,10 @@ from ucode.config_io import atomic_write_json, write_text_file
 from ucode.custom_oauth import CUSTOM_OAUTH_CLI_ENV_VAR
 from ucode.managed_files import OS, current_os
 from ucode.os_compatibility import subprocess_cross_os
+from ucode.os_compatibility.file_lock_cross_os import (
+    acquire_exclusive_file_lock,
+    release_file_lock,
+)
 
 MARKER = "# Managed by unity-gateway; do not edit."
 
@@ -365,6 +370,8 @@ LEGACY_SERVICES = (
 RENAMED_SERVICE = BackgroundService(label="com.databricks.ug-login", unit="ug-login.service")
 PORT_ENV = "UG_BACKGROUND_SERVICE_PORT"
 _RENAMED_PORT_ENV = "UG_LOGIN_SERVICE_PORT"
+# Claude's MDM relay uses a stable endpoint while other listeners keep the service's saved port.
+CLAUDE_RELAY_FIXED_PORT = 24863
 # Below every OS's ephemeral range (Linux 32768-60999, macOS and Windows 49152-65535).
 PORT_RANGE = range(20000, 32768)
 _RESERVED_PREFIX = "/ug-background/"
@@ -403,6 +410,8 @@ class Listener:
     exact_paths: list[str] = field(default_factory=list)
     # How `ug status` and `ug doctor` name it.
     display: str = ""
+    # A listener can share the service process while exposing a stable machine-managed endpoint.
+    fixed_port: int | None = None
 
     def serves(self, path: str) -> bool:
         return path.startswith(self.prefix) or path in self.exact_paths
@@ -410,6 +419,17 @@ class Listener:
 
 def config_path() -> Path:
     return config_io.APP_DIR / "background-service.json"
+
+
+@contextmanager
+def _configuration_lock():
+    config_io.APP_DIR.mkdir(parents=True, exist_ok=True)
+    with (config_io.APP_DIR / "background-service.lock").open("a+b") as lock_file:
+        acquire_exclusive_file_lock(lock_file)
+        try:
+            yield
+        finally:
+            release_file_lock(lock_file)
 
 
 def _renamed_config_path() -> Path:
@@ -533,9 +553,9 @@ def port() -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def url(path: str) -> str:
-    """The URL of ``path`` on the background service's port; raises RuntimeError before one is chosen."""
-    chosen = port()
+def url(path: str, *, port_number: int | None = None) -> str:
+    """Build a listener URL from its explicit port or the service's saved port."""
+    chosen = port_number if port_number is not None else port()
     if chosen is None:
         raise RuntimeError("ug's background service has no port yet.")
     return f"http://127.0.0.1:{chosen}{path}"
@@ -587,7 +607,11 @@ def _choose_port(saved: int | None) -> int:
     if saved is not None:
         return saved
     taken = _services_ports()
-    candidates = [candidate for candidate in PORT_RANGE if candidate not in taken]
+    candidates = [
+        candidate
+        for candidate in PORT_RANGE
+        if candidate not in taken and candidate != CLAUDE_RELAY_FIXED_PORT
+    ]
     random.shuffle(candidates)
     for candidate in candidates[:200]:
         if _bindable(candidate):
@@ -606,6 +630,8 @@ def _check(entry: Listener, others: Iterable[Listener]) -> None:
         raise ValueError(f"Listener {entry.name} can't serve below {_RESERVED_PREFIX}.")
     if not entry.entrypoint.startswith("ucode.") or entry.entrypoint.count(":") != 1:
         raise ValueError(f"Listener {entry.name} needs a ucode entry point.")
+    if entry.fixed_port is not None and not 1024 <= entry.fixed_port <= 65535:
+        raise ValueError(f"Listener {entry.name} needs a fixed port from 1024 to 65535.")
     for path in entry.exact_paths:
         if not path.startswith("/") or path.startswith(_RESERVED_PREFIX) or path == _HEALTH_PATH:
             raise ValueError(f"Listener {entry.name} can't serve the path {path}.")
@@ -631,65 +657,106 @@ def enable(entry: Listener, *, replaces: Iterable[str] = ()) -> int:
     """Register ``entry`` (replacing a listener of the same name, and the listeners named in
     ``replaces``, e.g. its earlier names) and make sure the service runs it. Returns the service's
     port. Raises RuntimeError when the service can't be set up."""
-    migrate_renamed()
-    config = _load()
-    current = {
-        name: data
-        for name, data in (config.get("listeners") or {}).items()
-        if name not in set(replaces)
-    }
-    others = [found for data in current.values() if (found := _listener(data)) is not None]
-    try:
-        _check(entry, others)
-    except ValueError as exc:
-        raise RuntimeError(str(exc)) from None
-    for other in others:
+    with _configuration_lock():
+        migrate_renamed()
+        config = _load()
+        replacing = set(replaces)
+        current = {
+            name: data
+            for name, data in (config.get("listeners") or {}).items()
+            if name not in replacing
+        }
+        others = [found for data in current.values() if (found := _listener(data)) is not None]
+        try:
+            _check(entry, others)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from None
+        registered = next((other for other in others if other.name == entry.name), None)
         if (
-            other.name != entry.name
-            and entry.host
-            and other.host
-            and entry.host.rstrip("/") == other.host.rstrip("/")
-            and entry.workspace_id
-            and other.workspace_id
-            and entry.workspace_id != other.workspace_id
+            registered is not None
+            and registered.fixed_port is not None
+            and entry.fixed_port is not None
+            and (
+                (registered.host or "").rstrip("/") != (entry.host or "").rstrip("/")
+                or registered.workspace_id != entry.workspace_id
+            )
         ):
             raise RuntimeError(
-                f"ug's background service already serves {other.name} for another workspace on "
-                f"{other.host}, and one process can select only one workspace per host. "
-                "Configure both for the same workspace."
+                f"ug's background service already serves {entry.name} for another workspace. "
+                "Refusing to retarget a relay that may still serve existing Claude sessions."
             )
-    chosen = _choose_port(port())
-    from ucode.managed_files import explicit_managed_writes
+        for other in others:
+            if (
+                other.name != entry.name
+                and entry.host
+                and other.host
+                and entry.host.rstrip("/") == other.host.rstrip("/")
+                and entry.workspace_id
+                and other.workspace_id
+                and entry.workspace_id != other.workspace_id
+            ):
+                raise RuntimeError(
+                    f"ug's background service already serves {other.name} for another workspace on "
+                    f"{other.host}, and one process can select only one workspace per host. "
+                    "Configure both for the same workspace."
+                )
+        chosen = _choose_port(port())
+        key = config.get("key")
+        main_state, main_served = probe_port(chosen)
+        if main_state == "other":
+            raise RuntimeError(
+                f"Another program holds 127.0.0.1:{chosen}, the port of ug's background service. "
+                f"Stop it, or set {PORT_ENV} to a free port."
+            )
+        listener_port = entry.fixed_port if entry.fixed_port is not None else chosen
+        if listener_port == chosen:
+            state, served = main_state, main_served
+        else:
+            state, served = probe_port(listener_port)
+            if state == "other":
+                raise RuntimeError(
+                    f"Another program holds 127.0.0.1:{listener_port}, the fixed endpoint for "
+                    f"{entry.name}. Stop it before starting the Claude subscription relay."
+                )
+        from ucode.managed_files import explicit_managed_writes
 
-    # Only `ug configure` records the shell's settings; a launch from another shell must not
-    # rewrite the service and restart every listener.
-    saved_env = config.get("env")
-    env = (
-        service_env() if explicit_managed_writes() or not isinstance(saved_env, dict) else saved_env
-    )
-    updated = {
-        **config,
-        "port": chosen,
-        "key": config.get("key") or secrets.token_urlsafe(32),
-        "env": env,
-        "listeners": {**current, entry.name: asdict(entry)},
-    }
-    changed = updated != config
-    if changed:
-        _save(updated)
-    state, served = probe()
-    if state == "other":
-        raise RuntimeError(
-            f"Another program holds 127.0.0.1:{chosen}, the port of ug's background service. Stop it, "
-            f"or set {PORT_ENV} to a free port."
+        # Only `ug configure` records the shell's settings; a launch from another shell must not
+        # rewrite the service and restart every listener.
+        saved_env = config.get("env")
+        env = (
+            service_env()
+            if explicit_managed_writes() or not isinstance(saved_env, dict)
+            else saved_env
         )
-    ensure(
-        SERVICE,
-        _service_argv(),
-        restart=changed or state == "stale" or entry.name not in served,
-        env=env,
-    )
-    return chosen
+        updated = {
+            **config,
+            "port": chosen,
+            "key": key if isinstance(key, str) else secrets.token_urlsafe(32),
+            "env": env,
+            "listeners": {**current, entry.name: asdict(entry)},
+        }
+        changed = updated != config
+        if changed:
+            _save(updated)
+        service_ready = main_state == "ours" and state == "ours" and entry.name in served
+        if changed or not service_ready or entry.fixed_port is None:
+            ensure(
+                SERVICE,
+                _service_argv(),
+                restart=changed
+                or main_state != "ours"
+                or state != "ours"
+                or entry.name not in served,
+                env=env,
+            )
+        if entry.fixed_port is not None:
+            result = wait_until_up(entry.name, port_number=entry.fixed_port)
+            if result not in ("ours", "stale"):
+                raise RuntimeError(
+                    f"ug's background service didn't start {entry.name} on fixed port "
+                    f"{entry.fixed_port}."
+                )
+        return chosen
 
 
 def _saved_env() -> dict[str, str] | None:
@@ -760,15 +827,12 @@ def _ug_version() -> str:
     return ug_version()
 
 
-def probe(*, timeout: float = 2.0) -> tuple[ProbeResult, frozenset[str]]:
-    """Whether this user's background service holds its port ("stale": from another ug version), and
-    the listeners it serves."""
+def probe_port(chosen: int, *, timeout: float = 2.0) -> tuple[ProbeResult, frozenset[str]]:
+    """Check whether ``chosen`` is this user's background service and which routes it serves."""
     import httpx
 
     config = _load()
-    chosen, key = port(), config.get("key")
-    if chosen is None or not isinstance(key, str):
-        return "down", frozenset()
+    key = config.get("key")
     nonce = secrets.token_hex(16)
     try:
         with httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False) as client:
@@ -780,18 +844,24 @@ def probe(*, timeout: float = 2.0) -> tuple[ProbeResult, frozenset[str]]:
                 renamed = client.get(
                     f"http://127.0.0.1:{chosen}{_RENAMED_HEALTH_PATH}", params={"nonce": nonce}
                 )
-                if _answered(renamed, key, nonce):
+                if isinstance(key, str) and _answered(renamed, key, nonce):
                     return "stale", _served(renamed)
     except (httpx.ConnectError, httpx.ConnectTimeout):
         # Windows retries a refused connection until the connect timeout.
         return "down", frozenset()
     except httpx.HTTPError:
         return "other", frozenset()
-    if not _answered(response, key, nonce):
+    if not isinstance(key, str) or not _answered(response, key, nonce):
         return "other", frozenset()
     return ("ours" if response.json().get("version") == _ug_version() else "stale"), _served(
         response
     )
+
+
+def probe(*, timeout: float = 2.0) -> tuple[ProbeResult, frozenset[str]]:
+    """Whether this user's background service holds its main port and the listeners it serves."""
+    chosen = port()
+    return probe_port(chosen, timeout=timeout) if chosen is not None else ("down", frozenset())
 
 
 def _answered(response: Any, key: str, nonce: str) -> bool:
@@ -813,12 +883,16 @@ def _served(response: Any) -> frozenset[str]:
     return frozenset(n for n in served if isinstance(n, str))
 
 
-def wait_until_up(name: str, *, timeout: float = 8.0) -> ProbeResult:
+def wait_until_up(
+    name: str, *, timeout: float = 8.0, port_number: int | None = None
+) -> ProbeResult:
     """Probe until the service answers and serves ``name``, or ``timeout`` passes; the last
     result ("down" while it doesn't serve ``name`` yet)."""
     deadline = time.monotonic() + timeout
     while True:
-        state, served = probe()
+        state, served = (
+            probe_port(port_number, timeout=min(2.0, timeout)) if port_number else probe()
+        )
         if state == "other" or (state != "down" and name in served):
             return state
         if time.monotonic() >= deadline:
@@ -833,7 +907,9 @@ def ensure_running(name: str) -> ProbeResult:
         migrate_renamed()
     except (OSError, RuntimeError):
         pass
-    state, served = probe()
+    entry = listener(name)
+    fixed_port = entry.fixed_port if entry is not None else None
+    state, served = probe_port(fixed_port) if fixed_port is not None else probe()
     if state == "other" or (state == "ours" and name in served):
         return state
     if listener(name) is None:
@@ -842,7 +918,7 @@ def ensure_running(name: str) -> ProbeResult:
         ensure(SERVICE, _service_argv(), restart=state != "down", env=_saved_env())
     except (OSError, RuntimeError, ValueError):
         return "down"
-    return wait_until_up(name)
+    return wait_until_up(name, port_number=fixed_port)
 
 
 def describe() -> list[tuple[str, str]]:
@@ -850,10 +926,12 @@ def describe() -> list[tuple[str, str]]:
     registered = listeners()
     if not registered:
         return []
-    state, served = probe()
-    where = f"127.0.0.1:{port()}"
     rows = []
     for name in sorted(registered):
+        entry = registered[name]
+        chosen = entry.fixed_port if entry.fixed_port is not None else port()
+        state, served = probe_port(chosen) if chosen is not None else ("down", frozenset())
+        where = f"127.0.0.1:{chosen}"
         label = registered[name].display or name
         if state == "other":
             rows.append((label, f"not served: another program holds {where}"))
@@ -1061,10 +1139,13 @@ def start(
     caller_allowed: Callable[[int, int], bool] | None = None,
 ) -> _Host:
     """Bind ``chosen`` and serve ``entries`` on it; a listener that fails to start is logged and
-    skipped, so the others still run. Raises OSError when the port is taken."""
+    skipped, so the others still run. Listeners with a different ``fixed_port`` are hosted by a
+    second socket in the same service process. Raises OSError when the port is taken."""
     # Bind first: with the port taken, no listener starts its token refreshers.
     host = _Host(("127.0.0.1", chosen), {}, key, caller_allowed)
     for entry in entries:
+        if entry.fixed_port is not None and entry.fixed_port != chosen:
+            continue
         try:
             host.routes[entry.name] = _Route(entry, _start_route(entry, chosen))
         except Exception as exc:  # noqa: BLE001 - one broken listener must not stop the others
@@ -1096,6 +1177,28 @@ def serve() -> None:
     if isinstance(env, dict):
         os.environ.update({str(name): str(value) for name, value in env.items()})
     host = start(registered.values(), chosen, key, log=lambda line: print(line, file=sys.stderr))
+    additional_ports = {
+        entry.fixed_port
+        for entry in registered.values()
+        if entry.fixed_port is not None and entry.fixed_port != chosen
+    }
+    for fixed_port in sorted(additional_ports):
+        fixed_entries = [entry for entry in registered.values() if entry.fixed_port == fixed_port]
+        try:
+            fixed_host = start(
+                fixed_entries,
+                fixed_port,
+                key,
+                log=lambda line: print(line, file=sys.stderr),
+            )
+        except OSError as exc:
+            print(
+                f"ug's background service couldn't bind fixed port {fixed_port}: "
+                f"{type(exc).__name__}: {exc}",
+                file=sys.stderr,
+            )
+            continue
+        threading.Thread(target=fixed_host.serve_forever, daemon=True).start()
     threading.current_thread().name = "ug-background-service"
     # The service manager stops this with SIGTERM, which exits without cleanup, and nothing needs it.
     host.serve_forever()

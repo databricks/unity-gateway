@@ -31,7 +31,7 @@ from pathlib import Path
 import tomlkit
 from rich.markup import escape
 
-from ucode import managed_files, ownership
+from ucode import background_service, managed_files, ownership
 from ucode.agents import claude as claude_agent
 from ucode.agents import codex as codex_agent
 from ucode.agents.codex_catalog import prepare_codex_catalog
@@ -182,7 +182,11 @@ def claude_family_pins(manifest: dict) -> dict[str, str]:
 
 
 def claude_ug_values(
-    manifest: dict, workspace: str, mcp_entries: dict[str, dict] | None = None
+    manifest: dict,
+    workspace: str,
+    mcp_entries: dict[str, dict] | None = None,
+    *,
+    relayed: bool = False,
 ) -> dict:
     """Everything UG writes into Claude's managed file: gateway and feature requirements.
 
@@ -200,6 +204,15 @@ def claude_ug_values(
         profile=None,
         provider=provider,
         provider_models=pins if provider else None,
+        relayed=relayed,
+        relayed_base_url=(
+            background_service.url(
+                claude_agent.CLAUDE_RELAY_PATH,
+                port_number=claude_agent.CLAUDE_RELAY_FIXED_PORT,
+            )
+            if relayed
+            else None
+        ),
         parent_schema=location,
         static_models=managed_static_models(manifest, "claude"),
         otel_tracing=managed_otel_tracing_enabled(manifest, "claude"),
@@ -230,11 +243,13 @@ def build_claude(
     workspace: str,
     mcp_entries: dict[str, dict] | None = None,
     mcp_names: set[str] | None = None,
+    *,
+    relayed: bool = False,
 ) -> ownership.Composed:
     """``mcp_names`` are the MCP servers ug registers for Claude anywhere, which an admin's
     ``allowedMcpServers`` must admit."""
     native = claude_native_settings(_agent_entry(manifest, "claude"))
-    ug_values = claude_ug_values(manifest, workspace, mcp_entries)
+    ug_values = claude_ug_values(manifest, workspace, mcp_entries, relayed=relayed)
     allowlist = (native or {}).get(claude_agent.CLAUDE_ALLOWED_MCP_SERVERS_KEY)
     if isinstance(allowlist, list):
         # Claude Code blocks a server missing from the allowlist, and admins can't be expected to
@@ -815,6 +830,7 @@ def plan_agents(
     *,
     claude_mcp_names: set[str] | None = None,
     get_token: Callable[[], str] | None = None,
+    relayed_agents: set[str] | None = None,
 ) -> list[AgentPlan]:
     previously_written = set(((previous_state or {}).get("agents") or {}).keys())
     enabled = manifest.get("enabled_agents") or {}
@@ -836,7 +852,11 @@ def plan_agents(
                     EXIT_USAGE, "This platform has no machine-wide Claude Code settings file."
                 )
             composed = build_claude(
-                manifest, workspace, mcp_entries.get("claude"), claude_mcp_names
+                manifest,
+                workspace,
+                mcp_entries.get("claude"),
+                claude_mcp_names,
+                relayed="claude" in (relayed_agents or set()),
             )
             path = agent_paths("claude")[0]
             # The recipe mod's files, installed before the settings that name them: the managed
@@ -1225,8 +1245,15 @@ def run(
             agents = list(MANAGED_AGENTS)
 
     enabled = manifest.get("enabled_agents") or {}
-    if token is not None:
-        _reject_relayed_services(manifest, [a for a in agents if a in enabled], host, token)
+    relayed_agents = set()
+    provider_agents = [
+        agent for agent in agents if agent in enabled and managed_provider_service(manifest, agent)
+    ]
+    if provider_agents:
+        token = token if token is not None else sign_in(host, profile)
+        relayed_agents = _reject_relayed_services(
+            manifest, [a for a in agents if a in enabled], host, token
+        )
     mcp_entries: dict[str, dict[str, dict]] = {"claude": {}, "codex": {}}
     claude_mcp_names: set[str] = set()
     if any(agent in enabled for agent in agents):
@@ -1258,6 +1285,7 @@ def run(
             previous,
             claude_mcp_names=claude_mcp_names,
             get_token=(lambda: token) if token is not None else None,
+            relayed_agents=relayed_agents,
         )
     except ValueError as exc:
         raise ManagedRunError(EXIT_USAGE, str(exc)) from exc
@@ -1315,22 +1343,30 @@ def run(
     print_report(plans, dry_run=False)
 
 
-def _reject_relayed_services(manifest: dict, agents: list[str], host: str, token: str) -> None:
-    """Refuse a model provider service that relays a subscription: each developer signs in to it
-    through a local proxy, which machine-wide files can't express."""
+def _reject_relayed_services(manifest: dict, agents: list[str], host: str, token: str) -> set[str]:
+    """Resolve subscription-relay providers, keeping unsupported agents fail-closed."""
+    relayed_agents = set()
     for agent in agents:
         service_name = managed_provider_service(manifest, agent)
         if not service_name:
             continue
-        service, _reason = get_model_provider_service(service_name, host, token)
-        if service is not None and service.get("relayed"):
+        service, reason = get_model_provider_service(service_name, host, token)
+        if service is None and agent == "claude":
+            raise ManagedRunError(
+                EXIT_FETCH,
+                f"Could not verify whether model provider service '{service_name}' relays a "
+                f"subscription: {reason or 'the service was not returned'}.",
+            )
+        if service is not None and service.get("relayed") and agent == "claude":
+            relayed_agents.add(agent)
+        elif service is not None and service.get("relayed"):
             raise ManagedRunError(
                 EXIT_USAGE,
                 f"Model provider service '{service_name}' relays a subscription, which each "
-                "developer signs in to themselves, so `ug configure --global` can't write it "
-                "machine-wide. Use a model provider service with an API key, or have developers "
-                "run `ug configure`.",
+                "developer signs in to themselves, and this agent has no supported fixed-port "
+                "subscription relay. Use a provider with an API key.",
             )
+    return relayed_agents
 
 
 def _snapshot(actions: dict[Path, str]) -> dict[Path, str | None]:

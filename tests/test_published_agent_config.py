@@ -110,6 +110,34 @@ class TestClaudeFile:
         assert "availableModels" not in doc
         assert "enforceAvailableModels" not in doc
 
+    def test_relayed_provider_uses_fixed_managed_endpoint_without_gateway_helper(self):
+        manifest = _manifest(
+            _raw_config(
+                claude_config={
+                    "models": {"model_provider_service": "main.relay.sub"},
+                    "claude_code": {
+                        "managed_settings": {
+                            "apiKeyHelper": "unrelated-helper",
+                            "env": {
+                                "ANTHROPIC_BASE_URL": "https://unrelated.example",
+                                "ANTHROPIC_API_KEY": "unrelated-key",
+                                "ANTHROPIC_AUTH_TOKEN": "unrelated-token",
+                            },
+                        }
+                    },
+                }
+            )
+        )
+
+        doc = machine.build_claude(manifest, WS, relayed=True).doc
+
+        assert "apiKeyHelper" not in doc
+        assert doc["env"]["ANTHROPIC_BASE_URL"] == (
+            f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        )
+        assert doc["env"]["ANTHROPIC_API_KEY"] == ""
+        assert doc["env"]["ANTHROPIC_AUTH_TOKEN"] == ""
+
     def test_admin_allow_list_passes_through_with_model_sources(self):
         admin_allow_list = ["system.ai.claude-sonnet-5", "system.ai.claude-opus-5"]
         manifest = _manifest(
@@ -1129,7 +1157,7 @@ class TestRun:
         start = lines.index("Claude Code: would write")
         assert lines[start + 1 : start + 4] == [
             f"  {claude.managed_settings_path()}",
-            "    [skipped] apiKeyHelper — Runs `ug auth-token`, which signs in as the developer.",
+            "    [skipped] apiKeyHelper — Runs `ug auth-token` for Databricks sign-in; omitted for a Claude subscription relay.",
             "    [applied] a",
         ]
         codex_start = lines.index("Codex: would write")
@@ -1550,20 +1578,53 @@ class TestGlobalCli:
         assert managed_files_mod.SKIP_OS_SETTINGS_ENV in result.output
         assert written == {}
 
-    @pytest.mark.parametrize("agent", ["claude", "codex"])
-    def test_a_relayed_provider_service_is_rejected_before_any_write(
-        self, monkeypatch, writes, global_cli, agent
+    def test_a_relayed_claude_provider_is_written_with_fixed_subscription_auth(
+        self, monkeypatch, writes, global_cli
     ):
         written, _ = writes
-        config = {"models": {"model_provider_service": "main.relay.sub"}}
-        raw = _raw_config(**{f"{agent}_config": config})
+        config = {
+            "models": {"model_provider_service": "main.relay.sub"},
+            "claude_code": {
+                "managed_settings": {
+                    "apiKeyHelper": "unrelated-helper",
+                    "env": {"ANTHROPIC_BASE_URL": "https://unrelated.example"},
+                }
+            },
+        }
+        raw = _raw_config(claude_config=config)
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
         monkeypatch.setattr(
             machine,
             "get_model_provider_service",
             lambda name, host, token: ({"name": name, "relayed": True}, None),
         )
-        result = _configure("--agents", agent)
+
+        result = _configure("--agents", "claude")
+
+        assert result.exit_code == 0, result.output
+        managed = json.loads(written[claude.managed_settings_path()])
+        assert "apiKeyHelper" not in managed
+        assert managed["env"]["ANTHROPIC_BASE_URL"] == (
+            f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        )
+        assert (
+            "Databricks-Model-Provider-Service: main.relay.sub"
+            in managed["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        )
+        assert "unrelated.example" not in json.dumps(managed)
+
+    def test_a_relayed_codex_provider_is_rejected_before_any_write(
+        self, monkeypatch, writes, global_cli
+    ):
+        written, _ = writes
+        raw = _raw_config(codex_config={"models": {"model_provider_service": "main.relay.sub"}})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        monkeypatch.setattr(
+            machine,
+            "get_model_provider_service",
+            lambda name, host, token: ({"name": name, "relayed": True}, None),
+        )
+        result = _configure("--agents", "codex")
         assert result.exit_code == machine.EXIT_USAGE, result.output
         assert "relays a subscription" in " ".join(result.output.split())
         assert written == {}

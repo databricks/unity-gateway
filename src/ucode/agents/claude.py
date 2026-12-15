@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 
 from rich.markup import escape
 
-from ucode import managed_resolve, metrics
+from ucode import background_service, managed_resolve, metrics
 from ucode.config_io import (
     APP_DIR,
     ToolSpec,
@@ -100,6 +100,7 @@ from ucode.managed_files import (
     managed_writes_allowed,
     mark_managed_file_verified,
     plan_settings_passthrough,
+    published_agent_config_marker,
     published_agent_config_used,
     read_managed_file,
     reconcile_managed_file,
@@ -145,6 +146,7 @@ from ucode.state import (
     CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY,
     MANAGED_OVERLAY_KEY,
     is_tool_managed,
+    load_full_state,
     mark_tool_managed,
     save_state,
 )
@@ -156,8 +158,12 @@ from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     WORKSPACE_ID_ENV_VAR,
     mcp_entry_matches_workspace,
+    pin,
+    split_workspace_key,
+    state_workspace_key,
     workspace_headers,
     workspace_id_args,
+    workspace_key,
 )
 
 from .args import LaunchOptions, has_explicit_model_arg
@@ -166,6 +172,9 @@ from .request_tags import request_tags_header_value
 GATEWAY_MODEL_DISCOVERY_ENV_VAR = "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY"
 # If set, Claude Code launches in headless mode instead of the interactive login flow.
 CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
+CLAUDE_RELAY_LISTENER = "claude-subscription-relay"
+CLAUDE_RELAY_PATH = "/claude-subscription-relay"
+CLAUDE_RELAY_FIXED_PORT = background_service.CLAUDE_RELAY_FIXED_PORT
 # The session's configured default model, empty when none resolves: the recipe mod reads it
 # to tell a ug launch from a foreign one and to report `default_model` for it.
 CLAUDE_DEFAULT_MODEL_ENV_VAR = "UG_CLAUDE_DEFAULT_MODEL"
@@ -725,9 +734,32 @@ def _managed_relayed_conflicts(path: Path) -> list[str]:
     return conflicts
 
 
+def _relay_conflicts_not_written_by_ug(path: Path, conflicts: list[str]) -> list[str]:
+    """Keep relay auth conflicts unless the live value is still ug's last managed write."""
+    snapshots = managed_file_snapshots("claude", _parse_managed_settings)
+    last_applied = snapshots.last_applied_by_ug
+    if not conflicts or last_applied is None:
+        return conflicts
+    text = read_managed_file(path)
+    if text is None:
+        return conflicts
+    try:
+        existing = _parse_managed_settings(text)
+    except RuntimeError:
+        return conflicts
+    return [
+        conflict
+        for conflict in conflicts
+        if _settings_path_value(existing, conflict.split("."))
+        != _settings_path_value(last_applied, conflict.split("."))
+    ]
+
+
 def relayed_proxy_base_url(state: dict) -> str:
     """Loopback base URL for the relayed refresh proxy, allocating a free port
     on first call and caching it in state so config and launch agree."""
+    if state.get("claude_relay_fixed_port") == CLAUDE_RELAY_FIXED_PORT:
+        return background_service.url(CLAUDE_RELAY_PATH, port_number=CLAUDE_RELAY_FIXED_PORT)
     port = state.get("relayed_proxy_port")
     if not isinstance(port, int):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -735,6 +767,15 @@ def relayed_proxy_base_url(state: dict) -> str:
             port = sock.getsockname()[1]
         state["relayed_proxy_port"] = port
     return f"http://{LOOPBACK_HOST}:{port}"
+
+
+def _fixed_relay_required(state: dict) -> bool:
+    return (
+        machine_wide_only()
+        or published_agent_config_used()
+        or managed_settings_skipped()
+        or managed_file_scope(state, "claude") == "machine"
+    )
 
 
 def _web_search_mcp_entry(
@@ -1950,11 +1991,12 @@ def write_tool_config(
     passes them explicitly (see ``managed_model_inputs``).
     """
     external_search = external_provider_selected()
-    if relayed and machine_wide_only():
-        raise RuntimeError(
-            "`ug configure --global` can't configure a Claude subscription relay: it runs only "
-            "through per-user settings. Run `ug configure` without --global."
-        )
+    fixed_relay = relayed and _fixed_relay_required(state)
+    if fixed_relay:
+        state["claude_relay_fixed_port"] = CLAUDE_RELAY_FIXED_PORT
+        state.pop("relayed_proxy_port", None)
+    else:
+        state.pop("claude_relay_fixed_port", None)
     # Back up only a file that predates ucode's management of the tool. A
     # re-configure would otherwise snapshot ucode's own generated file, and
     # revert would restore that snapshot instead of deleting the file.
@@ -2031,6 +2073,8 @@ def write_tool_config(
         [list(path) for path in CLAUDE_OTEL_TRACE_PATHS] if should_write_tracing_settings else []
     )
     managed_file_keys = list(managed_keys)
+    if fixed_relay and ["apiKeyHelper"] not in managed_file_keys:
+        managed_file_keys.append(["apiKeyHelper"])
     for path in (
         [[key] for key in stale_picker_keys]
         + [["env", key] for key in CLAUDE_MANAGED_MODEL_ENV_KEYS]
@@ -2368,6 +2412,7 @@ def write_tool_config(
     else:
         state.pop("claude_relayed", None)
         state.pop("relayed_proxy_port", None)
+        state.pop("claude_relay_fixed_port", None)
     if relayed and not (provider or parent_schema):
         state[CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY] = True
     else:
@@ -2867,9 +2912,10 @@ def _reconcile_managed_settings(
     for a static managed list and removes the picker keys it previously wrote when it no longer
     manages one, leaving an administrator's own picker untouched.
 
-    Relayed launches are skipped: they depend on a per-session loopback refresh proxy that only runs
-    during `ucode claude`, so a bare `claude` could not reach the gateway anyway. Returns True when
-    the managed file was created or updated.
+    Dynamic relayed launches are skipped because their loopback proxy only runs during
+    `ucode claude`. A fixed relay is safe to publish because the per-user background service owns
+    its endpoint independently of any one Claude session. Returns True when the managed file was
+    created or updated.
     """
     if managed_settings_skipped():
         # Opted out: trust whatever OS-managed file exists and leave it untouched.
@@ -2891,8 +2937,11 @@ def _reconcile_managed_settings(
             f"Refusing to use Claude Code managed settings through symlink {path}. Replace it "
             "with a regular file or contact your administrator."
         )
+    fixed_relay = _fixed_relay_required(state)
     if relayed:
         conflicts = _managed_relayed_conflicts(path)
+        if fixed_relay:
+            conflicts = _relay_conflicts_not_written_by_ug(path, conflicts)
         if conflicts:
             raise RuntimeError(
                 "Claude subscription relay cannot start because enterprise managed settings "
@@ -2900,8 +2949,9 @@ def _reconcile_managed_settings(
                 "those entries or use standard Databricks authentication. If ucode previously "
                 "created them, run `ug revert` first."
             )
-        mark_managed_file_verified(state, "claude", path, scope="relay-compatible")
-        return False
+        if not fixed_relay:
+            mark_managed_file_verified(state, "claude", path, scope="relay-compatible")
+            return False
 
     current_text = read_managed_file(path)
     try:
@@ -3678,7 +3728,34 @@ def _refresh_gateway_models_cache(
 
 @contextmanager
 def _relayed_proxy(state: dict) -> Iterator[None]:
-    """Keep the subscription refresh proxy alive for the whole Claude session."""
+    """Keep a session relay alive, or register the shared MDM listener."""
+    if state.get("claude_relay_fixed_port") == CLAUDE_RELAY_FIXED_PORT:
+        workspace_key_value = state_workspace_key(state)
+        if not workspace_key_value:
+            raise RuntimeError("Claude subscription relay has no configured workspace.")
+        marker = published_agent_config_marker()
+        if marker is not None and marker.get("workspace") != workspace_key_value:
+            raise RuntimeError(
+                "Claude subscription relay workspace does not match the machine-managed "
+                "configuration; re-run `ug configure --global` for this workspace."
+            )
+        _ensure_subscription_login()
+        host, workspace_id = split_workspace_key(workspace_key_value)
+        entry = background_service.Listener(
+            CLAUDE_RELAY_LISTENER,
+            f"{CLAUDE_RELAY_PATH}/",
+            "ucode.agents.claude:claude_relay_route",
+            {"host": host, "workspace_id": workspace_id},
+            strip_prefix=True,
+            host=host,
+            workspace_id=workspace_id,
+            display="Claude subscription relay",
+            fixed_port=CLAUDE_RELAY_FIXED_PORT,
+        )
+        background_service.enable(entry)
+        yield
+        return
+
     _ensure_subscription_login()
     workspace = state["workspace"]
     port = state.get("relayed_proxy_port")
@@ -3716,6 +3793,56 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
         server.shutdown()
         server.server_close()
         client.close()
+
+
+def claude_relay_route(args: dict, port: int) -> object:
+    """Build Claude's shared MDM relay from this user's saved workspace credentials."""
+    host, workspace_id = args.get("host"), args.get("workspace_id")
+    if not isinstance(host, str) or not host:
+        raise RuntimeError("Claude subscription relay workspace settings are unreadable.")
+    key = workspace_key(host, workspace_id if isinstance(workspace_id, str) else None)
+
+    def saved_state() -> dict:
+        workspaces = load_full_state().get("workspaces")
+        state = workspaces.get(key) if isinstance(workspaces, dict) else None
+        if not isinstance(state, dict) or state.get("workspace") != host:
+            raise RuntimeError(
+                "Claude subscription relay has no saved configuration for this workspace."
+            )
+        if state_workspace_key(state) != key:
+            raise RuntimeError(
+                "Claude subscription relay workspace selection changed; re-run `ug claude`."
+            )
+        return state
+
+    state = saved_state()
+    workspace = state["workspace"]
+    if workspace_id:
+        pin(host, workspace_id)
+
+    def token_provider(force_refresh: bool) -> str:
+        current_state = saved_state()
+        profile = state_cli_profile(current_state)
+
+        def profile_token(refresh: bool) -> str:
+            return get_databricks_token(workspace, profile, force_refresh=refresh)
+
+        return background_service.listener_token(current_state, profile_token)(force_refresh)
+
+    from ucode import gateway_proxy
+
+    def routes_to_subscription_relay(model: str, token: str) -> bool:
+        return model_services_need_subscription_relay(workspace, token, [model])
+
+    server, _cache, _client = gateway_proxy.start_relay_proxy(
+        workspace,
+        token_provider,
+        port,
+        fallback_on_bind_error=False,
+        routes_to_subscription_relay=routes_to_subscription_relay,
+        bind=False,
+    )
+    return server
 
 
 def _launch_relayed(

@@ -185,8 +185,8 @@ Check the tables for the `ug` version that your fleet runs.
 
 | Key | Class | Feature | Written by Unity Gateway | Value | Note |
 | --- | --- | --- | --- | --- | --- |
-| `apiKeyHelper` | Reserved |  | Yes |  | Runs `ug auth-token`, which signs in as the developer. |
-| `env.ANTHROPIC_BASE_URL` | Reserved |  | Yes |  | The AI Gateway endpoint. |
+| `apiKeyHelper` | Reserved |  | Yes |  | Runs `ug auth-token` for Databricks sign-in; omitted for a Claude subscription relay. |
+| `env.ANTHROPIC_BASE_URL` | Reserved |  | Yes |  | The AI Gateway endpoint, or the fixed per-user loopback endpoint for a Claude subscription relay. |
 | `env.ANTHROPIC_CUSTOM_HEADERS` | Reserved |  | Yes |  | Use `http_headers` in the agent configuration. |
 | `env.CLAUDE_CODE_USE_GATEWAY` | Reserved |  | Yes |  | Routes Claude Code through the gateway. |
 | `env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS` | Reserved |  | Yes |  | It matches the token lifetime. |
