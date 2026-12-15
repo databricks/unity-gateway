@@ -122,9 +122,19 @@ def _load_resolver(path: Path) -> Any:
     return module
 
 
-def enabled() -> bool:
-    """Whether the user opted into the attachment resolver."""
-    value = os.environ.get(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "")
+def enabled(agent: str) -> bool:
+    """Whether this session opted into the attachment resolver.
+
+    Read like the sibling routing flags: version presets keep it off, and the
+    inherited environment or a session override turns it on.
+    """
+    from ucode.smart_routing.session_env import effective_environment
+
+    try:
+        environment = effective_environment(agent=agent)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        return False
+    value = environment.get(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "")
     return value.strip().lower() in TRUE_ENV_VALUES
 
 
@@ -158,6 +168,7 @@ def routing_payload(
     session_id: Any = None,
     parent_session_id: Any = None,
     *,
+    agent: str,
     budget: float | None = None,
 ) -> dict[str, Any] | None:
     """The attachment payload for one routing call, or ``None``.
@@ -168,7 +179,7 @@ def routing_payload(
     A resolver that hangs past the join is abandoned and routing continues
     without the payload.
     """
-    if not enabled() or (budget is not None and budget <= 0):
+    if (budget is not None and budget <= 0) or not enabled(agent):
         return None
     path = _resolver_path()
     if not _is_file(path):
@@ -201,7 +212,7 @@ def routing_payload(
         return None
     thread.join(wait)
     if thread.is_alive():
-        _record_fallback("the resolver did not answer within its budget")
+        _record_fallback("the resolver timed out within its budget")
         return None
     return result.get("payload")
 
@@ -214,7 +225,12 @@ def _record_fallback(reason: str) -> None:
 
 
 def routing_payload_within(
-    timeout: float, prompt: str, session_id: Any = None, parent_session_id: Any = None
+    timeout: float,
+    prompt: str,
+    session_id: Any = None,
+    parent_session_id: Any = None,
+    *,
+    agent: str,
 ) -> tuple[dict[str, Any] | None, float]:
     """The payload and the request timeout left once resolving it took its share.
 
@@ -222,8 +238,8 @@ def routing_payload_within(
     of the routing request's own timeout instead of adding to it. Without a
     resolver the timeout is returned unchanged.
     """
-    if not enabled() or not _is_file(_resolver_path()):
+    if not enabled(agent) or not _is_file(_resolver_path()):
         return None, timeout
     started = time.monotonic()
-    payload = routing_payload(prompt, session_id, parent_session_id)
+    payload = routing_payload(prompt, session_id, parent_session_id, agent=agent)
     return payload, max(1.0, timeout - (time.monotonic() - started))

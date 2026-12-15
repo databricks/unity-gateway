@@ -58,10 +58,15 @@ SMART_ROUTING_ENV_KEYS = (
     ROUTER_POLICIES_VERSION_ENV_VAR,
 )
 # Every key a smart-routing version may set: the session-visible flags plus the
-# per-prompt-route revision flag, which version validation, session overrides,
+# revision- and session-scoped flags (the per-prompt route and the attachment-context
+# opt-in), which version validation, session overrides,
 # restoration, and the native mod's setters must all carry while the routing-off
 # toggle's wholesale clear keeps writing exactly the eight session-visible keys.
-SMART_ROUTING_CONFIG_KEYS = (*SMART_ROUTING_ENV_KEYS, ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR)
+SMART_ROUTING_CONFIG_KEYS = (
+    *SMART_ROUTING_ENV_KEYS,
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
+)
 # The orchestrator's root model and price cache stay out of SMART_ROUTING_ENV_KEYS:
 # they are launch-scoped values the launcher derives per session (never presets, and
 # never inherited by a child agent's launch, which derives its own), so each launch

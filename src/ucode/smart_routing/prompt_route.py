@@ -223,7 +223,10 @@ def prompt_route_decision(
     # The optional resolver never takes the time routes:select needs, so a slow one
     # costs only the payload, never the routing decision.
     attachments = routing_payload(
-        prompt, payload.get("session_id"), budget=remaining - MIN_ROUTE_REQUEST_S
+        prompt,
+        payload.get("session_id"),
+        agent=agent,
+        budget=remaining - MIN_ROUTE_REQUEST_S,
     )
     remaining = deadline - time.monotonic()
     if remaining <= 0:

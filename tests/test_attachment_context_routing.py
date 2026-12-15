@@ -345,6 +345,26 @@ class TestPayloadDegradation:
         assert body["route_selector"] == {"router_name": routing.ROUTER_NAME}
         assert recorded_calls(tmp_path) == []
 
+    def test_version_presets_keep_it_off_and_a_session_override_turns_it_on(
+        self, monkeypatch, tmp_path
+    ):
+        from ucode.smart_routing import config, session_env
+
+        monkeypatch.setenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "1")
+        assert attachment_context.enabled(AGENT_CLAUDE)
+
+        # A version preset owns the flag, so an inherited value no longer applies.
+        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V0)
+        assert not attachment_context.enabled(AGENT_CLAUDE)
+
+        # Session overrides apply after the version, so a session can opt in.
+        controls: dict[str, str] = {}
+        session_env.start_session(controls, directory=tmp_path)
+        for key, value in controls.items():
+            monkeypatch.setenv(key, value)
+        session_env.set_session_environment({ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1"})
+        assert attachment_context.enabled(AGENT_CLAUDE)
+
     def test_absent_resolver_leaves_the_body_unchanged(self, monkeypatch):
         body = claude_first_prompt(monkeypatch)
 
@@ -377,9 +397,9 @@ class TestPayloadDegradation:
         install_resolver(monkeypatch, tmp_path, resolver)
         monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.1)
 
-        assert attachment_context.routing_payload("first") is None
-        assert attachment_context.routing_payload("second") is None
-        assert attachment_context.routing_payload("third") is None
+        assert attachment_context.routing_payload("first", agent=AGENT_CLAUDE) is None
+        assert attachment_context.routing_payload("second", agent=AGENT_CLAUDE) is None
+        assert attachment_context.routing_payload("third", agent=AGENT_CLAUDE) is None
 
         alive = [t for t in threading.enumerate() if t.name == "attachment-context-resolver"]
         assert len(alive) == 1
@@ -653,7 +673,7 @@ class TestPayloadPrivacy:
                 CODEX_MODELS,
                 log=logged.append,
                 attachment_context=attachment_context.routing_payload(
-                    "review https://example.com/pr/1"
+                    "review https://example.com/pr/1", agent=AGENT_CODEX
                 ),
             )
 

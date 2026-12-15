@@ -224,7 +224,7 @@ def route_pre_tool_use(
             # child's Codex session is not born yet, so the routing hook's
             # session id is the parent the child inherits items from.
             attachments, request_timeout = routing_payload_within(
-                timeout, task, None, payload.get("session_id")
+                timeout, task, None, payload.get("session_id"), agent=AGENT_CODEX
             )
             decision, reason = request_routing_decision(
                 workspace,

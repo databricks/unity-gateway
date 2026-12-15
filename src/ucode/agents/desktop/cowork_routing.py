@@ -438,7 +438,7 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
         # the parent the child inherits items from. The resolver's time comes
         # out of the request timeout.
         attachments, request_timeout = routing_payload_within(
-            ROUTE_TIMEOUT_SECONDS, task, None, payload.get("session_id")
+            ROUTE_TIMEOUT_SECONDS, task, None, payload.get("session_id"), agent=AGENT_CLAUDE
         )
         decision, selection_error = routing.select_route(
             config["workspace"],
