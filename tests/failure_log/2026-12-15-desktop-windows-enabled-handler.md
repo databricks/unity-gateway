@@ -1,6 +1,6 @@
 - date: 2026-12-15
 - test: `tests/test_codex_desktop_windows_hook.py::test_enabled_windows_hook_routes_through_generated_command`
-- kind: pending investigation
+- kind: caught regression
 - PR: #2231
 
 Windows CI run 49653059192 returned empty output from the enabled generated command. The test now compares a direct real dispatcher invocation with the generated shell invocation to distinguish eligibility/transport failure from Windows shell argument handling. Both must route successfully.
@@ -15,4 +15,4 @@ Run 49656854246 located the error at decoding the binding argument. Click expand
 
 Run 49657838189 confirmed direct dispatch and its loopback selection now work, while the generated PowerShell command still fails before the request. Encode native arguments for PowerShell's Windows command-line parsing and recognize the exact old handler for migration; Windows validation remains pending.
 
-Run 49659138780 showed the attempted escaping split arguments, breaking three Windows cases. The Windows command now carries the binding as base64 through the existing option; both exact previous handler forms remain recognizable for migration. Native validation remains pending.
+Run 49659138780 showed the attempted escaping split arguments, breaking three Windows cases. The Windows command now carries the binding as base64 through the existing option; both exact previous handler forms remain recognizable for migration. Windows shard 47 passed in run 49660301148.
