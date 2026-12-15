@@ -14186,6 +14186,7 @@ class TestForceAgentConfigCli:
 
         with (
             patch("ucode.cli.configure_workspace_command", side_effect=fake_configure),
+            patch("ucode.cli.install_databricks_cli"),
             patch("ucode.cli.save_requested_mdm_os"),
             patch("ucode.cli.save_config_scope"),
         ):
@@ -14207,6 +14208,7 @@ class TestForceAgentConfigCli:
         with (
             patch("ucode.cli.configure_workspace_command", side_effect=record),
             patch("ucode.cli._configure_global_from_agent_config", side_effect=record),
+            patch("ucode.cli.install_databricks_cli"),
             patch("ucode.cli.save_requested_mdm_os"),
             patch("ucode.cli.save_config_scope"),
         ):
