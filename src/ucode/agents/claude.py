@@ -1869,15 +1869,16 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
     conflicts = _relay_blocking_managed_settings()
     if conflicts:
         if configuring:
-            hint = (
-                "Ask your administrator to remove those entries."
+            admin_hint = (
+                " Ask your administrator to remove those entries."
                 if managed_settings_skipped()
-                else "If ug created them, run `ug revert`, then `ug configure`."
+                else ""
             )
             print_note(
                 f"{', '.join(relay_backed)} need your Claude subscription, but Claude Code's "
                 f"managed settings define {', '.join(conflicts)}, so ug keeps Databricks "
-                f"authentication. {hint}"
+                f"authentication.{admin_hint}"
+                f"{_managed_relay_conflict_revert_hint(then_configure=True)}"
             )
         return False
     return True
@@ -2848,6 +2849,24 @@ def _warn_unrecorded_allow_list(merged: dict, snapshots: ManagedFileSnapshots) -
         )
 
 
+def _managed_relay_conflict_revert_hint(*, then_configure: bool = False) -> str:
+    """How to clear relay-blocking managed entries ug may have written, shared by the configure
+    note and the launch error so they agree. Empty under a published-config marker: those entries
+    come from the administrator's managed run, and reverting would remove the fleet's config."""
+    if not managed_settings_skipped():
+        if then_configure:
+            return " If ug created them, run `ug revert`, then `ug configure`."
+        return " If ucode previously created them, run `ug revert` first."
+    if published_agent_config_used():
+        return ""
+    if current_os() is OS.WINDOWS:
+        return (
+            " If ug wrote them, an administrator can remove them with `ug revert` from an "
+            "elevated terminal (Run as administrator)."
+        )
+    return " If ug wrote them, an administrator can remove them with `sudo ug revert`."
+
+
 def _raise_if_managed_relayed_conflicts(path: Path, *, skipped: bool) -> None:
     try:
         conflicts = _managed_relayed_conflicts(path)
@@ -2858,19 +2877,7 @@ def _raise_if_managed_relayed_conflicts(path: Path, *, skipped: bool) -> None:
         raise
     if not conflicts:
         return
-    if skipped:
-        revert_hint = (
-            ""
-            if published_agent_config_used()
-            else (
-                " If ug wrote them, an administrator can remove them with `ug revert` from an "
-                "elevated terminal (Run as administrator)."
-                if current_os() is OS.WINDOWS
-                else " If ug wrote them, an administrator can remove them with `sudo ug revert`."
-            )
-        )
-    else:
-        revert_hint = " If ucode previously created them, run `ug revert` first."
+    revert_hint = _managed_relay_conflict_revert_hint()
     raise RuntimeError(
         "Claude subscription relay cannot start because enterprise managed settings "
         f"define {', '.join(conflicts)} at {path}. Ask your administrator to remove "

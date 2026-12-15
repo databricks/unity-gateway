@@ -907,6 +907,25 @@ class TestStaticModelsNeedSubscriptionRelay:
         assert "apiKeyHelper" in out
         assert "ug revert" in out
 
+    @pytest.mark.parametrize("skip_mode", ["env", "user-scope", "published-marker"])
+    def test_skipped_configure_note_and_launch_error_give_the_same_revert_hint(
+        self, monkeypatch, capsys, tmp_path, skip_mode
+    ):
+        path = tmp_path / "managed-settings.json"
+        path.write_text(json.dumps({"apiKeyHelper": "ug auth-token"}), encoding="utf-8")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
+        monkeypatch.setattr(claude, "current_os", lambda: managed_files.OS.LINUX)
+        monkeypatch.setattr(claude, "_relay_blocking_managed_settings", lambda: ["apiKeyHelper"])
+        TestRelayBlockingManagedSettings._enable_skip(monkeypatch, skip_mode)
+        self._relay_backed(monkeypatch)
+        assert not claude.static_models_need_subscription_relay(dict(self._STATE), configuring=True)
+        note = " ".join(capsys.readouterr().out.split())
+        with pytest.raises(RuntimeError) as exc_info:
+            claude._reconcile_managed_settings({}, lambda base: base, [], True, [])
+        offers_revert = skip_mode != "published-marker"
+        assert ("sudo ug revert" in note) is offers_revert
+        assert ("sudo ug revert" in str(exc_info.value)) is offers_revert
+
     def test_configure_saves_the_result_and_launch_reuses_it(self, monkeypatch):
         looked_up = self._relay_backed(monkeypatch)
         state = dict(self._STATE)
