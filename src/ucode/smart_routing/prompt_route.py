@@ -39,6 +39,8 @@ PROMPT_HOOK_TIMEOUT_S = 35.0
 # the launch's own 20 s Claude-side selection budget, whatever the refresh left of the
 # hook's deadline — a slow routes:select blocks the turn for that long and no longer.
 ROUTE_SELECTION_TIMEOUT_S = 20.0
+# The least time the routing request keeps when the attachment resolver runs first.
+MIN_ROUTE_REQUEST_S = 5.0
 # The grace a killed refresh child gets between terminate and kill.
 REFRESH_KILL_GRACE_S = 2.0
 # The hook process is registered with PROMPT_HOOK_TIMEOUT_S from its launch, and the
@@ -218,8 +220,11 @@ def prompt_route_decision(
     latest_user_instruction = prompt if policy_version else None
     # The first prompt's own session resolves its attachments; there is no
     # parent session to inherit items from.
-    attachments = routing_payload(prompt, payload.get("session_id"), budget=remaining)
-    # The resolver spends part of the hook's budget, so the request gets only what is left.
+    # The optional resolver never takes the time routes:select needs, so a slow one
+    # costs only the payload, never the routing decision.
+    attachments = routing_payload(
+        prompt, payload.get("session_id"), budget=remaining - MIN_ROUTE_REQUEST_S
+    )
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return None

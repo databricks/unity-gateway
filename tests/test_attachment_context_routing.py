@@ -36,9 +36,10 @@ PAYLOAD = {
 
 
 @pytest.fixture(autouse=True)
-def drain_resolver_threads():
-    """Let resolver threads a test abandoned finish before the next test loads one."""
+def drain_resolver_threads(tmp_path):
+    """Release and drain resolver threads a test abandoned before the next test loads one."""
     yield
+    (tmp_path / "resolver-release").touch()
     for thread in threading.enumerate():
         if thread.name == "attachment-context-resolver":
             thread.join(2)
@@ -56,7 +57,9 @@ def install_resolver(monkeypatch, tmp_path, body: str) -> None:
     directory = tmp_path / "resolver-dir"
     directory.mkdir()
     calls = repr(str(tmp_path / "resolver-calls.jsonl"))
-    (directory / "resolver.py").write_text(body.replace("CALLS_PATH", calls), encoding="utf-8")
+    release = repr(str(tmp_path / "resolver-release"))
+    body = body.replace("CALLS_PATH", calls).replace("RELEASE_PATH", release)
+    (directory / "resolver.py").write_text(body, encoding="utf-8")
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
 
 
@@ -73,16 +76,22 @@ def routing_context(prompt, session_id, parent_session_id=None):
     raise RuntimeError("resolver broke")
 """
 
+# These block until the test creates the release file, so a test can tell
+# routing finished first without timing it.
 SLEEPING_RESOLVER = """
-import time
+import os, time
 def routing_context(prompt, session_id, parent_session_id=None):
-    time.sleep(0.5)
+    deadline = time.monotonic() + 5
+    while not os.path.exists(RELEASE_PATH) and time.monotonic() < deadline:
+        time.sleep(0.01)
     return {"v": 4}
 """
 
 SLOW_IMPORT_RESOLVER = """
-import time
-time.sleep(0.5)
+import os, time
+deadline = time.monotonic() + 5
+while not os.path.exists(RELEASE_PATH) and time.monotonic() < deadline:
+    time.sleep(0.01)
 def routing_context(prompt, session_id, parent_session_id=None):
     return {"v": 4}
 """
@@ -330,13 +339,12 @@ class TestPayloadDegradation:
     def test_slow_resolver_routes_within_the_budget(self, monkeypatch, tmp_path, resolver):
         install_resolver(monkeypatch, tmp_path, resolver)
         monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.1)
-        started = time.monotonic()
 
         body = claude_first_prompt(monkeypatch)
 
-        elapsed = time.monotonic() - started
         assert "attachment_context" not in smart_router_config(body)
-        assert elapsed < 0.45, f"routing waited {elapsed:.2f}s for the resolver"
+        # The resolver is still blocked, so routing did not wait for it to finish.
+        assert any(t.name == "attachment-context-resolver" for t in threading.enumerate())
 
     def test_hung_import_does_not_block_later_calls(self, monkeypatch, tmp_path):
         install_resolver(
@@ -358,8 +366,14 @@ class TestPayloadDegradation:
 
     @pytest.mark.parametrize(
         "result",
-        ["'not a dict'", "{'items': {1, 2}}", "{'score': float('nan')}", "{'blob': 'x' * 200_000}"],
-        ids=["not-a-dict", "set", "nan", "oversized"],
+        [
+            "'not a dict'",
+            "{'items': {1, 2}}",
+            "{'score': float('nan')}",
+            "{'blob': 'x' * 200_000}",
+            "__import__('functools').reduce(lambda inner, _: {'a': inner}, range(100_000), {})",
+        ],
+        ids=["not-a-dict", "set", "nan", "oversized", "deeply-nested"],
     )
     def test_payload_that_is_not_plain_json_is_dropped(self, monkeypatch, tmp_path, result):
         install_resolver(
@@ -373,11 +387,16 @@ class TestPayloadDegradation:
 
         assert "attachment_context" not in smart_router_config(body)
 
-    def test_resolver_that_spends_the_deadline_skips_the_request(self, monkeypatch, tmp_path):
+    def test_slow_resolver_never_takes_the_routing_requests_time(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, SLEEPING_RESOLVER)
+        monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
+        monkeypatch.delenv("ROUTER_POLICIES_VERSION", raising=False)
         monkeypatch.setattr(prompt_route, "_router_hook_token", lambda *a, **k: "token")
+        # The hook has only a little more than the request's reserve left.
         monkeypatch.setattr(
-            prompt_route, "_routing_deadline", lambda started: time.monotonic() + 0.05
+            prompt_route,
+            "_routing_deadline",
+            lambda started: time.monotonic() + prompt_route.MIN_ROUTE_REQUEST_S + 0.05,
         )
         captured = capture_select(monkeypatch, "claude")
 
@@ -391,8 +410,9 @@ class TestPayloadDegradation:
             None,
         )
 
-        assert decision is None
-        assert captured == []
+        assert decision is not None
+        assert len(captured) == 1
+        assert "attachment_context" not in smart_router_config(captured[0])
 
 
 class TestInterposerSession:

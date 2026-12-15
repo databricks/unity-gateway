@@ -84,7 +84,7 @@ def _plain_json(payload: Any) -> dict[str, Any] | None:
         return None
     try:
         encoded = json.dumps(payload, allow_nan=False)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return None
     if len(encoded.encode("utf-8")) > MAX_PAYLOAD_BYTES:
         return None
@@ -106,8 +106,13 @@ def routing_payload(
     A resolver that hangs past the join is abandoned and routing continues
     without the payload.
     """
+    if budget is not None and budget <= 0:
+        return None
     path = _resolver_path()
-    if not path.is_file():
+    try:
+        if not path.is_file():
+            return None
+    except OSError:
         return None
     result: dict[str, Any] = {}
 
@@ -122,7 +127,7 @@ def routing_payload(
             # echo prompt text.
             pass
 
-    wait = RESOLVER_JOIN_S if budget is None else max(0.0, min(RESOLVER_JOIN_S, budget))
+    wait = RESOLVER_JOIN_S if budget is None else min(RESOLVER_JOIN_S, budget)
     thread = threading.Thread(target=resolve, daemon=True, name="attachment-context-resolver")
     thread.start()
     thread.join(wait)

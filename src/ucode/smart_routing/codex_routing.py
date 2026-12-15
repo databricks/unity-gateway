@@ -217,25 +217,27 @@ def route_pre_tool_use(
         pinned = orchestrator.pinned_pick(
             payload, agent=AGENT_CODEX
         ) or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
-        decision, reason = (
-            (pinned, None)
-            if pinned is not None
-            else request_routing_decision(
+        if pinned is not None:
+            decision, reason = pinned, None
+        else:
+            started = time.monotonic()
+            # The spawn's own task text drives the attachment payload; the
+            # child's Codex session is not born yet, so the routing hook's
+            # session id is the parent the child inherits items from.
+            attachments = routing_payload(task, None, payload.get("session_id"))
+            # The resolver's time comes out of the request's, so the hook keeps its bound.
+            decision, reason = request_routing_decision(
                 workspace,
                 token,
                 task,
                 available_models,
-                timeout=timeout,
+                timeout=max(1.0, timeout - (time.monotonic() - started)),
                 attribution_headers=attribution,
                 policy_version=policy_version,
                 latest_user_instruction=user_instruction,
-                # The spawn's own task text drives the attachment payload; the
-                # child's Codex session is not born yet, so the routing hook's
-                # session id is the parent the child inherits items from.
-                attachment_context=routing_payload(task, None, payload.get("session_id")),
+                attachment_context=attachments,
                 **({"provider": provider} if provider else {}),
             )
-        )
         # An unknown price does not establish that the pick costs at least the root;
         # a failed router call likewise leaves the original delegation unchanged.
         decline = (
