@@ -132,9 +132,7 @@ levels, and custom endpoints get none; on the Codex route, the Codex catalog lev
 apply first, an unlisted Claude model gets none, and catalog-listed model services keep their
 levels. Unlisted gateway GPT models get `low`, `medium` and `high` on both routes, and
 pre-reasoning `gpt-3` and `gpt-4` models get no routed level. Claude's legacy hook records the
-level without applying it. The native Claude mod applies it whenever the call sets no effort
-of its own and the spawn runs the selected model, replacing an inherited effort; an effort in
-the spawned agent's definition still wins, because Claude Code applies it. Codex likewise
+level without applying it. Codex likewise
 preserves an effort already set on its spawn. Cowork never applies it),
 `subagent_orch_savings_v1_blind_subagent_model` for the same with the router policy layer (the default),
 `subagent_auto_savings_v0` for Claude and Codex Auto,
