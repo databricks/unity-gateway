@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2420
 
-A fresh developer state recognized the trusted machine fixed-relay URL but rejected the generated `ANTHROPIC_CUSTOM_HEADERS` because it had no per-user ownership snapshot. Compare the trusted file's headers with the current rendered policy before allowing them, and keep provider/workspace mismatches and credential headers as conflicts.
+A fresh developer state recognized the trusted machine fixed-relay URL but rejected the generated `ANTHROPIC_CUSTOM_HEADERS` because it had no per-user ownership snapshot. Reuse the strict required-header parser/comparison so generated routing identity must match while version-only User-Agent changes remain harmless; provider/workspace mismatches and credential headers stay conflicts.

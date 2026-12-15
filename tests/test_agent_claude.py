@@ -1528,6 +1528,8 @@ class TestWriteToolConfigManagedSettings:
             ("touch", True, True),
             ("identical-rewrite", True, True),
             ("unrelated-setting", True, True),
+            ("changed-user-agent-version", True, True),
+            ("unknown-user-agent-version", True, True),
             ("changed-base-url", False, False),
             ("changed-provider-header", True, False),
             ("changed-workspace-header", True, False),
@@ -1550,6 +1552,8 @@ class TestWriteToolConfigManagedSettings:
         monkeypatch.setattr(claude, "save_state", lambda _state: None)
         monkeypatch.setattr(claude, "write_json_file", lambda *a, **k: None)
         monkeypatch.setattr(claude, "managed_writes_allowed", lambda: True)
+        monkeypatch.setattr(claude, "ug_version", lambda: "1.0")
+        monkeypatch.setattr(claude, "agent_version", lambda _binary: "2.1.300")
         monkeypatch.setattr(
             claude, "machine_managed_file_is_trusted", lambda path: path == managed_path
         )
@@ -1618,6 +1622,12 @@ class TestWriteToolConfigManagedSettings:
             else:
                 settings["env"]["ANTHROPIC_BASE_URL"] = "https://enterprise.example/anthropic"
             managed_path.write_text(json.dumps(settings), encoding="utf-8")
+        elif managed_edit == "changed-user-agent-version":
+            monkeypatch.setattr(claude, "ug_version", lambda: "1.1")
+            monkeypatch.setattr(claude, "agent_version", lambda _binary: "2.1.301")
+        elif managed_edit == "unknown-user-agent-version":
+            monkeypatch.setattr(claude, "ug_version", lambda: "unknown")
+            monkeypatch.setattr(claude, "agent_version", lambda _binary: "unknown")
         elif managed_edit in (
             "changed-provider-header",
             "changed-workspace-header",

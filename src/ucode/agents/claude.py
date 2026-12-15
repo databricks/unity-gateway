@@ -798,26 +798,13 @@ def _machine_managed_fixed_relay_headers(path: Path, expected_headers: str | Non
     fixed_url = background_service.url(CLAUDE_RELAY_PATH, port_number=CLAUDE_RELAY_FIXED_PORT)
     if env.get("ANTHROPIC_BASE_URL") != fixed_url:
         return False
-    live_headers = _parsed_header_values(env.get(ANTHROPIC_CUSTOM_HEADERS_ENV_KEY))
-    expected = _parsed_header_values(expected_headers)
+    live_headers = _required_custom_headers(env.get(ANTHROPIC_CUSTOM_HEADERS_ENV_KEY))
+    expected = _required_custom_headers(expected_headers)
     if live_headers is None or expected is None:
         return False
     if CLAUDE_RELAY_CREDENTIAL_HEADER_NAMES.intersection(live_headers):
         return False
     return live_headers == expected
-
-
-def _parsed_header_values(value: object) -> dict[str, str] | None:
-    if not isinstance(value, str):
-        return None
-    headers = {}
-    for line in value.splitlines():
-        name, separator, header_value = line.partition(":")
-        name = name.strip().casefold()
-        if not separator or not name or name in headers:
-            return None
-        headers[name] = header_value.strip()
-    return headers
 
 
 def _machine_managed_fixed_relay_url(path: Path) -> bool:
