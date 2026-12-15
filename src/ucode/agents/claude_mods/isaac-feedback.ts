@@ -218,7 +218,7 @@ async function openRoutingOff(
       throw new Error('Smart Router controls are unavailable.');
     }
     if (!await state.readRoutingEnabled()
-      && !state.routingOffPending?.()) return SMART_ROUTER_OFF_REPLY;
+      && !(state.paneId === 'auto-main' && state.routingOffPending?.())) return SMART_ROUTER_OFF_REPLY;
     state.submitted = false;
     state.reason = '';
     state.category = 'smart-routing';

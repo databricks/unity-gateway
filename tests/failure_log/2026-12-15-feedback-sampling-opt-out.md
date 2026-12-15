@@ -5,4 +5,5 @@
 
 Textual opt-outs (`true`, `yes`, `on`, and whitespace-padded uppercase values)
 still dispatched automatic capture. Both native handoffs now use their existing
-boolean parsers; Python and native Claude cases verify no capture dispatch.
+boolean parsers. Parser tests cover spelling variants; a normalized opt-out through
+each native command path verifies no capture dispatch.

@@ -932,7 +932,10 @@ See the [Smart Router feedback coverage](../README.md) for bypass behavior and c
 
 Native routing-off component tests cover session/command binding,
 prepare/commit correlation, saved controls, duplicate events, collection failures,
-and preserved manual-picker behavior. Failed native Claude controls keep raw CLI diagnostics
+and preserved manual-picker behavior. Codex handoffs retain every pre-off routing key,
+including savings, effort and policy, and exclude inherited Claude session identity.
+Boolean spelling coverage stays in parser tests, with a normalized opt-out checked through
+each native command path. Failed native Claude controls keep raw CLI diagnostics
 out of the transcript. Native Claude cases check overlapping
 marked/unmarked off commands in both orders and a later independent transition.
 Manual-input disclosure, empty/cancelled answers and trimmed Unicode length have

@@ -1608,10 +1608,10 @@ export function register(on: On, options: PluginOptions): void {
   // Explicit off is handled above; this handler enables routing after validation.
   on('command.run', {command: 'smart-router'}, async ($, e) => {
     const validateCommand = options.validateCommand as string[] | undefined;
-    let enabled = true;
+    let enabled = parseSmartRouterCommand(e.args)?.action === 'on';
     try {
-      const verdict = validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
-      enabled = !verdict?.disabled;
+      const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
+      if (verdict?.disabled) enabled = false;
       await setRouting($, options, enabled, 'manual');
       if (enabled && options.orchestratorInstructions) scheduleRootPublication($, auto, rootPublication);
       showStatusBand();

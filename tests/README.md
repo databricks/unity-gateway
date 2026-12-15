@@ -1990,10 +1990,12 @@ the smart-routing gate. Plain launches retain their existing version rules.
 
 `test_smart_router.py` covers session controls and the unchanged CLI reason,
 Omni and prompt-skip rules. `test_smart_router_feedback.py` covers native command
-authorization, session binding, pre-switch context, prepare/commit correlation,
+authorization, session binding, frozen routing keys (including savings, effort and policy),
+removal of inherited Claude session identity, prepare/commit correlation,
 duplicate off commands, failed or concurrent control writes, and the
 `ISAAC_SMART_ROUTER_FEEDBACK` and `ISAAC_FEEDBACK_SAMPLING_DISABLED` gates before
-handoff, including textual boolean opt-outs. Explicit native off requires no reason;
+handoff. Boolean spellings exercise the shared parser; one native Codex journey checks
+a normalized truthy opt-out. Explicit native off requires no reason;
 manual model selection retains its form, empty-task selector and delivery handling,
 including upload-start failure and a failed control write after upload starts.
 Direct collector/router cases preserve disclosure, empty/cancelled answers and the

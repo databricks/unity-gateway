@@ -262,8 +262,10 @@ def test_feedback_disabled_keeps_ordinary_toggle(inline_feedback, monkeypatch, f
         ("", False),
         ("1", True),
         ("true", True),
+        ("yes", True),
         (" YES ", True),
         ("on", True),
+        (" TRUE ", True),
     ],
 )
 def test_feedback_permission_boolean_aliases(flag, enabled):
@@ -450,6 +452,11 @@ def test_native_usage_does_not_block_routing_changes(native_router, inline_feedb
 
 def test_native_off_handoffs_freeze_evidence_before_disabling(native_router, inline_feedback):
     controls, run, popen, calls = inline_feedback
+    routing_context = {
+        key: "router-policies-v1" if key == "ROUTER_POLICIES_VERSION" else "1"
+        for key in SMART_ROUTING_ENV_KEYS
+    }
+    controls.write_text(json.dumps(routing_context))
     start = popen.side_effect
 
     def before_disable(args, **kwargs):
@@ -486,8 +493,12 @@ def test_native_off_handoffs_freeze_evidence_before_disabling(native_router, inl
         assert event["session_id"] == SESSION_ID
         assert event["trigger"] == OBSERVATION_CONTRACT["trigger"]
         assert "message" not in event
-    assert all(options["env"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1" for _, options in calls)
-    assert all(options["env"][session_env.SESSION_ENV_VAR] == "" for _, options in calls)
+    for _, options in calls:
+        environment = options["env"]
+        assert {key: environment[key] for key in routing_context} == routing_context
+        assert environment[session_env.SESSION_ENV_VAR] == ""
+        assert environment["CODEX_THREAD_ID"] == SESSION_ID
+        assert "CLAUDE_CODE_SESSION_ID" not in environment
 
 
 @pytest.mark.parametrize(
@@ -617,10 +628,9 @@ def test_manual_feedback_empty_or_cancelled_answers_return_no_reason(answers):
     assert asyncio.run(collect_feedback(AsyncMock(side_effect=answers))) is None
 
 
-@pytest.mark.parametrize("disabled", ["true", "yes", "on", " TRUE "])
-def test_native_boolean_opt_out_prevents_collection(inline_feedback, monkeypatch, disabled):
+def test_native_boolean_opt_out_prevents_collection(inline_feedback, monkeypatch):
     controls, run, popen, _ = inline_feedback
-    monkeypatch.setenv("ISAAC_FEEDBACK_SAMPLING_DISABLED", disabled)
+    monkeypatch.setenv("ISAAC_FEEDBACK_SAMPLING_DISABLED", " TRUE ")
     router = CodexSmartRouter(controls)
     router.threads[SESSION_ID] = ThreadOwnership.ROOT
     native_call(router, "off")
