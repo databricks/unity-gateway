@@ -704,6 +704,10 @@ def _start_savings_price_refresh(
     refresh warm that cache too, so the next launch of the same workspace seeds
     from it instead of waiting again.
     """
+    # Serializes the stamp writes of the refresh and of a deadline that expires
+    # mid-refresh, so a refresh whose API already answered is never stamped.
+    stamp_lock = threading.Lock()
+    answered = threading.Event()
     try:
 
         def refresh():
@@ -723,7 +727,8 @@ def _start_savings_price_refresh(
                 return
             if persistent_cache is not None and refreshed is RefreshResult.WROTE:
                 # The rates API answered, so later launches may wait again.
-                with suppress(OSError):
+                with stamp_lock, suppress(OSError):
+                    answered.set()
                     persistent_cache.with_suffix(".refresh-failed").unlink(missing_ok=True)
                 # Later launches of this workspace start warm: copy this
                 # session's fresh rates under the cache's own lock, keeping
@@ -744,11 +749,14 @@ def _start_savings_price_refresh(
             waited = time.monotonic()
             prepared.join(join_timeout)
             if persistent_cache is not None and prepared.is_alive():
-                # The launch may exec before the refresh finishes, so stamp now;
-                # a refresh that still completes clears the stamp.
-                with suppress(OSError):
-                    persistent_cache.parent.mkdir(parents=True, exist_ok=True)
-                    persistent_cache.with_suffix(".refresh-failed").touch()
+                # The launch may exec before the refresh finishes, so stamp now
+                # unless the API already answered; a refresh that still
+                # completes clears the stamp.
+                with stamp_lock:
+                    if not answered.is_set():
+                        with suppress(OSError):
+                            persistent_cache.parent.mkdir(parents=True, exist_ok=True)
+                            persistent_cache.with_suffix(".refresh-failed").touch()
             metrics.record(
                 metrics.SAVINGS_PRICE_REFRESH_DURATION_MS,
                 round((time.monotonic() - waited) * 1000, 1),
