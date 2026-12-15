@@ -2208,19 +2208,24 @@ class TestSubcommandRouting:
         """A hold that never answers emits nothing once the hook's wait expires."""
         import socket
 
-        from ucode.smart_routing import claude_hooks
-        from ucode.smart_routing import v2 as smart_routing_v2
+        from ucode.smart_routing import claude_hooks, claude_pty
 
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
-        # The hook waits the route-selection bound plus a margin; keep the bound short.
-        monkeypatch.setattr(smart_routing_v2, "CLAUDE_ROUTE_SELECTION_TIMEOUT_S", 0.1)
+        # The real request against the real socket, with a short wait in place of
+        # the production deadline so the test does not block for seconds.
+        real_request = claude_pty.request_first_prompt_route
+        monkeypatch.setattr(
+            claude_pty,
+            "request_first_prompt_route",
+            lambda path, payload, timeout: real_request(path, payload, timeout=0.2),
+        )
         socket_path = tmp_path / "first.sock"
         monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
         served = threading.Event()
         received = threading.Event()
         stop = threading.Event()
 
-        def accept_and_close_without_answer() -> None:
+        def accept_and_never_answer() -> None:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
                 server.bind(str(socket_path))
                 server.listen(1)
@@ -2237,7 +2242,7 @@ class TestSubcommandRouting:
                         # The connection stays open but never answers, so the hook times out.
                         stop.wait()
 
-        listener = threading.Thread(target=accept_and_close_without_answer, daemon=True)
+        listener = threading.Thread(target=accept_and_never_answer, daemon=True)
         listener.start()
         assert served.wait(5)
         try:
