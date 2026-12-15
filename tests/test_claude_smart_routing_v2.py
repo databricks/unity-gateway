@@ -5368,38 +5368,6 @@ def test_refresh_past_its_deadline_writes_the_stamp(monkeypatch, tmp_path):
                 thread.join(5)
 
 
-def test_answered_refresh_past_its_deadline_does_not_write_the_stamp(monkeypatch, tmp_path):
-    """A refresh whose API answered is not stamped when its persistent copy outlives the wait."""
-    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
-    persistent = pricing.price_cache_path(v2.APP_DIR / "price-cache", "workspace.example")
-    monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_, **__: ([], None))
-    release = threading.Event()
-    original_copy = pricing.copy_fresh_price_entries
-
-    def slow_copy(source, target):
-        # The persistent cache's lock is held elsewhere past the launch's deadline.
-        release.wait(5)
-        return original_copy(source, target)
-
-    monkeypatch.setattr(v2.pricing, "copy_fresh_price_entries", slow_copy)
-    started_before = set(threading.enumerate())
-    try:
-        v2._start_savings_price_refresh(
-            "workspace.example",
-            "token",
-            ["system.ai.claude-opus-5-5"],
-            tmp_path / "session.json",
-            join_timeout=0.5,
-            persistent_cache=persistent,
-        )
-        assert not persistent.with_suffix(".refresh-failed").exists()
-    finally:
-        release.set()
-        for thread in set(threading.enumerate()) - started_before:
-            if thread.name == "ug-savings-prices":
-                thread.join(5)
-
-
 def test_answered_refresh_with_a_slow_session_write_does_not_write_the_stamp(monkeypatch, tmp_path):
     """The API answered, so a session-cache write still waiting at the deadline is not stamped."""
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)

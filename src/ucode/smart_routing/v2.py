@@ -611,10 +611,14 @@ def _refresh_savings_prices(
 
 def _prompt_route_launch(agent: str) -> bool:
     """Whether this session's launch routes its prompts through the revision."""
-    if not orchestrator.prompt_route_active(agent):
+    # The prompt hook's own environment, so the launch and the hook agree.
+    try:
+        environment = effective_environment(agent=agent)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
         return False
     return (
-        resolve_environment(None, agent=agent).get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
+        orchestrator.prompt_route_active(agent, environment=environment)
+        and environment.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
     )
 
 
