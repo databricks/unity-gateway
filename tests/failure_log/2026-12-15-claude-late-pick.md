@@ -1,0 +1,7 @@
+- date: 2026-12-15
+- test: `tests/test_claude_prompt_budget.py::test_late_selector_return_is_not_published`
+- kind: caught regression
+- PR: #0000
+
+The prompt route returned a selector's pick without checking its arrival time. The caller now
+stops waiting at the deadline and never publishes a result that arrives afterwards.

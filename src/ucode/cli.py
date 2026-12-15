@@ -4133,11 +4133,10 @@ def claude_router_hook_cmd(
             first_prompt_hook_output,
             request_first_prompt_route,
         )
+        from ucode.smart_routing.prompt_route import CLAUDE_PROMPT_ROUTE_BUDGET_S
 
         response = request_first_prompt_route(
-            Path(socket_path),
-            payload,
-            timeout=smart_routing_v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S + 5.0,
+            Path(socket_path), payload, timeout=CLAUDE_PROMPT_ROUTE_BUDGET_S
         )
         output = first_prompt_hook_output(response)
         if output is not None:
