@@ -1135,12 +1135,6 @@ def route_hook(
             route_is_current=lambda: current_native_models() == native_models,
         )
         if output is not None:
-            # Native task paths and nicknames must remain valid and user-controlled.
-            updated = output["hookSpecificOutput"]["updatedInput"]
-            notice = f"Smart Router · Selected: {updated['model']}"
-            output["systemMessage"] = notice
-            output["hookSpecificOutput"]["permissionDecisionReason"] = notice
-            updated["message"] = f"{notice}\n\n{tool_input['message']}"
             diagnostic["outcome"] = "routed"
             diagnostic["reason"] = "decision_applied"
         else:

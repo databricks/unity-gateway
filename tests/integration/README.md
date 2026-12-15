@@ -3290,23 +3290,24 @@ routing and that `off` preserves native delegation without a new decision. The m
 controlled router-failure fallback that the automated journey does not force.
 The component suite also covers native-shaped GPT v2 and exact three-part parent IDs at the
 routing HTTP boundary, plus code-mode catalog preparation shared with CLI routing. Both v1 and
-v2 retain encrypted, explicit-model, off, and HTTP-failure fallbacks. Successful live macOS
-routing evidence is v1 only. Latest GPT/v2 Mac evidence confirms native code-mode delegation
-but no UG decision. The namespace correction has source-derived matcher/payload and loopback
-HTTP component coverage for `collaborationspawn_agent`, null/missing model, explicit-model/off/
-HTTP-error fallbacks, effective user/managed namespaces, and unrelated-name rejection. It is
-not a successful native protocol replay; GPT/v2 routing and selected-model rendering still
-require Mac verification after the correction.
+v2 retain encrypted, explicit-model, off, and HTTP-failure fallbacks. User-reported Mac evidence
+on compact-notice head `adb9092e06d75cdc778dcd2531a928793042afbf` confirms a completed child file
+read under a GPT-6.2 Sol parent and a GPT-6.1 Terra native child label. This is one live journey,
+not automated native protocol replay; the new silent-output change still needs Mac verification.
+The namespace correction has source-derived matcher/payload and loopback HTTP component coverage
+for `collaborationspawn_agent`, null/missing model, explicit-model/off/HTTP-error fallbacks,
+effective user/managed namespaces, and unrelated-name rejection.
 The local Desktop hook trace records bounded stage/reason codes and redacts prompt, token, and
 exception messages. Its component checks do not establish live hook invocation.
 Component cases additionally verify explicit routing opt-in selecting only effective UG
 candidates over a foreign user reference, source preservation/reference restoration, unchanged
 ordinary configure preservation, unrelated-file isolation and generated-catalog GPT/v2 requests.
-They do not establish the user's current Mac source selection or native code-mode execution.
-Routing-visibility component checks require a plain single-line native notice with the selected
-model and a selected-model prefix in the child assignment; the detailed reason stays in the
-routing decision log. Native v1 nicknames remain unchanged. This does not establish notice
-rendering on macOS Desktop.
+These component cases do not establish the user's current Mac source selection; the one live
+native v2 journey is recorded above.
+Routing-silence component checks require successful hook responses to omit `systemMessage` and
+`permissionDecisionReason`, rewrite the native model field, and preserve the original assignment;
+the detailed reason stays in the routing decision log. Native v1 nicknames remain unchanged.
+These component checks do not establish macOS notification or child-header rendering.
 Malformed-OAuth fallback and changed-refresh guidance have component coverage only; unchanged
 refresh keeps open conversations eligible without an extra restart notice.
 Catalog restoration is also component-only: unchanged opt-in edits are restored on off, later

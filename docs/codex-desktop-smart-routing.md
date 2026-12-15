@@ -32,12 +32,12 @@ workspace policy restrictions, not models found in another tool's catalog. Custo
 when they are legitimate UG candidates. Check the selected UG source before enabling if the model
 list is unexpected; do not override managed model-location policy.
 
-Routed child instructions start with `Smart Router · Selected: <native model id>`, followed by
-the complete original assignment. This puts the selection in Desktop's created-agent instructions
-preview. Native v1 chooses nicknames such as “Gauss”; UG does not rename those cards. The hook
-also emits the model and routing reason in its native notice fields; notice placement depends on
-the Desktop build. The label reports the selected model, while native completion establishes
-that the child ran successfully. Disabled, unsupported, and unsuccessful routing adds no label.
+The hook changes the model field in the native child assignment and leaves its task text untouched.
+Desktop's native child header shows the selected model; the hook emits no success notification or
+extra instruction for the parent to repeat. Native v1 chooses nicknames such as “Gauss”; UG does
+not rename those cards. Routing decisions and their rationale remain available in the existing
+logs. Child completion establishes that the child ran successfully. Disabled, unsupported, and
+unsuccessful routing leaves the native assignment unchanged.
 
 Controls in this release run from the terminal. Desktop chat commands `$smart-router on`,
 `$smart-router off`, and `$smart-router logs` are not supported; the existing skill controls
@@ -202,9 +202,9 @@ v2 in its native `turn_context`; changing it to v1 is not a passing result.
 
 Each parent-family journey passes only when all of these are true:
 
-- The created-agent instructions begin with `Smart Router · Selected: <native model id>`, followed
-  by the original assignment; native nicknames and v2 task paths are unchanged. The v2 instructions
-  preview and notice placement require verification on the installed Desktop build.
+- The native child header shows the selected model, and the original assignment is unchanged;
+  native nicknames and v2 task paths are preserved. The successful hook response contains no
+  user-facing notice fields.
 - The child completes and returns the exact random file value.
 - The parent's native model is unchanged.
 - The newest UG decision belongs to that parent session, and the child's native model equals the
@@ -212,13 +212,13 @@ Each parent-family journey passes only when all of these are true:
   --format table` and the native session transcripts provide that evidence.
 
 Then run `ug codex-desktop-smart-routing off --user`, restart Desktop, and repeat the delegation
-with a fresh file and conversation. Native delegation may still complete, but the new agent must
-not contain the selected-model prefix and must not create a new UG decision for that session.
+with a fresh file and conversation. Native delegation may still complete, but UG must not change
+the assignment or create a new routing decision for that session.
 
 For router-failure fallback, quit Desktop and relaunch its executable from Terminal with an
 invalid router name, such as `SMART_ROUTER_NAME=ug-desktop-routing-failure-probe`. Repeat with a
-fresh file and conversation: the child may still complete, but it must not contain the prefix or
-create a decision. If the workspace accepts that name and routing succeeds, use a name it
+fresh file and conversation: the child may still complete, but UG must leave the assignment
+unchanged and create no decision. If the workspace accepts that name and routing succeeds, use a name it
 reliably rejects; do not fake the failure. Component tests also preserve fallback when routing
 returns an error, so a manual run that cannot control the router leaves that part unverified.
 
@@ -278,6 +278,8 @@ matches the files. `status` reports the preference and exact hook presence, not 
 completed inference. Machine-wide configure leaves the previous user's preference intact;
 it does not make that preference effective in another workspace. Run user configure and
 enable routing for the selected workspace before expecting routed child spawns.
-This implementation has v1/v2 component coverage. Existing macOS live evidence covers v1 only;
-GPT v2 code-mode routing, child completion, and selected-model rendering on the latest build
-remain to be validated. Local tests are not proof that every configured model works live.
+This implementation has v1/v2 component coverage. A user-reported macOS run on compact-notice
+head `adb9092e06d75cdc778dcd2531a928793042afbf` completed a child file read under a GPT-6.2 Sol
+parent and showed GPT-6.1 Terra in the native child header. The silent hook output change in the
+following head still needs a Mac retest. Local tests are not proof that every configured model
+works live.
