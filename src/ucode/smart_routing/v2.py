@@ -631,6 +631,7 @@ def _refresh_savings_prices(
     file_writes: SessionFileWrites | None = None,
     *,
     request_timeout: float | None = None,
+    metadata_timeout: float | None = None,
     on_answered: Callable[[], None] | None = None,
 ) -> RefreshResult:
     """Fetch this launch's per-token rates and cache them for the savings pricer.
@@ -645,13 +646,15 @@ def _refresh_savings_prices(
     fetched = False
     try:
         deadline = time.monotonic() + request_timeout if request_timeout is not None else None
-        # Bounded launches have one allowance for both phases. Reserve at least
-        # half for hosted rates even when a custom service lookup times out.
+        metadata_timeout = 10 if metadata_timeout is None else metadata_timeout
+        if request_timeout is not None:
+            # App-server launches have one allowance for both request phases.
+            metadata_timeout = min(metadata_timeout, request_timeout / 2)
         aliases, unavailable = _savings_billing_models(
             workspace,
             token,
             model_services,
-            timeout=request_timeout / 2 if request_timeout is not None else 10,
+            timeout=metadata_timeout,
         )
         hosted = {name for name in model_services if name.startswith("system.ai.")}
         hosted.update(aliases.values())
@@ -819,7 +822,8 @@ def _start_savings_price_refresh(
     against the workspace's rates, so that launch waits for them (bounded) the
     way the app-server launch does. Passing ``persistent_cache`` makes the
     refresh warm that cache too, so the next launch of the same workspace seeds
-    from it instead of waiting again.
+    from it instead of waiting again. Custom metadata gets at most half the wait;
+    the background rates request keeps its own timeout and can finish after the join.
     """
     # Serializes the stamp writes of the refresh and of a deadline that expires
     # mid-refresh, so a refresh whose API already answered is never stamped.
@@ -841,7 +845,7 @@ def _start_savings_price_refresh(
                 model_services,
                 price_cache,
                 file_writes,
-                request_timeout=join_timeout,
+                metadata_timeout=join_timeout / 2 if join_timeout is not None else None,
                 on_answered=mark_answered,
             )
             if persistent_cache is not None and refreshed is RefreshResult.API_FAILED:

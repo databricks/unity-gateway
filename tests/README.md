@@ -3121,9 +3121,12 @@ absent child events, cold-resume suppression, malformed snapshots, recovery afte
 collector startup failures, footer write failures and queue overflow, delayed controls
 reads, missing/expired rates, and reuse of workspace prices across app-server launches with a
 partial cache miss. Unpriced services are cached per workspace until expiry; failed fetches are not.
-App-server and interactive prompt-route launches pass one timeout allowance through
-the price refresh. Controlled-clock checks exercise both launch paths: metadata that
-times out within its allowance leaves time for hosted prices before the launch yields.
+App-server launches share one timeout allowance across metadata and hosted rates.
+Interactive prompt-route launches cap custom metadata at half their wait while keeping
+the background rates request's full timeout. Controlled-clock checks exercise both launch
+paths: metadata that times out leaves time for fast hosted prices before the launch yields.
+`test_claude_smart_routing_v2.py` also checks that rates arriving after the launch stops
+waiting still populate both price caches and clear the temporary failure stamp.
 Trickling metadata and rates can outlast their socket timeouts; a separate launch bound
 keeps the app-server wait bounded. Failed lookups and rate requests remain retryable.
 Cache-copy and prompt-route launch tests verify that a changed custom billing model

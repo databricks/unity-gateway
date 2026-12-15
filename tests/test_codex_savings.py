@@ -1377,8 +1377,11 @@ def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypat
     assert read_price_cache(cache) is None
 
 
-@pytest.mark.parametrize("interactive", [False, True], ids=["app-server", "prompt-route"])
-@pytest.mark.parametrize(("rate_delay", "priced"), [(1.0, True), (8.0, False)])
+@pytest.mark.parametrize(
+    ("interactive", "rate_delay", "priced"),
+    [(False, 1.0, True), (False, 8.0, False), (True, 1.0, True)],
+    ids=["app-server-fast-rates", "app-server-timeout", "prompt-route-fast-rates"],
+)
 def test_bounded_price_refresh_reserves_time_for_hosted_rates(
     tmp_path, monkeypatch, rate_delay, priced, interactive
 ):

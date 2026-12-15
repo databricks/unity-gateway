@@ -2,7 +2,8 @@
 
 Headless inactivity-policy and savings-accounting component coverage is described in
 [the test index](../README.md), including app-server bounds for trickling responses and
-price-refresh budget propagation through app-server and interactive prompt-route launches.
+price-refresh budgets through app-server and interactive prompt-route launches. Interactive
+background requests retain their full timeout and can populate prices after the launch wait.
 The same component coverage distinguishes disabled usage from lost model metadata,
 definitive service errors from outages, and completed evidence from unfinished requests.
 No live waiting-policy CI journey is claimed.
@@ -3152,8 +3153,9 @@ validation and non-JSON error diagnostics are covered in the
 [detailed test index](../README.md#smart-routing-savings).
 Overflow preserves complete totals only when all lost events were disabled.
 Positive cache writes with no served model suppress earlier savings.
-Component cases also cover a shared startup price-refresh timeout so slow custom
-metadata leaves time to fetch hosted rates. They make no live network requests.
+Component cases cap custom metadata so it leaves time to fetch fast hosted rates during
+startup. App-server requests share a timeout; interactive background requests can finish
+after the launch wait and clear its failure stamp. These cases make no live network requests.
 Cache-copy and prompt-route component cases preserve retryable custom-price invalidations
 across launches during a rates outage; live cache invalidation is not covered here.
 Numeric UC namespaces retain distinct prices and costs in component tests, which also
