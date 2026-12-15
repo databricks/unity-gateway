@@ -15,7 +15,7 @@ import tomlkit
 
 from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode import background_service, custom_oauth, databricks, gateway_proxy, managed_files, ui
-from ucode.agents import LaunchOptions, codex, codex_catalog
+from ucode.agents import LaunchOptions, codex, codex_catalog, launch
 from ucode.config_io import read_toml_safe
 from ucode.smart_routing import codex_routing
 from ucode.telemetry import client_platform
@@ -1158,6 +1158,17 @@ class TestCodexLaunch:
             lambda name, workspace, token: ({"name": name, "provider_type": "openai"}, None),
         )
         return launches
+
+    def test_codex_launch_does_not_write_claude_marker(self, tmp_path, monkeypatch):
+        launches = self._patch(tmp_path, monkeypatch)
+        path = tmp_path / "debug.log"
+        path.touch()
+        args = ["--debug-file", str(path)]
+
+        launch("codex", {"workspace": WS}, args, options=LaunchOptions())
+
+        assert launches[0][-2:] == args
+        assert not path.read_bytes()
 
     @pytest.mark.parametrize(
         ("launch_state", "provider_env", "parent_env"),

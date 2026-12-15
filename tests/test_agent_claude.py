@@ -4565,17 +4565,6 @@ class TestClaudeLaunch:
         assert not missing.exists() and not target.read_bytes()
         assert not unwritable.read_bytes()
 
-    def test_non_claude_launch_does_not_write_marker(self, monkeypatch, tmp_path):
-        from ucode import agents
-
-        path = tmp_path / "debug.log"
-        path.touch()
-        monkeypatch.setattr(agents._MODULES["codex"], "launch", lambda *args, **kwargs: None)
-
-        agents.launch("codex", {}, ["--debug-file", str(path)], options=LaunchOptions())
-
-        assert not path.read_bytes()
-
     def test_gateway_discovery_enabled_for_relayed_provider(self, monkeypatch):
         calls: list[tuple[dict, str, list[str]]] = []
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")

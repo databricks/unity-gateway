@@ -3842,6 +3842,7 @@ def _headless_auto_args(tool_args: list[str]) -> list[str]:
     return ["--permission-mode", "auto", *tool_args]
 
 
+# Omnigent uses this marker to attribute Claude launch attempts to Unity Gateway.
 def _write_launch_marker(tool_args: list[str]) -> None:
     try:
         path = None

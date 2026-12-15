@@ -1,7 +1,5 @@
 # Integration tests
 
-Claude debug-file launch marker coverage is component-only; a real Claude run is not covered here.
-
 Headless inactivity-policy and savings-accounting component coverage is described
 in [the test index](../README.md). No live waiting-policy CI journey is claimed.
 
@@ -2111,6 +2109,7 @@ configured unmanaged cases 7 and 8 run in `e2e_cuj/test_cuj7_model_discovery.py`
 The complete integration suite collects 131 executions (128 with Claude and Codex selected).
 See the named coverage and gaps matrix in
 [../README.md](../README.md).
+The Claude debug-file launch marker is component-tested; this suite has no live marker journey.
 
 The native v2 assignment journey requires Codex 0.171.0 or newer. It uses a bundled
 v2 catalog and a user-owned observer hook, without test-supplied native feature flags.
