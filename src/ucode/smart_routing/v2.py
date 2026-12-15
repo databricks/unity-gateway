@@ -738,18 +738,18 @@ def _start_savings_price_refresh(
                 with suppress(OSError, RuntimeError, ValueError):
                     pricing.copy_fresh_price_entries(price_cache, persistent_cache)
 
-        prepared = threading.Thread(
+        refresh_thread = threading.Thread(
             target=refresh,
             name="ug-savings-prices",
             daemon=True,
         )
-        prepared.start()
+        refresh_thread.start()
         if join_timeout is not None:
             # A slow rates API may still be mid-response when this bound expires;
             # that turn answers with the standing context until the next refresh.
             waited = time.monotonic()
-            prepared.join(join_timeout)
-            if persistent_cache is not None and prepared.is_alive():
+            refresh_thread.join(join_timeout)
+            if persistent_cache is not None and refresh_thread.is_alive():
                 # The launch may exec before the refresh finishes, so stamp now
                 # unless the API already answered; a refresh that still
                 # completes clears the stamp.
@@ -760,7 +760,7 @@ def _start_savings_price_refresh(
                 metrics.SAVINGS_PRICE_REFRESH_DURATION_MS,
                 round((time.monotonic() - waited) * 1000, 1),
                 workspace=workspace,
-                deadline_reached=prepared.is_alive(),
+                deadline_reached=refresh_thread.is_alive(),
             )
     except Exception as error:  # noqa: BLE001 - optional prices must not block agent launch
         metrics.failure(

@@ -292,8 +292,8 @@ def copy_fresh_price_entries(source: Path, target: Path) -> bool:
     rates.
 
     Reading goes through the same validated entries every consumer uses, and
-    writing through the one shared locked writer. Returns whether anything
-    fresh was copied.
+    writing through the one shared locked writer. Returns whether the source
+    had fresh entries to merge; the target's newer entries still win.
     """
     entries = _read_price_entries(source, now=time.time())
     if not entries:
