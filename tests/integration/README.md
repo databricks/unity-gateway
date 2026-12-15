@@ -325,6 +325,8 @@ catalog passed native validation and completed the same task with recorded `medi
 External services and provisioned endpoints have no new live coverage.
 Region- and provider-prefixed GPT destination and fallback metadata have component coverage only;
 the prefix normalization has not been validated through live inference.
+Dotted Bedrock GPT IDs and provider-qualified targets are included in those component checks,
+with native context/reasoning metadata and unchanged request IDs. Live Bedrock validation is pending.
 
 `../test_agent_codex.py::TestCodexManagedConfig` covers managed catalog backup and rollback with
 real backup/revert logic and temporary-file privileged writers: a second user's configure/revert,

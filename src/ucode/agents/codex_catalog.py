@@ -73,7 +73,7 @@ _HOSTED_DEFAULTS = {
 
 
 def _model_key(slug: str) -> str:
-    if "/" in slug:
+    if "/" in slug or len(slug.split(".", 3)) == 4:
         bare = bare_model_name(slug)
         if bare.startswith("gpt-"):
             slug = bare
