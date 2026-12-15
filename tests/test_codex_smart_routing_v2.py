@@ -509,7 +509,12 @@ class TestLaunchCodex:
     @pytest.mark.parametrize("first_prompt", [False, True])
     @pytest.mark.parametrize(
         "model_args",
-        [[], ["--model", "gpt-caller"], ["--model=gpt-caller"], ["-m", "gpt-caller"]],
+        [
+            [],
+            ["--model", "team.models.custom"],
+            ["--model=team.models.custom"],
+            ["-m", "team.models.custom"],
+        ],
         ids=["default-model", "split-model", "equals-model", "short-model"],
     )
     def test_owns_app_server_interposer_and_tui_lifecycle(
@@ -523,6 +528,23 @@ class TestLaunchCodex:
         validation_starts = []
         startup_check_sent = threading.Event()
         start_validation = v2.route_validation.start
+        price_refreshes = []
+        catalog_models = []
+        prepare_catalog = codex_catalog.prepare_codex_catalog
+
+        def catalog(binary, models, **kwargs):
+            catalog_models.extend(models)
+            return prepare_catalog(binary, models, **kwargs)
+
+        monkeypatch.setattr(codex_catalog, "prepare_codex_catalog", catalog)
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1")
+        monkeypatch.setattr(
+            v2,
+            "_start_savings_price_refresh",
+            lambda _workspace, _token, models, _cache, **_kwargs: price_refreshes.append(
+                set(models)
+            ),
+        )
 
         def track_validation_start(*args, **kwargs):
             validation_starts.append(True)
@@ -611,6 +633,11 @@ class TestLaunchCodex:
             )
 
         assert exc.value.code == 7
+        expected_prices = {"system.ai.gpt-5-6-sol", "system.ai.glm-5-2"}
+        if model_args:
+            expected_prices.add("team.models.custom")
+        assert price_refreshes == [expected_prices]
+        assert set(catalog_models) == {"system.ai.gpt-5-6-sol", "system.ai.glm-5-2", "gpt-start"}
         if omnigent:
             assert validation_starts == []
             assert not startup_check_sent.is_set()

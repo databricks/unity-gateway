@@ -298,15 +298,13 @@ def test_savings_launch_completes_a_turn_before_rates_arrive(native_binary, tmp_
         deadline = time.monotonic() + 10
         while not cache_path.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        cache = json.loads(cache_path.read_text())
-        assert cache["version"] == 2
-        assert {
-            model: {key: value for key, value in price.items() if key != "fetched_at"}
-            for model, price in cache["models"].items()
-        } == {
-            model.removeprefix("system.ai."): {"input": "1", "output": "5"}
+        assert pricing.read_price_cache(cache_path) == {
+            model.removeprefix("system.ai."): pricing.ModelPrice(
+                input=Decimal("1"), output=Decimal("5")
+            )
             for model in MODEL_SERVICES
         }
+        cache = json.loads(cache_path.read_text())
         for price in cache["models"].values():
             assert released_at <= price["fetched_at"] <= time.time()
         assert session.send("Reply with after rates.")["result"] == "after rates"
