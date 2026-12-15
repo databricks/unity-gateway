@@ -69,6 +69,15 @@ CUJ_NAME = "CUJ 7 · Unmanaged model discovery"
 pytestmark = [pytest.mark.live, pytest.mark.workspace_isolated]
 
 
+def _codex_custom_main_task_prompt(file_task_prompt: str) -> str:
+    return (
+        "Delegate to one subagent. Set its message to exactly the assignment between BEGIN "
+        f"and END.\nBEGIN\n{file_task_prompt}\nEND\n"
+        "Do not read the file yourself. Wait for the subagent and reply with only the value "
+        "it returned."
+    )
+
+
 class TestUnmanagedModelDiscovery(BaseCujTest):
     WORKSPACE_URL = "https://dbc-14e376e8-6541.cloud.databricks.com"
 
@@ -518,7 +527,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                 ["configure", "--agents", CODEX, "--skip-upgrade", "--disable-databricks-ai-tools"],
             )
             task = FileTask(session)
-            task.prompt = task.delegate_prompt
+            task.prompt = _codex_custom_main_task_prompt(task.prompt)
             decisions_path = session.home / ".ucode" / "codex-smart-routing-decisions.jsonl"
             decision_count = len(read_jsonl(decisions_path))
             checkpoint = recorder.checkpoint()
