@@ -6,3 +6,5 @@
 Case variants of the same native workspace selector were collapsed during comparison, hiding an
 ambiguous header configuration. Routing setup now rejects duplicate selector names
 case-insensitively.
+
+Historical: the named test no longer exists; the duplicate-selector setup case is not established by the current selector-mismatch test.

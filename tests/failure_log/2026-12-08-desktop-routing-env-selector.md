@@ -6,3 +6,5 @@
 Native Codex `env_http_headers` can override a static workspace selector at runtime. Desktop
 routing now refuses dynamic workspace selectors before writing hooks or routing state, regardless
 of the environment variable's current value.
+
+Historical: the named configure/no-write test no longer exists; runtime dynamic-selector rejection is a narrower check.

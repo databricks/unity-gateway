@@ -8,8 +8,10 @@ import os
 import subprocess
 import sys
 import sysconfig
+import threading
 import venv
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -176,6 +178,76 @@ def test_generated_windows_hook_executes_real_cli_from_spaced_python(windows_hoo
     assert "--host" in result.stdout
     assert "--profile" in result.stdout
     assert result.stderr == ""
+
+
+def test_enabled_windows_hook_routes_through_generated_command(windows_hook):
+    requests = []
+
+    class Router(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            requests.append(
+                {
+                    "path": self.path,
+                    "auth": self.headers.get("Authorization"),
+                    "body": json.loads(self.rfile.read(int(self.headers["Content-Length"]))),
+                }
+            )
+            body = json.dumps(
+                {"route_selection": [{"route_option": {"model": MODEL, "harness": "codex"}}]}
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Router)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        workspace = f"http://127.0.0.1:{server.server_port}"
+        write_json(
+            windows_hook.state_path,
+            {
+                "state_version": 3,
+                "current_workspace": workspace,
+                "workspaces": {workspace: {"profile": PROFILE, "codex_models": [MODEL]}},
+            },
+        )
+        config = windows_hook.home / ".codex" / "config.toml"
+        config.write_text(
+            config.read_text(encoding="utf-8").replace(WORKSPACE, workspace), encoding="utf-8"
+        )
+        windows_hook.env["DATABRICKS_BEARER"] = "synthetic-token"
+        configured = run_python(
+            windows_hook, "-m", "ucode.cli", "codex-desktop-smart-routing", "on"
+        )
+        assert configured.returncode == 0, configured.stdout + configured.stderr
+        group = json.loads(
+            (windows_hook.home / ".codex" / "hooks.json").read_text(encoding="utf-8")
+        )["hooks"]["PreToolUse"][0]
+        windows_hook.handler = group["hooks"][0]
+        transcript = Path(windows_hook.payload["transcript_path"])
+        records = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines()]
+        records[0]["payload"]["timestamp"] = datetime.now(UTC).isoformat()
+        transcript.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+        result = run_windows_hook(windows_hook, windows_hook.payload)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["model"] == MODEL
+        assert len(requests) == 1
+        assert requests[0]["path"] == "/ai-gateway/routing/v1/routes:select"
+        assert requests[0]["auth"] == "Bearer synthetic-token"
+        assert (
+            requests[0]["body"]["task"]["prompt"] == windows_hook.payload["tool_input"]["message"]
+        )
+        assert requests[0]["body"]["route_options"] == [{"model": MODEL, "harness": "codex"}]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
 
 
 def test_disabled_windows_hook_preserves_native_fallback(windows_hook):

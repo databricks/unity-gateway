@@ -7,3 +7,5 @@ Ordinary configure rebuilt the UG-owned catalog without code-mode collaboration 
 Desktop routing remained enabled. Refresh now reapplies collaboration to an existing
 UG-owned user catalog without rebuilding candidates, recreating removed catalogs, or
 changing managed catalogs. The configure regression also checks GPT v2/tool-mode metadata.
+
+Historical: current configure renders a separate Desktop catalog with collaboration metadata; the former named test no longer exists.

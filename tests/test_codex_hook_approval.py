@@ -74,6 +74,9 @@ def test_noninteractive_on_approves_only_native_identity(device, native):
     assert calls[-1][0] == "hooks/list"
     assert "approved by native Codex" in result.output
     assert path.read_bytes() == original
+    before_status = list(calls)
+    assert CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "status"]).exit_code == 0
+    assert calls == before_status
     assert CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"]).exit_code == 0
     assert len([method for method, _ in calls if method == "config/value/write"]) == 1
 

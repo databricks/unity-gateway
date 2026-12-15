@@ -14,3 +14,5 @@ Clean revert now removes its ownership record, while edited handlers and failed
 cleanup retain a disabled record for retry. The shared lock remains. Native TOML
 uses UTF-8 with optional BOM, matching existing config readers; all three native
 config layers are covered through configure, routing, and refresh.
+
+Historical: the former ownership and restoration design and its full concurrency/BOM test matrix are no longer present.

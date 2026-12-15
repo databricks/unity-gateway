@@ -8,3 +8,5 @@ mixed-case key and predicted that a ready PR's required-e2e rollup would skip af
 cancellation. Both were test errors: urllib normalizes header keys, and the rollup deliberately
 uses `always()` so a ready PR still evaluates cancelled dependencies. The assertions now use
 lowercase header keys and expect the ready/cancelled rollup to run.
+
+Historical: the named Desktop case is absent and the independent CI repair is outside this change.

@@ -32,3 +32,5 @@ the shared lock remain for edited-hook provenance and locking correctness.
 Validation is component-level with temporary native-shaped files. Native Desktop
 launch, hook approval, live routing, and native Windows execution are not covered
 by these local checks.
+
+Historical: the former scope test and ownership-record cleanup design no longer exist. Current configuration and fallback tests cover narrower scenarios.

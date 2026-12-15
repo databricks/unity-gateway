@@ -7,3 +7,5 @@ The hook-approval helper searched for `--desktop-routing-v1` in the rendered ter
 Codex wraps the command across lines between `--desktop-` and `routing-v1`. The native UI did show
 the correct handler. The helper now compares terminal wrapping-insensitive text before pressing
 the per-handler trust key.
+
+Historical: approval now uses the native hook API, not terminal trust keys.

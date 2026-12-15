@@ -13,3 +13,5 @@ make open Desktop threads ineligible. Snapshot changes now print guidance to
 restart Desktop and start a fresh conversation. Unchanged refresh retains its
 timestamp and emits no restart notice. Tests retain authentication guards and
 exercise the real malformed custom-OAuth argument path without network calls.
+
+Historical: the named OAuth and refresh cases are absent; current exception containment alone does not prove those scenarios.

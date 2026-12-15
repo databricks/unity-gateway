@@ -1,5 +1,5 @@
 - date: 2026-12-15
-- test: `tests/test_codex_desktop_routing.py::test_routed_desktop_spawn_is_silent_and_preserves_decision_logs`
+- test: `tests/test_codex_desktop_routing.py::test_native_route_preserves_task_and_parent`
 - kind: caught regression
 - PR: #2231
 

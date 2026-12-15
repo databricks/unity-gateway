@@ -9,3 +9,5 @@ now reads bounded, correlated native transcript records and Desktop's own config
 Lifecycle coverage also verifies that disable works after workspace state disappears and
 that a failed save cannot overwrite a concurrent user edit. A new status-output assertion was
 normalized for terminal wrapping (test bug); product wording was unchanged.
+
+Historical: transcript routing remains covered; the former concurrent-save and state-loss cases are not all present.

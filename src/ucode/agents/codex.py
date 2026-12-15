@@ -650,16 +650,37 @@ def write_tool_config(
 
     desktop_catalog = copy.deepcopy(catalog)
     desktop_gateway = not (provider or parent_schema or relayed or relay_compatible)
+    refresh_desktop_catalog = False
     if desktop_gateway:
         from ucode.agents.codex_catalog import enable_code_mode_collaboration
+        from ucode.agents.desktop import codex_routing
         from ucode.smart_routing.codex_hooks import routing_models
 
         desktop_models = routing_models(state)
+        if not _explicit_configure and not machine_wide_only() and not is_dry_run():
+            try:
+                settings = codex_routing._native_config(codex_routing.hooks_path().parent)
+                refresh_desktop_catalog = settings.get("model_catalog_json") == str(
+                    _desktop_catalog_path()
+                ) and codex_routing._provider_matches(settings, state)
+                if refresh_desktop_catalog:
+                    headers = settings["model_providers"]["Databricks"]
+                    source_headers = {
+                        MODEL_PROVIDER_SERVICE_HEADER.casefold(),
+                        MODEL_SERVICE_PARENT_SCHEMA_HEADER.casefold(),
+                    }
+                    refresh_desktop_catalog = not any(
+                        isinstance(name, str) and name.casefold() in source_headers
+                        for kind in ("http_headers", "env_http_headers")
+                        for name in headers.get(kind, {})
+                    )
+            except (OSError, RuntimeError, ValueError):
+                refresh_desktop_catalog = False
         if (
-            _explicit_configure
+            (_explicit_configure or refresh_desktop_catalog)
             and desktop_catalog is None
             and not machine_wide_only()
-            and desktop_models
+            and (desktop_models or refresh_desktop_catalog)
         ):
             try:
                 desktop_catalog = prepare_codex_catalog(
@@ -873,6 +894,16 @@ def write_tool_config(
     if machine_wide_only():
         # The Codex app settings in ~/.codex/config.toml are per-user.
         return state
+    if refresh_desktop_catalog and desktop_catalog is not None:
+        before = read_json_safe(_desktop_catalog_path())
+        if before != desktop_catalog:
+            _write_model_catalog(_desktop_catalog_path(), desktop_catalog)
+            _print_app_catalog_restart_notice()
+            try:
+                if codex_routing.status(state).enabled:
+                    codex_routing.configure_from_policy(state)
+            except (OSError, RuntimeError, ValueError) as exc:
+                print_warning_err(f"Codex Desktop routing could not be refreshed: {exc}")
     if _explicit_configure:  # like Claude Desktop, only `ug configure` changes the app
         _sync_desktop_relay(
             state,

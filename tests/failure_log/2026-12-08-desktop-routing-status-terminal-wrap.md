@@ -5,3 +5,5 @@
 
 The status output assertion depended on terminal line wrapping. The test now normalizes
 whitespace before checking the recovery guidance.
+
+Historical: the named recovery-status test is absent; current status coverage checks a changed-candidate condition.

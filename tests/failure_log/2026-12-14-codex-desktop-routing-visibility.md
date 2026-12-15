@@ -11,3 +11,5 @@ v1 assigns its own nickname; no unsupported naming argument is added. The full
 original task follows unchanged and retains its original audit digest and length.
 The regression fails on the prior implementation. Component checks cover hook
 output; native Desktop rendering still requires Mac validation.
+
+Superseded: Desktop now keeps successful routing silent; the selected model is visible in the native child.

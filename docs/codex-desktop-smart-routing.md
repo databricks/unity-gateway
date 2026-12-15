@@ -44,6 +44,8 @@ GPT v2 models keep their native protocol/tool mode and expose collaboration
 to code mode. When workspace policy enables routing, configure installs and trusts the
 user hook if no managed hook is available. Reconfigure refreshes an existing opt-in.
 An explicit off overrides the workspace default.
+Unscoped gateway discovery refreshes the matching workspace's Desktop catalog on CLI
+launch. Provider and model-location launches keep their source-specific menus separate.
 The user CLI catalog retains native metadata. UG-owned machine-wide catalogs also
 expose collaboration, because native managed settings take precedence over the
 Desktop reference; their exact admin model restrictions remain unchanged.

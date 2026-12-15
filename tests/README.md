@@ -2790,7 +2790,9 @@ and discovered catalogs, unchanged managed model restrictions, foreign-reference
 user/global/dry-run scopes, source-based hook ownership, stale sessions/configuration,
 workspace selectors, explicit/encrypted calls, and in-flight invalidation. Catalog preparation
 uses an isolated native-command seam; on/off never repair catalogs. The Windows-only module
-executes generated hooks through real cmd.exe with spaces and shell metacharacters in paths. Native macOS/Windows
+executes generated hooks through real cmd.exe with spaces and shell metacharacters in paths,
+including an enabled selection against a loopback router. Matching workspace discovery refreshes
+the Desktop catalog without widening static lists or changing explicit off. Native macOS/Windows
 inference and rendering remain separate live checks; no local pass establishes those outcomes.
 
 The macOS file-approval guard requires one pending `exec_command` for an exact `cat` of the

@@ -16,3 +16,5 @@ CLI classifier followed by an exact runtime allowlist. User and managed namespac
 are honored without changing them. Loopback HTTP regressions cover missing/null
 model, explicit override, disabled routing and router failure. Source-derived payload
 tests are not a successful native transport replay or live Mac acceptance.
+
+Current coverage: the native protocol matrix checks dispatch, and the separate loopback journey checks selection; the former combined HTTP test name is absent.

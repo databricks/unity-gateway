@@ -8,3 +8,5 @@ removed its reference. The intended contract now preserves configure's native
 discovery choice and disables Desktop routing with guidance. The case now
 requires no catalog rebuild and no reinstated reference; ordinary configure
 coverage separately exercises both static catalogs and native discovery.
+
+Historical: current configure installs a separate Desktop catalog. Unscoped gateway discovery refreshes it only for the matching workspace; explicit off remains off.

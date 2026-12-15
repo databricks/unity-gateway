@@ -8,3 +8,5 @@ configuration, where normalization correctly ignores it. Current `sources`
 and legacy `model_services` are the supported persisted list fields. Allowlist
 and runtime-before-auth cases now exercise those actual inputs through the
 normal policy loader instead of claiming an unsupported wire shape is enforced.
+
+Historical test name: current policy tests use different fixtures and scenario names.

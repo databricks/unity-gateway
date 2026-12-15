@@ -24,6 +24,7 @@ from utils.evidence import (
     assert_subagent_routed,
     assistant_answers,
     completed_task_models,
+    correlate_codex_spawns,
     fresh_id,
     is_child_session,
     read_jsonl,
@@ -150,9 +151,9 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
     """Scenario: configure managed Codex, then route and preserve native Desktop children.
 
     Expected: the app completes a gateway turn, automatically trusts UG's owned PreToolUse handler,
-    routes one fresh child without an explicit model, and keeps the
-    parent on the v1 GLM model. The routed child completes a real file read, and its native
-    transcript model matches the recorded decision.
+    routes fresh children without an explicit model, and keeps the
+    parent on the v1 GLM model. Each routed child completes a real file read, and its native
+    transcript model matches its recorded decision.
     An explicit child model bypasses routing, and turning Desktop routing off preserves another
     native child without a new decision. Onboarding, prompts, Send, and any read-only
     file permission use visible native controls; nothing is seeded. GUI rendering of unrelated
@@ -212,20 +213,28 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
 
         routed_task = FileTask(session)
         decisions_before = routing_decisions(session)
-        run_desktop_child_task(app, session, routed_task, desktop_child_prompt(routed_task))
-        decisions_after = routing_decisions(session)
+        try:
+            run_desktop_child_task(app, session, routed_task, desktop_child_prompt(routed_task))
+        finally:
+            decisions_after = routing_decisions(session)
+            session.record(
+                f"desktop-routing-{routed_task.filename}.json",
+                {"decisions": decisions_after, "sessions": agent_sessions(session, "codex")},
+            )
         new_decisions = decisions_after[len(decisions_before) :]
-        assert len(new_decisions) == 1, new_decisions
-        decision = new_decisions[0]
-        assert_child_task_model(session, routed_task, decision["requested_model"])
-        assert_completed_task_model(session, "codex", routed_task.value, DESKTOP_V1_PARENT_MODEL)
-        assert_subagent_routed(
-            session,
-            "codex",
-            routed_task,
-            decision_ids={decision["decision_id"]},
-            file_read_evidence=True,
+        pairs = correlate_codex_spawns(
+            agent_sessions(session, "codex"), new_decisions, routed_task.filename
         )
+        assert_completed_task_model(session, "codex", routed_task.value, DESKTOP_V1_PARENT_MODEL)
+        for decision, child_id in pairs:
+            assert_subagent_routed(
+                session,
+                "codex",
+                routed_task,
+                decision_ids={decision["decision_id"]},
+                child_ids={child_id},
+                file_read_evidence=True,
+            )
 
         explicit_task = FileTask(session)
         decisions_before = routing_decisions(session)

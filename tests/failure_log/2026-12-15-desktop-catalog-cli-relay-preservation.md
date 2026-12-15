@@ -7,3 +7,5 @@ Unconditionally enabling collaboration during CLI catalog rebuilds changed an un
 subscription-capable catalog after configure. CLI rebuilds now retain collaboration only
 when its existing catalog already enabled it. Desktop configure enables collaboration
 for its standard gateway catalog; subscription routing and authentication remain unchanged.
+
+Historical: current isolation uses separate catalog copies rather than retaining collaboration in the CLI catalog.

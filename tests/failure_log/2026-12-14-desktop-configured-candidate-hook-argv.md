@@ -7,3 +7,5 @@ The new multi-candidate scenario used a helper hardcoded to a single child candi
 Runtime correctly rejected argv that differed from the installed hook's binding. Exercise
 the installed hook argv instead; retain the exact binding guard and assert actual router
 request candidates, serialization, response and decision.
+
+Current coverage: `test_configure_on_http_selection_off_journey` executes installed argv and checks candidates, response and decision correlation.

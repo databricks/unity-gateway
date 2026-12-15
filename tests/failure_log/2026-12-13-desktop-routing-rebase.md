@@ -8,3 +8,5 @@ Desktop success case still supplied that model and expected a rewrite. It now
 requests automatic selection; a separate case requires named child models to
 bypass classification. Rebase resolution also preserves the CLI's orchestration
 behavior while keeping Desktop routing independent of CLI model pins.
+
+Current native-protocol success and fallback cases retain explicit-model bypass; the former success node is absent.

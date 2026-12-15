@@ -8,3 +8,5 @@ catalog setup imported the full bundled list into the picker. Re-running `on` al
 bundled rows in the referenced UG catalog. Catalog preparation now uses bundled entries only as
 metadata templates, and repairs the standard UG-owned catalog to the current candidates and exact
 canonical aliases in the same transaction as routing setup. Foreign catalogs remain untouched.
+
+Superseded: unrestricted configure retains bundled models. Managed static lists remain restricted; enabling routing no longer repairs the catalog.

@@ -3303,12 +3303,14 @@ boundaries. Switching to a UC model-location source must detach the old static D
 catalog. Automatic native approval has controlled API component coverage in
 `test_codex_hook_approval.py`; it is not a native Desktop UI pass.
 
-The macOS journey checks native automatic trust for UG's handler, completes a child file
-read, and correlates its native transcript model with the routing decision while preserving
-the parent. Explicit-model and off scenarios retain native delegation without decisions.
+The macOS journey checks native automatic trust for UG's handler, completes child file
+reads, and correlates each matching native spawn and child with exactly one routing decision
+and its selected model while preserving the parent. Explicit-model and off scenarios retain
+native delegation without decisions.
 If an approval appears, the driver requires a matching pending `exec_command` and exact `cat`
 of the task file in the same native accessibility subtree; other requests fail closed.
 Its on/off commands are inherently user-only and do not take configure's `--user` flag.
-Fresh CLI discovery still requires no Desktop catalog; only explicit configure prepares it.
+Fresh CLI discovery still requires no Desktop catalog; after configure, matching unscoped
+discovery refreshes the dedicated catalog.
 Its native execution still needs verification. Child-header rendering is deferred.
 See `../docs/codex-desktop-smart-routing.md` for user controls and supported configuration.

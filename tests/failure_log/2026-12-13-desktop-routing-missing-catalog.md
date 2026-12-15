@@ -12,3 +12,5 @@ Exact hidden canonical GPT aliases are eligible. Managed workspace and source
 checks prevent cached inventory or bundled defaults from expanding current or
 legacy managed model lists. Component tests isolate the native subprocess seam;
 they do not prove live Desktop inference.
+
+Superseded: configure prepares the catalog; `on` refuses a missing catalog instead of rebuilding it.

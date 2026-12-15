@@ -7,3 +7,5 @@ The routing control printed enabled or disabled even when dry-run or machine-wid
 scope suppressed user writes. It now reports that routing is unchanged before
 attempting either mutation. Cases cover both initial preferences, both actions,
 and both suppressed-write scopes, requiring identical hook and preference files.
+
+Historical: the named initial-state matrix no longer exists; current dry-run coverage is narrower.

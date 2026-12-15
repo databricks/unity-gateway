@@ -16,3 +16,5 @@ policy A bytes. Retain disabled provenance until normal configure takes ownershi
 and refuse rebasing an unchanged catalog across different policy candidates.
 Regression cases cover repeated off/on, unchanged candidate pools, authoritative
 configure after a workspace switch, and both machine-policy and user-cache races.
+
+Superseded: configure owns the separate Desktop catalog; toggling routing no longer saves or restores catalog bytes.

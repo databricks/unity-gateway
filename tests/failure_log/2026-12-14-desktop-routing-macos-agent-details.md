@@ -7,3 +7,5 @@ The routed child completed, but Desktop kept its agent details collapsed. The jo
 without expanding any card, then waited only for `Created an agent`; a later run rendered the same
 activity as a dynamic `Worked for …` card. It now expands whichever visible agent-activity card
 Desktop renders before reading the routed assignment preview.
+
+Historical: the current journey validates native transcripts; expanded-card rendering is not verified.

@@ -29,3 +29,5 @@ Desktop rendering, or a successful live routing response.
 
 Local validation: six cases collected and skipped on Linux; Ruff lint and format
 checks passed. No Windows execution result is available from this host.
+
+Current test adds an enabled generated-command loopback selection case; native Windows execution remains to be verified on a Windows runner.

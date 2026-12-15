@@ -18,3 +18,5 @@ Windows CI found the workspace-switch case comparing bytes across two different
 catalog writers: Desktop writes LF, while normal configure uses Windows CRLF.
 Compare their parsed catalog contents, then snapshot normal configure's actual
 bytes and require the subsequent on/off cycle to preserve those exact bytes.
+
+Historical: the named backup/restoration case and former fixture shape no longer exist.

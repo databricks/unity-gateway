@@ -15,3 +15,5 @@ that classification ran and that invalidation emits no output, decision file,
 or session-log entry. Existing success coverage still requires a routed child
 and unchanged parent configuration. These are local component checks, not
 native Desktop execution evidence.
+
+Historical: the current pending-selection test covers four invalidations, not every former transition listed above.

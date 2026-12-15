@@ -30,6 +30,59 @@ from tests.integration.utils.terminal import (
 )
 
 
+def test_codex_spawn_decisions_correlate_one_to_one():
+    message = "Read input-unique.txt"
+    digest = hashlib.sha256(message.encode()).hexdigest()
+    records = [{"type": "session_meta", "payload": {"id": "parent", "source": "vscode"}}]
+    decisions = []
+    for number in (1, 2):
+        call = f"call-{number}"
+        records.extend(
+            [
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "function_call",
+                        "name": "spawn_agent",
+                        "call_id": call,
+                        "arguments": json.dumps({"message": message}),
+                    },
+                },
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "function_call_output",
+                        "call_id": call,
+                        "output": json.dumps({"agent_id": f"child-{number}"}),
+                    },
+                },
+            ]
+        )
+        decisions.append(
+            {
+                "decision_id": str(number),
+                "session_id": "parent",
+                "tool_use_id": call,
+                "task_sha256": digest,
+                "router_model": "router",
+                "requested_model": "model",
+                "route_options": [{"model": "router", "harness": "codex"}],
+            }
+        )
+    sessions = {"parent": records}
+    assert [
+        child
+        for _, child in evidence.correlate_codex_spawns(sessions, decisions, "input-unique.txt")
+    ] == ["child-1", "child-2"]
+    with pytest.raises(AssertionError):
+        evidence.correlate_codex_spawns(sessions, [decisions[0], decisions[0]], "input-unique.txt")
+    with pytest.raises(AssertionError):
+        evidence.correlate_codex_spawns(sessions, decisions[:1], "input-unique.txt")
+    decisions[1]["task_sha256"] = "wrong"
+    with pytest.raises(AssertionError):
+        evidence.correlate_codex_spawns(sessions, decisions, "input-unique.txt")
+
+
 def test_claude_telemetry_debug_summary_records_only_bounded_signals(tmp_path):
     debug_file = tmp_path / "debug.log"
     debug_file.write_text(

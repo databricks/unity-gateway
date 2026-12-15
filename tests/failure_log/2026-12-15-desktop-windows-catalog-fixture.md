@@ -8,3 +8,5 @@ user catalog, requiring an unavailable Codex executable to prepare its replaceme
 An authoritative native catalog in the disposable ProgramData directory now keeps
 these shell/dispatch tests independent of catalog preparation. Native Windows execution
 still requires a Windows runner.
+
+Historical: the current fixture uses an isolated user catalog and temporary ProgramData, not the former authoritative ProgramData catalog.

@@ -17,3 +17,5 @@ include CliRunner's exception traceback. Cover same-workspace candidate refresh,
 all four argv identity mismatches, and decoded installed matcher/command dispatch
 for success, disabled routing, and classifier failure. Remove private lock-file
 existence assertions; retain edited-hook and ownership behavior coverage.
+
+Historical: the named scope case and complete isolation matrix no longer exist; current tests exercise narrower seams.

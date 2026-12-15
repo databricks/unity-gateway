@@ -1,5 +1,6 @@
 """Read real agent transcripts and ug routing records without changing them."""
 
+import hashlib
 import json
 import re
 import uuid
@@ -381,6 +382,63 @@ class SubagentCalculation:
             f"No {'child' if child else 'parent'} assistant answer contained {self.value!r}; "
             "echoed prompts and tool inputs do not count as completed answers."
         )
+
+
+def correlate_codex_spawns(
+    sessions: dict, decisions: list[dict], filename: str
+) -> list[tuple[dict, str]]:
+    """Match each routed task spawn to its native child and exactly one decision."""
+    spawns = {}
+    outputs = {}
+    for records in sessions.values():
+        metadata = next(
+            (row["payload"] for row in records if row.get("type") == "session_meta"), {}
+        )
+        if isinstance(metadata.get("source"), dict):
+            continue
+        parent = metadata.get("id")
+        for row in records:
+            payload = row.get("payload", {})
+            if row.get("type") != "response_item":
+                continue
+            key = (parent, payload.get("call_id"))
+            if payload.get("type") == "function_call" and payload.get("name") == "spawn_agent":
+                args = json.loads(payload["arguments"])
+                if filename in args.get("message", ""):
+                    assert key not in spawns and not args.get("model"), payload
+                    spawns[key] = args["message"]
+            elif payload.get("type") == "function_call_output":
+                if key in spawns:
+                    assert key not in outputs, payload
+                outputs[key] = payload.get("output")
+    assert spawns, "No native task spawn found"
+    by_spawn = {}
+    for decision in decisions:
+        key = (decision.get("session_id"), decision.get("tool_use_id"))
+        assert key in spawns and key not in by_spawn, decision
+        assert (
+            decision.get("decision_id")
+            and decision.get("router_model")
+            and decision.get("requested_model")
+        ), decision
+        assert decision.get("original_model") is None, decision
+        assert decision["router_model"] in {
+            option.get("model") for option in decision.get("route_options", [])
+        }, decision
+        assert decision.get("task_sha256") == hashlib.sha256(spawns[key].encode()).hexdigest(), (
+            decision
+        )
+        by_spawn[key] = decision
+    assert set(by_spawn) == set(spawns), (spawns, decisions)
+    result = []
+    children = set()
+    for key, decision in by_spawn.items():
+        output = json.loads(outputs[key])
+        child = output.get("agent_id")
+        assert child and child not in children, output
+        children.add(child)
+        result.append((decision, child))
+    return result
 
 
 def assert_subagent_routed(

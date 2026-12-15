@@ -377,15 +377,6 @@ def test_on_reports_invalid_catalog_structure(device, catalog):
     assert "Invalid native catalog" in result.output
 
 
-def test_on_automatically_approves_and_status_does_not_request_approval(device, native_approval):
-    path = device.home / "config.toml"
-    before = path.read_bytes()
-    assert command("on").exit_code == 0
-    assert command("status").exit_code == 0
-    assert native_approval == [True]
-    assert path.read_bytes() == before
-
-
 @pytest.mark.parametrize("scope", ["default", "user", "global"])
 def test_policy_configure_enables_user_hook_unless_global_only(
     device, monkeypatch, native_approval, scope
@@ -799,8 +790,8 @@ def test_real_configure_scopes_prepare_catalog_without_installing_hook(
 
 
 @pytest.mark.parametrize("static", [False, True])
-def test_configure_preserves_foreign_reference_and_cli_launch_preserves_desktop_catalog(
-    device, static, capsys
+def test_cli_refresh_preserves_desktop_scope_and_foreign_references(
+    device, static, capsys, native_approval
 ):
     if static:
         device.state["codex_static_models"] = [PARENT, CHILD]
@@ -808,12 +799,23 @@ def test_configure_preserves_foreign_reference_and_cli_launch_preserves_desktop_
     path = device.home / "config.toml"
     catalog = codex._desktop_catalog_path()
     before = catalog.read_bytes()
+    assert command("on").exit_code == 0
+    device.state["codex_models"].append("system.ai.new-model")
     capsys.readouterr()
     codex._explicit_configure = False
     codex.write_tool_config(copy.deepcopy(device.state))
     assert "custom model catalog" not in capsys.readouterr().err
     assert tomlkit.parse(path.read_text())["model_catalog_json"] == str(catalog)
-    assert catalog.read_bytes() == before
+    rows = json.loads(catalog.read_bytes())["models"]
+    slugs = {row["slug"] for row in rows}
+    if static:
+        assert catalog.read_bytes() == before
+        assert "system.ai.new-model" not in slugs
+    else:
+        assert "system.ai.new-model" in slugs
+        assert "gpt-6.3-astra" in slugs
+    assert desktop.status(device.state) == (True, True)
+    assert len(native_approval) == (1 if static else 2)
     if static:
         rows = json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_bytes())["models"]
         assert all(row.get("multi_agent_tools_in_code_mode") is not True for row in rows)
@@ -826,6 +828,53 @@ def test_configure_preserves_foreign_reference_and_cli_launch_preserves_desktop_
     codex.write_tool_config(copy.deepcopy(device.state))
     assert tomlkit.parse(path.read_text())["model_catalog_json"] == str(foreign)
     assert foreign.read_text() == '{"models":[]}'
+
+
+def test_cli_refresh_keeps_explicit_desktop_off(device, native_approval):
+    assert command("on").exit_code == 0
+    assert command("off").exit_code == 0
+    device.state["codex_models"].append("system.ai.new-model")
+    codex._explicit_configure = False
+    codex.write_tool_config(copy.deepcopy(device.state))
+    rows = json.loads(codex._desktop_catalog_path().read_bytes())["models"]
+    assert "system.ai.new-model" in {row["slug"] for row in rows}
+    assert not desktop.status(device.state).enabled
+    assert len(native_approval) == 1
+
+
+def test_cli_refresh_removes_unavailable_workspace_models(device):
+    device.state["codex_models"] = []
+    codex._explicit_configure = False
+    codex.write_tool_config(copy.deepcopy(device.state))
+    slugs = {
+        row["slug"] for row in json.loads(codex._desktop_catalog_path().read_bytes())["models"]
+    }
+    assert CHILD not in slugs
+    assert "gpt-6.3-astra" in slugs
+
+
+def test_cli_refresh_does_not_change_another_workspace_desktop_catalog(device):
+    path = codex._desktop_catalog_path()
+    before = path.read_bytes()
+    other = {**device.state, "workspace": "https://other.example", "codex_models": ["other"]}
+    codex._explicit_configure = False
+    codex.write_tool_config(other)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("header_kind", ["http_headers", "env_http_headers"])
+def test_cli_refresh_preserves_desktop_source_header(device, header_kind):
+    path = codex._desktop_catalog_path()
+    before = path.read_bytes()
+    config = device.home / "config.toml"
+    settings = tomlkit.parse(config.read_text())
+    headers = settings["model_providers"]["Databricks"].setdefault(header_kind, {})
+    headers[codex.MODEL_PROVIDER_SERVICE_HEADER] = "other-source"
+    config.write_text(tomlkit.dumps(settings))
+    device.state["codex_models"].append("system.ai.new-model")
+    codex._explicit_configure = False
+    codex.write_tool_config(copy.deepcopy(device.state))
+    assert path.read_bytes() == before
 
 
 def test_hook_binding_size_does_not_grow_with_native_catalog(device):
@@ -901,7 +950,7 @@ def test_configure_on_http_selection_off_journey(device, monkeypatch):
             pass
 
         def do_POST(self):
-            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             assert self.headers["Authorization"] == "Bearer synthetic-token"
             assert self.headers["X-Databricks-Workspace-Id"] == "123"
             body = json.dumps(
@@ -910,6 +959,9 @@ def test_configure_on_http_selection_off_journey(device, monkeypatch):
                     "rationale": "selected",
                 }
             ).encode()
+            requests.append(
+                {"path": self.path, "request": request, "status": 200, "response": json.loads(body)}
+            )
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -929,10 +981,23 @@ def test_configure_on_http_selection_off_journey(device, monkeypatch):
         codex.write_tool_config(copy.deepcopy(device.state))
         assert command("on").exit_code == 0
         argv = installed_argv()
-        result = invoke(payload(device))
+        hook_payload = payload(device)
+        result = invoke(hook_payload)
         assert result.exit_code == 0, result.output
         assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["model"] == CHILD
         assert len(requests) == 1
+        exchange = requests[0]
+        assert exchange["path"] == "/ai-gateway/routing/v1/routes:select"
+        assert exchange["status"] == 200
+        assert exchange["request"]["task"]["prompt"] == hook_payload["tool_input"]["message"]
+        assert {row["model"] for row in exchange["request"]["route_options"]} == {PARENT, CHILD}
+        assert exchange["response"]["route_selection"][0]["route_option"]["model"] == CHILD
+        decision = json.loads(routing.DECISIONS_PATH.read_text().splitlines()[-1])
+        assert (decision["session_id"], decision["tool_use_id"], decision["requested_model"]) == (
+            hook_payload["session_id"],
+            hook_payload["tool_use_id"],
+            CHILD,
+        )
         assert command("off").exit_code == 0
         assert invoke(payload(device), argv).stdout == ""
         assert len(requests) == 1

@@ -8,3 +8,5 @@ metadata. Desktop opt-in now exposes native collaboration to code mode, as CLI
 routing already does. Ordinary configure retains native defaults. The test now
 checks that exact difference while retaining the workspace-change, backup-release,
 and off-preserves-configure assertions.
+
+Superseded: configure now prepares Desktop collaboration metadata, while CLI catalog metadata stays isolated.

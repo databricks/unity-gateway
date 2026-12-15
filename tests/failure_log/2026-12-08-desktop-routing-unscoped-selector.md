@@ -6,3 +6,5 @@
 When saved state had no workspace ID, an extra native workspace selector could silently choose
 another workspace on the same host. Configuration now refuses any selector when saved state has
 no workspace ID.
+
+Historical: the named no-saved-workspace-ID case is absent from the current shared fixture.

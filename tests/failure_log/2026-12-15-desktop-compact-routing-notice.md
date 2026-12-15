@@ -8,3 +8,5 @@ subagent notices as a fixed-width box containing the prompt and routing reason, 
 rendered as a large wrapped banner. Desktop now suppresses that shared notice and returns one
 plain selected-model line in its native notice fields and child assignment. The detailed rationale
 remains in the routing decision record. Shared CLI routing still uses and tests the boxed notice.
+
+Superseded: Desktop now emits neither a success notice nor an assignment prefix.

@@ -7,3 +7,5 @@ The root `--dry-run` option did not reach invoked subcommands, so the Codex Desk
 control could write or remove files. The command now reads the root context's dry-run option;
 argv-level tests cover enabling and disabling from both initial states and verify files stay
 byte-identical.
+
+Historical: the named byte-preservation matrix no longer exists; the current dry-run case establishes no creation.
