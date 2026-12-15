@@ -842,14 +842,39 @@ arguments include `app-server` as an app-server launch, so other Codex options b
 `app-server` don't turn routing off. Without it, UG recognizes the launch only when
 `app-server` comes first or follows `-c` settings. Set it only on the app-server command.
 
-To disable smart routing without Isaac feedback, launch with
-`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1`. This applies to Claude's
-`/smart-router off`, Codex's `$smart-router off`, and leaving Auto through the
-model picker. The default is `0`: unset or any value other than exactly `1`
-keeps the existing feedback behavior. Manual `/isaac-feedback` remains available.
-Like `ISAAC_SMART_ROUTER_FEEDBACK`, this feedback-policy setting is independent
-of routing presets and session on/off flags. Omnigent's Codex CLI menu-state
-marker is still required independently of feedback.
+### Routing-off feedback
+
+Claude's native `/smart-router off` and Codex's native `$smart-router off` need
+no feedback text or upload wait. When feedback is enabled,
+they hand off session context to `isaac feedback --automatic-observation`, subject
+to Isaac's collection permissions, sampling audience, launch opt-in and limits.
+Isaac sets `ISAAC_SMART_ROUTER_FEEDBACK` from its rollout setting or the user's
+override. Values `1`, `true`, `yes`, and `on` enable it, ignoring case and surrounding
+whitespace; other values disable it. Routing presets and on/off toggles leave it unchanged.
+
+Collection requires an Isaac build supporting `feedback --automatic-observation`. Builds
+without that option still turn routing off but do not capture these events.
+Capture failures never prevent off. Disabled or unavailable collection does not
+open a feedback form.
+Set `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` before launch to suppress the automatic
+handoff in UG as well as capture in Isaac. UG also accepts `true`, `yes`, and `on`
+for this opt-out, ignoring case and surrounding whitespace.
+
+The model picker and direct CLI retain their existing feedback rules.
+`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips their feedback requirement;
+unset or any other value preserves it. The model picker and CLI do not collect
+automatic observations. The prompt exemption does not disable manual `/isaac-feedback`.
+
+Earlier prompt-exempt launches sent no feedback on off. With automatic capture,
+their native off commands can collect session context when the permissions above
+allow it. The prompt exemption alone does not opt out of sampling; use the sampling
+opt-out above. Updating UG does not expand Isaac's audience or grant launch opt-in.
+
+Omnigent launches (`ISAAC_LAUNCH_MODE=omni`) are exempt from the manual-reason
+requirement. Codex's direct CLI still requires `--feedback-collected`, regardless
+of the feedback setting. After Omnigent has saved feedback, Claude's native
+`/smart-router off --feedback-collected` suppresses duplicate automatic capture in
+Omni mode; other launch modes ignore the marker.
 
 Smart Router toggles keep every conversation loaded and do not interrupt any turn.
 The toggle turn finishes normally with its original routing attribution; the next
@@ -1014,6 +1039,17 @@ or `ug claude`.
 
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.
+
+`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=1` opts into the attachment-context resolver. Every
+version preset sets it to `0`, so with a version selected it is turned on through the session
+controls (session overrides apply after the version); with no version selector an inherited
+`1` turns it on. With the flag on and a resolver at `~/.local/share/attachment-context/resolver.py` (or in
+`ATTACHMENT_CONTEXT_DIR`), each first-prompt and subagent `routes:select` call carries the
+resolver's metadata for the prompt's links and files as
+`route_selector.config.smart_router.attachment_context`. The resolver runs inside ug's
+routing hooks and receives the prompt text, so only install one you trust. It gets at
+most 2.5 s per call, taken out of the routing request's own timeout; a slow, failing or
+silent resolver just leaves the field out. Without the flag, no resolver code runs.
 
 For Auto with savings
 on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use
