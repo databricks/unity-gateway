@@ -183,8 +183,9 @@ explicit `--provider` or `--model-location` still overrides it for that launch.
 them to `~/.ucode/codex-model-catalog.json`, referenced by shared `~/.codex/config.toml`
 for Codex App. Managed static lists use the same path during `ug configure`. The
 latest refresh supplies the app's catalog; custom catalogs and custom providers are preserved.
-Explicit `ug codex-desktop-smart-routing on` is the exception for a foreign user catalog
-reference: it selects UG's configured candidate catalog with guarded restoration on off.
+Ordinary configure also prepares a separate native Desktop catalog when needed, retaining
+the bundled menu for unrestricted sources. Routing on/off only manage the hook and never
+replace foreign catalog references or restore catalog contents.
 The app's gateway provider and authentication must
 already be configured. Validation covers the local Codex binary.
 
@@ -286,26 +287,14 @@ skips plugin setup until that directory exists. See
 [Desktop plugin installation](docs/claude-desktop.md#cowork-workspace-skills-and-mcp-servers).
 
 Codex Desktop has a separate, explicit opt-in for native v1 and v2 plaintext subagent routing. Run
-`ug codex-desktop-smart-routing on --user` after configuring Codex. It installs one owned
-`PreToolUse` handler in the user's `~/.codex/hooks.json`, validates candidates against the actual
-native Codex catalog, and leaves the parent model unchanged. If no catalog is configured, it
-builds and validates a UG-owned catalog containing configured workspace candidates; bundled Codex
-entries supply metadata only. Re-running `on` repairs that standard UG catalog if it contains
-unconfigured bundled models. Owned user catalogs expose collaboration to native code mode, as CLI
-routing does, without changing model versions or tool modes. Encrypted direct calls keep native
-behavior. Explicit `on` replaces an active foreign user catalog reference with UG's candidate-only
-catalog, preserving the foreign file and restoring its original reference on `off` while owned.
-Unrelated catalog files have no effect. Workspace endpoint and model source are separate;
-no custom schema is inferred from the workspace. Managed catalog references remain authoritative. Managed
-model restrictions still apply. Approve only
-that handler in Desktop, then quit and reopen Desktop. `off` removes the owned handler and
-restores unchanged catalog edits made by opt-in. Normal configure retains control of subsequent
-catalog choices. `--global` is rejected because native Desktop hooks are user-only. See
-[Codex Desktop subagent Smart Routing](docs/codex-desktop-smart-routing.md).
-Managed wildcard sources such as `system.ai.*` are unsupported for Desktop routing;
-the workspace policy must list exact model IDs.
-Routing changes only the child model; task text and native nicknames stay unchanged.
-The selected model and rationale remain in routing logs.
+`ug codex-desktop-smart-routing on` after configuring Codex. Configure prepares the native
+catalog; on installs one owned user-level hook. Approve that handler in Desktop, restart,
+and start a fresh conversation. Plaintext v1/v2 child assignments use the existing router;
+explicit models and failures preserve native behavior. Parent selection and task text stay
+unchanged. On/off never manage catalogs or replace foreign configuration. Other hooks and
+user edits are preserved. Reconfigure guidance covers incompatible catalogs; configuration
+changes require running on again. Native trust and inference are not implied by status.
+See [Codex Desktop subagent routing](docs/codex-desktop-smart-routing.md).
 
 For macOS and Windows MDM deployment, run `ug configure --agents claude --global --workspace <url>`
 with a preinstalled shared runtime (on macOS, machine writes request `sudo` when needed; on

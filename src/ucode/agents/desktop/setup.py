@@ -387,7 +387,7 @@ def revert_desktop() -> str:
 
     results = [revert_claude_code_plugin(), revert_claude_cowork(), revert_claude_desktop_mdm()]
     try:
-        if codex_routing.remove(forget=True):
+        if codex_routing.remove():
             results.append("removed")
     except Exception as exc:  # noqa: BLE001 -- Preserve other cleanup operations on failure
         print_warning(f"Could not revert Codex Desktop routing: {exc}. Run ug revert again.")

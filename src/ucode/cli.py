@@ -3447,11 +3447,6 @@ def codex_desktop_smart_routing_cmd(
                 f"Owned hook: {'installed' if status.hook_installed else 'absent or edited'}. "
                 "Native approval is not checked."
             )
-            if status.enabled and not status.hook_installed:
-                print_note(
-                    "Run ug codex-desktop-smart-routing on to restore a missing hook. "
-                    "If you edited its handler, preserve or remove that handler before enabling."
-                )
         elif action == "on":
             codex_routing.configure(load_state())
             print_success(
@@ -3467,14 +3462,6 @@ def codex_desktop_smart_routing_cmd(
     except (OSError, RuntimeError, ValueError) as exc:
         print_err(str(exc))
         raise typer.Exit(1) from None
-
-
-@app.command("codex-desktop-routing-diagnostics", hidden=True)
-def codex_desktop_routing_diagnostics_cmd() -> None:
-    """Print the bounded, redacted native Desktop hook trace."""
-    from ucode.agents.desktop import codex_routing
-
-    sys.stdout.write(json.dumps(codex_routing.hook_diagnostics(), separators=(",", ":")) + "\n")
 
 
 @app.command("cowork-router-hook", hidden=True)
@@ -3862,6 +3849,7 @@ def codex_router_hook_cmd(
     provider: Annotated[str | None, typer.Option("--provider", hidden=True)] = None,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
     desktop_routing_v1: Annotated[bool, typer.Option("--desktop-routing-v1", hidden=True)] = False,
+    desktop_binding: Annotated[str | None, typer.Option("--desktop-binding", hidden=True)] = None,
 ) -> None:
     """Run a Codex smart-routing lifecycle hook."""
     if host and workspace_id:
@@ -3876,11 +3864,7 @@ def codex_router_hook_cmd(
             return
         output = desktop.route_hook(
             sys.stdin.buffer,
-            host=host,
-            profile=profile,
-            workspace_id=workspace_id,
-            models=model or [],
-            use_pat=use_pat,
+            binding=desktop_binding,
             state_loader=load_state,
             token_loader=_router_hook_token,
         )

@@ -235,12 +235,18 @@ class TestHttpChokepoints:
 
 class TestHelperArgv:
     def test_codex_desktop_router_hook_forwards_workspace_id(self, selected):
-        from ucode.agents.desktop.codex_routing import hook_argv
+        from ucode.agents.desktop.codex_routing import _hook_group
 
-        argv = hook_argv(
-            {"workspace": SHARED, "workspace_id": WSID, "profile": "p"}, ["system.ai.glm-5-3"]
+        group = _hook_group(
+            {
+                "workspace": SHARED,
+                "workspace_id": WSID,
+                "profile": "p",
+                "python": "/python",
+                "tools": ["spawn_agent"],
+            }
         )
-        assert argv[argv.index("--workspace-id") + 1] == WSID
+        assert "--workspace-id " + WSID in group["hooks"][0]["command"]
 
     def test_cowork_router_hook(self, selected):
         from ucode.agents.desktop.cowork_routing import hook_argv

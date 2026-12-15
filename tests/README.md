@@ -2772,62 +2772,16 @@ Subagent-routing failures have shared warning coverage in `test_codex_routing.py
 the live hook journeys retain their routing assertions and include stderr when no
 decision is returned. This diagnostic coverage does not prove routing service health.
 
-Codex Desktop v1/v2 component coverage is in `test_codex_desktop_routing.py`. It uses temporary
-native `config.toml`/catalog and `hooks.json` files and covers exact catalog precedence (excluding
-the UG CLI profile), canonical model filtering, native Desktop identity guards, hook ownership,
-edited-hook preservation, workspace/home provenance, and malformed-file failures. The macOS
-integration journey launches the real Desktop app, approves only UG's owned handler through the
-native hooks browser, and correlates a completed child file read with its selected native model;
-explicit-model and off fallbacks also run there. Control commands also preserve both hook and
-preference files, reporting unchanged state when dry-run or machine-wide scope suppresses writes.
-Missing-catalog cases run the real catalog builder with an isolated native-command seam, covering
-validation, hidden canonical aliases, existing catalog preservation, managed current/legacy model
-lists, wildcard-policy refusal without writes, workspace/source restrictions, concurrent edits,
-and transactional rollback. Bundled-only models are excluded from the picker, and explicit on
-repairs an expanded standard UG catalog while
-preserving candidate metadata, parent settings, and canonical aliases. Explicit-on cases replace
-foreign user references using only effective UG candidates, not foreign model rows; preserve source
-bytes/mtime; restore relative references on off; and ignore unrelated foreign files. Managed
-catalogs stay authoritative. Cases cover legacy enabled upgrades, reruns/source and user edits,
-missing-parent warnings, legitimate exact custom UG IDs, ordinary configure preserving foreign
-references, and generated-catalog GPT/v2 routing at the HTTP boundary. Hook-only fixtures use an
-authoritative native catalog so routing tests do not depend on setup discovery.
-Dry-run and global refusal leave an expanded catalog unchanged. Off restores catalog
-contents/references changed by opt-in while fingerprints and workspace policy still match;
-later edits are preserved and failed restoration retains a disabled backup for retry. Real
-Codex configure cases cover retained static catalogs and a return to native discovery without
-Desktop refresh recreating the removed catalog. Reconfigure retains code-mode collaboration
-for UG-owned user catalogs while preserving native GPT protocol metadata. Explicit child models
-bypass authentication as well as route selection. No live Mac validation is claimed.
-`test_codex_desktop_windows_hook.py` executes generated `command_windows` through the native
-default `cmd.exe /C` convention, using a real Python venv path containing spaces. It exercises
-real CLI setup/help/dispatch plus disabled, malformed-input, and malformed-auth fallbacks in
-isolated child environments. These cases run only on Windows; Linux collection does not validate
-Windows execution. No native approval, custom-shell, or live routing-success claim is made.
-Routing-silence cases require successful Desktop hook responses to omit `systemMessage` and
-`permissionDecisionReason`, rewrite the native model field, and preserve the original assignment;
-the detailed reason remains in the routing decision log. Shared Codex CLI boxed notices have
-separate coverage. The entire original Unicode task retains its original audit digest/length.
-Component checks do not establish Desktop notification rendering or native child-header rendering.
-Native-shaped v2 cases retain `task_name`, `fork_turns`, environment selectors, explicit models,
-and exact custom three-part parent IDs while exercising the shared route serializer, HTTP request
-boundary, response parser, and decision writer. Both protocols preserve ciphertext, off, explicit
-model, and HTTP-error fallbacks without decisions. Catalog cases verify code-mode exposure while
-preserving GPT v2/tool-mode metadata, upgrading an existing owned catalog without discovery, and
-leaving managed catalog collaboration settings unchanged. These cases do not establish live GPT
-v2 routing or native v2 preview rendering.
-Native 0.177.4 source-derived v2 cases cover its flattened `collaborationspawn_agent` hook
-name, effective user/managed tool namespaces, unrelated-prefix rejection before authentication,
-namespace edits during selection, and upgrading the owned matcher without changing native trust.
-Loopback HTTP cases route the exact system.ai GPT/v2 parent with missing/null model and preserve
-explicit child models, disabled routing, and HTTP-error fallback. They exercise UG's real routing
-request/response and decision writer, not native inference or the code-mode engine.
-The Desktop hook trace records bounded guard, authentication, routing, and exception outcomes with
-only fixed reason codes and a hashed session ID; component tests verify fallback, redaction, and
-bounded retention. These checks do not establish a live Mac hook invocation.
-Malformed custom-OAuth state and unexpected runtime helper failures must preserve native
-delegation without a traceback. Changed refreshes announce the fresh-conversation requirement
-and reject older threads before authentication; unchanged refreshes retain their snapshot.
+Codex Desktop component coverage in `test_codex_desktop_routing.py` follows the real Codex
+configuration writer through catalog preparation, hook installation, shared-router selection,
+and removal. A loopback HTTP journey verifies actual serialization and routing logs without
+workspace calls. Both v1/v2 payloads preserve task text and parent selection. Tests cover static
+and discovered catalogs, unchanged managed model restrictions, foreign-reference preservation,
+user/global/dry-run scopes, source-based hook ownership, stale sessions/configuration,
+workspace selectors, explicit/encrypted calls, and in-flight invalidation. Catalog preparation
+uses an isolated native-command seam; on/off never repair catalogs. The Windows-only module
+executes generated hooks through real cmd.exe with a spaced Python path. Native macOS/Windows
+inference and rendering remain separate live checks; no local pass establishes those outcomes.
 
 Smart-routing scenarios use checked-in model menus assigned to the explicit CI
 workspace. Codex uses one fixture (GPT-6 Sol / Luna) in both CI workspaces. Claude uses DeepSeek V4.1 Flash / Sonnet 5.5 / GLM 5.3 Flash / Sonnet 4.6.

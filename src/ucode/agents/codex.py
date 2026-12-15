@@ -489,7 +489,9 @@ def revert_legacy_shared_config() -> bool:
     trace exporter installed by modern ucode. Returns True if anything was removed from config.
     """
     legacy_changed = _strip_legacy_ucode_entries(_legacy_config_path())
-    app_catalog_changed = detach_app_model_catalog()
+    app_catalog_changed = detach_app_model_catalog() | detach_app_model_catalog(
+        path=_desktop_catalog_path()
+    )
     if app_catalog_changed and CODEX_MODEL_CATALOG_PATH.exists():
         CODEX_MODEL_CATALOG_PATH.unlink()
     # Launch-scoped catalogs from _model_catalog_path; only the reverted ug profile names them.
@@ -642,6 +644,34 @@ def write_tool_config(
         relay_compatible = bool(models and relay_model_services(state, models, configuring=False))
 
     desktop_catalog = catalog
+    desktop_gateway = not (provider or parent_schema or relayed or relay_compatible)
+    if desktop_gateway:
+        from ucode.agents.codex_catalog import enable_code_mode_collaboration
+        from ucode.smart_routing.codex_hooks import routing_models
+
+        if (
+            _explicit_configure
+            and desktop_catalog is None
+            and not machine_wide_only()
+            and routing_models(state)
+        ):
+            try:
+                desktop_catalog = prepare_codex_catalog(
+                    SPEC["binary"],
+                    routing_models(state),
+                    workspace=workspace,
+                    get_token=lambda: launch_token(state, workspace),
+                    include_bundled=True,
+                )
+            except RuntimeError as exc:
+                print_warning_err(f"Desktop routing catalog unavailable: {exc}")
+        previous_models = read_json_safe(CODEX_MODEL_CATALOG_PATH).get("models") or []
+        collaboration_configured = bool(previous_models) and all(
+            isinstance(entry, dict) and entry.get("multi_agent_tools_in_code_mode") is True
+            for entry in previous_models
+        )
+        if desktop_catalog is not None and (_explicit_configure or collaboration_configured):
+            enable_code_mode_collaboration(desktop_catalog)
     desktop_model_service_relay = relayed and provider is None
     desktop_schema = (
         parent_schema
@@ -822,15 +852,8 @@ def write_tool_config(
             tracing=tracing,
             model_service_relay=desktop_model_service_relay,
         )
-        from ucode.agents.desktop import codex_routing as desktop_routing
-
-        try:
-            desktop_routing.refresh(state)
-        except (OSError, RuntimeError, ValueError) as exc:
-            print_warning_err(
-                f"Could not refresh Codex Desktop routing: {exc}. "
-                "Run ug codex-desktop-smart-routing on to retry."
-            )
+        if desktop_gateway and desktop_catalog is not None:
+            sync_app_model_catalog(desktop_catalog, path=_desktop_catalog_path())
     _sync_desktop_tracing(workspace if tracing else None)
     return state
 
@@ -1256,6 +1279,10 @@ def request_explicit_configure(requested: bool = True) -> None:
     up or removes the Codex app's ChatGPT relay; a launch's ``--provider`` never changes the app."""
     global _explicit_configure
     _explicit_configure = requested
+
+
+def _desktop_catalog_path() -> Path:
+    return CODEX_MODEL_CATALOG_PATH.with_name("codex-model-catalog-desktop.json")
 
 
 def _desktop_relay_catalog_path() -> Path:
@@ -2202,7 +2229,7 @@ def _read_app_config() -> tomlkit.TOMLDocument:
         raise RuntimeError(f"Cannot update Codex App settings at {path}: {exc}") from exc
 
 
-def detach_app_model_catalog() -> bool:
+def detach_app_model_catalog(*, path: Path | None = None) -> bool:
     """Remove only a shared catalog reference owned by ucode.
 
     ``ug configure --global`` keeps it: the app settings are per-user, and the user's next launch
@@ -2210,7 +2237,10 @@ def detach_app_model_catalog() -> bool:
     if is_dry_run() or machine_wide_only():
         return False
     doc = _read_app_config()
-    if not _is_ucode_catalog_reference(doc.get("model_catalog_json")):
+    reference = doc.get("model_catalog_json")
+    if not isinstance(reference, str) or Path(reference).expanduser() != (
+        path or CODEX_MODEL_CATALOG_PATH
+    ):
         return False
     doc.pop("model_catalog_json", None)
     write_toml_file(_legacy_config_path(), doc)
@@ -2238,13 +2268,14 @@ def _print_app_catalog_restart_notice() -> None:
     )
 
 
-def sync_app_model_catalog(catalog: dict) -> None:
+def sync_app_model_catalog(catalog: dict, *, path: Path | None = None) -> None:
     """Publish a validated catalog without overwriting unreadable app settings."""
     if is_dry_run():
         return
     doc = _read_app_config()
-    catalog_changed = read_json_safe(CODEX_MODEL_CATALOG_PATH) != catalog
-    _write_model_catalog(CODEX_MODEL_CATALOG_PATH, catalog)
+    target = path or CODEX_MODEL_CATALOG_PATH
+    catalog_changed = read_json_safe(target) != catalog
+    _write_model_catalog(target, catalog)
 
     existing = doc.get("model_catalog_json")
     if not _explicit_configure and doc.get("model_provider") == CODEX_APP_RELAY_PROVIDER_NAME:
@@ -2252,13 +2283,17 @@ def sync_app_model_catalog(catalog: dict) -> None:
     if existing == str(_desktop_relay_catalog_path()):
         if not _explicit_configure:
             return
-    elif existing is not None and not _is_ucode_catalog_reference(existing):
+    elif (
+        existing is not None
+        and existing != str(target)
+        and not _is_ucode_catalog_reference(existing)
+    ):
         print_warning_err(
             f"Codex App already uses the custom model catalog {existing}; leaving it unchanged."
         )
         return
 
-    catalog_path = str(CODEX_MODEL_CATALOG_PATH)
+    catalog_path = str(target)
     provider = doc.get("model_provider")
     if provider not in (
         None,

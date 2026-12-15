@@ -3275,45 +3275,14 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 
 ## Codex Desktop routing component boundary
 
-Codex Desktop routing setup is covered as a local component workflow only: configure/on/off/status,
-user-only scope rejection, native catalog precedence, hook provenance, rollback, and plaintext
-fallbacks are exercised with temporary files. Missing-catalog preparation runs the real builder
-with an isolated native-command seam, including managed current/legacy model restrictions,
-candidate-only catalogs, repair of expanded UG-owned catalogs, foreign-catalog preservation, and
-transactional rollback. Bundled-only models are excluded from the picker; bundled metadata remains
-available to configured candidates. The macOS Desktop journey now extends the installed app
-workflow: it approves only UG's owned `PreToolUse` handler through Codex's native hooks browser,
-completes a real child file read and correlates the decision with the native transcript
-model. Native child-header rendering is not asserted. It also verifies that an explicit child model bypasses
-routing and that `off` preserves native delegation without a new decision. The manual journey in
-`../docs/codex-desktop-smart-routing.md` remains the user-level procedure, including a
-controlled router-failure fallback that the automated journey does not force.
-The component suite also covers native-shaped GPT v2 and exact three-part parent IDs at the
-routing HTTP boundary, plus code-mode catalog preparation shared with CLI routing. Both v1 and
-v2 retain encrypted, explicit-model, off, and HTTP-failure fallbacks. User-reported Mac evidence
-on compact-notice head `adb9092e06d75cdc778dcd2531a928793042afbf` confirms a completed child file
-read under a GPT-6.2 Sol parent and a GPT-6.1 Terra native child label. This is one live journey,
-not automated native protocol replay; the new silent-output change still needs Mac verification.
-The namespace correction has source-derived matcher/payload and loopback HTTP component coverage
-for `collaborationspawn_agent`, null/missing model, explicit-model/off/HTTP-error fallbacks,
-effective user/managed namespaces, and unrelated-name rejection.
-The local Desktop hook trace records bounded stage/reason codes and redacts prompt, token, and
-exception messages. Its component checks do not establish live hook invocation.
-Component cases additionally verify explicit routing opt-in selecting only effective UG
-candidates over a foreign user reference, source preservation/reference restoration, unchanged
-ordinary configure preservation, unrelated-file isolation and generated-catalog GPT/v2 requests.
-These component cases do not establish the user's current Mac source selection; the one live
-native v2 journey is recorded above.
-Routing-silence component checks require successful hook responses to omit `systemMessage` and
-`permissionDecisionReason`, rewrite the native model field, and preserve the original assignment;
-the detailed reason stays in the routing decision log. Native v1 nicknames remain unchanged.
-These component checks do not establish macOS notification or child-header rendering.
-Malformed-OAuth fallback and changed-refresh guidance have component coverage only; unchanged
-refresh keeps open conversations eligible without an extra restart notice.
-Catalog restoration is also component-only: unchanged opt-in edits are restored on off, later
-edits/policy changes are preserved, cleanup failures roll back and retain retry data, and real
-Codex configure keeps its resulting static-catalog or native-discovery choice.
-The Windows-only component module `../test_codex_desktop_windows_hook.py` executes the generated
-Windows command through Codex's default shell convention with a real Python path containing
-spaces. It covers real CLI dispatch and fallback without network calls. It is platform-excluded
-on Linux and does not establish Desktop approval, rendering, custom shells, or live routing.
+Local component tests cover configure/on/shared-router/off, v1/v2 payloads, native catalog
+metadata, workspace isolation, user edits, and graceful fallback. Configure owns catalog
+preparation; routing controls only own their hook. Managed and foreign references are preserved.
+The Windows shell component module requires a Windows runner. These tests do not prove native
+hook admission, GPT v2 inference, or GUI rendering.
+
+The macOS journey approves only UG's handler through native controls, completes a child file
+read, and correlates its native transcript model with the routing decision while preserving
+the parent. Explicit-model and off scenarios retain native delegation without decisions.
+Its native execution still needs verification. Child-header rendering is deferred.
+See `../docs/codex-desktop-smart-routing.md` for user controls and supported configuration.

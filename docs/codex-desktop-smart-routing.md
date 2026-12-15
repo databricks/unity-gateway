@@ -1,96 +1,67 @@
-# Codex Desktop subagent Smart Routing
+# Codex Desktop subagent routing
 
-Desktop routing is opt-in. One native `PreToolUse` hook selects models for readable
-native v1/v2 child assignments through the existing UG router. It preserves the parent
-model and original task text. Explicit child models, encrypted assignments, unsupported
-sessions, and routing failures keep native behavior.
-
-## Enable
-
-Configure Codex for your chosen workspace/profile first, then run:
+Configure Codex for your chosen workspace/profile, then enable routing:
 
 ```bash
-ug configure --agents codex --user
+ug configure --agents codex
 ug codex-desktop-smart-routing on
 ```
 
-Approve only UG's `PreToolUse` handler in Desktop's hook settings. Quit and reopen
-Desktop, select an available UG model, and start a fresh conversation. If Desktop
-does not expose hook approval, launch its bundled Codex CLI, then type `/hooks`
-interactively and trust only the UG handler. On macOS its usual path is:
+Configure prepares native model metadata using UG's existing catalog builder. Standard
+gateway configurations receive a Desktop catalog, including when no static model list
+was selected. Unrestricted catalogs retain the native bundled menu; static managed
+lists stay restrictive, and routing only offers configured workspace candidates.
+GPT v2 models keep their native protocol/tool mode and expose collaboration
+to code mode. Configure does not enable routing or approve hooks.
 
-```bash
-"/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
-```
+For an existing native gateway setup, `configure --user` refreshes the user catalog
+without changing machine settings. A fresh installation needs ordinary configure to
+establish the native gateway provider; on reports missing provider setup rather than
+writing native settings itself.
 
-`--user` is optional for the routing command; hooks are always user-only.
-`--global` is rejected. Root `ug --dry-run ...` leaves routing unchanged.
-Desktop chat `$smart-router` controls are not supported.
+Upgrading from `e7b3b46e`: run `ug codex-desktop-smart-routing off` with the old build
+before switching builds or reconfiguring. This removes its owned hook and restores
+unchanged opt-in catalog edits while its backup still applies. Then run configure/on
+as above. If already upgraded, use the old build's off command, or remove only its old
+UG hook manually; manual removal does not restore catalogs.
 
-## Behavior and limits
+On installs one user-level `PreToolUse` hook. Approve only that handler in Desktop,
+restart Desktop, and start a fresh conversation. If Desktop has no hook approval UI,
+launch its bundled Codex CLI and type `/hooks` interactively. The usual macOS path is
+`/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`.
 
-Leave the child's model unspecified for selection. The hook rewrites the native
-model field without a success banner or task prefix. Native nicknames stay native.
-Model and rationale are recorded in the existing routing logs:
+Leave the child's model unspecified. The hook calls the existing router and rewrites
+only the native model field. Parent model, task text, native nicknames, and explicit
+child models stay unchanged. Successful routes are silent. Existing routing logs retain
+the chosen model and rationale:
 
 ```bash
 ug smart-router-logs --harness codex --session <session-id> --format table
 ug codex-desktop-smart-routing status
-ug codex-desktop-routing-diagnostics
-```
-
-The last command prints a bounded local trace of hook stages and fixed reason codes.
-It excludes assignments, credentials, raw session IDs, and exception messages.
-Status reports preference and exact hook presence, not native approval or completed
-inference. Missing diagnostics do not prove the hook was never invoked.
-
-Supported sessions use the configured Databricks gateway provider and a native
-catalog. Candidates must match the configured workspace inventory, managed restrictions,
-and exact native IDs, including canonical GPT aliases. Managed policies must list exact
-model IDs; wildcard sources, provider/model-location sources, selected native profiles,
-project `.codex/config.toml` overrides, subscription relays, and dynamic workspace
-selectors are unsupported. Unsupported sessions fall back without routing.
-
-Native 0.177.4 names the default v2 hook `collaborationspawn_agent`. The hook
-honors the effective `features.multi_agent_v2.tool_namespace` and legacy spawn names;
-it does not change native protocol or tool-mode choices. Encrypted direct calls
-cannot be routed. CLI sessions bypass the Desktop hook.
-
-## Configuration lifecycle
-
-Opt-in installs one owned group in `CODEX_HOME/hooks.json` (default `~/.codex`) and
-records ownership in `~/.ucode/codex-desktop-routing.json`. It prepares a UG-owned
-catalog from configured candidates when needed. Bundled models supply metadata only.
-Explicit `on` may replace a foreign user catalog reference, preserving the foreign
-source and saving the original reference. Managed and system-only foreign references
-remain authoritative.
-
-UG-owned user catalogs enable collaboration in native code mode while preserving
-model versions and tool modes. Ordinary user configure preserves that setting when
-routing remains enabled; it does not recreate a catalog removed by normal configure.
-Managed catalogs must enable code-mode collaboration themselves. Shared native catalog
-changes can also affect bare `codex`.
-
-```bash
 ug codex-desktop-smart-routing off
 ```
 
-Off removes only the unchanged owned handler and restores unchanged opt-in catalog
-edits while workspace/policy ownership still matches. Edited hooks/files survive;
-retained UG commands become inactive. Failed cleanup retains disabled restoration
-data for retry. `ug revert` includes this cleanup. Ordinary configure takes ownership
-of its resulting catalog and releases the earlier opt-in backup.
+The installed, unchanged hook is the opt-in. Off removes it while preserving other
+hooks. Edited handlers remain on disk but cannot route. On refuses conflicting edits
+or older handlers; remove those manually before enabling again. There is no separate
+preference database, catalog backup, or specialized diagnostic command. Status checks
+hook presence, not native trust or inference. `--user` is optional; `--global` is
+rejected and root `ug --dry-run ...` makes no changes. Revert includes hook cleanup.
 
-Workspace/provider changes, incompatible catalogs, or removed/edited hooks disable
-an existing opt-in during user configure. Global configure leaves it alone. Re-run
-`on` after correcting configuration. Restart Desktop and start a fresh conversation
-after changed setup; threads predating opt-in cannot route.
+On/off never edit, repair, replace, or restore model catalogs. Configure preserves
+foreign user references. If native configuration is incompatible or its catalog is
+missing, on gives reconfigure guidance; custom/managed catalog owners must supply
+compatible metadata themselves.
 
-## Verification
+Routing requires matching workspace, profile, provider, selector headers, catalog,
+and a fresh Desktop session. Configuration changes invalidate the installed hook:
+run on again and start a fresh conversation. CLI sessions, project configuration
+overrides, selected native profiles, subscription relays, dynamic workspace selectors,
+managed wildcard/provider/location sources, and encrypted assignments are unsupported.
+Guard, authentication, or router failures leave native delegation unchanged, including
+configuration changes while selection is pending. Desktop chat toggles are deferred.
 
-Ask a fresh parent to delegate a random file read without naming the child model,
-wait for completion, and return its contents. Correlate the routing decision with
-the completed child's native transcript model and confirm the parent stayed unchanged.
-Repeat with an explicit child model and with routing off: neither should create a
-routing decision. Actual native child-header rendering and GPT v2 routing still need
-macOS/Windows validation; local component tests do not establish those outcomes.
+Local tests cover configure/on/selection/off with temporary files and a loopback router,
+both native protocol payloads, ownership, workspace isolation, and fallback. Native
+macOS/Windows execution, GPT v2 inference, and child-header rendering still need live
+validation; component tests do not establish those outcomes.

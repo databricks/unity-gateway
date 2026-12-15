@@ -128,9 +128,6 @@ def windows_hook(tmp_path, spaced_python):
         f'base_url = "{WORKSPACE}/ai-gateway/codex/v1"\n',
         encoding="utf-8",
     )
-    managed = Path(env["ProgramData"]) / "OpenAI" / "Codex" / "requirements.toml"
-    managed.parent.mkdir(parents=True, exist_ok=True)
-    managed.write_text(f"model_catalog_json = {json.dumps(str(catalog))}\n", encoding="utf-8")
     device = SimpleNamespace(
         python=spaced_python, env=env, work=work, home=home, state_path=state_path
     )
@@ -190,36 +187,5 @@ def test_disabled_windows_hook_preserves_native_fallback(windows_hook):
 
 def test_windows_hook_preserves_native_fallback_for_malformed_input(windows_hook):
     result = run_windows_hook(windows_hook, "{invalid JSON")
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout == result.stderr == ""
-
-
-@pytest.mark.parametrize("missing", ["client_id", "redirect_url", "scopes"])
-def test_windows_hook_preserves_native_fallback_for_malformed_auth(windows_hook, missing):
-    state = json.loads(windows_hook.state_path.read_text(encoding="utf-8"))
-    oauth = {
-        "profile": PROFILE,
-        "client_id": "component-client",
-        "redirect_url": "http://localhost:8020/callback",
-        "scopes": ["all-apis"],
-    }
-    oauth.pop(missing)
-    state["workspaces"][WORKSPACE]["custom_oauth"] = oauth
-    write_json(windows_hook.state_path, state)
-    eligible = run_python(
-        windows_hook,
-        "-c",
-        "import json,sys; from ucode.agents.desktop.codex_routing import runtime_models; "
-        "from ucode.state import load_state; "
-        "print(json.dumps(runtime_models(json.load(sys.stdin), load_state(), "
-        "host=sys.argv[1], profile=sys.argv[2], workspace_id=None, models=[sys.argv[3]])))",
-        WORKSPACE,
-        PROFILE,
-        MODEL,
-        input_text=json.dumps(windows_hook.payload),
-    )
-    assert eligible.returncode == 0, eligible.stdout + eligible.stderr
-    assert json.loads(eligible.stdout) == [MODEL]
-    result = run_windows_hook(windows_hook, windows_hook.payload)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout == result.stderr == ""
