@@ -3,8 +3,7 @@ import { envBool, OMNI_LAUNCH_MODE, ROUTING_CONTROL_KEYS, SMART_ROUTER_OFF_REPLY
 
 const FEEDBACK_PANE = 'smart-router-feedback';
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-// Pass this with /smart-router off when the reason was already collected outside this form and
-// saved through Isaac, so the form doesn't ask again. Currently only honored when ISAAC_LAUNCH_MODE=omni.
+// Omni passes this after saving feedback to avoid a duplicate automatic observation.
 const FEEDBACK_COLLECTED_FLAG = '--feedback-collected';
 type FeedbackCategory = 'smart-routing' | 'other';
 
@@ -32,6 +31,10 @@ export function parseSmartRouterCommand(args: string): SmartRouterCommand | unde
   if (flag === undefined) return { action, feedbackCollected: false };
   if (action === 'off' && flag === FEEDBACK_COLLECTED_FLAG && !rest.length) return { action, feedbackCollected: true };
   return undefined;
+}
+
+function hasCollectedOmniFeedback(command: SmartRouterCommand, launchMode: string | undefined): boolean {
+  return command.feedbackCollected && launchMode === OMNI_LAUNCH_MODE;
 }
 
 function feedbackSuffix(feedbackId: string): string {
@@ -154,7 +157,6 @@ async function submitFeedback(
   state.submitted = true;
   const feedbackId = state.category === 'smart-routing' ? crypto.randomUUID() : '';
   const { turnOff, disableRouting } = state;
-  const offRetry = state.paneId === 'auto-main' ? 'selecting a model in /model' : '/smart-router off';
   let env: Record<string, string> | undefined;
   let promptId: string | null | undefined;
   let args = ['--category', 'other'];
@@ -184,7 +186,7 @@ async function submitFeedback(
       await disableRouting(['--smart-router-feedback', message]);
       $.ui.log(SMART_ROUTER_OFF_REPLY);
     } catch {
-      $.ui.log(`Could not turn Smart Router off. Feedback is still being sent; retry ${offRetry} or restart through UG.`);
+      $.ui.log('Could not turn Smart Router off. Feedback is still being sent; retry selecting a model in /model or restart through UG.');
     }
   }
   state.submitted = false;
@@ -209,13 +211,12 @@ async function openRoutingOff(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string,
 ): Promise<string | undefined> {
   if (state.submitted) return 'Feedback is being prepared.';
-  const autoRequest = state.paneId === 'auto-main';
   try {
     if (!state.readRoutingEnabled || !state.disableRouting) {
       throw new Error('Smart Router controls are unavailable.');
     }
     if (!await state.readRoutingEnabled()
-      && !(autoRequest && state.routingOffPending?.())) return SMART_ROUTER_OFF_REPLY;
+      && !state.routingOffPending?.()) return SMART_ROUTER_OFF_REPLY;
     state.submitted = false;
     state.reason = '';
     state.category = 'smart-routing';
@@ -224,9 +225,7 @@ async function openRoutingOff(
   } catch {
     // No reason was collected, so leave routing unchanged.
   }
-  return autoRequest
-    ? 'Could not open the feedback form. Retry selecting a model in /model.'
-    : 'Could not open the feedback form. Smart Router is still on; retry /smart-router off.';
+  return 'Could not open the feedback form. Retry selecting a model in /model.';
 }
 
 async function prepareRoutingOffObservation(
@@ -235,7 +234,7 @@ async function prepareRoutingOffObservation(
 ): Promise<{ confirm: () => void } | undefined> {
   if (command?.action !== 'off') return;
   try {
-    if (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === OMNI_LAUNCH_MODE) return;
+    if (hasCollectedOmniFeedback(command, await $.env.get('ISAAC_LAUNCH_MODE'))) return;
     if (isaacExecutable && envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))
         && !envBool(await $.env.get('ISAAC_FEEDBACK_SAMPLING_DISABLED'))
         && await state.readRoutingEnabled?.()) {
@@ -281,7 +280,7 @@ async function turnRoutingOff(
     // A concurrent off may have replaced the controls or supplied Omni's collected marker.
     if (changed && observation) {
       try {
-        if (!(command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === OMNI_LAUNCH_MODE)) {
+        if (!hasCollectedOmniFeedback(command, await $.env.get('ISAAC_LAUNCH_MODE'))) {
           observation.confirm();
         }
       } catch {
@@ -423,7 +422,7 @@ export function registerIsaacFeedback(
             if (error) $.ui.toast(error);
           },
         }),
-        Button({ key: 'cancel', label: state.turnOff && state.paneId !== 'auto-main' ? 'Cancel (keep routing on)' : 'Cancel', onPress: () => {
+        Button({ key: 'cancel', label: 'Cancel', onPress: () => {
           if (state.paneId === 'auto-main') state.cancelRoutingOff?.();
           return $.ui.close({ id: state.paneId ?? FEEDBACK_PANE });
         } }),
