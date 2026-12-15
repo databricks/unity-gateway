@@ -1331,12 +1331,12 @@ class TestCodexLaunch:
     @pytest.mark.parametrize(
         ("system_catalog", "user_catalog", "cli_catalog", "expected"),
         [
-            (True, False, False, False),
+            (True, False, False, True),
             (False, True, False, False),
             (False, False, True, False),
             (False, False, False, True),
         ],
-        ids=["system-config", "user-config", "cli-config", "ug-applies-list"],
+        ids=["admin-system-default", "user-config", "cli-config", "ug-applies-list"],
     )
     def test_static_catalog_steps_aside_for_lower_overrides(
         self, tmp_path, monkeypatch, system_catalog, user_catalog, cli_catalog, expected

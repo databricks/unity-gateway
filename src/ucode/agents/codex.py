@@ -2340,17 +2340,18 @@ def _is_ug_owned_catalog_reference(value: object) -> bool:
 
 
 def _catalog_supplied_below_launch(tool_args: list[str]) -> bool:
-    """Whether a layer below ug's ``-c`` overrides already names Codex's model catalog: a catalog
-    the developer authored in their own ``config.toml``, the admin's machine default in the
-    system ``config.toml``, or the caller's own ``-c model_catalog_json=...``. ug's static-list
-    reference steps aside for each of them, so they keep the precedence Codex gives them.
+    """Whether another layer should handle Codex's model catalog instead of ug's per-launch ``-c``:
+    the caller's own ``-c model_catalog_json=...``, a catalog the developer authored in their own
+    ``~/.codex/config.toml``, or ug's own machine-wide catalog in the system ``config.toml`` while
+    it matches the profile's list.
 
-    ug's own references don't count. The Desktop relay catalog in ``config.toml`` belongs to the
-    app's relay launches, not the CLI — and, since ``config.toml`` outranks the system
-    ``config.toml``, the launch keeps its ``-c`` whenever it is present. The machine-wide catalog
-    ug names in the system ``config.toml`` steps aside for the profile's list only while it holds
-    the same models: a stale machine catalog, left by a failed privileged write, must not strand
-    the launch on the old list."""
+    A foreign admin default in the system ``config.toml`` ranks below ug's ``-c`` (and
+    ``_reconcile_system_catalog`` leaves it intact while promising ``ug codex`` still applies the
+    workspace's list), so the launch keeps its ``-c`` there. The Desktop relay catalog in
+    ``~/.codex/config.toml`` belongs to the app's relay launches, not the CLI — and, since
+    ``config.toml`` outranks the system ``config.toml``, the launch keeps its ``-c`` whenever it is
+    present. A stale machine catalog, left by a failed privileged write, also keeps the ``-c`` so
+    it cannot strand the launch on the old list."""
     for index, arg in enumerate(tool_args):
         arg_value = None
         if arg in ("-c", "--config") and index + 1 < len(tool_args):
@@ -2371,7 +2372,7 @@ def _catalog_supplied_below_launch(tool_args: list[str]) -> bool:
     if value:
         machine = _managed_catalog_path()
         if machine is None or value != str(machine):
-            return True  # The admin's machine default.
+            return False  # A foreign admin default ranks below ug's `-c`; keep the workspace list.
         # ug's own machine catalog: step aside only while it matches the profile's list.
         return catalog_slugs(read_json_safe(machine)) == catalog_slugs(
             read_json_safe(CODEX_MODEL_CATALOG_PATH)
