@@ -134,3 +134,20 @@ def test_forget_claude_auto_main_model_keeps_other_mod_state(tmp_path):
     assert json.loads((store / "router.json").read_text()) == {"open": True}
     assert json.loads((store / "other.json").read_text()) == {"open": False}
     assert session.forget_claude_auto_main_model() == 0
+
+
+def test_copilot_app_failures_do_not_name_the_account(tmp_path, monkeypatch):
+    from tests.integration.utils import copilot_app
+
+    login = {"token": "inert-app-token", "account_id": "inert-account-id", "login": "inert-login"}
+    monkeypatch.setenv("UG_INTEGRATION_COPILOT_APP_LOGIN", json.dumps(login))
+    session = IntegrationSession(tmp_path, tmp_path, Path("/installed/ug"), tmp_path / "artifacts")
+    desktop = copilot_app.AppDesktop(session)
+    monkeypatch.setattr(
+        desktop, "_atspi", lambda request: (0, [{"name": "Continue as @inert-login"}])
+    )
+
+    with pytest.raises(AssertionError) as failure:
+        desktop.fail("Pressing the push button 'Continue as @inert-login' failed")
+    assert "inert-login" not in str(failure.value)
+    assert "inert-login" not in "".join(p.read_text() for p in session.artifacts.iterdir())

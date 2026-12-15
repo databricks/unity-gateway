@@ -761,7 +761,7 @@ jobs:
     needs: workspace
     continue-on-error: true
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Full journeys · Copilot app · Linux

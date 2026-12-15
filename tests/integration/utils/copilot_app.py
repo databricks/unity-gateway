@@ -298,14 +298,17 @@ class AppDesktop:
     # AT-SPI and xdotool input
 
     def _atspi(self, request: dict):
-        result = subprocess.run(
-            [str(SYSTEM_PYTHON), "-I", str(ATSPI_CLIENT), json.dumps(request)],
-            env=self.session.env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+        try:
+            result = subprocess.run(
+                [str(SYSTEM_PYTHON), "-I", str(ATSPI_CLIENT), json.dumps(request)],
+                env=self.session.env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise AssertionError(f"The AT-SPI client hung for 60s on {request['op']}") from error
         if result.returncode not in (0, 3, 4):
             raise AssertionError(
                 f"The AT-SPI client failed ({result.returncode}): "
@@ -321,7 +324,12 @@ class AppDesktop:
 
     def fail(self, message: str):
         """Record the accessibility tree and a screenshot, then fail with ``message``."""
-        tree = self._atspi({"op": "tree"})[1]
+        # Element names can carry the signed-in account, and the failure text reaches the job log.
+        message = self.session.redact(message)
+        try:
+            tree = self._atspi({"op": "tree"})[1]
+        except AssertionError as error:
+            tree = str(error)
         self.session.record(
             f"copilot-app-tree-{len(self.actions)}.json", {"failure": message, "tree": tree}
         )
