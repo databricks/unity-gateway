@@ -206,3 +206,55 @@ def test_pi_diagnostics_discard_untrusted_metadata(tmp_path, monkeypatch):
             event[key] is None
             for key in ("case_id", "family", "model", "run_id", "job", "github_sha", "pi_version")
         )
+
+
+def test_pi_validation_disables_side_effects_before_a_possible_retry():
+    from tests.pi_timeout_diagnostics import run_pi_validation
+
+    result = run_pi_validation(
+        [sys.executable, "-c", "import json, sys; print(json.dumps(sys.argv[1:]))"],
+        dict(os.environ),
+        2,
+        "gemini",
+        "system.ai.gemini-4-neon",
+    )
+    assert result.returncode == 0
+    assert json.loads(result.stdout) == [
+        "--no-tools",
+        "--no-extensions",
+        "--no-mcp",
+        "--no-session",
+    ]
+
+
+_WORKSPACE_QUOTA_ERROR = (
+    '{"error_code":"REQUEST_LIMIT_EXCEEDED","message":"REQUEST_LIMIT_EXCEEDED: '
+    'Exceeded workspace input tokens per minute rate limit for databricks-gemini-4-neon."}'
+)
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout", "stderr", "expected"),
+    [
+        (1, "", _WORKSPACE_QUOTA_ERROR, True),
+        (0, "", _WORKSPACE_QUOTA_ERROR, False),
+        (1, "partial output", _WORKSPACE_QUOTA_ERROR, False),
+        (1, "", "REQUEST_LIMIT_EXCEEDED", False),
+        (1, "", '{"error_code":"REQUEST_LIMIT_EXCEEDED","message":"daily quota"}', False),
+        (
+            1,
+            "",
+            '{"error_code":"OTHER","message":"Exceeded workspace input tokens per minute rate limit"}',
+            False,
+        ),
+        (1, "", "[]", False),
+        (1, "", '{"error_code":"REQUEST_LIMIT_EXCEEDED","message":null}', False),
+    ],
+)
+def test_only_workspace_input_rate_limit_is_classified_for_retry(
+    returncode, stdout, stderr, expected
+):
+    from tests.pi_timeout_diagnostics import _workspace_input_rate_limited
+
+    result = subprocess.CompletedProcess(["pi"], returncode, stdout, stderr)
+    assert _workspace_input_rate_limited(result) is expected

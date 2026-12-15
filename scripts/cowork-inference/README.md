@@ -364,7 +364,7 @@ VM readiness is verified from current-launch native startup markers and process 
 
 The `cowork-inference-macos` job runs the same inference, file-read, skill, MCP web-search,
 and (for Databricks Hosted) Smart Routing journeys on a disposable
-GitHub-hosted `macos-15-intel` runner. Each model source is one leg that completes
+GitHub-hosted `macos-15-large` runner. Each model source is one leg that completes
 onboarding and inference once and then runs its checks sequentially, as the Windows job
 does. It has the same event guards and
 required integration gate as Windows. Apple Silicon hosted runners are not covered:

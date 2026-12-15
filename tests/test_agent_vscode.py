@@ -122,6 +122,7 @@ class TestConfigure:
                     "api": "anthropic",
                     "maxInputTokens": 872_000,
                     "maxOutputTokens": 128_000,
+                    "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
                 },
                 {
                     "id": "system.ai.gpt-6-luna",
@@ -130,6 +131,7 @@ class TestConfigure:
                     "api": "responses",
                     "maxInputTokens": 794_000,
                     "maxOutputTokens": 128_000,
+                    "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
                 },
             ],
         }
@@ -207,6 +209,7 @@ class TestConfigure:
                 "api": "anthropic",
                 "maxInputTokens": 872_000,
                 "maxOutputTokens": 128_000,
+                "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
             },
             {
                 "id": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
@@ -242,7 +245,13 @@ class TestConfigure:
         assert vscode.configure(STATE, provider="main.default.openai")
 
         assert code.config["models"] == [
-            {"id": "gpt-5.5", "name": "gpt-5.5", "family": "gpt-5.5", "api": "responses"},
+            {
+                "id": "gpt-5.5",
+                "name": "gpt-5.5",
+                "family": "gpt-5.5",
+                "api": "responses",
+                "reasoningEfforts": ["none", "low", "medium", "high", "xhigh"],
+            },
             {"id": "gpt-4.1", "name": "gpt-4.1", "family": "gpt-4.1", "api": "completions"},
         ]
 
@@ -300,6 +309,7 @@ class TestConfigure:
                 "api": "anthropic",
                 "maxInputTokens": 136_000,
                 "maxOutputTokens": 64_000,
+                "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
             },
             {
                 "id": "main.models.team-assistant",

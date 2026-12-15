@@ -5,6 +5,8 @@ import { register } from '../hooks/register.ts';
 function recordingEngine(on: On, model: string) {
   const runs: { argv: readonly string[]; stdin: unknown }[] = [];
   const logs: string[] = [];
+  let onPythonRead: (() => void) | undefined;
+  let onRecord: (() => void) | undefined;
   let complete!: () => void;
   const recorded = new Promise<void>(resolve => { complete = resolve; });
   const env: Record<string, string | undefined> = {
@@ -14,7 +16,10 @@ function recordingEngine(on: On, model: string) {
   on('session.id', () => ({ value: 'session-1' }));
   on('session.model', () => ({ value: model }));
   on('session.usage', () => ({ value: { context: { window: 200000, tokens: 0 } } }));
-  on('env.get', (_$, e) => ({ value: env[e.name] }));
+  on('env.get', (_$, e) => {
+    if (e.name === 'UCODE_SMART_ROUTER_PYTHON') onPythonRead?.();
+    return { value: env[e.name] };
+  });
   on('env.set', (_$, e) => { env[e.name] = e.value; return { value: undefined }; });
   on('fs.read', () => ({ value: '{}' }));
   on('fs.exists', () => ({ value: false }));
@@ -25,6 +30,7 @@ function recordingEngine(on: On, model: string) {
     if (e.argv.includes('--record-root-model')) {
       runs.push({ argv: e.argv, stdin: e.init?.stdin });
       complete();
+      onRecord?.();
     }
     return { value: { exitCode: 0, stdout: '', stderr: '' } };
   });
@@ -32,7 +38,11 @@ function recordingEngine(on: On, model: string) {
   on('ui.invalidate', () => ({ value: undefined }));
   on('ui.toast', () => ({ value: undefined }));
   on('ui.close', () => ({ value: undefined }));
-  return { runs, logs, recorded };
+  return {
+    runs, logs, recorded, env,
+    observePython: (callback?: () => void) => { onPythonRead = callback; },
+    observeRecord: (callback?: () => void) => { onRecord = callback; },
+  };
 }
 
 async function confirmModel($: any, model: string) {
@@ -668,4 +678,56 @@ test('a prompt cannot overtake an in-flight model confirmation', async () => {
   releaseAppend();
   await Promise.all([appending, prompt]);
   expect(forwarded).toBe(true);
+});
+
+test('a missing recorder interpreter adds no root record', {options: ROOT_OPTIONS}, async ($, on) => {
+  const state = recordingEngine(on, 'switched-model');
+  await confirmModel($, 'switched-model');
+  await state.recorded;
+  state.env.UCODE_SMART_ROUTER_PYTHON = undefined;
+  const missingRead = new Promise<void>(resolve => { state.observePython(resolve); });
+  await confirmModel($, 'switched-model');
+  await missingRead;
+  state.observePython();
+  state.env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  const laterRecord = new Promise<void>(resolve => { state.observeRecord(resolve); });
+  await confirmModel($, 'switched-model');
+  await laterRecord;
+  expect(state.runs).toEqual([
+    { argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'switched-model'], stdin: JSON.stringify({ session_id: 'session-1' }) },
+    { argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'switched-model'], stdin: JSON.stringify({ session_id: 'session-1' }) },
+  ]);
+});
+
+test('a rejected transcript sink cannot lose the root record', async () => {
+  const hooks: any[] = [];
+  const capture = ((event: string, filter: any, handler: any) => {
+    if (event === 'session.append' && filter?.door === 'command') hooks.push(handler);
+  }) as On;
+  register(capture, ROOT_OPTIONS);
+  const runs: { argv: readonly string[]; stdin: unknown }[] = [];
+  let complete!: () => void;
+  const recorded = new Promise<void>(resolve => { complete = resolve; });
+  const engine = {
+    session: { id: async () => 'session-1', model: async () => 'switched-model' },
+    env: { get: async (name: string) => name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
+    process: { run: async (argv: readonly string[], init: { stdin: unknown }) => {
+      runs.push({ argv, stdin: init.stdin });
+      complete();
+      return { exitCode: 0 };
+    } },
+    ui: { log: () => {} },
+    clock: { after: () => ({ cancel() {} }) },
+  };
+  const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `switched-model`</local-command-stdout>' }] } };
+  let error: unknown;
+  try {
+    await Promise.all(hooks.map(hook => hook(engine, event, async () => { throw new Error('transcript sink rejected'); })));
+  } catch (caught) { error = caught; }
+  expect(String(error)).toContain('transcript sink rejected');
+  await recorded;
+  expect(runs).toEqual([{
+    argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'switched-model'],
+    stdin: JSON.stringify({ session_id: 'session-1' }),
+  }]);
 });

@@ -22,8 +22,10 @@ from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 session_evidence = runpy.run_path(str(Path(__file__).parents[1] / "session-evidence.py"))
 inspect_sessions = session_evidence["inspect_sessions"]
 connector_readiness = runpy.run_path(str(Path(__file__).parents[1] / "connector-readiness.py"))
+ConnectorTimeout = connector_readiness["ConnectorTimeout"]
 wait_for_connector = connector_readiness["wait_for_connector"]
 log_checkpoint = connector_readiness["log_checkpoint"]
+warm_shared_backend = connector_readiness["warm_shared_backend"]
 FIXTURE = json.loads((Path(__file__).parents[1] / "task-fixture.json").read_text())
 PLUGIN_ID = FIXTURE["pluginId"]
 # Desktop may ask before a connector tool's first use; the prompt label is not pinned.
@@ -155,7 +157,10 @@ def prepare_task(capability, desktop):
         "prompt": f"Task {uuid.uuid4().hex[:8]}. {prompt}",
     }
     if not capability.startswith("routing-"):
-        task["expected"] = f"{capability}-proof-{uuid.uuid4().hex[:12]}"
+        # Hyphen-separated groups keep the copied token sequence short; one model repeated part of an
+        # unbroken hex run.
+        nonce = uuid.uuid4().hex
+        task["expected"] = f"{capability}-proof-{nonce[:4]}-{nonce[4:8]}-{nonce[8:12]}"
     if expected_model := os.environ.get("UG_COWORK_VERIFY_MODEL"):
         task["expectedModel"] = expected_model
     if capability in {"file", "routing-on", "routing-off"}:
@@ -167,6 +172,7 @@ def prepare_task(capability, desktop):
             task.update(
                 folder=str(folder),
                 expectedFile=str(path),
+                prompt=task["prompt"].replace("{file}", str(path)),
             )
         else:
             enabled = capability == "routing-on"

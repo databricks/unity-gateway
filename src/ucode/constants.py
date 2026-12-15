@@ -1,5 +1,10 @@
 """Shared UCode constants."""
 
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+
 TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 
 LOCALHOST = "localhost"
@@ -55,17 +60,36 @@ SMART_ROUTING_ENV_KEYS = (
 
 MODEL_PROVIDER_SERVICE_HEADER = "Databricks-Model-Provider-Service"
 
-# Reasoning efforts hosted models accept, keyed like the Codex catalog's model keys
-# (see agents/codex_catalog.py). Models outside it keep Codex's native GPT levels.
+# Reasoning efforts hosted models accept, keyed by canonical family prefix
+# (see match_codex_hosted_model and agents/codex_catalog.py). Suffixed variants
+# inherit their longest matching family key; models outside it keep Codex's native GPT levels.
 CODEX_HOSTED_MODEL_EFFORTS = {
     "glm-5-2": ("high", "max"),
     "glm-5-3": ("low", "high", "max"),
     "glm-5-3-flash": ("low", "high", "max"),
     "kimi-k3": ("low", "high", "max"),
-    "kimi-k3-1-pro": ("low", "high", "max"),
     "deepseek-v4-1-flash": ("low", "high", "xhigh", "max"),
-    "deepseek-v4-1-flash-1017": ("low", "high", "xhigh", "max"),
 }
+
+_NON_VERSION_DOT_RE = re.compile(r"(?<!\d)\.|\.(?!\d)")
+
+
+def match_codex_hosted_model[T](model: str, table: Mapping[str, T]) -> T | None:
+    """Resolve a hosted Codex model slug by exact key or longest hyphen-bounded prefix."""
+    stripped = model.removeprefix("system.ai.").removeprefix("databricks-")
+    if "/" in stripped or _NON_VERSION_DOT_RE.search(stripped):
+        return None
+    key = stripped.replace(".", "-")
+    if key in table:
+        return table[key]
+    best_prefix = ""
+    best_value: T | None = None
+    for prefix, value in table.items():
+        if key.startswith(f"{prefix}-") and len(prefix) > len(best_prefix):
+            best_prefix = prefix
+            best_value = value
+    return best_value
+
 
 # Unity Gateway API types, as a model service lists them in `supported_api_types` and a Model
 # Provider Service target in `native_api_types`.

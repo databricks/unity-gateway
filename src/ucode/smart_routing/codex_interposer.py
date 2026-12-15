@@ -16,7 +16,7 @@ from typing import Any
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
-from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS
+from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
 from ucode.smart_routing import codex_routing, codex_savings, routing, session_env
 from ucode.smart_routing.codex_auto import CodexAutoPicker
 from ucode.smart_routing.codex_feedback import (
@@ -139,6 +139,21 @@ class _Session:
     def effort_restore(self) -> str | None:
         return self.effort_plan.restore if self.effort_plan is not None else None
 
+    def _record_root_model(self, thread_id: str | None, model: str | None) -> None:
+        # The Auto picker rewrites settings frames to its synthetic id for the TUI
+        # chip before the interposer sees them, so that id never displaces the
+        # recorded launch model.
+        if (
+            not model
+            or not thread_id
+            or model == session_env.AUTO_MODEL
+            or model.startswith("ug-auto-")
+        ):
+            return
+        from ucode.smart_routing import orchestrator
+
+        orchestrator.record_session_root_model({"session_id": thread_id}, model, agent="codex")
+
     def on_tui_frame(self, raw: str) -> TuiFrameResult:
         try:
             msg = json.loads(raw)
@@ -162,6 +177,12 @@ class _Session:
         # calls are awaited one frame at a time.
         route: tuple[routing.RoutingDecision | None, str | None] | None = None
         no_prompt = False
+        if method == TURN_START and isinstance(params, dict) and not self.first_turn_seen:
+            from ucode.smart_routing import orchestrator
+
+            orchestrator.clear_session_root_model(
+                {"session_id": params.get("threadId")}, agent="codex"
+            )
         if (
             method == TURN_START
             and isinstance(params, dict)
@@ -173,6 +194,11 @@ class _Session:
                 no_prompt = True
             else:
                 route = self.route_decision(prompt)
+                from ucode.smart_routing import orchestrator
+
+                orchestrator.record_codex_first_prompt_decision(
+                    params.get("threadId"), prompt, route[0]
+                )
         with self._lock:
             return self._on_tui_frame_locked(msg, params, method, route, no_prompt, raw)
 
@@ -226,6 +252,7 @@ class _Session:
                 decision = replace(decision, model=codex_routing.codex_model_id(decision.model))
                 self.target = decision.model
                 self._plan_routed_effort(decision.reasoning_effort, params)
+                self._record_root_model(self.thread_id, self.target)
                 if self.switch_message_fn is not None:
                     # The notice names the effort only when it is actually applied.
                     self.notice_args = (decision.model, decision.rationale)
@@ -389,6 +416,10 @@ class _Session:
                     # Track the routed thread's settings apart from the session-wide
                     # snapshot, which any thread's frame can overwrite.
                     plan.settings = ts
+                if msg.get("method") == SETTINGS_UPDATED and isinstance(tid, str):
+                    model = ts.get("model")
+                    if isinstance(model, str):
+                        self._record_root_model(tid, model)
         self._capture_model_default_efforts(result)
         if self.retry_update_id is not None and msg.get("id") == self.retry_update_id:
             self.retry_update_id = None
@@ -522,7 +553,7 @@ class _Session:
         listed = self.model_efforts.get(model)
         if listed is not None:
             return listed
-        return CODEX_HOSTED_MODEL_EFFORTS.get(routing.codex_model_key(model))
+        return match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS)
 
     def turn_frame_after_apply(self, frame: str) -> str:
         """The turn frame to forward once its apply has settled. A rejected apply left

@@ -13,7 +13,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { endSubagentRoutingTurn, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
+import { endSubagentRoutingTurn, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -161,7 +161,20 @@ async function tick($: EngineInterface, state: WaitState, epoch: number): Promis
     + 'Inspect these existing agents once and report any incomplete work. If a result has arrived, use it. '
     + 'Do not restart work, spawn a monitor, or poll repeatedly. Preserve permissions, stops and the caller\'s budget. '
     + `This inspection has at most ${MAX_INSPECTION_STEPS} parent model steps and ${GRACE_MS / 1000} seconds; the native finite wait limit remains active.`;
-  void $.prompt.submit({ text: state.inspectionText }).catch(() => {});
+  const inspectionText = state.inspectionText;
+  try { await $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', inspectionText); }
+  catch { $.ui.log('Could not identify the background inspection to Smart Router.'); return; }
+  if (epoch !== state.epoch) {
+    await $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', undefined).catch(() => {
+      $.ui.log('Could not clear the background inspection marker.');
+    });
+    return;
+  }
+  void $.prompt.submit({ text: inspectionText }).finally(() =>
+    $.env.set('UCODE_CLAUDE_INSPECTION_TEXT', undefined).catch(() => {
+      $.ui.log('Could not clear the background inspection marker.');
+    }),
+  ).catch(() => {});
 }
 
 async function completeBackgroundWait($: EngineInterface, state: WaitState, agentId: string | undefined, aborted: boolean): Promise<void> {
@@ -1014,6 +1027,9 @@ export function register(on: On, options: PluginOptions): void {
     const routing = {
       session: {id: () => $.session.id(), model: () => $.session.model()},
       settings: {read: () => $.settings.read()},
+      readTask: () => readSessionUserTask({
+        sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
+      }),
       reviewableSpawn: async () => {
         try {
           return canReviewRewrittenSpawn({

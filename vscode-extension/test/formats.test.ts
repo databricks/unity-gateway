@@ -155,6 +155,11 @@ describe("Responses", () => {
     });
   });
 
+  it("asks for the picked reasoning effort", () => {
+    assert.deepEqual((responsesRequest({ ...turn, effort: "xhigh" }) as { reasoning?: unknown }).reasoning, { effort: "xhigh" });
+    assert.equal("reasoning" in responsesRequest(turn), false);
+  });
+
   it("sends a tool's images inside its output", () => {
     const request = responsesRequest({ ...turn, messages: [message(USER, result("c1", text("Screenshot:"), image(9)))] });
     assert.deepEqual((request as { input: unknown[] }).input, [
@@ -293,6 +298,13 @@ describe("Anthropic Messages", () => {
         ],
       },
     ]);
+  });
+
+  it("thinks adaptively at the picked effort, without thinking when a tool use is forced", () => {
+    const request = anthropicMessagesRequest({ ...turn, toolRequired: false, effort: "max" }, 100) as Record<string, unknown>;
+    assert.deepEqual([request.thinking, request.output_config], [{ type: "adaptive" }, { effort: "max" }]);
+    const forced = anthropicMessagesRequest({ ...turn, effort: "low" }, 100) as Record<string, unknown>;
+    assert.deepEqual([forced.thinking, forced.output_config], [undefined, { effort: "low" }]);
   });
 
   it("leaves out empty messages, the system prompt and tools when there are none", () => {

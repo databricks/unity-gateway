@@ -118,6 +118,18 @@ class TestClaudeFile:
         ).doc
         assert "allowedMcpServers" not in doc
 
+    def test_struct_integral_floats_are_written_as_json_integers(self):
+        # protobuf's Struct turns an admin's 30 into 30.0; the managed settings JSON must turn it
+        # back into an integer, and keep genuine fractional floats as floats.
+        manifest = _manifest(
+            _raw_config(claude_config={"agent_native_settings": {"cleanupPeriodDays": 30.0}})
+        )
+        doc = machine.build_claude(manifest, WS).doc
+        assert doc["cleanupPeriodDays"] == 30
+        assert type(doc["cleanupPeriodDays"]) is int
+        assert "30" in claude._dump_managed_settings(doc)
+        assert "30.0" not in claude._dump_managed_settings(doc)
+
     def test_gateway_policy_and_native_settings(self):
         manifest = _manifest(
             _raw_config(
@@ -1893,6 +1905,35 @@ class TestOrdinaryCodexNativeConfig:
         codex.write_tool_config(state)
         assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
         assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+
+    def test_struct_integral_floats_are_written_as_toml_integers(self):
+        # An admin's integer arrives from protobuf's Struct as a float (524288.0); Codex's Rust
+        # parser rejects a float where a usize is expected, so both files must hold integers.
+        state = self.state(
+            config={"otel": {"tool_result": {"max_bytes": 524288.0, "ratios": [2.0, 0.5]}}},
+            requirements={"nested": {"port": 8080.0}},
+        )
+        machine.reconcile_codex_native_config(state)
+        config_text = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.read_text()
+        requirements_text = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text()
+        assert "max_bytes = 524288" in config_text
+        assert "524288.0" not in config_text
+        assert "ratios = [2, 0.5]" in config_text
+        assert "port = 8080" in requirements_text
+        assert "8080.0" not in requirements_text
+
+    def test_decimal_written_by_older_ug_is_repaired(self):
+        # A file an older ug wrote holds max_bytes = 524288.0, which Codex rejects. Re-running
+        # configure must rewrite it as an integer even though 524288.0 == 524288 in Python.
+        path = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        path.parent.mkdir(parents=True)
+        path.write_text("[otel.tool_result]\nmax_bytes = 524288.0\n")
+        machine.reconcile_codex_native_config(
+            self.state(config={"otel": {"tool_result": {"max_bytes": 524288.0}}})
+        )
+        text = path.read_text()
+        assert "max_bytes = 524288" in text
+        assert "524288.0" not in text
 
     def test_refresh_and_removal_drops_admin_keys_and_keeps_unrelated_settings(self):
         path = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH

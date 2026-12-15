@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import os
 import sys
 import textwrap
 import threading
@@ -33,6 +34,18 @@ from ucode.ui.interactive_picker import scrolling_checkbox as scrolling_checkbox
 
 console = Console(highlight=False)
 err_console = Console(stderr=True, highlight=False)
+
+# Set to "1" by a Sandbox launcher for the remote ug it starts. Routine status is hidden; warnings,
+# errors and prompts still print, and the agent's own terminal output is untouched.
+QUIET_STARTUP_ENV = "UCODE_QUIET_STARTUP"
+
+# Read once and removed, so the agent this ug hands off to, and any ug run in the agent's shell,
+# print normally.
+_quiet_startup_requested = os.environ.pop(QUIET_STARTUP_ENV, None) == "1"
+
+
+def is_quiet_startup() -> bool:
+    return _quiet_startup_requested or os.environ.get(QUIET_STARTUP_ENV) == "1"
 
 
 def redirect_output_to_stderr() -> None:
@@ -115,16 +128,22 @@ def is_low_verbosity() -> bool:
 
 
 def print_section(title: str) -> None:
+    if is_quiet_startup():
+        return
     console.print()
     console.print(Panel(title, style="bold blue", expand=False))
 
 
 def print_heading(text: str) -> None:
+    if is_quiet_startup():
+        return
     console.print()
     console.print(f"[bold]{text}[/bold]")
 
 
 def print_kv(key: str, val: str) -> None:
+    if is_quiet_startup():
+        return
     console.print(f"  [bold]{key}:[/bold] [cyan]{val}[/cyan]")
 
 
@@ -146,6 +165,8 @@ def print_panel(title: str, lines: list[str]) -> None:
     should be read as one unit (a config summary an admin is about to publish) reads as one, rather
     than as loose lines that blend into whatever the flow printed before it.
     """
+    if is_quiet_startup():
+        return
     console.print()
     console.print(Panel("\n".join(lines), title=title, style="blue", expand=False))
 
@@ -164,6 +185,13 @@ def print_warning_panel(message: str, *, title: str = "Warning") -> None:
 
 
 def print_note(text: str) -> None:
+    if is_quiet_startup():
+        return
+    console.print(f"[dim]•[/dim] {text}")
+
+
+def print_important(text: str) -> None:
+    """A note quiet startup keeps: fail-open fallbacks must stay visible in Sandboxes too."""
     console.print(f"[dim]•[/dim] {text}")
 
 
@@ -177,6 +205,8 @@ def encodable_glyph(glyph: str, fallback: str) -> str:
 
 
 def print_success(message: str) -> None:
+    if is_quiet_startup():
+        return
     console.print(f"[bold green]{encodable_glyph('✔', '+')}[/bold green] {message}")
 
 

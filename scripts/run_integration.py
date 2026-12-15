@@ -412,6 +412,130 @@ def managed_process(command, *, interrupt=False, **kwargs):
             proc.wait(timeout=5)
 
 
+def collect_version_snapshot(command: list[str], *, timeout: float = 5) -> dict:
+    try:
+        result = subprocess.run(  # noqa: TID251 - runner cannot import UG
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=True,
+        )
+        snapshot = json.loads(result.stdout)
+        return {"status": "captured", **snapshot}
+    except subprocess.TimeoutExpired:
+        return {"status": "timeout"}
+    except Exception as exc:
+        return {"status": "unavailable", "error_type": type(exc).__name__}
+
+
+def version_timeout_snapshot(pid: int) -> dict:
+    """Record bounded process metadata without command lines or process output."""
+    if os.name != "nt":
+        return {"status": "unsupported-platform"}
+    script = """
+$ErrorActionPreference = 'Stop'
+$all = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,KernelModeTime,UserModeTime)
+$ids = @($ROOT_PID); $found = @()
+for ($i = 0; $i -lt 16 -and $ids.Count -gt 0 -and $found.Count -lt 64; $i++) {
+  $level = @($all | Where-Object { $_.ProcessId -in $ids } | Select-Object -First (64 - $found.Count))
+  $found += $level
+  $ids = @($all | Where-Object { $_.ParentProcessId -in $ids } | ForEach-Object { $_.ProcessId })
+}
+$items = @($found | ForEach-Object {
+  $kind = switch -Regex ($_.Name) { '^cmd\\.exe$' { 'cmd'; break }; '^node\\.exe$' { 'node'; break }; '^codex.*\\.exe$' { 'codex'; break }; default { 'other' } }
+  @{ pid = $_.ProcessId; parent = $_.ParentProcessId; kind = $kind; kernel_time = $_.KernelModeTime; user_time = $_.UserModeTime }
+})
+ConvertTo-Json -Compress -Depth 4 -InputObject @{ processes = $items; truncated = ($ids.Count -gt 0) }
+"""
+    try:
+        powershell = (
+            Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        )
+        return collect_version_snapshot(
+            [
+                str(powershell),
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script.replace("$ROOT_PID", str(pid)),
+            ]
+        )
+    except Exception as exc:
+        return {"status": "unavailable", "error_type": type(exc).__name__}
+
+
+def run_logged_command(command, *, cwd, env, timeout, build_log, redact, probe=None) -> str:
+    timed_out = False
+    evidence = None
+    phase = "start"
+    try:
+        with managed_process(
+            [str(x) for x in command],
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+        ) as proc:
+            phase = "communicate"
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                if probe is not None:
+                    evidence = {
+                        "phase": "command-timeout",
+                        "command_timed_out": True,
+                        "timestamp": dt.datetime.now(dt.UTC).isoformat(),
+                        "timeout_seconds": timeout,
+                        "pid": proc.pid,
+                        "returncode_before_cleanup": proc.poll(),
+                        "process_tree": version_timeout_snapshot(proc.pid),
+                    }
+                    probe.update(evidence)
+            phase = "cleanup"
+    except Exception as exc:
+        if probe is not None and phase == "cleanup":
+            if evidence is None:
+                probe.update(
+                    {
+                        "timestamp": dt.datetime.now(dt.UTC).isoformat(),
+                        "pid": proc.pid,
+                        "process_tree": version_timeout_snapshot(proc.pid),
+                    }
+                )
+            probe.update(
+                {
+                    "returncode_after_cleanup": proc.poll(),
+                    "cleanup_error_type": type(exc).__name__,
+                    "phase": "cleanup-error",
+                }
+            )
+        raise
+    if evidence is not None and probe is not None:
+        probe["returncode_after_cleanup"] = proc.returncode
+    if timed_out:
+        try:
+            stdout, stderr = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            if probe is not None:
+                probe["phase"] = "pipe-drain-timeout"
+            raise
+    with build_log.open("a") as log:
+        log.write(redact(stdout + stderr))
+    if timed_out:
+        raise RuntimeError(f"{command[0]} exceeded {timeout}s; see {build_log}")
+    if proc.returncode:
+        raise RuntimeError(f"{command[0]} failed; see {build_log}\n" + redact(stderr[-2000:]))
+    return stdout.strip()
+
+
 def sha512_digest(value: str) -> str:
     if not re.fullmatch(r"[0-9a-fA-F]{128}", value):
         raise argparse.ArgumentTypeError("Use a 128-character hex SHA-512 digest.")
@@ -1134,31 +1258,24 @@ def main() -> int:
             ),
         )
 
-    def run(command, *, cwd=output, env=base_env, timeout=600) -> str:
-        timed_out = False
-        with managed_process(
-            [str(x) for x in command],
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            encoding="utf-8",
-            errors="replace",
-        ) as proc:
-            try:
-                stdout, stderr = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-        if timed_out:
-            stdout, stderr = proc.communicate(timeout=5)
-        with build_log.open("a") as log:
-            log.write(redact(stdout + stderr))
-        if timed_out:
-            raise RuntimeError(f"{command[0]} exceeded {timeout}s; see {build_log}")
-        if proc.returncode:
-            raise RuntimeError(f"{command[0]} failed; see {build_log}\n" + redact(stderr[-2000:]))
-        return stdout.strip()
+    def run(command, *, cwd=output, env=base_env, timeout=600, probe=None) -> str:
+        if probe is not None:
+            for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_SHA"):
+                value = os.environ.get(key, "")
+                probe[key.lower()] = value if re.fullmatch(r"[A-Za-z0-9_-]{1,100}", value) else None
+        try:
+            return run_logged_command(
+                command,
+                cwd=cwd,
+                env=env,
+                timeout=timeout,
+                build_log=build_log,
+                redact=redact,
+                probe=probe,
+            )
+        finally:
+            if probe and "phase" in probe:
+                report["version_probe_timeout"] = probe
 
     report = {
         "shard": args.test_shard or "",
@@ -1460,7 +1577,13 @@ def main() -> int:
         for agent in agents:
             agent_command = agent_commands[agent]
             version = agent_version_output(
-                agent, run([agent_command, "--version"], env=runtime_env, timeout=30)
+                agent,
+                run(
+                    [agent_command, "--version"],
+                    env=runtime_env,
+                    timeout=30,
+                    probe={"agent": agent, "stage": "before-tests"},
+                ),
             )
             expected = getattr(args, f"{agent}_version")
             if not re.search(rf"(?<![\w.]){re.escape(expected)}(?![\w.])", version):
@@ -1656,6 +1779,7 @@ def main() -> int:
                     [agent_commands[agent], "--version"],
                     env=runtime_env,
                     timeout=30,
+                    probe={"agent": agent, "stage": "after-tests"},
                 ),
             )
             if after != report["agents"][agent]:

@@ -20,7 +20,12 @@ from unittest.mock import Mock
 import pytest
 
 from tests import tls_ca
-from tests.conftest import metric_observations
+from tests.conftest import (
+    AFTER_FIRST_VALIDATION,
+    RELEASE_VALIDATION,
+    metric_observations,
+    release_first_response_when_retry_starts,
+)
 from ucode import databricks, metrics
 from ucode.constants import AGENT_CODEX, ROUTER_HARNESS_CLAUDE_CODE
 from ucode.smart_routing import route_validation as validation
@@ -337,6 +342,104 @@ def test_a_check_past_the_deadline_publishes_a_timeout_that_a_late_result_cannot
     assert session_routing_enabled(controls) is False
 
 
+def _retried_validate(url, monkeypatch):
+    """Run one opt-in retried validation against the stallable router, deadline shrunk."""
+    monkeypatch.setattr(validation, "VALIDATION_TIMEOUT_SECONDS", 0.2)
+    return validation.validate(
+        url,
+        "test-token",
+        [("m", "claude")],
+        router_name="stable",
+        retry_on_timeout=True,
+    )
+
+
+def test_retried_check_timeouts_twice_without_a_verdict(stallable_router, monkeypatch):
+    requests, url, stalls = stallable_router
+    # Both responses trickle past both deadlines without answering in time, so no real
+    # verdict exists inside the retry budget and it stays a timeout.
+    stalls["validations"] = [0.05, 0.05]
+    result = _retried_validate(url, monkeypatch)
+    assert len([path for path in requests if path.endswith("routes:validate")]) == 2
+    assert isinstance(result.pop("validation_ms"), int)
+    assert "validation_diagnostics" in result
+    result.pop("validation_diagnostics")
+    assert result == _failed("Smart Router didn't respond in time")
+
+
+def test_retried_check_recovers_with_a_late_first_verdict(
+    stallable_router, metrics_recorder, monkeypatch
+):
+    requests, url, stalls = stallable_router
+    # Attempt 1's response is released to finish once attempt 2 is in flight, and attempt 2
+    # also misses its deadline: the late real verdict from inside the retry budget wins.
+    stalls["validations"] = [RELEASE_VALIDATION, 0.05]
+    release_first_response_when_retry_starts(requests, stalls)
+    result = _retried_validate(url, monkeypatch)
+    assert len([path for path in requests if path.endswith("routes:validate")]) == 2
+    assert result == {"routing_disabled": False}
+    assert metric_observations(metrics_recorder, "http_retry_count") == [
+        (
+            1,
+            {
+                "command": "claude",
+                "api_operation": "routes_validate",
+                "http_method": "POST",
+            },
+        )
+    ]
+    [(duration, labels)] = metric_observations(
+        metrics_recorder, metrics.ROUTE_VALIDATION_DURATION_MS
+    )
+    assert duration > 350  # ms: both attempts' deadlines
+    assert labels["http_status_code"] == 200
+    assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == []
+
+
+def test_retried_check_reports_a_definitive_failure_once(
+    stallable_router, metrics_recorder, monkeypatch
+):
+    requests, url, stalls = stallable_router
+    # A definitive answer on attempt 1 is never retried and reports at the HTTP boundary.
+    stalls["validate_status"] = [503]
+    result = _retried_validate(url, monkeypatch)
+    assert len([path for path in requests if path.endswith("routes:validate")]) == 1
+    assert isinstance(result.pop("validation_ms"), int)
+    assert result == _failed("Smart Router returned an error (HTTP 503)")
+    [(duration, labels)] = metric_observations(
+        metrics_recorder, metrics.ROUTE_VALIDATION_DURATION_MS
+    )
+    assert labels["http_status_code"] == 503
+    assert [
+        (labels["operation"], labels["error_code"])
+        for _, labels in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+    ] == [("routes_validate", "http_503")]
+
+
+def test_retried_check_prefers_an_in_time_retry_failure_over_a_late_first_verdict(
+    stallable_router, metrics_recorder, monkeypatch
+):
+    requests, url, stalls = stallable_router
+    # Attempt 1's late 200 arrives inside the retry budget, but attempt 2 answers a definitive
+    # 503 inside its own deadline (gated on attempt 1 completing, so the order is
+    # runner-independent), so its in-time answer wins and no late verdict is consulted.
+    stalls["validations"] = [RELEASE_VALIDATION, AFTER_FIRST_VALIDATION]
+    stalls["validate_status"] = [200, 503]
+    release_first_response_when_retry_starts(requests, stalls)
+    result = _retried_validate(url, monkeypatch)
+    assert len([path for path in requests if path.endswith("routes:validate")]) == 2
+    assert isinstance(result.pop("validation_ms"), int)
+    assert result == _failed("Smart Router returned an error (HTTP 503)")
+    [(duration, labels)] = metric_observations(
+        metrics_recorder, metrics.ROUTE_VALIDATION_DURATION_MS
+    )
+    assert labels["http_status_code"] == 503
+    assert [
+        (labels["operation"], labels["error_code"])
+        for _, labels in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+    ] == [("routes_validate", "http_503")]
+
+
 def test_router_verdict_keeps_untrusted_reason_separate_from_diagnostics():
     reason = "network error: timed out; diagnostics: synthetic-secret"
     result = validation._verdict(
@@ -380,7 +483,9 @@ def test_validation_probe_does_not_install_a_global_profiler(router, monkeypatch
     )
     timings = validation._NetworkTimings()
     outcome = {}
-    validation._probe(router.url, "test-token", {"route_options": []}, None, outcome, timings)
+    validation._probe(
+        router.url, "test-token", {"route_options": []}, None, outcome, timings, accept_late=False
+    )
     assert outcome["response"] == ({"is_supported": True}, None)
 
 
@@ -393,7 +498,9 @@ def test_validation_probe_preserves_response_when_diagnostics_raise(router, monk
 
     monkeypatch.setattr(timings, "trace", broken_trace)
     outcome = {}
-    validation._probe(router.url, "test-token", {"route_options": []}, None, outcome, timings)
+    validation._probe(
+        router.url, "test-token", {"route_options": []}, None, outcome, timings, accept_late=False
+    )
     assert outcome["response"] == ({"is_supported": True}, None)
 
 
@@ -414,6 +521,7 @@ def test_validation_probe_restores_request_trace_after_success_and_failure(route
             None,
             outcome,
             validation._NetworkTimings(),
+            accept_late=False,
         )
         assert outcome["response"] == ({"is_supported": True}, None)
         assert databricks._HTTP_TRACE.get() is previous
@@ -428,7 +536,15 @@ def test_validation_probe_restores_request_trace_after_success_and_failure(route
             raise RuntimeError("synthetic transport failure")
 
         monkeypatch.setattr(validation, "_validate_route_options", fail)
-        validation._probe(router.url, "test-token", {}, None, outcome, validation._NetworkTimings())
+        validation._probe(
+            router.url,
+            "test-token",
+            {},
+            None,
+            outcome,
+            validation._NetworkTimings(),
+            accept_late=False,
+        )
         assert outcome["response"] == (None, validation.CHECK_FAILED_REASON)
         assert databricks._HTTP_TRACE.get() is previous
     finally:
@@ -614,11 +730,12 @@ def test_network_trace_prefers_same_safe_request_id_as_forwarder():
 
 
 class _SynchronousThread:
-    def __init__(self, *, target, args=(), daemon):
+    def __init__(self, *, target, args=(), kwargs=None, daemon):
         self._target, self._args = target, args
+        self._kwargs = kwargs or {}
 
     def start(self):
-        self._target(*self._args)
+        self._target(*self._args, **self._kwargs)
 
     def join(self, timeout=None):
         pass

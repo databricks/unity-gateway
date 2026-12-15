@@ -21,7 +21,9 @@ from auto_validation import AUTO_VALIDATION_CASES, check_auto_validation_case
 from session import Session, install_header_mod
 from test_credentials import _STREAM
 
+from tests.native_claude.command_diagnostics import run_native_mod_command
 from tests.native_claude.messages_api import messages_api
+from ucode.agents import claude
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
 from ucode.constants import SMART_ROUTING_ENV_KEYS
@@ -105,34 +107,18 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
     test_path = path / "tests" / test_file.relative_to(_MOD_TEST_ROOT)
     test_path.parent.mkdir(parents=True)
     shutil.copyfile(test_file, test_path)
+    diagnostics = os.environ.get("UCODE_NATIVE_MOD_DIAGNOSTICS")
     for command in ("validate", "test"):
-        started = time.monotonic()
         try:
-            result = subprocess.run(
+            result = run_native_mod_command(
                 [native_binary, "plugin", command, str(path)],
-                capture_output=True,
-                text=True,
+                command=command,
+                test_name=str(test_file.relative_to(_MOD_TEST_ROOT)),
                 timeout=NATIVE_PLUGIN_COMMAND_TIMEOUT,
+                diagnostics_dir=Path(diagnostics) if diagnostics else None,
             )
         except subprocess.TimeoutExpired as exc:
             # Pytest's exception repr truncates output needed to locate a slow native case.
-            try:
-                affinity = sorted(os.sched_getaffinity(0))
-            except (AttributeError, OSError):
-                affinity = None
-            print(
-                json.dumps(
-                    {
-                        "native_mod_command": command,
-                        "native_mod_test_file": str(test_file.relative_to(_MOD_TEST_ROOT)),
-                        "elapsed_seconds": time.monotonic() - started,
-                        "worker": os.environ.get("PYTEST_XDIST_WORKER"),
-                        "worker_count": os.environ.get("PYTEST_XDIST_WORKER_COUNT"),
-                        "cpu_count": os.cpu_count(),
-                        "affinity": affinity,
-                    }
-                )
-            )
             for output in (exc.stdout, exc.stderr):
                 if output:
                     print(
@@ -787,6 +773,69 @@ def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
                 }
     finally:
         shutil.rmtree(controls.parent)
+
+
+DEFAULT_MODEL_REPLY = {
+    "content": [{"type": "text", "text": "ok"}],
+    "usage": {"input_tokens": 10, "output_tokens": 5},
+}
+
+
+@pytest.mark.parametrize(
+    ("session_env", "extra_env", "default_model", "recipe", "switch_model"),
+    [
+        # The configured default from ug's marker rides the body beside the recipe.
+        (
+            {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"},
+            {claude.CLAUDE_DEFAULT_MODEL_ENV_VAR: "claude-sonnet-4-6"},
+            "claude-sonnet-4-6",
+            "task_v3",
+            True,
+        ),
+        # No routing flags at all: the marker alone says ug launched this session.
+        (
+            {},
+            {claude.CLAUDE_DEFAULT_MODEL_ENV_VAR: "claude-haiku-4-5-20251001"},
+            "claude-haiku-4-5-20251001",
+            None,
+            False,
+        ),
+    ],
+    ids=["marker-routed", "marker-only"],
+)
+def test_default_model_reaches_the_gateway_request_body(
+    native_binary, tmp_path, session_env, extra_env, default_model, recipe, switch_model
+):
+    """The configured default from ug's marker rides the /v1/messages body the gateway receives,
+    and a `/model` switch between turns does not rewrite it. Uses the savings tests'
+    messages_api recorder."""
+    with (
+        messages_api(lambda _request: DEFAULT_MODEL_REPLY) as (api, requests),
+        Session(
+            native_binary,
+            tmp_path / "wire",
+            session_env,
+            api=api,
+            extra_process_env=extra_env,
+        ) as session,
+    ):
+        assert session.send("Reply with ok.")["result"] == "ok"
+        first_turn = len(requests)
+        if switch_model:
+            session.send("/model haiku")
+            assert session.send("Reply with ok.")["result"] == "ok"
+    assert requests, "no /v1/messages request reached the recorder"
+    for request in requests:
+        assert request["default_model"] == default_model
+        if recipe is None:
+            assert "smart_router_recipe_name" not in request
+        else:
+            assert request["smart_router_recipe_name"] == recipe
+    if switch_model:
+        # The switch changed the wire's model, but not the default-model field.
+        first_models = {request["model"] for request in requests[:first_turn]}
+        switched_models = {request["model"] for request in requests[first_turn:]}
+        assert switched_models and switched_models.isdisjoint(first_models)
 
 
 @pytest.mark.parametrize("flag", [None, "", "0"])

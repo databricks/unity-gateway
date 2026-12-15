@@ -31,7 +31,9 @@ HTTP across shared relay, OTLP, and gateway-auth handlers. Node fetch's lone mod
 accepted only for inference; other browser markers remain rejected. No live agent or
 Desktop validation is claimed.
 
-Component-only startup wait assertions are in [test_metrics.py](../test_metrics.py) and [test_interactive_picker.py](../test_interactive_picker.py).
+Component-only startup wait assertions are in [test_metrics.py](../test_metrics.py) and
+[test_interactive_picker.py](../test_interactive_picker.py). The metrics checks simulate terminal
+sudo with and without a password; they do not exercise a live sudo policy.
 
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 
@@ -837,6 +839,11 @@ both Claude and Codex. Two parameterized tests run all six
 context in inference input, and a completed explicitly requested native subagent, and a
 Claude-only one checking the status band and hint row at launch and across off/on toggles.
 This is not automatic orchestrator-delegation coverage. No workspace configuration is modified.
+The named-model bypass case requests Claude's native `sonnet` alias and Codex's offered
+`system.ai.gpt-6-luna` ID: Codex does not accept the family shorthand `luna` on `spawn_agent`.
+Both still require completed child and parent turns, served inference on the named model, and
+no route-selection request. Offline completion checks cover the full Codex ID, missing or
+wrong-model children, and incomplete parent turns; they do not prove live spawning.
 The `subagent_orch_v2` selector is covered offline only as an alias of the V1 flag set; it has
 no live run in this CUJ.
 CUJ4 matches both Codex 0.154.0's top-level tools and 0.162.1's Responses Lite
@@ -3085,6 +3092,11 @@ hosts, pages, meaningful queries and fragments. They do not establish a live MCP
 Configure loading indicators: skill download component coverage verifies the shared spinner
 starts before bundle requests and reports completed/total downloads. MCP and skill
 reconciliation behavior retains existing component coverage; terminal appearance is not an E2E claim.
+
+## Cloud Sandbox launcher
+
+`ug cloud` component coverage lives in [tests/README.md](../README.md#cloud-sandbox-launcher).
+The opt-in live driver `tests/cloud_live.py` creates billable Sandboxes and is not part of this suite.
 
 GitHub Copilot seat relay journeys carry the `copilot_seat` marker and run in their own non-blocking
 lane. They need `main.ucode.ci_e2e_copilot_seat_relay_mps`, a Model Provider Service that relays

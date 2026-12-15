@@ -20,6 +20,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlparse
 
 from rich.markup import escape
 
@@ -104,11 +105,13 @@ from ucode.managed_files import (
     reconcile_privileged_files,
     record_settings_passthrough,
     record_ug_picker,
+    record_ug_tracing,
     remove_privileged_tree,
     revert_managed_file,
     warn_managed_write_skipped,
     warn_skipped_settings_passthrough,
     windows_claude_managed_settings_path,
+    withdraw_ug_written_paths,
     withdrawn_list_items,
 )
 from ucode.mcp_oauth import (
@@ -162,6 +165,12 @@ from .request_tags import request_tags_header_value
 GATEWAY_MODEL_DISCOVERY_ENV_VAR = "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY"
 # If set, Claude Code launches in headless mode instead of the interactive login flow.
 CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
+# The session's configured default model, empty when none resolves: the recipe mod reads it
+# to tell a ug launch from a foreign one and to report `default_model` for it.
+CLAUDE_DEFAULT_MODEL_ENV_VAR = "UG_CLAUDE_DEFAULT_MODEL"
+# The request-body field the recipe mod reports the marker as; keep in sync with the
+# recipe mod's DEFAULT_MODEL_FIELD.
+CLAUDE_DEFAULT_MODEL_BODY_FIELD = "default_model"
 CLAUDE_CONFIG_DIR = Path.home() / ".claude"
 CLAUDE_SETTINGS_PATH = CLAUDE_CONFIG_DIR / "ucode-settings.json"
 CLAUDE_CODE_CONFIG_PATH = Path.home() / ".claude.json"
@@ -252,6 +261,51 @@ CLAUDE_OTEL_TRACE_ENV_KEYS = (
 CLAUDE_OTEL_TRACE_PATHS = tuple(("env", key) for key in CLAUDE_OTEL_TRACE_ENV_KEYS) + (
     ("otelHeadersHelper",),
 )
+
+
+def _is_ug_otel_headers_helper(value: object) -> bool:
+    return isinstance(value, str) and re.search(r"\botel-headers\s+--host\b", value) is not None
+
+
+def _is_ug_otel_traces_endpoint(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    parsed = urlparse(value)
+    return (
+        parsed.scheme in ("http", "https")
+        and bool(parsed.netloc)
+        and parsed.path.rstrip("/") == "/ai-gateway/otel/v1/traces"
+    )
+
+
+def _settings_path_value(settings: dict, path: Sequence[str]) -> object:
+    node: object = settings
+    for key in path:
+        if not isinstance(node, dict) or key not in node:
+            return None
+        node = node[key]
+    return node
+
+
+def _presumed_ug_trace_leaves(settings: dict, workspace: str) -> list:
+    """Trace leaves in ``settings`` that only ug writes, for a manifest that never recorded them."""
+    env = settings.get("env")
+    env = env if isinstance(env, dict) else {}
+    leaves: list = []
+    has_ug_helper = _is_ug_otel_headers_helper(settings.get("otelHeadersHelper"))
+    endpoint = env.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+    # Only presume OTEL env keys belong to ug when paired with ug's own helper and gateway URL,
+    # so an admin's own Databricks traces URL + custom helper survives an older manifest.
+    if has_ug_helper and _is_ug_otel_traces_endpoint(endpoint):
+        leaves.append([["env", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"], endpoint])
+        leaves.extend(
+            [["env", key], value]
+            for key, value in _otel_trace_env(workspace).items()
+            if key != "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" and env.get(key) == value
+        )
+    if has_ug_helper:
+        leaves.append([["otelHeadersHelper"], settings["otelHeadersHelper"]])
+    return leaves
 
 
 def _otel_trace_env(workspace: str) -> dict[str, str]:
@@ -994,6 +1048,22 @@ class ManagedModelInputs:
     picker_catalog: AnthropicModelCatalog | None
 
 
+def _admin_owns_picker(
+    state: dict, *, provider: str | None = None, parent_schema: str | None = None
+) -> bool:
+    """Whether an admin-authored ``modelPicker`` in ``agent_native_config`` owns the picker.
+
+    The ownership table reserves ``CLAUDE_MANAGED_PICKER_KEYS`` only under the ``models``
+    feature (a static list, a provider, or a UC location); with none of those, a
+    ``modelPicker`` the admin authored is theirs and ug's derived catalog stands down.
+    ``availableModels`` and ``enforceAvailableModels`` never stand it down: they filter the
+    picker's rows rather than replace them.
+    """
+    if provider or parent_schema or state.get("claude_static_models"):
+        return False
+    return "modelPicker" in (state.get(SETTINGS_PASSTHROUGH_STATE_KEY) or {})
+
+
 def managed_model_inputs(state: dict, managed: dict | None) -> ManagedModelInputs:
     """The managed-file model inputs for a Claude source with no provider or UC location.
 
@@ -1005,7 +1075,8 @@ def managed_model_inputs(state: dict, managed: dict | None) -> ManagedModelInput
     defaults = managed_resolve.managed_claude_family_models(managed) or {}
     root_model = managed_resolve.managed_default_model(managed, "claude")
     picker_catalog = None
-    if defaults and not state.get("claude_static_models"):
+    # An admin-authored picker in agent_native_config outranks the derived default catalog.
+    if defaults and not state.get("claude_static_models") and not _admin_owns_picker(state):
         picker_catalog = default_model_picker_catalog(defaults, launch_model=root_model)
     return ManagedModelInputs(defaults, root_model, picker_catalog)
 
@@ -1949,14 +2020,18 @@ def write_tool_config(
         for key in CLAUDE_MANAGED_PICKER_KEYS
         if [key] in previous_keys and key not in overlay and (provider or parent_schema)
     ]
+    # ug owns the OTLP trace keys (and drops an admin's OTEL passthrough) only while it writes
+    # them, matching the conditionally-reserved `tracing` entries in ownership/claude.toml.
+    otel_reserved_paths = (
+        [list(path) for path in CLAUDE_OTEL_TRACE_PATHS] if should_write_tracing_settings else []
+    )
     managed_file_keys = list(managed_keys)
     for path in (
         [[key] for key in stale_picker_keys]
         + [["env", key] for key in CLAUDE_MANAGED_MODEL_ENV_KEYS]
         + [["env", key] for key in CLAUDE_CONDITIONAL_ENV_KEYS]
         + [["env", key] for key in CLAUDE_REMOVED_ENV_KEYS]
-        + [["env", key] for key in CLAUDE_OTEL_TRACE_ENV_KEYS]
-        + [["otelHeadersHelper"]]
+        + otel_reserved_paths
         + [["hooks", event] for event in ("PreToolUse", "SessionStart", "SubagentStart")]
     ):
         if path not in managed_file_keys:
@@ -1976,12 +2051,12 @@ def write_tool_config(
         )
         # Copy the overlay per file so merging into one base cannot affect the other.
         overlay_for_merge = copy.deepcopy(overlay)
-        should_preserve_managed_tracing = (
+        # With tracing off ug writes no trace settings and withdraws its own leftovers below,
+        # so its token-injecting helper can never stay paired with someone else's collector.
+        managed_tracing_off = (
             managed_settings_snapshots is not None and not should_write_tracing_settings
         )
-        # UG only owns managed-file telemetry while a workspace config actively enables it.
-        # Otherwise omit these paths from the overlay so the live managed values pass through.
-        if should_preserve_managed_tracing:
+        if managed_tracing_off:
             prune_key_paths(overlay_for_merge, [list(path) for path in CLAUDE_OTEL_TRACE_PATHS])
         if managed_settings_snapshots is not None:
             # The managed file outranks every launch scope, so a deny there could never be lifted
@@ -2083,6 +2158,12 @@ def write_tool_config(
                 merged_env.pop(key, None)
         if managed_settings_snapshots is None and not should_write_tracing_settings:
             prune_key_paths(merged, [list(path) for path in CLAUDE_OTEL_TRACE_PATHS])
+        elif managed_tracing_off:
+            # Withdraw only the trace values ug itself wrote; an author's own values pass through.
+            written = managed_settings_snapshots.ug_tracing
+            if written is None:
+                written = _presumed_ug_trace_leaves(merged, state["workspace"])
+            merged = withdraw_ug_written_paths(merged, managed_settings_snapshots, written)
         if not any(key in overlay_for_merge for key in CLAUDE_MANAGED_PICKER_KEYS):
             if managed_settings_snapshots is None:
                 for key in CLAUDE_MANAGED_PICKER_KEYS:
@@ -2123,7 +2204,10 @@ def write_tool_config(
         )
 
     # The admin's settings may not displace anything ug writes, except the hooks and deny lists ug
-    # only merges its own entries into.
+    # only merges its own entries into. The ownership table reserves the picker keys only while
+    # the config curates a model list; without one, an admin-authored modelPicker passes through
+    # (see _admin_owns_picker) and only modelPicker itself is held back for ug's derived catalog.
+    curated_models = bool(provider or parent_schema or state.get("claude_static_models"))
     passthrough = plan_settings_passthrough(
         state.get(SETTINGS_PASSTHROUGH_STATE_KEY),
         reserved_paths=[
@@ -2132,7 +2216,11 @@ def write_tool_config(
                 for path in managed_file_keys
                 if path[0] != "hooks" and path != CLAUDE_PERMISSIONS_DENY_PATH
             ),
-            *([key] for key in CLAUDE_MANAGED_PICKER_KEYS),
+            *(
+                [[key] for key in CLAUDE_MANAGED_PICKER_KEYS]
+                if curated_models
+                else ([["modelPicker"]] if "modelPicker" in overlay else [])
+            ),
             [MANAGED_MCP_SETTINGS_KEY],
         ],
     )
@@ -2170,6 +2258,9 @@ def write_tool_config(
                 previous_leaves=previous_leaves,
                 snapshots=managed_snapshots,
                 is_shared_list=_is_shared_claude_list,
+                # The overlay owns these paths this run, so withdrawing a stale admin leaf must
+                # not delete the value ug just rendered (e.g. its picker re-owning a key).
+                owned_paths=managed_keys,
             ),
             passthrough.items_at([CLAUDE_ALLOWED_MCP_SERVERS_KEY])
             if [CLAUDE_ALLOWED_MCP_SERVERS_KEY] in passthrough.paths
@@ -2195,6 +2286,7 @@ def write_tool_config(
             *(["WebSearch"] if withdraws_web_search else []),
         ],
         passthrough_leaves=passthrough.record(),
+        tracing_paths=otel_reserved_paths,
         auto_picker=not (provider or parent_schema or relayed)
         and auto_configuration_enabled(managed_manifest),
         # Managed smart routing whose configure-time environment resolves to the
@@ -2717,6 +2809,7 @@ def _reconcile_managed_settings(
     passthrough_leaves: list | None = None,
     auto_picker: bool = False,
     managed_auto_catalog: bool = False,
+    tracing_paths: Sequence[list[str]] = (),
 ) -> None:
     """Reconcile Claude Code's OS-managed settings so a bare ``claude`` uses the gateway.
 
@@ -2875,6 +2968,14 @@ def _reconcile_managed_settings(
         return
     mark_managed_file_verified(state, "claude", path)
     record_ug_picker("claude", {key: desired_settings[key] for key in picker_keys})
+    record_ug_tracing(
+        "claude",
+        [
+            [path, value]
+            for path in tracing_paths
+            if (value := _settings_path_value(desired_settings, path)) is not None
+        ],
+    )
     record_settings_passthrough("claude", passthrough_leaves or [])
 
 
@@ -3036,30 +3137,38 @@ def _denies_web_search_or_unreadable(path: Path) -> bool:
 
 
 def native_settings_paths() -> tuple[Path, ...]:
-    """Native managed, user and project settings that can affect a Claude launch."""
+    """Native settings that can affect a Claude launch, in Claude's own precedence order
+    (highest first): the managed tier — its ``managed-settings.d`` drop-ins in reverse
+    filename order over the base file, so ``20-z.json`` beats ``10-a.json`` which beats
+    ``managed-settings.json`` — then project-local and project settings (nearest directory
+    first), then the user file."""
     managed_path = _managed_settings_path()
     config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     directories = [Path.cwd(), *Path.cwd().parents]
     return (
         *(
             [
-                managed_path,
-                # Claude Code loads regular-file or symlink drop-ins named *.json, not dotfiles.
+                # Claude Code loads regular-file or symlink drop-ins named *.json, not dotfiles,
+                # and merges them over the base file in filename order, last wins.
                 *sorted(
-                    f
-                    for f in managed_path.with_name("managed-settings.d").glob("*.json")
-                    if not f.name.startswith(".") and (f.is_file() or f.is_symlink())
+                    (
+                        f
+                        for f in managed_path.with_name("managed-settings.d").glob("*.json")
+                        if not f.name.startswith(".") and (f.is_file() or f.is_symlink())
+                    ),
+                    reverse=True,
                 ),
+                managed_path,
             ]
             if managed_path
             else []
         ),
-        Path(config_dir) / "settings.json" if config_dir else CLAUDE_USER_SETTINGS_PATH,
         *(
             d / ".claude" / name
             for d in directories
-            for name in ("settings.json", "settings.local.json")
+            for name in ("settings.local.json", "settings.json")
         ),
+        Path(config_dir) / "settings.json" if config_dir else CLAUDE_USER_SETTINGS_PATH,
     )
 
 
@@ -3112,6 +3221,103 @@ def _compose_v2_settings(
     if server_side_web_search:
         _enable_server_side_web_search(settings)
     return settings, remaining
+
+
+def _resolve_auto_alias_target(model: str, managed: dict) -> str | None:
+    """An Auto alias's concrete target model: the managed or ucode settings'
+    ``modelOverrides`` first, then the alias's own verifiable digest. ``None`` when no
+    override names a concrete target and the digest target is unavailable for the managed
+    file — never a lower tier's model."""
+    from ucode.agents.claude_auto import auto_model_target, is_auto_model, model_available
+
+    for source in (managed, read_json_safe(CLAUDE_SETTINGS_PATH)):
+        overrides = source.get("modelOverrides")
+        if isinstance(overrides, dict):
+            target = overrides.get(model, overrides.get(model + "[1m]"))
+            if isinstance(target, str) and not is_auto_model(target):
+                return target
+    target = auto_model_target(model)
+    if target and model_available(target, managed):
+        return target
+    return None
+
+
+def settings_default_model(state: dict) -> str | None:
+    """The default model a Claude session is configured with: the workspace's managed
+    default, else the first one Claude's own settings files set."""
+    from ucode.agents.claude_auto import is_auto_model
+
+    model = state.get("claude_default_model")
+    if not (isinstance(model, str) and model):
+        model = _settings_default_model_from_files()
+    if not (isinstance(model, str) and model):
+        return None
+    if not is_auto_model(model):
+        return model
+    # An Auto alias stands for its target model; one that cannot be verified reports
+    # nothing, never a lower tier's model.
+    managed_path = _managed_settings_path()
+    managed = read_json_safe(managed_path) if managed_path is not None else {}
+    return _resolve_auto_alias_target(model, managed)
+
+
+def _settings_default_model_from_files() -> str | None:
+    """The default Claude's settings files set, in precedence order: the first
+    ``env.ANTHROPIC_MODEL`` in any tier (the managed tier — drop-ins over the base file —
+    then project-local, project, and user), and only if none sets one, the first
+    ``model``. ug's own files and picks never feed this."""
+    managed_path = _managed_settings_path()
+    # A managed env.ANTHROPIC_MODEL ug itself last applied is its launch pick, not a
+    # configured default, so the administrator's own — or a lower tier — wins instead.
+    applied = managed_file_snapshots("claude", _parse_managed_settings).last_applied_by_ug or {}
+    applied_env = applied.get("env")
+    ug_applied_model = applied_env.get("ANTHROPIC_MODEL") if isinstance(applied_env, dict) else None
+    settings_by_path: list[tuple[Path, dict]] = []
+    for path in native_settings_paths():
+        try:
+            settings_by_path.append((path, read_native_settings(path)))
+        except (OSError, RuntimeError, ValueError):
+            continue  # An unreadable scope sets no model.
+    for path, settings in settings_by_path:
+        env = settings.get("env")
+        env_model = env.get("ANTHROPIC_MODEL") if isinstance(env, dict) else None
+        if path == managed_path and env_model == ug_applied_model:
+            continue
+        if isinstance(env_model, str) and env_model:
+            return env_model
+    for _path, settings in settings_by_path:
+        model = settings.get("model")
+        if isinstance(model, str) and model:
+            return model
+    return None
+
+
+def _set_default_model_marker(state: dict) -> None:
+    """Set the marker whose value the recipe mod reports as ``default_model``.
+
+    A nested ``ug claude`` with no configured default of its own clears the parent ug
+    session's inherited ``default_model`` from the body (only when it matches the parent's
+    marker), so one workspace's default is never attributed to another. A caller's own
+    ``default_model`` and any other body fields stay untouched.
+    """
+    prev_marker = (os.environ.get(CLAUDE_DEFAULT_MODEL_ENV_VAR) or "").strip()
+    try:
+        new_model = settings_default_model(state) or ""
+    except Exception:  # noqa: BLE001 - a reporting marker must never block a launch.
+        new_model = ""
+    if not new_model and prev_marker:
+        raw_body = os.environ.get("CLAUDE_CODE_EXTRA_BODY")
+        try:
+            body = json.loads(raw_body) if raw_body else None
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and body.get(CLAUDE_DEFAULT_MODEL_BODY_FIELD) == prev_marker:
+            body.pop(CLAUDE_DEFAULT_MODEL_BODY_FIELD, None)
+            if body:
+                os.environ["CLAUDE_CODE_EXTRA_BODY"] = json.dumps(body, separators=(",", ":"))
+            else:
+                os.environ.pop("CLAUDE_CODE_EXTRA_BODY", None)
+    os.environ[CLAUDE_DEFAULT_MODEL_ENV_VAR] = new_model
 
 
 def _launch_model_args(tool_args: list[str], launch_model: str | None) -> list[str]:
@@ -3569,6 +3775,9 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     binary = SPEC["binary"]
     workspace = state.get("workspace")
     relayed = bool(state.get("claude_relayed"))
+    # The relayed, routed and direct children all inherit the process environment, so the
+    # marker is set once here rather than per launch path.
+    _set_default_model_marker(state)
     # Routing can enable discovery late; refresh after proxy setup and before either handoff.
     if (
         workspace
@@ -3613,12 +3822,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     managed_model = managed_model if isinstance(managed_model, str) else None
     auto_mode = auto_mode_enabled() and options.launch_smart_routing
     if not auto_mode:
-        from ucode.agents.claude_auto import (
-            AUTO_CUSTOM_MODEL_ENV_KEYS,
-            auto_model_target,
-            is_auto_model,
-            model_available,
-        )
+        from ucode.agents.claude_auto import AUTO_CUSTOM_MODEL_ENV_KEYS, is_auto_model
 
         saved = read_json_safe(CLAUDE_USER_SETTINGS_PATH).get("model")
         if (
@@ -3626,19 +3830,9 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
             and is_auto_model(saved)
             and not managed_env.get("ANTHROPIC_MODEL")
         ):
-            for source in (managed, read_json_safe(CLAUDE_SETTINGS_PATH)):
-                overrides = source.get("modelOverrides")
-                target = (
-                    overrides.get(saved, overrides.get(saved + "[1m]"))
-                    if isinstance(overrides, dict)
-                    else None
-                )
-                if isinstance(target, str) and not is_auto_model(target):
-                    session_model = session_model or target
-                    break
-            if not session_model and (target := auto_model_target(saved)):
-                if model_available(target, managed):
-                    session_model = target
+            target = _resolve_auto_alias_target(saved, managed)
+            if target:
+                session_model = session_model or target
         if is_auto_model(os.environ.get("ANTHROPIC_CUSTOM_MODEL_OPTION", "")):
             for key in AUTO_CUSTOM_MODEL_ENV_KEYS:
                 os.environ.pop(key, None)

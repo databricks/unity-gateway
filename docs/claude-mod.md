@@ -331,6 +331,17 @@ A failed write attempts to restore prior values and reports failure; the native 
 The launch and explicit toggles replace any existing `smart_router_recipe_name` body field.
 The gateway must support body-recipe parsing.
 
+A ug-launched session gets a root `default_model` in its request body, routed or not. `ug`
+resolves it into the `UG_CLAUDE_DEFAULT_MODEL` marker, and the recipe mod copies a non-empty
+marker into `CLAUDE_CODE_EXTRA_BODY`:
+
+- The workspace's managed default (`state["claude_default_model"]`), if set.
+- Otherwise the first `env.ANTHROPIC_MODEL` across Claude's settings tiers (managed tier — `managed-settings.d` drop-ins over the base `managed-settings.json` — then project-local, project, user), then the first `model` across the same tiers. The managed `env.ANTHROPIC_MODEL` that ug itself last applied is skipped. `ucode-settings.json` is never read as a model source. Shell-exported `ANTHROPIC_MODEL` is not read either: only settings files are, as with `--model`.
+- An Auto alias reports its target from `modelOverrides` (managed, then `ucode-settings.json`) or ug's Auto configuration. An unverifiable target reports nothing and never falls through to a lower tier.
+- `--model`, budget recommendations, and ug's own picks never feed it. A non-empty marker replaces any existing `default_model` in the body. An empty marker sets nothing and keeps the caller's `default_model`; the mod never removes one. A nested `ug claude` with no default of its own, however, clears the parent ug session's inherited `default_model` at launch (only when it matches the parent's marker), so one workspace's default is never attributed to another; caller-set fields stay untouched.
+
+Relayed launches send it too.
+
 The baseline comes from native plugin options and survives `/clear`, `/compact`, and
 plugin reloads. Toggles affect future requests and newly spawned hooks; already running
 child processes retain their inherited environment. No toggle writes settings or snapshots.

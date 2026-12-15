@@ -415,12 +415,12 @@ jobs:
             --disable-pip-version-check --index-url https://pypi-proxy.cloud.databricks.com/simple/ \
             --only-binary=:all: --platform macosx_10_13_x86_64 --python-version 3.12 \
             --implementation cp --abi cp312 --dest "$RUNNER_TEMP/cowork-build-wheels" \
-            hatchling 'uv-dynamic-versioning>=0.7.0'
+            'hatchling>=1.27' 'uv-dynamic-versioning>=0.7.0'
           PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' python -m pip download \
             --disable-pip-version-check --index-url https://pypi-proxy.cloud.databricks.com/simple/ \
             --only-binary=:all: --platform win_amd64 --python-version 3.12 \
             --implementation cp --abi cp312 --dest "$RUNNER_TEMP/cowork-windows-build-wheels" \
-            hatchling 'uv-dynamic-versioning>=0.7.0'
+            'hatchling>=1.27' 'uv-dynamic-versioning>=0.7.0'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: cowork-macos-build-wheels
@@ -436,7 +436,7 @@ jobs:
   cowork-inference-macos:
     needs: [cowork-build-wheels]
     name: Cowork desktop tasks · macOS · ${{ matrix.source.name }}
-    runs-on: macos-15-intel
+    runs-on: macos-15-large
     if: ${{ inputs.macos_sources != '[]' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     # Each source's ceiling covers the sum of its check steps plus setup margin.
     timeout-minutes: ${{ matrix.source.timeout }}

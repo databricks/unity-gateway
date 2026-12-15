@@ -287,13 +287,20 @@ class TuiRequestRecorder:
 
     def response_for(self, request: RecordedRequest, *, timeout: float = 30) -> RecordedResponse:
         """Wait for the response sent back for a recorded request."""
+        response = self.recorded_response(request, timeout=timeout)
+        if response is None:
+            raise AssertionError(f"Timed out waiting for response to request {request.sequence}")
+        return response
+
+    def recorded_response(
+        self, request: RecordedRequest, *, timeout: float = 0
+    ) -> RecordedResponse | None:
+        """The response sent for a request, waiting up to `timeout`; None if none arrived."""
         deadline = time.monotonic() + timeout
         with self._condition:
             while request.sequence not in self._responses:
                 if (remaining := deadline - time.monotonic()) <= 0:
-                    raise AssertionError(
-                        f"Timed out waiting for response to request {request.sequence}"
-                    )
+                    return None
                 self._condition.wait(remaining)
             return self._responses[request.sequence]
 
@@ -688,8 +695,24 @@ def assert_served(recorder, request, model):
     assert response.body, "Inference response was empty"
 
 
+def _served_native_retry(recorder, requests, request):
+    """The later request that resent `request` unchanged and got a non-empty HTTP 200."""
+    for candidate in requests[requests.index(request) + 1 :]:
+        if (
+            candidate.method == request.method
+            and candidate.path == request.path
+            and candidate.payload == request.payload
+        ):
+            # A short wait covers a retry whose response is still being recorded; an abandoned
+            # one must not hold up the original 5xx failure.
+            response = recorder.recorded_response(candidate, timeout=10)
+            if response and response.status_code == 200 and response.body:
+                return candidate
+    return None
+
+
 def served_inference_request(recorder, requests, request, agent):
-    """Require HTTP 200 or verified native Claude/Copilot compatibility retries."""
+    """Require HTTP 200 or a verified native retry (Claude/Copilot compatibility, Codex 5xx)."""
     model = request.payload["model"]
     # Claude 2.1.290 may remove display, then safeguards after separate Bedrock
     # validation errors. Inspect recorded traffic only; never replay or edit it.
@@ -699,6 +722,12 @@ def served_inference_request(recorder, requests, request, agent):
         thinking = payload.get("thinking", {})
         thinking_type = thinking.get("type")
         response = recorder.response_for(request, timeout=240)
+        if agent == "codex" and 500 <= response.status_code < 600:
+            # Codex resends the same request after a transient gateway 5xx. Inspect recorded
+            # traffic only; an unretried or still-failing request falls through to the assert.
+            retry = _served_native_retry(recorder, requests, request)
+            if retry is not None:
+                return retry
         error_message = None
         if agent in {"claude", "copilot"} and response.status_code == 400:
             try:
