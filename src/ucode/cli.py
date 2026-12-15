@@ -5040,7 +5040,13 @@ def _launch_tool(
         explicit_catalog_arg = codex_config_arg(ctx.args, "model_catalog_json")[1]
         config_catalog = (
             codex_agent.configured_catalog()
-            if tool == AGENT_CODEX and not explicit_catalog_arg
+            if tool == AGENT_CODEX
+            and not explicit_catalog_arg
+            and not any(
+                arg in ("-C", "--cd", "-p", "--profile")
+                or arg.startswith(("--cd=", "--profile=", "-C", "-p"))
+                for arg in ctx.args
+            )
             else None
         )
         config_catalog_models = config_catalog[1] if config_catalog else None

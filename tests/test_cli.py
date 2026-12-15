@@ -11093,6 +11093,22 @@ class TestCodexCallerCatalog:
         assert result.exit_code == 0, result.output
         assert gateway.probes() and len(gateway.requests) > len(gateway.probes())
 
+    @pytest.mark.parametrize("args", [["-C", "project"], ["--profile=other"]])
+    def test_native_config_selection_falls_back_to_discovery(
+        self, gateways, monkeypatch, tmp_path, args
+    ):
+        gateway = gateways()
+        self._setup(gateway, monkeypatch, tmp_path)
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        catalog = tmp_path / "catalog.json"
+        catalog.write_text(json.dumps({"models": [{"slug": "configured-model"}]}))
+        (tmp_path / "config.toml").write_text(f"model_catalog_json = {json.dumps(str(catalog))}\n")
+
+        result = runner.invoke(app, ["codex", "--", *args])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.probes() and len(gateway.requests) > len(gateway.probes())
+
     def test_relative_config_catalog_is_resolved_from_codex_home(
         self, gateways, monkeypatch, tmp_path
     ):
