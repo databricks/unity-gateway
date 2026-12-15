@@ -13,6 +13,7 @@ import time
 import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -45,6 +46,8 @@ CLAUDE_CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
 AI_GATEWAY_TOKEN_HEADER = "X-Databricks-AI-Gateway-Token"
 
 _TOKEN_TIMEOUT_SECONDS = 15
+_TOKEN_EXPIRY_MARGIN_SECONDS = 60
+_MIN_TOKEN_REMAINING_SECONDS = CLAUDE_DESKTOP_AUTH_TTL_SECONDS + _TOKEN_EXPIRY_MARGIN_SECONDS
 _HELPER_BUDGET_SECONDS = 270
 _AUTH_LOCK_PATH = APP_DIR / "claude-desktop-auth.lock"
 _CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials"
@@ -129,7 +132,27 @@ def _profile_args(profile: str | None) -> list[str]:
     return ["--profile", profile] if profile else []
 
 
-def _read_token(result: subprocess.CompletedProcess[str]) -> str:
+def _expiry_epoch(payload: dict) -> float | None:
+    raw_expiry = payload.get("expiry")
+    if not isinstance(raw_expiry, str) or not raw_expiry.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw_expiry.strip())
+    except ValueError:
+        return None
+    # Ignore naive timestamps and Go's zero time.Time (no expiry).
+    if parsed.tzinfo is None or parsed.year <= 1:
+        return None
+    return parsed.timestamp()
+
+
+def _token_needs_refresh(expires_at: float | None) -> bool:
+    if expires_at is None:
+        return False
+    return (expires_at - time.time()) < _MIN_TOKEN_REMAINING_SECONDS
+
+
+def _read_token(result: subprocess.CompletedProcess[str]) -> tuple[str, float | None]:
     stdout = _as_text(result.stdout)
     if result.returncode != 0:
         raise ClaudeDesktopAuthError(
@@ -149,7 +172,7 @@ def _read_token(result: subprocess.CompletedProcess[str]) -> str:
     token = raw_token.strip()
     if not token or any(character.isspace() or ord(character) < 0x20 for character in token):
         raise ClaudeDesktopAuthError()
-    return token
+    return token, _expiry_epoch(payload)
 
 
 def _fetch_token(
@@ -159,7 +182,7 @@ def _fetch_token(
     *,
     force_refresh: bool,
     timeout: float,
-) -> str:
+) -> tuple[str, float | None]:
     command = [
         cli_path,
         "auth",
@@ -254,6 +277,45 @@ def _remaining_budget(deadline: float, requested: float) -> float:
     return min(requested, remaining)
 
 
+def _refresh_expiring_token(
+    cli_path: str,
+    host: str,
+    profile: str | None,
+    *,
+    token: str,
+    expires_at: float,
+    deadline: float,
+) -> str:
+    # Serialize forced refreshes so concurrent helpers don't race single-use refresh tokens.
+    best_token, best_expires_at = token, expires_at
+    try:
+        with _auth_lock(deadline):
+            rechecked_token, rechecked_expires_at = _fetch_token(
+                cli_path,
+                host,
+                profile,
+                force_refresh=False,
+                timeout=_remaining_budget(deadline, _TOKEN_TIMEOUT_SECONDS),
+            )
+            if not _token_needs_refresh(rechecked_expires_at):
+                return rechecked_token
+            if rechecked_expires_at is not None and rechecked_expires_at > best_expires_at:
+                best_token, best_expires_at = rechecked_token, rechecked_expires_at
+
+            refreshed_token, _ = _fetch_token(
+                cli_path,
+                host,
+                profile,
+                force_refresh=True,
+                timeout=_remaining_budget(deadline, _TOKEN_TIMEOUT_SECONDS),
+            )
+            return refreshed_token
+    except ClaudeDesktopAuthError:
+        if best_expires_at > time.time():
+            return best_token
+        raise
+
+
 def get_claude_desktop_databricks_token(
     host: str,
     profile: str | None = None,
@@ -264,9 +326,10 @@ def get_claude_desktop_databricks_token(
 
     ``profile`` comes from configured ucode state and is passed explicitly when
     present.  This function never searches for a profile by host.  It first
-    attempts the Databricks CLI's cached/silent-refresh path.  Browser login is
-    allowed only when ``CLAUDE_HELPER_CONTEXT=interactive``; all other callers
-    receive a message directing them to start a new Cowork task.
+    attempts the Databricks CLI's cached/silent-refresh path, forcing a refresh
+    if the returned token would expire inside Desktop's cache window.  Browser
+    login is allowed only when ``CLAUDE_HELPER_CONTEXT=interactive``; all other
+    callers receive a message directing them to start a new Cowork task.
     """
     if not isinstance(host, str) or not host.strip() or any(c in host for c in "\r\n"):
         raise ClaudeDesktopAuthError("A valid Databricks workspace host is required.")
@@ -286,8 +349,10 @@ def get_claude_desktop_databricks_token(
             kind="cli",
         )
     deadline = time.monotonic() + _HELPER_BUDGET_SECONDS
+    token: str | None = None
+    expires_at: float | None = None
     try:
-        return _fetch_token(
+        token, expires_at = _fetch_token(
             cli_path,
             host,
             profile,
@@ -298,40 +363,53 @@ def get_claude_desktop_databricks_token(
         if exc.kind != "auth" or not _interactive_context():
             raise
 
-    with _auth_lock(deadline):
-        # Another helper may have completed sign-in while we waited for the lock.
-        try:
-            return _fetch_token(
-                cli_path,
-                host,
-                profile,
-                force_refresh=force_refresh,
-                timeout=_remaining_budget(deadline, _TOKEN_TIMEOUT_SECONDS),
-            )
-        except ClaudeDesktopAuthError as exc:
-            if exc.kind != "auth":
-                raise
+    if token is None:
+        with _auth_lock(deadline):
+            # Another helper may have completed sign-in while we waited for the lock.
+            try:
+                token, expires_at = _fetch_token(
+                    cli_path,
+                    host,
+                    profile,
+                    force_refresh=force_refresh,
+                    timeout=_remaining_budget(deadline, _TOKEN_TIMEOUT_SECONDS),
+                )
+            except ClaudeDesktopAuthError as exc:
+                if exc.kind != "auth":
+                    raise
 
-        try:
-            _run_login(
-                cli_path,
-                host,
-                profile,
-                timeout=_remaining_budget(deadline, CLAUDE_DESKTOP_AUTH_TIMEOUT_SECONDS),
-            )
-            return _fetch_token(
-                cli_path,
-                host,
-                profile,
-                force_refresh=force_refresh,
-                timeout=_remaining_budget(deadline, _TOKEN_TIMEOUT_SECONDS),
-            )
-        except ClaudeDesktopAuthError as exc:
-            if exc.kind != "auth":
-                raise
-            raise ClaudeDesktopAuthError(
-                "Databricks sign-in did not complete. Start a new Cowork task and sign in again."
-            ) from None
+            if token is None:
+                try:
+                    _run_login(
+                        cli_path,
+                        host,
+                        profile,
+                        timeout=_remaining_budget(deadline, CLAUDE_DESKTOP_AUTH_TIMEOUT_SECONDS),
+                    )
+                    token, expires_at = _fetch_token(
+                        cli_path,
+                        host,
+                        profile,
+                        force_refresh=force_refresh,
+                        timeout=_remaining_budget(deadline, _TOKEN_TIMEOUT_SECONDS),
+                    )
+                except ClaudeDesktopAuthError as exc:
+                    if exc.kind != "auth":
+                        raise
+                    raise ClaudeDesktopAuthError(
+                        "Databricks sign-in did not complete. Start a new Cowork task and sign in again."
+                    ) from None
+
+    if not force_refresh and expires_at is not None and _token_needs_refresh(expires_at):
+        return _refresh_expiring_token(
+            cli_path,
+            host,
+            profile,
+            token=token,
+            expires_at=expires_at,
+            deadline=deadline,
+        )
+    return token
 
 
 def _claude_credentials_path() -> Path:
