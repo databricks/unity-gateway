@@ -2843,6 +2843,28 @@ def _warn_unrecorded_allow_list(merged: dict, snapshots: ManagedFileSnapshots) -
         )
 
 
+def _raise_if_managed_relayed_conflicts(path: Path, *, skipped: bool) -> None:
+    try:
+        conflicts = _managed_relayed_conflicts(path)
+    except RuntimeError:
+        if skipped:
+            # Opted out: follow symlinks read-only and treat unreadable files as no conflict.
+            return
+        raise
+    if not conflicts:
+        return
+    revert_hint = (
+        "If ug wrote them, an administrator can remove them with `sudo ug revert`."
+        if skipped
+        else "If ucode previously created them, run `ug revert` first."
+    )
+    raise RuntimeError(
+        "Claude subscription relay cannot start because enterprise managed settings "
+        f"define {', '.join(conflicts)} at {path}. Ask your administrator to remove "
+        f"those entries or use standard Databricks authentication. {revert_hint}"
+    )
+
+
 def _reconcile_managed_settings(
     state: dict,
     compose: Callable[[dict], dict],
@@ -2874,20 +2896,8 @@ def _reconcile_managed_settings(
             # Opted out: trust whatever OS-managed file exists and leave it untouched.
             return False
         path = _managed_settings_path()
-        if path is None:
-            return False
-        try:
-            conflicts = _managed_relayed_conflicts(path)
-        except RuntimeError:
-            # Opted out: follow symlinks read-only and treat unreadable files as no conflict.
-            return False
-        if conflicts:
-            raise RuntimeError(
-                "Claude subscription relay cannot start because enterprise managed settings "
-                f"define {', '.join(conflicts)} at {path}. Ask your administrator to remove "
-                "those entries or use standard Databricks authentication. If ug wrote them, an "
-                "administrator can remove them with `sudo ug revert`."
-            )
+        if path is not None:
+            _raise_if_managed_relayed_conflicts(path, skipped=True)
         return False
     path = _managed_settings_path()
     if path is None and machine_wide_only():
@@ -2907,14 +2917,7 @@ def _reconcile_managed_settings(
             "with a regular file or contact your administrator."
         )
     if relayed:
-        conflicts = _managed_relayed_conflicts(path)
-        if conflicts:
-            raise RuntimeError(
-                "Claude subscription relay cannot start because enterprise managed settings "
-                f"define {', '.join(conflicts)} at {path}. Ask your administrator to remove "
-                "those entries or use standard Databricks authentication. If ucode previously "
-                "created them, run `ug revert` first."
-            )
+        _raise_if_managed_relayed_conflicts(path, skipped=False)
         mark_managed_file_verified(state, "claude", path, scope="relay-compatible")
         return False
 

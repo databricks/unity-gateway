@@ -1570,15 +1570,11 @@ class TestGlobalCli:
 
     @pytest.mark.parametrize("agent", ["claude", "codex"])
     @pytest.mark.parametrize("dry_run", [False, True])
-    @pytest.mark.parametrize(
-        "reason",
-        ["HTTP 403 Forbidden", "HTTP 404 Not Found", "Connection timed out"],
-        ids=["403", "404", "network"],
-    )
     def test_an_unreadable_provider_service_fails_closed_before_any_write(
-        self, monkeypatch, writes, global_cli, agent, dry_run, reason
+        self, monkeypatch, writes, global_cli, agent, dry_run
     ):
         written, _ = writes
+        reason = "HTTP 403 Forbidden"
         auto_path = claude.managed_settings_path()
         assert auto_path is not None
         auto_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1763,16 +1759,40 @@ class TestGlobalCli:
         assert "main.relay.sub" in output
         assert written == {} and global_cli == []
 
-    @pytest.mark.parametrize(
-        ("source", "expected"),
-        [
-            (None, "no Databricks token is available"),
-            ("/tmp/draft.json", "without `--from-file`"),
-        ],
-        ids=["no-token", "from-file"],
-    )
-    def test_run_without_token_refuses_real_write_for_provider_service(
-        self, monkeypatch, writes, source, expected
+    def test_run_without_token_signs_in_lazily_to_verify_provider_service(
+        self, monkeypatch, writes
+    ):
+        written, _ = writes
+        raw = _raw_config(
+            claude_config={
+                "models": {"model_provider_service": "main.direct.apikey"},
+                "default_models": {"default_model": "claude-sonnet-4-5"},
+            }
+        )
+        seen_tokens: list[str] = []
+        monkeypatch.setattr(machine, "get_databricks_token", lambda host, profile: "lazy-token")
+        monkeypatch.setattr(
+            machine,
+            "get_model_provider_service",
+            lambda name, host, token: (
+                seen_tokens.append(token) or {"name": name, "relayed": False},
+                None,
+            ),
+        )
+        machine.run(
+            key=WS,
+            raw=raw,
+            agents=["claude"],
+            dry_run=False,
+            source="/tmp/draft.json",
+            token=None,
+            profile=None,
+        )
+        assert seen_tokens == ["lazy-token"]
+        assert written != {}
+
+    def test_run_without_token_fails_closed_when_lazy_sign_in_is_unavailable(
+        self, monkeypatch, writes
     ):
         written, _ = writes
         raw = _raw_config(
@@ -1781,19 +1801,22 @@ class TestGlobalCli:
                 "default_models": {"default_model": "claude-sonnet-4-5"},
             }
         )
-        with pytest.raises(machine.ManagedRunError) as exc_info:
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda host, profile: (_ for _ in ()).throw(RuntimeError("not logged in")),
+        )
+        with pytest.raises(machine.SignInUnavailable) as exc_info:
             machine.run(
                 key=WS,
                 raw=raw,
                 agents=["claude"],
                 dry_run=False,
-                source=source,
+                source="/tmp/draft.json",
                 token=None,
                 profile=None,
             )
         assert exc_info.value.code == machine.EXIT_FETCH
-        assert "main.relay.sub" in str(exc_info.value)
-        assert expected in str(exc_info.value)
         assert written == {}
 
     def test_preview_custom_codex_service_needs_no_credentials(

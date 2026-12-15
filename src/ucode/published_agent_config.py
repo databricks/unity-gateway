@@ -1226,12 +1226,11 @@ def run(
 
     enabled = manifest.get("enabled_agents") or {}
     enabled_agents = [a for a in agents if a in enabled]
-    if token is not None:
-        _reject_relayed_services(manifest, enabled_agents, host, token, dry_run=dry_run)
+    get_token = functools.cache(lambda: token if token is not None else sign_in(host, profile))
+    if token is not None or not dry_run:
+        _reject_relayed_services(manifest, enabled_agents, host, get_token, dry_run=dry_run)
     else:
-        _check_unverified_provider_services(
-            manifest, enabled_agents, dry_run=dry_run, source=source
-        )
+        _warn_unverified_provider_services(manifest, enabled_agents, source=source)
     mcp_entries: dict[str, dict[str, dict]] = {"claude": {}, "codex": {}}
     claude_mcp_names: set[str] = set()
     if any(agent in enabled for agent in agents):
@@ -1244,7 +1243,6 @@ def run(
 
     # The files hold concrete model ids: Claude Code and Codex take no wildcard in a model list.
     # The saved policy copy below keeps the raw sources, so per-user runs expand them as before.
-    get_token = functools.cache(lambda: token if token is not None else sign_in(host, profile))
     for agent in agents:
         if agent in enabled:
             try:
@@ -1327,7 +1325,12 @@ def run(
 
 
 def _reject_relayed_services(
-    manifest: dict, agents: list[str], host: str, token: str, *, dry_run: bool = False
+    manifest: dict,
+    agents: list[str],
+    host: str,
+    get_token: Callable[[], str],
+    *,
+    dry_run: bool = False,
 ) -> None:
     """Refuse a model provider service that relays a subscription: each developer signs in to it
     through a local proxy, which machine-wide files can't express."""
@@ -1337,7 +1340,7 @@ def _reject_relayed_services(
         if not service_name or service_name in seen:
             continue
         seen.add(service_name)
-        service, reason = get_model_provider_service(service_name, host, token)
+        service, reason = get_model_provider_service(service_name, host, get_token())
         if service is None:
             if dry_run:
                 print_warning(
@@ -1362,34 +1365,19 @@ def _reject_relayed_services(
             )
 
 
-def _check_unverified_provider_services(
+def _warn_unverified_provider_services(
     manifest: dict,
     agents: list[str],
     *,
-    dry_run: bool,
     source: str | None,
 ) -> None:
-    """Refuse unverified writes and warn on unauthenticated previews that name a provider service."""
+    """Warn on unauthenticated previews that name a provider service."""
     seen: set[str] = set()
     for agent in agents:
         service_name = managed_provider_service(manifest, agent)
         if not service_name or service_name in seen:
             continue
         seen.add(service_name)
-        if not dry_run:
-            if source:
-                raise ManagedRunError(
-                    EXIT_FETCH,
-                    f"`--from-file` doesn't sign in, so it can't verify whether model provider "
-                    f"service '{service_name}' relays a subscription. Publish the configuration "
-                    "and run `ug configure --global` without `--from-file`.",
-                )
-            raise ManagedRunError(
-                EXIT_FETCH,
-                f"Could not check whether model provider service '{service_name}' relays a "
-                "subscription because no Databricks token is available. Sign in and run "
-                "`ug configure --global` again.",
-            )
         origin = "`--from-file`" if source else "This dry run"
         print_warning(
             f"{origin} doesn't sign in, so it can't check whether model provider service "
