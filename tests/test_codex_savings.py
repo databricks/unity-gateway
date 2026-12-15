@@ -1154,6 +1154,30 @@ def test_deferred_child_is_accounted_only_to_its_parent_session(events):
     assert events.display()["savings"] == original
 
 
+@pytest.mark.parametrize("metadata", ["settings", "spawn"])
+def test_unattributed_metadata_does_not_hide_completed_savings(events, metadata):
+    events.spawn()
+    events.child_turn()
+    original = events.display()["savings"]
+    assert original == {"saved": True, "amount": "$9.90", "percent": "90%"}
+    if metadata == "settings":
+        events.emit(
+            "thread/settings/updated",
+            {"threadId": "untracked", "threadSettings": {"model": MAIN}},
+        )
+    else:
+        events.receipt("untracked-child", parent="untracked", call="untracked-spawn")
+    assert events.display()["savings"] == original
+    events.start(turn="usage")
+    report = events.account.usage_report("root", "usage")
+    assert "Actual estimated cost: $1.1000" in " ".join(report.split())
+    assert "Baseline estimated cost: $11.0000" in " ".join(report.split())
+
+    # Actual work still needs parentage and a receipt before totals are complete.
+    events.child_turn("untracked", "untracked-turn")
+    assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+
+
 @pytest.mark.parametrize(
     ("queued_enabled", "overflow_enabled", "model_update"),
     [

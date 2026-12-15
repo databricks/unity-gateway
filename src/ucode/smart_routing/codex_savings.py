@@ -33,6 +33,7 @@ from ucode.smart_routing.session_env import SESSION_ENV_VAR, _read
 _DISPLAY_LIFETIME_SECONDS = 3
 _REQUEST_HISTORY_LIMIT = 200
 _DEFERRED_EVENT_LIMIT = 1024
+_USAGE_EVENTS = ("turn/started", "rawResponse/completed", "turn/completed", "error")
 USAGE_UNAVAILABLE = (
     "A Smart Routing usage estimate is not available yet. "
     "It requires savings enabled in a fresh session, complete usage and current endpoint prices."
@@ -222,12 +223,7 @@ class _DeferredEvent:
 
 def _disabled_usage_event(message: dict, enabled: bool | None) -> bool:
     # Disabled model and parentage updates still govern later enabled work.
-    return enabled is False and message.get("method") in (
-        "turn/started",
-        "rawResponse/completed",
-        "turn/completed",
-        "error",
-    )
+    return enabled is False and message.get("method") in _USAGE_EVENTS
 
 
 class Accounting:
@@ -387,8 +383,8 @@ class Accounting:
         document = self._root(thread)
         if document is None:
             # A child's turn can arrive before its parent's spawn notification.
-            # Keep the original controls and baseline, but hide all possibly
-            # affected roots until native parentage and the hook receipt agree.
+            # Keep the original controls and baseline. Usage holds possibly
+            # affected roots pending until native parentage and the hook receipt agree.
             if self.roots and method in (
                 "thread/started",
                 "turn/started",
@@ -623,7 +619,13 @@ class Accounting:
                 for tid, details in self.threads.items()
             )
             + sum(
-                any(event.enabled is not False and root in event.baselines for event in events)
+                # Metadata alone need not belong to an observed session.
+                any(
+                    event.enabled is not False
+                    and event.message.get("method") in _USAGE_EVENTS
+                    and root in event.baselines
+                    for event in events
+                )
                 for events in self.deferred.values()
             )
         )
