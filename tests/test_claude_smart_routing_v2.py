@@ -5345,6 +5345,24 @@ def test_refresh_failure_writes_the_stamp(monkeypatch, tmp_path):
     assert persistent.with_suffix(".refresh-failed").exists()
 
 
+def test_refresh_success_clears_the_stamp(monkeypatch, tmp_path):
+    """A rates refresh that answers clears the stamp, so later launches wait again."""
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+    persistent = pricing.price_cache_path(v2.APP_DIR / "price-cache", "workspace.example")
+    persistent.parent.mkdir(parents=True)
+    persistent.with_suffix(".refresh-failed").touch()
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_, **__: ([], None))
+    v2._start_savings_price_refresh(
+        "workspace.example",
+        "token",
+        ["system.ai.claude-opus-5-5"],
+        tmp_path / "session.json",
+        join_timeout=8.0,
+        persistent_cache=persistent,
+    )
+    assert not persistent.with_suffix(".refresh-failed").exists()
+
+
 def test_price_refresh_wait_is_a_registered_duration_metric():
     from ucode import metrics
 

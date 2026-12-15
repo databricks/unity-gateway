@@ -247,15 +247,9 @@ def _merge_price_entries(
     """Merge validated entries into a cache under its lock.
 
     A refresh replaces each model's entry; with ``newer_wins`` (the copy path)
-    an entry replaces the target's only when its fetch time is newer.
-
-    One writer serves both a refresh (whose entries carry their own stamp)
-    and a copy (whose entries carry their source's stamps): the lock, the
-    read, the merge, and the atomic replace are the same path either way.
-    The clock is captured inside the lock, so a concurrent writer's entries
-    — landed between the caller's read and this lock — are kept, never
-    deleted by the replace. Errors propagate so a late background refresh
-    whose launch directory is gone still reports the failure.
+    an entry replaces the target's only when its fetch time is newer. The
+    target is read inside the lock, so a concurrent writer's entries survive
+    the replace. Errors propagate so a late refresh still reports failure.
     """
     with target.with_name(f"{target.name}.lock").open("a") as lock:
         acquire_exclusive_file_lock(lock, timeout=5)
@@ -292,7 +286,7 @@ def _merge_price_entries(
             release_file_lock(lock)
 
 
-def copy_fresh_price_entries(source: Path, target: Path, *, now: float | None = None) -> bool:
+def copy_fresh_price_entries(source: Path, target: Path) -> bool:
     """Copy another cache's fresh entries into this one, keeping the newer
     fetch time per model so stale source entries never overwrite fresh target
     rates.
@@ -302,8 +296,7 @@ def copy_fresh_price_entries(source: Path, target: Path, *, now: float | None = 
     fresh can be copied, so the caller refreshes instead of assuming warm
     rates.
     """
-    moment = time.time() if now is None else now
-    entries = _read_price_entries(source, now=moment)
+    entries = _read_price_entries(source, now=time.time())
     if not entries:
         return False
     try:
@@ -331,7 +324,9 @@ def write_price_cache(
     if create_parent:
         path.parent.mkdir(parents=True, exist_ok=True)
     fetched_at = time.time() if now is None else now
-    entries: dict[str, tuple] = {model_key(model): (None, fetched_at) for model in refreshed_models}
+    entries: dict[str, tuple[ModelPrice | None, float]] = {
+        model_key(model): (None, fetched_at) for model in refreshed_models
+    }
     entries.update({model_key(model): (price, fetched_at) for model, price in prices.items()})
     _merge_price_entries(path, entries)
 

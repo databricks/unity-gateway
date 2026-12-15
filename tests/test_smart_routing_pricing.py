@@ -412,7 +412,7 @@ def test_copy_keeps_newer_unpriced_marker(tmp_path):
     assert abs(payload["models"]["claude-opus-5-5"]["fetched_at"] - recent) < 30
 
 
-def test_merge_reads_the_target_inside_the_lock(tmp_path):
+def test_merge_reads_the_target_inside_the_lock(tmp_path, monkeypatch):
     """A concurrent write that lands while the lock is held survives the merge.
 
     The injected write fires inside the lock's own acquire callback, proving
@@ -438,11 +438,8 @@ def test_merge_reads_the_target_inside_the_lock(tmp_path):
             landed.set()
         return original_lock(*args, **kwargs)
 
-    pricing.acquire_exclusive_file_lock = concurrent_lock
-    try:
-        pricing._merge_price_entries(target, {"claude-haiku-5-5": (OPUS, time.time())})
-    finally:
-        pricing.acquire_exclusive_file_lock = original_lock
+    monkeypatch.setattr(pricing, "acquire_exclusive_file_lock", concurrent_lock)
+    pricing._merge_price_entries(target, {"claude-haiku-5-5": (OPUS, time.time())})
     assert landed.is_set()
     payload = json.loads(target.read_text("utf-8"))
     # All three entries survive: the original, the concurrent writer's, and the merge's.
@@ -451,15 +448,14 @@ def test_merge_reads_the_target_inside_the_lock(tmp_path):
     assert "claude-haiku-5-5" in payload["models"]
 
 
-def test_copy_with_stale_now_keeps_newer_target_entries(tmp_path):
-    """A copy whose caller's now is stale keeps the target's newer entries."""
+def test_copy_keeps_newer_target_entries_over_older_source(tmp_path):
+    """A copy of an older source entry keeps the target's newer one."""
     source = tmp_path / "source.json"
     target = tmp_path / "target.json"
     # The target has an entry stamped now; the source has a stale one.
     pricing.write_price_cache(target, {"claude-opus-5-5": OPUS})
     pricing.write_price_cache(source, {"claude-opus-5-5": OPUS}, now=time.time() - 3600)
-    # The copy's now is before the target's entry landed.
-    assert pricing.copy_fresh_price_entries(source, target, now=time.time() - 1800)
+    assert pricing.copy_fresh_price_entries(source, target)
     payload = json.loads(target.read_text("utf-8"))
     # The target's newer entry survives the stale copy.
     assert abs(payload["models"]["claude-opus-5-5"]["fetched_at"] - time.time()) < 30

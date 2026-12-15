@@ -705,6 +705,9 @@ def _start_savings_price_refresh(
                     persistent_cache.with_suffix(".refresh-failed").touch()
                 return
             if persistent_cache is not None and refreshed:
+                # The rates API answered, so later launches may wait again.
+                with suppress(OSError):
+                    persistent_cache.with_suffix(".refresh-failed").unlink(missing_ok=True)
                 # Later launches of this workspace start warm: copy this
                 # session's fresh rates under the cache's own lock, keeping
                 # each entry's own fetch time and unpriced markers, so other
@@ -727,6 +730,7 @@ def _start_savings_price_refresh(
                 metrics.SAVINGS_PRICE_REFRESH_DURATION_MS,
                 round((time.monotonic() - waited) * 1000, 1),
                 workspace=workspace,
+                timed_out=prepared.is_alive(),
             )
     except Exception as error:  # noqa: BLE001 - optional prices must not block agent launch
         metrics.failure(
