@@ -260,6 +260,17 @@ def test_secrets_are_redacted_from_build_output():
     )
 
 
+def test_copilot_app_login_values_are_redacted_with_the_login():
+    raw = json.dumps(
+        {"token": "tok-a", "login": "name-b", "account_id": "id-c", "host": "github.com"}
+    )
+
+    assert runner.copilot_app_login_values(raw) == ["tok-a", "name-b", "id-c"]
+    assert runner.copilot_app_login_values("") == []
+    assert runner.copilot_app_login_values("not json") == []
+    assert runner.copilot_app_login_values("[1]") == []
+
+
 def test_m2m_token_uses_workspace_client_credentials(monkeypatch):
     def token_response(request, timeout):
         assert request.full_url == "https://workspace.example/oidc/v1/token"
@@ -691,6 +702,7 @@ def test_live_runs_select_every_module_except_unsupported_and_desktop_ones(tmp_p
     (tmp_path / "test_ug_claude_tracing.py").write_text("import json\n")
     (tmp_path / "test_ug_codex_desktop_macos.py").write_text("import json\n")
     (tmp_path / "test_ug_codex_desktop_windows.py").write_text("import json\n")
+    (tmp_path / "test_ug_copilot_app.py").write_text("import json\n")
 
     assert runner.integration_test_targets(
         tmp_path,
@@ -715,6 +727,7 @@ def test_live_runs_select_every_module_except_unsupported_and_desktop_ones(tmp_p
         str(tmp_path),
         f"--ignore={tmp_path / 'test_ug_codex_desktop_macos.py'}",
         f"--ignore={tmp_path / 'test_ug_codex_desktop_windows.py'}",
+        f"--ignore={tmp_path / 'test_ug_copilot_app.py'}",
     ]
     assert runner.integration_test_targets(
         tmp_path,
@@ -737,6 +750,7 @@ def test_live_runs_select_every_module_except_unsupported_and_desktop_ones(tmp_p
         str(tmp_path / "test_tui.py"),
         str(tmp_path / "test_ug_codex_desktop_macos.py"),
         str(tmp_path / "test_ug_codex_desktop_windows.py"),
+        str(tmp_path / "test_ug_copilot_app.py"),
         *(f"--deselect={node}" for node in sorted(runner.WINDOWS_UNSUPPORTED_NODES)),
     ]
 

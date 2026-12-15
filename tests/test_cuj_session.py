@@ -54,6 +54,40 @@ def test_integration_session_redacts_relay_token_from_runner_env(tmp_path, monke
     assert session.redact("token=claude-relay-token") == "token=<redacted>"
 
 
+def test_integration_session_redacts_the_copilot_app_login_and_its_account(tmp_path, monkeypatch):
+    login = {
+        "token": "inert-app-token",
+        "account_id": "inert-account-id",
+        "login": "inert-login",
+        "host": "github.com",
+        "client_id": "inert-client",
+        "scope": "copilot",
+    }
+    monkeypatch.setenv("UG_INTEGRATION_COPILOT_APP_LOGIN", json.dumps(login))
+    session = IntegrationSession(tmp_path, tmp_path, Path("/installed/ug"), tmp_path / "artifacts")
+
+    assert "UG_INTEGRATION_COPILOT_APP_LOGIN" not in session.env
+    redacted = session.redact("Continue as @inert-login (inert-account-id) with inert-app-token")
+    assert redacted == "Continue as @<redacted> (<redacted>) with <redacted>"
+
+
+def test_copilot_app_login_must_carry_every_field():
+    from tests.integration.utils.copilot_app import parse_login
+
+    login = {
+        "token": " inert-app-token ",
+        "account_id": "inert-account-id",
+        "login": "inert-login",
+        "host": "github.com",
+        "client_id": "inert-client",
+        "scope": "copilot",
+    }
+    assert parse_login(json.dumps(login))["token"] == "inert-app-token"
+    for broken in ("", "not json", "[]", json.dumps({**login, "scope": ""})):
+        with pytest.raises(AssertionError, match="must be a JSON object"):
+            parse_login(broken)
+
+
 @pytest.mark.parametrize("name", ["DATABRICKS_BEARER", "UG_INTEGRATION_CODEX_ACCESS_TOKEN"])
 @pytest.mark.parametrize("padding", ["", " \t\r\n"])
 def test_integration_session_redacts_credentials_from_runner_env(
