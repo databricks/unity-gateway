@@ -12,6 +12,7 @@ import time
 from contextlib import nullcontext
 from decimal import Decimal
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import ANY, Mock, patch
 
 import pytest
@@ -5085,6 +5086,15 @@ def _measured_prices() -> dict:
     }
 
 
+def _launch_wait(agent, services):
+    """The bounded wait a fresh launch of workspace.example plans."""
+    with TemporaryDirectory() as launch:
+        plan = v2._prepare_launch_price_refresh(
+            agent, "workspace.example", services, Path(launch) / "prices.json"
+        )
+    return plan.join_timeout
+
+
 def test_price_refresh_join_timeout_follows_the_prompt_route_gate(monkeypatch, tmp_path):
     """Every existing version and a bare prompt-route flag never wait for rates.
 
@@ -5096,7 +5106,7 @@ def test_price_refresh_join_timeout_follows_the_prompt_route_gate(monkeypatch, t
 
     def join_timeout(version):
         monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, version)
-        return v2._price_refresh_join_timeout(config.AGENT_CLAUDE, "workspace.example", services)
+        return _launch_wait(config.AGENT_CLAUDE, services)
 
     assert join_timeout(config.DEFAULT_ENABLED_VERSION) is None
     assert join_timeout(config.SUBAGENT_ORCH_V0) is None
@@ -5105,9 +5115,7 @@ def test_price_refresh_join_timeout_follows_the_prompt_route_gate(monkeypatch, t
     monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
     monkeypatch.setenv("ENABLE_SMART_ROUTER_PROMPT_ROUTE", "1")
-    assert (
-        v2._price_refresh_join_timeout(config.AGENT_CLAUDE, "workspace.example", services) is None
-    )
+    assert _launch_wait(config.AGENT_CLAUDE, services) is None
 
 
 def test_price_refresh_join_timeout_waits_only_under_the_revision(monkeypatch, tmp_path):
@@ -5124,7 +5132,7 @@ def test_price_refresh_join_timeout_waits_only_under_the_revision(monkeypatch, t
     services = ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"]
 
     def join_timeout(agent=config.AGENT_CLAUDE):
-        return v2._price_refresh_join_timeout(agent, "workspace.example", services)
+        return _launch_wait(agent, services)
 
     monkeypatch.setenv(
         config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
@@ -5176,7 +5184,7 @@ def test_prompt_route_refresh_warms_the_persistent_cache(monkeypatch, tmp_path):
         return v2.RefreshResult.WROTE
 
     monkeypatch.setattr(v2, "_refresh_savings_prices", refresh)
-    first = v2._price_refresh_join_timeout(config.AGENT_CLAUDE, "workspace.example", services)
+    first = _launch_wait(config.AGENT_CLAUDE, services)
     v2._start_savings_price_refresh(
         "workspace.example",
         "token",
@@ -5188,9 +5196,7 @@ def test_prompt_route_refresh_warms_the_persistent_cache(monkeypatch, tmp_path):
     assert first == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
     # After the refresh warmed the persistent cache, the next launch seeds and
     # never waits: measured by the gate's own decision, not wall time.
-    assert (
-        v2._price_refresh_join_timeout(config.AGENT_CLAUDE, "workspace.example", services) is None
-    )
+    assert _launch_wait(config.AGENT_CLAUDE, services) is None
 
 
 def test_override_smart_routing_clears_the_revision_flag(monkeypatch):
@@ -5280,15 +5286,12 @@ def test_recent_refresh_failure_skips_the_wait(monkeypatch, tmp_path):
     persistent.parent.mkdir(parents=True, exist_ok=True)
     # The cache is cold (no rates) but a recent failure is stamped.
     persistent.with_suffix(".refresh-failed").touch()
-    assert (
-        v2._price_refresh_join_timeout(config.AGENT_CLAUDE, "workspace.example", services) is None
-    )
+    assert _launch_wait(config.AGENT_CLAUDE, services) is None
     # Ten minutes later the stamp is stale and the wait returns.
 
     os.utime(persistent.with_suffix(".refresh-failed"), (time.time() - 700, time.time() - 700))
     assert (
-        v2._price_refresh_join_timeout(config.AGENT_CLAUDE, "workspace.example", services)
-        == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
+        _launch_wait(config.AGENT_CLAUDE, services) == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
     )
 
 
@@ -5430,25 +5433,45 @@ def test_seeded_launch_still_refreshes_every_service(monkeypatch, tmp_path):
     """A partly seeded launch waits; a fully seeded one skips the wait."""
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     monkeypatch.setattr(v2, "_prompt_route_launch", lambda _agent: True)
-    monkeypatch.setattr(v2, "_price_refresh_join_timeout", lambda *_: 8.0)
     services = ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"]
     persistent = pricing.price_cache_path(tmp_path / "price-cache", "workspace.example")
     pricing.write_price_cache(
         persistent, {"claude-opus-5-5": pricing.ModelPrice(input="1", output="2")}
     )
 
-    wait, _ = v2._prepare_launch_price_refresh(
+    plan = v2._prepare_launch_price_refresh(
         config.AGENT_CLAUDE, "workspace.example", services, tmp_path / "partial.json"
     )
-    assert wait == 8.0
+    assert plan.join_timeout == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
 
     pricing.write_price_cache(
         persistent, {"claude-sonnet-5-5": pricing.ModelPrice(input="1", output="2")}
     )
-    wait, _ = v2._prepare_launch_price_refresh(
+    plan = v2._prepare_launch_price_refresh(
         config.AGENT_CLAUDE, "workspace.example", services, tmp_path / "full.json"
     )
-    assert wait is None
+    assert plan.join_timeout is None
+
+
+def test_bounded_wait_keeps_the_full_request_timeout(monkeypatch, tmp_path):
+    """Only the launch's join is bounded; the rates request keeps its own timeout."""
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+    timeouts = []
+
+    def recording_fetch(*_args, timeout, **_kwargs):
+        timeouts.append(timeout)
+        return [], None
+
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", recording_fetch)
+    v2._start_savings_price_refresh(
+        "workspace.example",
+        "token",
+        ["system.ai.claude-opus-5-5"],
+        tmp_path / "session.json",
+        join_timeout=8.0,
+        persistent_cache=pricing.price_cache_path(tmp_path / "price-cache", "workspace.example"),
+    )
+    assert timeouts == [v2.routing.REQUEST_TIMEOUT_S]
 
 
 def test_future_stamp_does_not_skip_the_wait(tmp_path):
