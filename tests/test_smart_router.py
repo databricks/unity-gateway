@@ -2100,6 +2100,30 @@ def test_owned_role_at_or_above_root_price_is_declined(monkeypatch, agent, field
     )
 
 
+@pytest.mark.parametrize("child_rate", [10, 11])
+def test_codex_exec_reviewer_at_or_above_root_price_is_declined(monkeypatch, child_rate):
+    def price(rate):
+        value = Decimal(rate)
+        return pricing.ModelPrice(input=value, output=value, cache_read=value)
+
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price(10), "child": price(child_rate)}),
+    )
+    payload = {
+        "session_id": "s1",
+        "tool_name": "exec",
+        "tool_input": 'spawn_agent({agent_type: "reviewer", message: "Review the change"})',
+    }
+
+    assert orchestrator.selective_decline(payload, "child", agent=AGENT_CODEX) == (
+        orchestrator.SELECTIVE_DECLINE_REASON
+    )
+
+
 @pytest.mark.parametrize(
     "agent,field", [(AGENT_CLAUDE, "subagent_type"), (AGENT_CODEX, "agent_type")]
 )
@@ -2213,6 +2237,31 @@ def test_spawn_route_declines_same_cost_owned_role(monkeypatch, tmp_path, agent,
             == orchestrator.SELECTIVE_DECLINE_REASON
         )
         assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_worker_router_failure_does_not_call_the_worker_a_reviewer(monkeypatch):
+    price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "_session_root_model", lambda *_args: "root")
+    monkeypatch.setattr(
+        orchestrator, "_orchestrator_context", lambda *_args: ("root", {"root": price})
+    )
+    monkeypatch.setattr(
+        v2, "request_claude_routing_decision", lambda *_args, **_kwargs: (None, "failed")
+    )
+    payload = {
+        "session_id": "s1",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
+    }
+
+    output = v2.route_claude_subagent(
+        payload, workspace="https://example.com", token="token", available_models=["root"]
+    )
+
+    assert output == {"deny": orchestrator.REVIEW_ROUTER_FAILURE_REASON}
+    assert "review" not in output["deny"].lower()
 
 
 def test_missing_prices_allow_reviewer(monkeypatch):

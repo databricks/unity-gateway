@@ -255,8 +255,8 @@ REVIEW_ROUTER_FAILURE_REASON = (
     "Handle the task in this session."
 )
 REVIEW_NO_ROUTE_DECLINE_REASON = (
-    "The fallback would not be cheaper than this session's root model. "
-    "Handle the task in this session."
+    "The requested reviewer would not be cheaper than this session's root model. "
+    "Review the task in this session."
 )
 
 
@@ -2563,21 +2563,21 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     from ucode.smart_routing import routing
 
     tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict) or routing.explicit_spawn_model(tool_input.get("model")):
-        return None
-    roles = [tool_input.get(field) for field in ("subagent_type", "agent_type")]
-    roles = [role.strip() for role in roles if isinstance(role, str) and role.strip()]
+    if isinstance(tool_input, dict):
+        if routing.explicit_spawn_model(tool_input.get("model")):
+            return None
+        cwd = payload.get("cwd") or os.getcwd()
+        for field in ("subagent_type", "agent_type"):
+            role = tool_input.get(field)
+            if isinstance(role, str):
+                role = role.strip()
+                if not role.startswith(_OWN_PLUGIN_PREFIX) and (
+                    ":" in role or _caller_agent(role, cwd)
+                ):
+                    return None
+    roles = spawn_roles(payload)
     owned = {"worker", "explorer", "researcher", "tester", "reviewer"}
-    cwd = payload.get("cwd") or os.getcwd()
-    if (
-        not roles
-        or any(
-            role.removeprefix(_OWN_PLUGIN_PREFIX) not in owned
-            or (not role.startswith(_OWN_PLUGIN_PREFIX) and _caller_agent(role, cwd))
-            for role in roles
-        )
-        or installed_skill_active(payload)
-    ):
+    if not roles or any(role not in owned for role in roles) or installed_skill_active(payload):
         return None
     if not _delegating_turn(payload, agent):
         return None
