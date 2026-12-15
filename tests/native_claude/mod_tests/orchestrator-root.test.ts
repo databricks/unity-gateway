@@ -528,7 +528,7 @@ for (const stalled of ['session', 'model', 'environment', 'process'] as const) {
       }, set: async () => {} },
       fs: { read: async () => '{}' },
       clock: { after: (ms: number, fire: () => void) => { deadlines.push({ ms, fire }); return { cancel() {} }; } },
-      process: { run: async () => { if (stalled === 'process') { markEntered(); return unresolved; } return { exitCode: 0 }; } },
+      process: { run: async () => { if (stalled === 'process') { markEntered(); return unresolved; } return { exitCode: 0, stdout: '', stderr: '' }; } },
       ui: { invalidate() {}, log() {} },
     };
     const event = { message: { content: [{ type: 'text', text: '<local-command-stdout>Set model to `model-b`</local-command-stdout>' }] } };
