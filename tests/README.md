@@ -2006,9 +2006,9 @@ results under quiet/narrow output, including structured errors for invalid contr
 A busy lock asks the user to retry without requesting approval or changing the controls.
 Shared-writer checks require one confirmed transition across competing processes;
 older writers that do not take the shared lock are not covered.
-Unchanged controls work with read-only access,
-while a real change still requires write permission. An already-off state with different ancillary
-overrides must not count as a new routing transition.
+Unchanged controls and already-off sessions need only read access, including sessions
+that store only the routing-off flags. A real change still requires write permission.
+An already-off state with different ancillary overrides must not count as a new routing transition.
 
 `test_smart_router_feedback.py` covers native command authorization, session binding,
 removal of inherited Claude session identity, duplicate off commands, and failed or
@@ -2028,7 +2028,8 @@ controlled transcript inspection and upload boundaries.
 `native_claude/mod_tests/register.test.ts` covers saved controls, resumed sessions,
 manual feedback, collection gates and confirmed routing transitions. It checks
 duplicate suppression, Omni's already-collected marker, actionable control errors
-and frozen routing context.
+and frozen routing context. A failed control-process result checks the configured deadline,
+preservation of every routing key, and a fresh capture on a successful retry.
 `native_claude/mod_tests/auto-validation.test.ts` submits the Auto feedback form
 against a failing control writer while upload is pending. It checks that Auto and
 routing remain enabled, the user gets retry guidance without an off-success reply,

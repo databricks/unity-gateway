@@ -453,10 +453,20 @@ def test_session_controls_reply_with_the_session_state(tmp_path, agent):
     ]
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_unchanged_session_controls_need_only_read_access(tmp_path, monkeypatch, enabled):
+@pytest.mark.parametrize(
+    ("current", "enabled"),
+    [
+        pytest.param({}, True, id="enabled"),
+        pytest.param(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), False, id="disabled"),
+        pytest.param(
+            {"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
+            False,
+            id="partial-disabled",
+        ),
+    ],
+)
+def test_unchanged_session_controls_need_only_read_access(tmp_path, monkeypatch, current, enabled):
     controls = tmp_path / "env.json"
-    current = {} if enabled else dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
     controls.write_text(json.dumps(current))
     before = controls.read_bytes()
     env = {session_env.SESSION_ENV_VAR: str(controls)}

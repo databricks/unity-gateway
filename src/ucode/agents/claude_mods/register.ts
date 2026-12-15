@@ -522,7 +522,7 @@ async function writeSessionControls(
 
 async function writeNativeOffControls($: EngineInterface): Promise<RoutingControlResult> {
   const python = await sessionControlPython($);
-  const result = await $.process.run([python, '-m', SESSION_ENV_MODULE, DISABLE_ROUTING_FLAG]);
+  const result = await $.process.run([python, '-m', SESSION_ENV_MODULE, DISABLE_ROUTING_FLAG], { timeoutMs: 30000 });
   let reply: { changed?: unknown; error?: unknown } | undefined;
   try { reply = JSON.parse(result.stdout?.trim().split('\n').pop() ?? ''); } catch {}
   if (result.exitCode !== 0) {

@@ -314,12 +314,17 @@ def set_session_environment(
 
 def disable_session_routing(*, env: Mapping[str, str] | None = None) -> bool:
     """Turn routing off and report whether this write performed the transition."""
-    previous = _replace_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env)
+    previous = _replace_session_environment(
+        dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env, only_if_routing_enabled=True
+    )
     return _routing_enabled(previous)
 
 
 def _replace_session_environment(
-    requested: dict[str, str], *, env: Mapping[str, str] | None
+    requested: dict[str, str],
+    *,
+    env: Mapping[str, str] | None,
+    only_if_routing_enabled: bool = False,
 ) -> dict[str, str]:
     path = session_env_path(env)
     permission_help = (
@@ -340,7 +345,7 @@ def _replace_session_environment(
 
     # A no-op needs only read access; writers recheck under the lock.
     current = read_current()
-    if current == requested:
+    if current == requested or (only_if_routing_enabled and not _routing_enabled(current)):
         return current
     # Lock a stable sibling: replacing the controls file must not release the lock.
     with ExitStack() as stack:
@@ -357,7 +362,7 @@ def _replace_session_environment(
             ) from exc
         stack.callback(release_file_lock, lock)
         current = read_current()
-        if current == requested:
+        if current == requested or (only_if_routing_enabled and not _routing_enabled(current)):
             return current
         try:
             atomic_write_json(path, requested, create_parent=False)

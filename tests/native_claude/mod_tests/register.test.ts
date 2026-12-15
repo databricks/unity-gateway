@@ -454,6 +454,7 @@ function feedbackSession(
   on('fs.read', ($, e) => ({ value: e.path === env.UCODE_SESSION_ENV_FILE ? JSON.stringify(controls) : '{}' }));
   on('ui.invalidate', () => ({ value: undefined }));
   const runs: (readonly string[])[] = [];
+  const controlTimeouts: (number | undefined)[] = [];
   const feedbackEnvironments: Record<string, string>[] = [];
   const observations: {payload: RoutingOffObservation; env: Record<string, string>}[] = [];
   const handoffs: {payload: RoutingOffObservation; routing: string | undefined}[] = [];
@@ -477,6 +478,9 @@ function feedbackSession(
       }
       if (collector === 'failed') throw new Error('collector unavailable');
       if (collector === 'unsupported') return { value: { exitCode: 2, stdout: '', stderr: 'No such option: --automatic-observation' } };
+    }
+    if (e.argv.includes('--disable-smart-routing')) {
+      controlTimeouts.push(e.init?.timeoutMs);
     }
     const exitCode = e.argv.includes('--disable-smart-routing') ? offExitCode : 0;
     if (e.argv.includes('--disable-smart-routing') && exitCode === 0) {
@@ -505,7 +509,7 @@ function feedbackSession(
     return { value: { isPlaced: true } };
   });
   on('ui.close', () => ({ value: undefined }));
-  return { env, writes, controls, runs, logs, debugLogs, panes, observations, handoffs, feedbackEnvironments,
+  return { env, writes, controls, runs, logs, debugLogs, panes, observations, handoffs, feedbackEnvironments, controlTimeouts,
     setOffExitCode: (code: number) => { offExitCode = code; } };
 }
 
@@ -805,6 +809,28 @@ test('native off preserves actionable control errors without raw diagnostics', {
   expect(debugLogs.at(-1)).toContain(offStderr);
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   expect(observations).toEqual([]);
+});
+
+test('native off uses a deadline and lets a failed command retry', { options: WITH_ISAAC }, async ($, on) => {
+  const routingContext = Object.fromEntries(ROUTING_CONTROL_KEYS.map(
+    key => [key, key === 'ROUTER_POLICIES_VERSION' ? 'router-policies-v1' : '1'],
+  ));
+  const { env, observations, handoffs, controlTimeouts, setOffExitCode } = feedbackSession(on, {
+    environment: routingContext, offExitCode: 1,
+  });
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toContain('Could not update Smart Router');
+  expect(controlTimeouts).toEqual([30000]);
+  expect(env).toMatchObject(routingContext);
+  expect(observations).toEqual([]);
+
+  setOffExitCode(0);
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+  expect(controlTimeouts).toEqual([30000, 30000]);
+  expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'prepare', 'commit']);
+  expect(observations).toHaveLength(1);
+  expect(observations[0].env).toMatchObject(routingContext);
+  expect(observations[0].payload.feedback_id).not.toBe(handoffs[0].payload.feedback_id);
+  expect(observations[0].payload.feedback_id).toBe(handoffs[1].payload.feedback_id);
 });
 
 test('failed controls do not commit or reuse an observation', { options: WITH_ISAAC }, async ($, on) => {
