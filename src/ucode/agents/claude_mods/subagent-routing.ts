@@ -29,6 +29,8 @@ const MAX_EXPLANATION_BYTES = 64 * 1024
 // Effort levels Claude's Agent input accepts; a router value outside this set is
 // dropped rather than risking the child launch with an unknown level.
 const CLAUDE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
+// The levels the mod itself forwards: the Python gate emits only these, so a
+// record from any other source leaves the spawn untouched.
 const ROUTED_SPAWN_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 export const claudeEffort = (value: unknown): string | undefined =>
   typeof value === 'string' && CLAUDE_EFFORT_LEVELS.includes(value) ? value : undefined
@@ -529,6 +531,25 @@ export function servingRootModel(selected: string, auto?: AutoPicker): string | 
   return selected.startsWith('ug-auto-') ? null : selected
 }
 
+// The harness surface routeCall needs, narrowed from the runtime's $. `$` stays
+// `any`: Claude Code does not export the runtime handle's type for mods.
+export function routeIo($: any) {
+  return {
+    session: { id: () => $.session.id(), model: () => $.session.model() },
+    settings: { read: () => $.settings.read() },
+    readTask: () => readSessionUserTask({
+      sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: (path: string) => $.fs.read(path),
+    }),
+    routingEnabled: async () => isRoutingEnabled({
+      ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
+      ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
+    }),
+    process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
+    clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick) },
+    ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
+  }
+}
+
 // Route each call once without altering the input auto mode may have reviewed.
 async function routeCall($: any, e: any): Promise<string | undefined> {
   const { options, autoModels } = routing
@@ -620,6 +641,10 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
     pending.delete(tool_use_id)
     if (route) {
       const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, await $.readTask()) : undefined
+      const effort = hasExplicitEffort(input)
+        ? undefined
+        : typeof route.effort === 'string' && ROUTED_SPAWN_EFFORT_LEVELS.includes(route.effort)
+          ? route.effort : undefined
       records.set(tool_use_id, {
         name: names.get(tool_use_id)!,
         title: taskTitle(input),
@@ -627,10 +652,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
         rationale: route.rationale,
         seconds,
         sessionId,
-        // Only forward levels proven for routed spawns; explicit call effort wins.
-        ...(typeof route.effort === 'string' && ROUTED_SPAWN_EFFORT_LEVELS.includes(route.effort)
-          && /^claude-[a-z]+-\d/.test(explanationModelId(route.model)) && !hasExplicitEffort(input)
-          ? { effort: route.effort } : {}),
+        ...(effort ? { effort } : {}),
         ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
         ...(brief ? { prompt: brief } : {}),
       })
@@ -736,20 +758,7 @@ export const registerSubagentRouting = (
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
     noteSpawnedToolUse(!e.agentId ? e.tool_use_id : undefined)
-    const refusal = await routeCall({
-      session: { id: () => $.session.id(), model: () => $.session.model() },
-      settings: { read: () => $.settings.read() },
-      readTask: () => readSessionUserTask({
-        sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
-      }),
-      routingEnabled: async () => isRoutingEnabled({
-        ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
-        ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
-      }),
-      process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
-      clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick) },
-      ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
-    }, e)
+    const refusal = await routeCall(routeIo($), e)
     const { tool_use_id } = e
     const record = tool_use_id ? records.get(tool_use_id) : undefined
     // The stream rewrite may have routed this call and recorded the refusal already.
@@ -782,10 +791,12 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
-    // Replace an existing native effort only for the same model.
-    const effort = route?.effort && claudeEffort(e.effort) && typeof e.parentModel === 'string'
-      && launchedSelected(route.model, e.parentModel, route.exactLaunch)
-      ? { effort: route.effort } : {}
+    // The routed level is added when the spawn carries no effort of its own and
+    // replaces an inherited one; an agent definition that pins a level still wins,
+    // because Claude Code applies it over the spawn input.
+    const routedEffort = route?.effort !== undefined && typeof e.parentModel === 'string'
+      && launchedSelected(route.model, e.parentModel, route.exactLaunch) ? route.effort : undefined
+    const effort = routedEffort ? { effort: routedEffort } : {}
     let result
     try {
       result = await next(route ? { ...e, model: route.model, ...effort, ...(label ? { description: label } : {}) } : e)
@@ -800,7 +811,9 @@ export const registerSubagentRouting = (
         effort: effort.effort,
       }
       routedModels.started(route)
-      // The decision predates the spawn; persist only the effort passed to it.
+      // The decision predates the spawn. The receipt records the level the mod
+      // requested on the spawn input: an agent definition may override it, which
+      // the mod cannot see.
       if (effort.effort && route.sessionId) {
         try {
           const sessionId = route.sessionId

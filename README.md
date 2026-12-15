@@ -972,10 +972,12 @@ levels and clamps to the nearest one listed; a custom endpoint gets none. Codex 
 the result to its spawned agent. On the Claude route, levels clamp to `low`, `medium` or
 `high`, so a routed `max` arrives as `high`. This preset hides subagent details, so it
 does not show the effort on a routing card. Claude's legacy hook records the routed level
-without applying it. For versioned Claude model IDs, the native mod replaces an existing
-native effort only when the routed model matches the resolved parent model. An unset
-native effort, or a different or non-Claude model, leaves native effort unchanged. An effort explicitly set on the call wins over the router's; unlike the Claude
-mod, Codex also preserves an effort already set on its spawn.
+without applying it. The native mod applies the routed level whenever the call sets
+no effort of its own and the spawn runs the selected model, replacing an inherited
+effort on any target, GPT included; an effort in the spawned agent's definition
+still wins, because Claude Code applies it. An effort explicitly set on the call
+wins over the router's; unlike the Claude mod, Codex preserves an effort already set on its
+spawn.
 Launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0 ug codex`
 or `ug claude`.
@@ -984,8 +986,9 @@ Where a level applies:
 
 - The router currently proposes only `high` or `max`; other values leave native effort unchanged.
 - Codex spawns send the level only for hosted models listed in the catalog.
-- Claude's legacy hook records `high` without applying it. The native mod may apply
-  `high` under the conditions above; a routed `max` leaves native effort unchanged.
+- Claude's legacy hook records `high` without applying it. The native mod applies
+  the routed level when the call sets no effort of its own and the spawn runs the
+  selected model; a routed `max` arrives as `high` on the Claude route.
 - Cowork never applies the routed effort.
 
 A preset owns the flag at launch, so opting back out means launching the preset
