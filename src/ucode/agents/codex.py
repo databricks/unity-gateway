@@ -749,6 +749,17 @@ def write_tool_config(
         )
         write_toml_file(CODEX_CONFIG_PATH, doc)
 
+    # A headless launch can't create the system config.toml; until an explicit configure can,
+    # a legacy lock reference keeps every user (and the Codex app) on the static list instead of
+    # orphaning the catalog. Switching to discovery or dropping the list still clears it.
+    system_config = codex_system_config_path()
+    keep_legacy_catalog = (
+        managed_catalog_path is not None
+        and not managed_writes_allowed()
+        and system_config is not None
+        and read_managed_file(system_config) is None
+    )
+
     def compose_managed(base: dict) -> dict:
         if relayed:
             # Keep the ordinary gateway provider available to native Codex and other users.
@@ -764,7 +775,7 @@ def write_tool_config(
             )
         else:
             compose(base, include_catalog=False)
-        if _named_managed_catalog(base):
+        if not keep_legacy_catalog and _named_managed_catalog(base):
             # An earlier ug named its catalog in this lock file, which outranks every user's own
             # settings; the overridable system config.toml names it now.
             base.pop("model_catalog_json")
@@ -1680,6 +1691,14 @@ def _reconcile_system_catalog(catalog: dict | None) -> bool:
     if catalog is None and named is None:
         # Nothing to withdraw; also drop a catalog file left unreferenced by an earlier ug.
         _remove_managed_catalog()
+        return False
+    if catalog is not None and existing.get("model_catalog_json") not in (None, str(catalog_path)):
+        # The administrator already picked this machine's default catalog; an overridable
+        # default must not clobber it.
+        print_warning_err(
+            f"Kept the administrator's model_catalog_json in {path}; `ug codex` still applies "
+            f"the workspace's list through {CODEX_CONFIG_PATH}."
+        )
         return False
     desired = copy.deepcopy(existing)
     if catalog is None:

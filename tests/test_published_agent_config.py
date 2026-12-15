@@ -614,14 +614,27 @@ class TestCodexFiles:
         assert tomllib.loads(plan.files[config]) == {"model_catalog_json": str(cat)}
         assert any(w.startswith("Removed") for w in plan.warnings)
 
-    def test_a_catalog_that_wont_build_stops_the_run(self, monkeypatch):
+    @pytest.mark.parametrize("earlier_run", [False, True], ids=["fresh", "earlier-catalog"])
+    def test_a_catalog_that_wont_build_warns_and_skips(self, monkeypatch, earlier_run):
         def fail(binary, names, **kwargs):
             raise RuntimeError("Could not build the managed Codex model catalog locally.")
 
         monkeypatch.setattr(machine, "prepare_codex_catalog", fail)
-        with pytest.raises(machine.ManagedRunError) as exc:
-            machine.plan_agents(self._static(), WS, ["codex"], {}, None)
-        assert exc.value.code == machine.EXIT_USAGE
+        previous = None
+        if earlier_run:
+            # An earlier run wrote the catalog; this run must remove it, not orphan it.
+            catalog = machine.codex_machine_catalog_path()
+            catalog.parent.mkdir(parents=True)
+            catalog.write_text("{}\n")
+            previous = {"agents": {"codex": {"paths": [str(catalog)]}}}
+        [plan] = machine.plan_agents(self._static(), WS, ["codex"], {}, previous)
+        config = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        # No dangling reference, and an earlier run's catalog goes.
+        assert "model_catalog_json" not in tomllib.loads(plan.files[config])
+        removals = {path for path, text in plan.files.items() if text is None}
+        assert (machine.codex_machine_catalog_path() in removals) is earlier_run
+        assert any("could not be built locally" in w for w in plan.warnings)
+        assert "`ug codex` still applies the list" in " ".join(plan.warnings)
 
     def test_the_marker_records_the_files_and_revert_removes_them(
         self, monkeypatch, writes, catalog

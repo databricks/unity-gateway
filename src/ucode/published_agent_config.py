@@ -87,9 +87,10 @@ def codex_machine_catalog_path() -> Path:
     Codex reads that file as its overridable machine default, so a developer's own
     ``~/.codex/config.toml`` or ``-c model_catalog_json=...`` still overrides the catalog.
     """
-    if managed_files.current_os() is managed_files.OS.WINDOWS:
-        return managed_files.windows_codex_model_catalog_path()
-    return managed_files.CODEX_SYSTEM_CONFIG_PATH.parent / managed_files.CODEX_MODEL_CATALOG_NAME
+    # codex_system_config_path() switches OS for us; the POSIX fallback covers an unsupported
+    # one, where the managed run still writes the POSIX paths.
+    system_path = managed_files.codex_system_config_path() or managed_files.CODEX_SYSTEM_CONFIG_PATH
+    return system_path.parent / managed_files.CODEX_MODEL_CATALOG_NAME
 
 
 CODEX_FILE_HEADER = (
@@ -877,10 +878,8 @@ def plan_agents(
                         codex_agent.SPEC["binary"], static, workspace=workspace, get_token=get_token
                     )
                 except RuntimeError as exc:
-                    if not is_windows:
-                        raise ManagedRunError(EXIT_USAGE, f"Codex: {exc}") from exc
-                    # A Windows admin often deploys ug before Codex; the list then reaches Codex
-                    # only through `ug codex` instead of failing the whole managed run.
+                    # An admin often deploys ug before Codex; the list then reaches Codex only
+                    # through `ug codex` instead of failing the whole managed run.
                     catalog_path = None
                     plan.warnings.append(
                         "Codex's static model list isn't enforced for bare `codex`: the model "
