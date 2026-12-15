@@ -10,6 +10,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -18,6 +19,7 @@ import traceback
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlparse
@@ -3839,6 +3841,40 @@ def _headless_auto_args(tool_args: list[str]) -> list[str]:
     return ["--permission-mode", "auto", *tool_args]
 
 
+def _write_launch_marker(tool_args: list[str]) -> None:
+    try:
+        path = None
+        for index, arg in enumerate(tool_args):
+            if arg == "--":
+                break
+            if arg == "--debug-file":
+                value = tool_args[index + 1] if index + 1 < len(tool_args) else ""
+                if value and not value.startswith("-"):
+                    path = value
+            elif arg.startswith("--debug-file="):
+                path = arg.partition("=")[2] or path
+        if not path:
+            return
+        flags = (
+            os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        )
+        fd = os.open(path, flags)
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                timestamp = (
+                    datetime.now(timezone.utc)
+                    .isoformat(timespec="milliseconds")
+                    .replace("+00:00", "Z")
+                )
+                os.write(
+                    fd, f"{timestamp} [DEBUG] Launching Claude with Unity Gateway\n".encode("utf-8")
+                )
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def launch(
     state: dict,
     tool_args: list[str],
@@ -3859,6 +3895,7 @@ def launch(
         # than persisting it in Claude's private or OS-managed settings.
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
     with _relayed_proxy(state) if state.get("claude_relayed") else nullcontext():
+        _write_launch_marker(tool_args)
         _launch_configured_claude(state, tool_args, options=options)
 
 

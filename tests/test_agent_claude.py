@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -4469,6 +4470,87 @@ class TestClaudeLaunch:
                 name if name == "claude" else which(name, *args, **kwargs)
             ),
         )
+
+    @pytest.mark.parametrize("equals", [False, True])
+    def test_debug_file_marker_preserves_contents_and_arguments(
+        self, monkeypatch, tmp_path, equals
+    ):
+        path = tmp_path / "debug.log"
+        path.write_text("existing\n", encoding="utf-8")
+        args = [f"--debug-file={path}"] if equals else ["--debug-file", str(path)]
+        handoffs = []
+        monkeypatch.setattr(
+            claude, "_launch_configured_claude", lambda state, args, **kw: handoffs.append(args)
+        )
+
+        claude.launch({}, args, options=LaunchOptions())
+
+        assert re.fullmatch(
+            r"existing\n\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z \[DEBUG\] Launching Claude with Unity Gateway\n",
+            path.read_text(encoding="utf-8"),
+        )
+        assert handoffs == [args]
+
+    def test_debug_file_last_nonempty_before_separator(self, monkeypatch, tmp_path):
+        first, last, ignored = (tmp_path / name for name in ("first", "last", "ignored"))
+        for path in (first, last, ignored):
+            path.touch()
+        monkeypatch.setattr(claude, "_launch_configured_claude", lambda *args, **kwargs: None)
+
+        claude.launch(
+            {},
+            [
+                "--debug-file",
+                str(first),
+                f"--debug-file={last}",
+                "--debug-file=",
+                "--",
+                "--debug-file",
+                str(ignored),
+            ],
+            options=LaunchOptions(),
+        )
+
+        assert not first.read_bytes() and not ignored.read_bytes()
+        assert b"[DEBUG] Launching Claude with Unity Gateway\n" in last.read_bytes()
+
+    def test_unsafe_debug_files_do_not_stop_launch(self, monkeypatch, tmp_path):
+        missing = tmp_path / "missing"
+        target = tmp_path / "target"
+        target.touch()
+        unwritable = tmp_path / "unwritable"
+        unwritable.touch(mode=0o400)
+        link = tmp_path / "link"
+        paths = [missing, tmp_path, unwritable]
+        if hasattr(os, "O_NOFOLLOW"):
+            link.symlink_to(target)
+            paths.append(link)
+        if hasattr(os, "mkfifo"):
+            fifo = tmp_path / "fifo"
+            os.mkfifo(fifo)
+            paths.append(fifo)
+        handoffs = []
+        monkeypatch.setattr(
+            claude, "_launch_configured_claude", lambda *args, **kwargs: handoffs.append(True)
+        )
+
+        for path in paths:
+            claude.launch({}, ["--debug-file", str(path)], options=LaunchOptions())
+
+        assert len(handoffs) == len(paths)
+        assert not missing.exists() and not target.read_bytes()
+        assert not unwritable.read_bytes()
+
+    def test_non_claude_launch_does_not_write_marker(self, monkeypatch, tmp_path):
+        from ucode import agents
+
+        path = tmp_path / "debug.log"
+        path.touch()
+        monkeypatch.setattr(agents._MODULES["codex"], "launch", lambda *args, **kwargs: None)
+
+        agents.launch("codex", {}, ["--debug-file", str(path)], options=LaunchOptions())
+
+        assert not path.read_bytes()
 
     def test_gateway_discovery_enabled_for_relayed_provider(self, monkeypatch):
         calls: list[tuple[dict, str, list[str]]] = []
