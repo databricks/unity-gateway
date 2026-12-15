@@ -2,7 +2,9 @@
 
 import hashlib
 import html
+import io
 import json
+import sys
 import uuid
 
 import pytest
@@ -27,6 +29,37 @@ def decision(model="selected"):
 
 def write(payload, task="inspect parser"):
     session_log.append_decision("claude", payload, task, decision(), "requested", routing_ms=840)
+
+
+@pytest.mark.parametrize("detail", [False, True])
+def test_cowork_markdown_output_uses_utf8_and_a_portable_heading(log_dir, monkeypatch, detail):
+    session_log.append_decision(
+        "cowork",
+        {"session_id": "s1"},
+        "Read résumé 日本語 " + "x" * 180,
+        decision(),
+        "selected",
+        routing_ms=840,
+        display_model="Modèle 日本語",
+        candidate_display_names={"selected": "Modèle 日本語"},
+    )
+    record = session_log.read_decisions("cowork", "s1")[0]
+    buffer = io.BytesIO()
+    stream = io.TextIOWrapper(buffer, encoding="cp1252", errors="replace", write_through=True)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(sys, "stdout", stream)
+        cli.smart_router_logs_cmd(
+            "s1", record["decision_id"][:8] if detail else None, "cowork", "markdown", None
+        )
+        stream.flush()
+    output = buffer.getvalue().decode("utf-8")
+    if detail:
+        assert output.startswith("**Routing decision ")
+        assert "###" not in output.splitlines()[0]
+        assert "| Prompt preview |" in output
+    assert "Read résumé 日本語" in output
+    assert "Modèle 日本語" in output
+    assert "…" in output and "�" not in output
 
 
 def payload(session_id="s1", **extra):
