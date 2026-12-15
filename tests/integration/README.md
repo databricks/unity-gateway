@@ -935,7 +935,8 @@ saved diagnostic. It uses fixture Messages responses, not live inference.
 
 Native routing-off component tests cover session/command binding,
 read-only no-op controls, serialized competing writes, and busy-lock retry guidance,
-prepare/commit correlation, saved controls, duplicate events, collection failures,
+prepare/commit correlation (including a failed preparation followed by a successful
+commit with the same ID and frozen context), saved controls, duplicate events, collection failures,
 and preserved manual-picker behavior. The saved-controls matrix retains all automatic-mode
 inputs and valid/invalid manual representatives. Codex handoffs retain every pre-off routing key,
 including savings, effort and policy, and exclude inherited Claude session identity.
@@ -944,8 +945,9 @@ each native command path. Failed native Claude controls show the writer's struct
 error and permission guidance while keeping raw diagnostics out of the transcript.
 Warnings before the acknowledgement preserve capture and error guidance; malformed
 acknowledgements log to debug without confirming capture or undoing off.
-Native Claude cases check overlapping
-marked/unmarked off commands in both orders and a later independent transition.
+Native Claude cases check overlapping off commands with and without markers,
+both marker orders, and a later independent transition. Ordinary CLI command success
+is distinct from a confirmed routing transition.
 An off arriving after confirmation reports its own control result; a later prompt
 cannot retarget an already-captured session with no known prior task.
 Manual-input disclosure, empty/cancelled answers and trimmed Unicode length have

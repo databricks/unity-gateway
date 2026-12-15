@@ -726,13 +726,29 @@ def test_native_off_does_not_wait_for_collector_exit(native_router, inline_feedb
     process.wait.assert_not_called()
 
 
-def test_native_upload_start_failure_keeps_off(native_router, inline_feedback):
+@pytest.mark.parametrize("commit_starts", [False, True])
+def test_native_upload_start_failure_keeps_off(native_router, inline_feedback, commit_starts):
     controls, _, popen, _ = inline_feedback
-    popen.side_effect = OSError("cannot start")
+    attempts = []
+
+    def start(args, **options):
+        payload = json.loads(options["stdin"].read())
+        attempts.append((payload, options["env"]))
+        if payload["stage"] == "prepare" or not commit_starts:
+            raise OSError("cannot start")
+        return Mock()
+
+    popen.side_effect = start
     result = native_call(native_router, "off")
     assert not session_env.session_routing_enabled(controls)
     assert "is off" in result["message"]
     assert "delivery" not in result
+    assert [payload["stage"] for payload, _ in attempts] == ["prepare", "commit"]
+    prepare, commit = [payload for payload, _ in attempts]
+    assert commit == {**prepare, "stage": "commit"}
+    assert attempts[0][1] == attempts[1][1]
+    assert attempts[1][1]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1"
+    assert attempts[1][1][session_env.SESSION_ENV_VAR] == ""
 
 
 @pytest.mark.parametrize("method", ["thread/start", "thread/resume"])

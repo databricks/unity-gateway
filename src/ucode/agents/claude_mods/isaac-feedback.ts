@@ -11,6 +11,10 @@ type FeedbackCategory = 'smart-routing' | 'other';
 
 type SmartRouterCommand = { action: 'on' | 'off'; feedbackCollected: boolean };
 
+export type RoutingControlResult =
+  | { kind: 'transition'; changed: boolean }
+  | { kind: 'command-success' };
+
 export class RoutingControlError extends Error {
   constructor(readonly userMessage: string, diagnostics: string) {
     super(diagnostics);
@@ -71,7 +75,7 @@ type FeedbackState = {
   category?: FeedbackCategory;
   turnOff?: boolean;
   readRoutingEnabled?: () => Promise<boolean>;
-  disableRouting?: (sessionControlArgs: readonly string[]) => Promise<boolean>;
+  disableRouting?: (sessionControlArgs: readonly string[]) => Promise<RoutingControlResult>;
   cancelRoutingOff?: () => void;
   routingOffPending?: () => boolean;
   paneId?: 'auto-main';
@@ -290,9 +294,9 @@ async function turnRoutingOff(
   try {
     const observation = await prepareRoutingOffObservation($, state, isaacExecutable, command);
     if (!disableRouting) throw new Error('Smart Router controls are unavailable.');
-    const changed = await disableRouting([]);
+    const result = await disableRouting([]);
     // A concurrent off may have replaced the controls or supplied Omni's collected marker.
-    if (changed && observation) {
+    if (result.kind === 'transition' && result.changed && observation) {
       try {
         if (!hasCollectedOmniFeedback(command, await $.env.get('ISAAC_LAUNCH_MODE'))) {
           confirm = observation.confirm;

@@ -31,7 +31,7 @@ import {
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
-import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError } from './isaac-feedback.ts';
+import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult } from './isaac-feedback.ts';
 import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled } from './routing-state.ts';
 import {
   AUTO_RETRY_HINT,
@@ -498,7 +498,7 @@ async function writeSessionControls(
   enabled: boolean,
   syncSessionControls: 'automatic' | 'manual' | 'native-off',
   sessionControlArgs: readonly string[],
-): Promise<boolean> {
+): Promise<RoutingControlResult> {
   // Claude's capability scanner requires literal environment-variable names.
   const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON');
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
@@ -512,8 +512,7 @@ async function writeSessionControls(
     : [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
   const env = syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK:'0'} : undefined;
   const result = await $.process.run(args, env ? {env} : undefined);
-  // CLI callers get command success only; automatic capture uses the native transition result.
-  if (!nativeOff && result.exitCode === 0) return true;
+  if (!nativeOff && result.exitCode === 0) return { kind: 'command-success' };
   const reply = result.stdout?.trim().split('\n').pop() ?? '';
   if (result.exitCode !== 0) {
     const diagnostics = `Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`;
@@ -529,12 +528,12 @@ async function writeSessionControls(
   // A missing acknowledgement cannot confirm capture or undo a successful off.
   try {
     const changed = JSON.parse(reply)?.changed;
-    if (typeof changed === 'boolean') return changed;
+    if (typeof changed === 'boolean') return { kind: 'transition', changed };
   } catch {}
   try {
     $.ui.log('Smart Router control acknowledgement is missing or invalid; automatic capture was not confirmed.', { to: 'debug' });
   } catch {}
-  return false;
+  return { kind: 'transition', changed: false };
 }
 
 async function setRouting(
@@ -543,7 +542,7 @@ async function setRouting(
   enabled: boolean,
   syncSessionControls: 'automatic' | 'manual' | 'native-off' | false,
   sessionControlArgs: readonly string[] = [],
-): Promise<boolean> {
+): Promise<RoutingControlResult> {
   const original = (key: string): string | undefined =>
     (options.unset as readonly string[]).includes(key) ? undefined : options[key] as string;
   const previous = await readEnvironment($);
@@ -563,13 +562,13 @@ async function setRouting(
     await writeEnvironment($, environment);
     // An explicit toggle must also replace the CLI/skill's saved session overrides,
     // which the routing hooks apply on top of the environment and would otherwise win.
-    const changed = syncSessionControls
+    const result: RoutingControlResult = syncSessionControls
       ? await writeSessionControls($, enabled, syncSessionControls, sessionControlArgs)
-      : isRoutingEnabled(previous) !== enabled;
+      : { kind: 'transition', changed: isRoutingEnabled(previous) !== enabled };
     savingsControlRevision += 1;
     setSavingsActive($, environment.ENABLE_SMART_ROUTING_SAVINGS === '1');
     $.ui.invalidate('tool.describe');
-    return changed;
+    return result;
   } catch (error) {
     // Restore earlier successful writes if a later environment write is denied.
     await writeEnvironment($, previous);
@@ -1520,9 +1519,8 @@ export function register(on: On, options: PluginOptions): void {
               request.phase = 'committing';
               switchingAuto = true;
               let disabled = false;
-              let changed = false;
               try {
-                changed = await setRouting($, options, false, 'manual', sessionControlArgs);
+                await setRouting($, options, false, 'manual', sessionControlArgs);
                 disabled = true;
                 if (manualOffRequest !== request) throw new Error('The model selection changed while updating routing.');
                 await runInternalModel($, internalModels, request.manualModel);
@@ -1560,7 +1558,7 @@ export function register(on: On, options: PluginOptions): void {
               }
               showStatusBand();
               $.ui.invalidate('ui.render');
-              return changed;
+              return { kind: 'command-success' };
             };
             feedback.paneId = 'auto-main';
             if (!feedback.openAutoRoutingOff) throw new Error('Feedback controls are unavailable.');
@@ -1624,10 +1622,10 @@ export function register(on: On, options: PluginOptions): void {
     if (command.action === 'off') {
       feedback.readRoutingEnabled = async () => isRoutingEnabled(await readSessionEnvironment($));
       feedback.disableRouting = async () => {
-        const changed = await setRouting($, options, false, 'native-off');
+        const result = await setRouting($, options, false, 'native-off');
         showStatusBand();
         $.ui.invalidate('ui.render');
-        return changed;
+        return result;
       };
     }
     return next(e);

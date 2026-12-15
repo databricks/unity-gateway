@@ -2010,7 +2010,8 @@ authorization, session binding, frozen routing keys (including savings, effort a
 removal of inherited Claude session identity, prepare/commit correlation,
 duplicate off commands, failed or concurrent control writes, and the
 `ISAAC_SMART_ROUTER_FEEDBACK` and `ISAAC_FEEDBACK_SAMPLING_DISABLED` gates before
-handoff. Boolean spellings exercise the shared parser; one native Codex journey checks
+handoff. A failed preparation can still be followed by a successful commit with the
+same feedback ID and frozen routing context. Boolean spellings exercise the shared parser; one native Codex journey checks
 a normalized truthy opt-out. Explicit native off requires no reason;
 manual model selection retains its form, empty-task selector and delivery handling,
 including upload-start failure and a failed control write after upload starts.
@@ -2034,14 +2035,15 @@ Control failures preserve the writer's intended error and permission guidance;
 warnings before the acknowledgement do not suppress capture or error guidance.
 Unreadable acknowledgements log to debug without undoing off or confirming capture.
 Raw subprocess diagnostics remain only in debug. Boolean spellings exercise the shared parser directly; one native
-journey checks a normalized truthy opt-out. Overlapping marked and unmarked off commands honor Omni's
+journey checks a normalized truthy opt-out. Overlapping off commands, with or without markers, honor Omni's
 already-collected marker in either order; repeated off is inert and later transitions get new IDs.
 An off arriving after confirmation reports its own control result. The direct/Omni
 cases retain a null prior-task ID across a later prompt without a delayed capture.
 The context check covers every registered routing key. The native and Python handoffs share
 `fixtures/routing_off_observation.json`. The native tests consume changed and
 already-off results from the real Python control writer; an unreadable acknowledgement
-must neither confirm capture nor undo a successful off.
+must neither confirm capture nor undo a successful off. Ordinary CLI command success
+is represented separately from a confirmed routing transition.
 `native_claude/test_mod.py` runs the pinned
 Claude binary with the real Python control writer in direct and Omni launch modes,
 with and without a launch prompt exemption, under quiet/narrow output. Off must update persisted/live routing
