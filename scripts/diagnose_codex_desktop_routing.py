@@ -1,4 +1,4 @@
-"""Read-only local evidence: installed-tool Python SCRIPT [test file] [parent model]."""
+"""Read-only local evidence: installed-tool Python SCRIPT [test file] [exact model filter]."""
 
 from __future__ import annotations
 
@@ -201,6 +201,32 @@ def event_evidence(rows, known):
     return {"tool_call_counts": calls, "events": events[-20:]}
 
 
+def user_marker_times(rows, marker):
+    matches = []
+    for row in rows:
+        body = row.get("payload")
+        if not isinstance(body, dict):
+            continue
+        text = []
+        if row.get("type") == "event_msg" and body.get("type") == "user_message":
+            text = [body.get("message")]
+        elif (
+            row.get("type") == "response_item"
+            and body.get("type") == "message"
+            and body.get("role") == "user"
+        ):
+            content = body.get("content", [])
+            if isinstance(content, list):
+                text = [
+                    item.get("text")
+                    for item in content
+                    if isinstance(item, dict) and item.get("type") == "input_text"
+                ]
+        if any(isinstance(value, str) and marker in value for value in text):
+            matches.append(row.get("timestamp"))
+    return matches
+
+
 def guard_evidence(desktop, record, state, home, path, metadata, context, native, names):
     payload = {
         "session_id": metadata.get("id"),
@@ -371,43 +397,138 @@ def build_report(test_file, parent_model, state):
                 "use_pat_arg_matches_state": ("--use-pat" in argv) == bool(state.get("use_pat")),
             }
         )
+    catalog_rows = []
+    if isinstance(reference, str):
+        report["catalog_mtime"] = file_time(Path(reference))
+        catalog = attempt(lambda: json.loads(Path(reference).read_bytes()))
+        report["catalog_read_error"] = (
+            catalog.get("error_type") if isinstance(catalog, dict) else "not_object"
+        )
+        if isinstance(catalog, dict) and isinstance(catalog.get("models"), list):
+            catalog_rows = [
+                {
+                    key: model.get(key)
+                    for key in (
+                        "slug",
+                        "multi_agent_version",
+                        "tool_mode",
+                        "multi_agent_tools_in_code_mode",
+                        "visibility",
+                    )
+                }
+                for model in catalog["models"]
+                if isinstance(model, dict) and model.get("slug") in known
+            ]
+    modes = {}
+    for model in catalog_rows:
+        mode = tuple(
+            model.get(key)
+            for key in ("multi_agent_version", "tool_mode", "multi_agent_tools_in_code_mode")
+        )
+        modes.setdefault(mode, []).append(model["slug"])
+    report["catalog_candidates_by_mode"] = [
+        {
+            "multi_agent_version": mode[0],
+            "tool_mode": mode[1],
+            "multi_agent_tools_in_code_mode": mode[2],
+            "models": models,
+        }
+        for mode, models in modes.items()
+    ]
+    decisions_path = codex_routing.DECISIONS_PATH
+    decisions, limited = tail_rows(decisions_path) if decisions_path.is_file() else ([], False)
+    cutoff = report["test_file"]["mtime"]
+    decision_rows = [
+        {
+            "at": row.get("at"),
+            "session_id": row.get("session_id"),
+            "requested_model": safe_model(row.get("requested_model"), known),
+            "before_test_file_mtime": isinstance(row.get("at"), (int, float))
+            and cutoff is not None
+            and row["at"] < cutoff,
+        }
+        for row in decisions
+    ]
+    report["decisions"] = {
+        "file_mtime": file_time(decisions_path),
+        "tail_truncated": limited,
+        "recent": decision_rows[-10:],
+        "since_test_file_mtime": [
+            row
+            for row in decision_rows
+            if isinstance(row["at"], (int, float)) and cutoff is not None and row["at"] >= cutoff
+        ][-10:],
+        "matching_session": [],
+        "file_mtime_is_not_proof_of_no_hook_invocation": True,
+    }
     paths = sorted(
         (home / "sessions").rglob("*.jsonl"),
         key=lambda path: path.stat().st_mtime,
         reverse=True,
     )
     selected = None
-    file_match = False
     parent_tails_read = 0
+    headers_read = 0
+    skipped_children = 0
+    unreadable_files = 0
+    truncated_tails = 0
+    actual_models = {}
+    best_rank = None
     for path in paths[:MAX_FILES]:
+        headers_read += 1
         metadata = attempt(lambda path=path: head_meta(path))
+        if isinstance(metadata, dict) and "error_type" in metadata:
+            unreadable_files += 1
+            continue
         if not isinstance(metadata, dict) or metadata.get("originator") != "Codex Desktop":
             continue
         if isinstance(metadata.get("source"), dict) and "subagent" in metadata["source"]:
+            skipped_children += 1
             continue
-        if parent_tails_read >= 12:
-            break
-        rows, truncated = tail_rows(path)
+        tail = attempt(lambda path=path: tail_rows(path))
+        if isinstance(tail, dict):
+            unreadable_files += 1
+            continue
+        rows, truncated = tail
         parent_tails_read += 1
+        truncated_tails += int(truncated)
         contexts = [row["payload"] for row in rows if row.get("type") == "turn_context"]
         context = contexts[-1] if contexts and isinstance(contexts[-1], dict) else {}
-        if parent_model is None or context.get("model") == parent_model:
-            if selected is None:
-                selected = path, metadata, rows, context, truncated
-            if any(str(test_file) in json.dumps(row) for row in rows):
-                selected = path, metadata, rows, context, truncated
-                file_match = True
-                break
+        model = context.get("model")
+        if isinstance(model, str):
+            actual_models[model] = actual_models.get(model, 0) + 1
+        if parent_model is not None and model != parent_model:
+            continue
+        times = user_marker_times(rows, str(test_file))
+        epochs = [epoch(value) for value in times]
+        dated = [value for value in epochs if isinstance(value, (int, float))]
+        after_cutoff = cutoff is not None and any(value >= cutoff for value in dated)
+        rank = (
+            2 if after_cutoff else int(bool(times)),
+            max(dated, default=-1),
+            path.stat().st_mtime,
+        )
+        if best_rank is None or rank > best_rank:
+            best_rank = rank
+            selected = path, metadata, rows, context, truncated, times, after_cutoff
     report["search"] = {
         "files_total": len(paths),
         "files_examined_limit": MAX_FILES,
+        "headers_examined": headers_read,
+        "files_outside_scan_limit": max(0, len(paths) - MAX_FILES),
+        "bounded_scan_complete": len(paths) <= MAX_FILES and unreadable_files == 0,
+        "skipped_child_sessions": skipped_children,
+        "unreadable_files": unreadable_files,
         "parent_tail_reads": parent_tails_read,
-        "parent_tail_read_limit": 12,
+        "parent_tail_read_limit": MAX_FILES,
+        "truncated_parent_tails": truncated_tails,
+        "exact_model_filter": parent_model,
+        "actual_parent_models": actual_models,
     }
     if selected is None:
         report["session"] = {"found": False}
         return report
-    path, metadata, rows, context, truncated = selected
+    path, metadata, rows, context, truncated, times, after_cutoff = selected
     session_id = metadata.get("id")
     report["session"] = {
         "found": True,
@@ -422,7 +543,18 @@ def build_report(test_file, parent_model, state):
             (row.get("timestamp") for row in reversed(rows) if row.get("type") == "turn_context"),
             None,
         ),
-        "mentions_test_file_in_read_window": file_match,
+        "mentions_test_file_in_read_window": any(str(test_file) in json.dumps(row) for row in rows),
+        "test_file_in_user_message": bool(times),
+        "test_file_user_message_times": times[-5:],
+        "user_marker_after_test_file_mtime": after_cutoff,
+        "selection_reason": (
+            "user_marker_at_or_after_file_mtime"
+            if after_cutoff
+            else "historical_or_undated_user_marker"
+            if times
+            else "newest_parent_no_user_marker"
+        ),
+        "user_marker_is_not_proof_of_completed_inference": True,
         "tail_truncated": truncated,
         **event_evidence(rows, known),
     }
@@ -439,49 +571,14 @@ def build_report(test_file, parent_model, state):
             desktop._catalog_candidates(state),
         )
     )
-    if isinstance(reference, str):
-        report["catalog_mtime"] = file_time(Path(reference))
-        catalog = attempt(lambda: json.loads(Path(reference).read_bytes()))
-        report["catalog_read_error"] = (
-            catalog.get("error_type") if isinstance(catalog, dict) else "not_object"
-        )
-        if not isinstance(catalog, dict):
-            catalog = {}
-        parent = context.get("model")
-        canonical = codex_routing.codex_model_id(parent) if isinstance(parent, str) else None
-        report["catalog_parent_rows"] = [
-            {
-                key: model.get(key)
-                for key in (
-                    "slug",
-                    "multi_agent_version",
-                    "tool_mode",
-                    "multi_agent_tools_in_code_mode",
-                    "visibility",
-                )
-            }
-            for model in catalog.get("models", [])
-            if isinstance(model, dict) and model.get("slug") in {parent, canonical}
-        ]
-    decisions_path = codex_routing.DECISIONS_PATH
-    decisions, limited = tail_rows(decisions_path) if decisions_path.is_file() else ([], False)
-    cutoff = report["test_file"]["mtime"]
-    report["decisions"] = {
-        "file_mtime": file_time(decisions_path),
-        "tail_truncated": limited,
-        "matching_session": [
-            {
-                "at": row.get("at"),
-                "requested_model": safe_model(row.get("requested_model"), known),
-                "before_test_file_mtime": isinstance(row.get("at"), (int, float))
-                and cutoff is not None
-                and row["at"] < cutoff,
-            }
-            for row in decisions
-            if row.get("session_id") == session_id
-        ][-10:],
-        "file_mtime_is_not_proof_of_no_hook_invocation": True,
-    }
+    parent = context.get("model")
+    canonical = codex_routing.codex_model_id(parent) if isinstance(parent, str) else None
+    report["catalog_parent_rows"] = [
+        model for model in catalog_rows if model.get("slug") in {parent, canonical}
+    ]
+    report["decisions"]["matching_session"] = [
+        row for row in decision_rows if row["session_id"] == session_id
+    ][-10:]
     children = []
     for child_path in paths[:MAX_FILES]:
         child_meta = attempt(lambda child_path=child_path: head_meta(child_path))

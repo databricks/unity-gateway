@@ -128,7 +128,7 @@ custom parent unless it is actually in UG's configured candidate list.
 
 If a file-read answer has no corresponding decision, do not infer that a child or routing hook
 ran. The read-only `scripts/diagnose_codex_desktop_routing.py` can be run with the installed UG
-tool's Python, passing the test file and exact parent model as positional arguments. It reports
+tool's Python, passing the test file and, only when known, an optional exact parent model. It reports
 installation paths/version, current guard checks, catalog/code-mode metadata, saved hook trust,
 recorded spawn/hook events, and decision timestamps relative to the file's current mtime.
 It does not read the test file's contents, authenticate, run inference, modify hook trust, or
@@ -136,6 +136,13 @@ print assignments, credentials, complete configs, or hook commands. Saved trust 
 guard checks are not proof that the native hook ran. Code-mode source containing a spawn name
 is only a hint; correlated native child records provide stronger evidence. A decision predating
 the file's current mtime may explain a verifier cutoff false negative.
+
+Omit the optional model argument when the actual parent slug is unknown. It is an exact filter,
+not an alias lookup. The diagnostic discovers parents using user-message file markers or the newest
+Desktop parent; child sessions and tool-only mentions do not establish a parent match. It scans
+at most 100 session files with bounded tails and reports scan limits, historical marker timestamps,
+and actual parent models. Catalog mode summaries and recent decisions remain available even when
+no parent matches. A marker does not prove inference completed, and no match does not prove no route.
 
 This is the manual macOS procedure. The repository's macOS integration journey automates native
 handler approval, routed child completion, explicit-model bypass, and off fallback; this section

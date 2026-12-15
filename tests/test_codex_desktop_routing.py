@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
 import runpy
 import shlex
@@ -173,6 +174,134 @@ def test_read_only_diagnostic_preserves_evidence_when_catalog_is_malformed(devic
     assert report["session"]["found"]
     assert report["configuration"]["native_catalog_read_error"] == "NativeConfigError"
     assert report["catalog_read_error"] == "JSONDecodeError"
+
+
+def test_diagnostic_discovers_actual_parent_beyond_twelve_and_excludes_child_markers(
+    device, routed
+):
+    actual = "system.ai.gpt-6-1-sol"
+    write_config(device.home, models=[actual, CHILD])
+    catalog = device.home / "models.json"
+    document = json.loads(catalog.read_bytes())
+    document["models"][0].update(
+        multi_agent_version="v2", tool_mode="code_mode_only", multi_agent_tools_in_code_mode=True
+    )
+    catalog.write_text(json.dumps(document))
+    desktop.configure(device.state)
+    payload = transcript(device, model=actual, version="v2")
+    path = Path(payload["transcript_path"])
+    test_file = device.work / "test.txt"
+    test_file.write_text("PRIVATE FILE CONTENT")
+    cutoff = test_file.stat().st_mtime
+    at = datetime.fromtimestamp(cutoff + 1, UTC).isoformat()
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows.append(
+        {
+            "type": "response_item",
+            "timestamp": at,
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": f"PRIVATE PROMPT {test_file}"}],
+            },
+        }
+    )
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    os.utime(path, (1, 1))
+    for index in range(40):
+        other = copy.deepcopy(rows[:2])
+        other[0]["payload"]["id"] = f"other-{index}"
+        other.append(
+            {
+                "type": "response_item",
+                "timestamp": datetime.fromtimestamp(cutoff + 3, UTC).isoformat(),
+                "payload": {
+                    "type": "function_call",
+                    "name": "spawn_agent",
+                    "arguments": json.dumps({"message": f"PRIVATE TOOL {test_file}"}),
+                },
+            }
+        )
+        other_path = path.parent / f"other-{index}.jsonl"
+        other_path.write_text("\n".join(json.dumps(row) for row in other) + "\n")
+        os.utime(other_path, (100 + index, 100 + index))
+    child = copy.deepcopy(rows)
+    child[0]["payload"].update(
+        id="child", source={"subagent": {"thread_spawn": {"parent_thread_id": "s"}}}
+    )
+    child_path = path.parent / "child.jsonl"
+    child_path.write_text("\n".join(json.dumps(row) for row in child) + "\n")
+    os.utime(child_path, (500, 500))
+    routing.DECISIONS_PATH.write_text(
+        json.dumps({"session_id": "s", "at": cutoff + 1, "requested_model": CHILD}) + "\n"
+    )
+    filtered = diagnostic_report(device, test_file, parent="gpt-6.1-sol")
+    assert filtered["session"] == {"found": False}
+    assert filtered["search"]["actual_parent_models"] == {actual: 41}
+    assert filtered["decisions"]["since_test_file_mtime"][0]["session_id"] == "s"
+    mode = next(row for row in filtered["catalog_candidates_by_mode"] if actual in row["models"])
+    assert mode["multi_agent_tools_in_code_mode"] is True
+    report = diagnostic_report(device, test_file, parent=None)
+    assert report["search"]["headers_examined"] == 42
+    assert report["search"]["parent_tail_reads"] == 41
+    assert report["search"]["skipped_child_sessions"] == 1
+    assert report["search"]["files_outside_scan_limit"] == 0
+    assert report["session"]["id"] == "s"
+    assert report["session"]["latest_context_model"] == actual
+    assert report["session"]["user_marker_after_test_file_mtime"] is True
+    assert report["session"]["test_file_user_message_times"] == [at]
+    assert "PRIVATE" not in json.dumps(report)
+
+
+def test_diagnostic_no_parent_keeps_catalog_and_recent_decisions(device, routed):
+    payload = transcript(device, origin="Codex CLI")
+    test_file = device.work / "test.txt"
+    test_file.write_text("PRIVATE CONTENT")
+    routing.DECISIONS_PATH.write_text(
+        json.dumps(
+            {"at": test_file.stat().st_mtime + 1, "session_id": "other", "rationale": "PRIVATE"}
+        )
+        + "\n"
+    )
+    report = diagnostic_report(device, test_file, parent=None)
+    assert report["session"] == {"found": False}
+    assert report["catalog_candidates_by_mode"]
+    assert report["decisions"]["since_test_file_mtime"][0]["session_id"] == "other"
+    assert report["search"]["parent_tail_reads"] == 0
+    assert Path(payload["transcript_path"]).is_file()
+    assert "PRIVATE" not in json.dumps(report)
+
+
+def test_diagnostic_distinguishes_historical_user_marker_from_latest_context(device, routed):
+    payload = transcript(device)
+    path = Path(payload["transcript_path"])
+    test_file = device.work / "test.txt"
+    test_file.write_text("PRIVATE")
+    cutoff = test_file.stat().st_mtime
+    old = datetime.fromtimestamp(cutoff - 120, UTC).isoformat()
+    new = datetime.fromtimestamp(cutoff + 1, UTC).isoformat()
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows.extend(
+        [
+            {
+                "type": "event_msg",
+                "timestamp": old,
+                "payload": {"type": "user_message", "message": str(test_file)},
+            },
+            {
+                "type": "turn_context",
+                "timestamp": new,
+                "payload": {"model": CHILD, "multi_agent_version": "v2"},
+            },
+        ]
+    )
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    report = diagnostic_report(device, test_file, parent=None)
+    assert report["session"]["latest_context_model"] == CHILD
+    assert report["session"]["latest_context_recorded_at"] == new
+    assert report["session"]["test_file_user_message_times"] == [old]
+    assert report["session"]["user_marker_after_test_file_mtime"] is False
+    assert report["session"]["selection_reason"] == "historical_or_undated_user_marker"
 
 
 def write_config(home, workspace=WS, models=None):

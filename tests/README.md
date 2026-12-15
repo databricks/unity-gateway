@@ -2817,6 +2817,9 @@ Read-only diagnostic cases cover secret/prompt redaction, unchanged files and mt
 spawn/hook evidence, pre-file-mtime decisions, stale-thread rejection, exact custom GPT parents,
 managed code-mode exclusions, saved trust versus runtime guards, and malformed catalogs. They
 do not establish native hook invocation, effective hook approval, or live routing.
+Lookup regressions cover optional exact-model filtering, all 42 parent/child paths beyond the
+former 12-tail limit, user versus inherited/tool markers, historical marker versus latest-context
+timing, and catalog/recent-decision evidence retained when no parent matches.
 Malformed custom-OAuth state and unexpected runtime helper failures must preserve native
 delegation without a traceback. Changed refreshes announce the fresh-conversation requirement
 and reject older threads before authentication; unchanged refreshes retain their snapshot.
