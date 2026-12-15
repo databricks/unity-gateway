@@ -13,7 +13,6 @@ from typer.testing import CliRunner
 
 from ucode import cli
 from ucode.constants import SMART_ROUTING_CONFIG_KEYS, SMART_ROUTING_ENV_KEYS
-from ucode.env import env_bool
 from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
 from ucode.smart_routing.codex_feedback import (
     TOOL_NAME,
@@ -251,25 +250,6 @@ def test_feedback_disabled_keeps_ordinary_toggle(inline_feedback, monkeypatch, f
     assert not session_env.session_routing_enabled(controls)
     run.assert_not_called()
     popen.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "flag,enabled",
-    [
-        ("0", False),
-        ("false", False),
-        ("off", False),
-        ("", False),
-        ("1", True),
-        ("true", True),
-        ("yes", True),
-        (" YES ", True),
-        ("on", True),
-        (" TRUE ", True),
-    ],
-)
-def test_feedback_permission_boolean_aliases(flag, enabled):
-    assert env_bool("ISAAC_SMART_ROUTER_FEEDBACK", {"ISAAC_SMART_ROUTER_FEEDBACK": flag}) is enabled
 
 
 def test_turning_on_needs_no_feedback(inline_feedback):

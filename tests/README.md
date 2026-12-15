@@ -1993,12 +1993,13 @@ the smart-routing gate. Plain launches retain their existing version rules.
 
 <a id="routing-off-feedback"></a>
 
+Collection controls and exemptions are defined in the
+[routing-off feedback rules](../README.md#routing-off-feedback).
 Claude and Codex native off use the shared `fixtures/routing_off_observation.json`
 contract. Component checks cover prompt-free handoff, frozen routing context,
 prepare/commit correlation, and confirmation while preparation is pending or
-failing. `ISAAC_SMART_ROUTER_FEEDBACK` and `ISAAC_FEEDBACK_SAMPLING_DISABLED`
-control handoff eligibility; parser tests cover boolean spellings, with one
-normalized truthy opt-out checked through each native path.
+failing. Disabled collection and a normalized truthy opt-out are checked through
+the routing paths.
 
 `test_smart_router.py` covers session controls and the unchanged CLI reason,
 Omni and prompt-skip rules, plus competing process writes and structured native-off

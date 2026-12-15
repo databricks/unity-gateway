@@ -73,21 +73,14 @@ to restart through an updated Unity Gateway with smart routing enabled.
 If the command reports that Smart Router is already on or already off, return that
 result and stop. Do not retry, restart a turn, or request feedback for unchanged settings.
 
-The native command may queue an automatic observation of an actual on-to-off action within the
-existing collection permissions, audience and limits. It captures the session context
-without a comment or form and uploads in the background. Capture failure never
-prevents turning routing off. Do not run separate feedback commands or invent text.
+Collection controls, prompt exemptions and Omni handling are defined in the
+[routing-off feedback rules](https://github.com/databricks/unity-gateway#routing-off-feedback).
+Let the native tool or CLI apply those settings; do not change them yourself.
+Do not run separate feedback commands or invent text for native off.
 Users can separately run `isaac feedback` to add a manual comment, or invoke
 `/isaac-feedback` in Claude.
 
-The CLI fallback does not collect automatic observations.
-`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips its feedback requirement.
-The default is `0`; unset or any value other than exactly `1` keeps the existing
-feedback flow. Let the native tool or CLI apply this setting. Do not change it yourself.
 If off succeeds without requesting feedback, relay the result and stop.
-Omnigent launches (`ISAAC_LAUNCH_MODE=omni`) are exempt from the CLI fallback's
-manual-reason requirement. Native automatic observations still use the collection
-permissions, audience and limits above.
 
 In Claude's skill fallback, if the off result requires feedback, routing is still
 on. Ask why the user is turning Smart Router off and explain that their reason and
@@ -98,9 +91,7 @@ stop without disabling routing or submitting feedback.
 Repeat off with `--smart-router-feedback '<reason>'`
 appended, quoting the exact text as one shell argument, then submit it through
 `/isaac-feedback --category smart-routing <reason>` as before. Report a submission
-failure without re-enabling routing. This requirement applies outside Omnigent
-when Isaac sets `ISAAC_SMART_ROUTER_FEEDBACK` to `1`, `true`, `yes`, or `on`
-(case-insensitive); do not change that flag to bypass it.
+failure without re-enabling routing.
 
 With no argument, explain that `on`, `off`, `logs`, and `usage` are accepted; Codex also supports `logs --id <ID>`. Do not edit the state file.
 This affects subsequent subagent model selection in the current session, not the root model

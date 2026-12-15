@@ -842,11 +842,17 @@ arguments include `app-server` as an app-server launch, so other Codex options b
 `app-server` don't turn routing off. Without it, UG recognizes the launch only when
 `app-server` comes first or follows `-c` settings. Set it only on the app-server command.
 
+### Routing-off feedback
+
 Claude's native `/smart-router off` and Codex's native `$smart-router off` need
-no feedback text or upload wait. When `ISAAC_SMART_ROUTER_FEEDBACK` is enabled,
+no feedback text or upload wait. When feedback is enabled,
 they hand off session context to `isaac feedback --automatic-observation`, subject
-to Isaac's collection permissions, sampling audience and launch opt-in. Collection
-requires an Isaac build supporting `feedback --automatic-observation`. Builds
+to Isaac's collection permissions, sampling audience, launch opt-in and limits.
+Isaac sets `ISAAC_SMART_ROUTER_FEEDBACK` from its rollout setting or the user's
+override. Values `1`, `true`, `yes`, and `on` enable it, ignoring case and surrounding
+whitespace; other values disable it. Routing presets and on/off toggles leave it unchanged.
+
+Collection requires an Isaac build supporting `feedback --automatic-observation`. Builds
 without that option still turn routing off but do not capture these events.
 Capture failures never prevent off. Disabled or unavailable collection does not
 open a feedback form.
@@ -856,17 +862,19 @@ for this opt-out, ignoring case and surrounding whitespace.
 
 The model picker and direct CLI retain their existing feedback rules.
 `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips their feedback requirement;
-unset or any other value preserves it. On rollout, launches using this prompt
-exemption can also collect automatic observations on native off when the gates
-above permit collection. Updating UG does not expand Isaac's sampling audience
-or grant launch opt-in. Set `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` before launch if
-the session must not be sampled; the prompt exemption alone does not opt out.
-The prompt exemption does not disable manual
-`/isaac-feedback`. Feedback settings remain independent of
-routing presets and on/off flags. In Omnigent, Codex's CLI still requires the
-menu-state marker. In `ISAAC_LAUNCH_MODE=omni` sessions, Claude's native off
-accepts `--feedback-collected` to suppress automatic capture after Omnigent has
-collected feedback; other launch modes ignore the marker.
+unset or any other value preserves it. The model picker and CLI do not collect
+automatic observations. The prompt exemption does not disable manual `/isaac-feedback`.
+
+Earlier prompt-exempt launches sent no feedback on off. With automatic capture,
+their native off commands can collect session context when the permissions above
+allow it. The prompt exemption alone does not opt out of sampling; use the sampling
+opt-out above. Updating UG does not expand Isaac's audience or grant launch opt-in.
+
+Omnigent launches (`ISAAC_LAUNCH_MODE=omni`) are exempt from the manual-reason
+requirement. Codex's direct CLI still requires `--feedback-collected`, regardless
+of the feedback setting. After Omnigent has saved feedback, Claude's native
+`/smart-router off --feedback-collected` suppresses duplicate automatic capture in
+Omni mode; other launch modes ignore the marker.
 
 Smart Router toggles keep every conversation loaded and do not interrupt any turn.
 The toggle turn finishes normally with its original routing attribution; the next

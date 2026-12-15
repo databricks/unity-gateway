@@ -355,38 +355,22 @@ read/compare/replace operation across processes. Session start restores only the
 baseline, so an override saved before `/clear` still survives it. Native component tests
 exercise the real writer; module tests replace the process boundary.
 
-`/smart-router off` requires no feedback text and never waits for capture or an
-upload. With `ISAAC_SMART_ROUTER_FEEDBACK` enabled and Isaac collection permitted,
-the command hands off the native session and pre-switch routing context, then
+The [routing-off feedback rules](../README.md#routing-off-feedback) define collection
+controls, prompt exemptions and Omni handling for both native agents.
+For an eligible `/smart-router off`, the command hands off the native session and
+pre-switch routing context, then
 confirms the writer's enabled-to-disabled transition using the same feedback ID.
 An already-off result does not confirm a report. Repeated off
 commands do not collect again, and capture failure does not prevent switching off.
-`ISAAC_FEEDBACK_SAMPLING_DISABLED=1` suppresses the handoff before Isaac is started;
-`true`, `yes`, and `on` also opt out, ignoring case and surrounding whitespace.
 Isaac selects the preceding task from the captured transcript, excluding routing
 commands. The optional `run_id` is correlation metadata, not the report's task
 selector; a missing value does not prevent that lookup.
 The structured result does not depend on terminal width or quiet output. A missing
-acknowledgement leaves a successful off in place without confirming capture. The CLI
-keeps its existing validation, and the session's collection permission and model-picker
-feedback policy are unchanged.
-The command remains prompt-free when collection is disabled, fails, or the
-installed Isaac lacks automatic-observation support.
-
-Set `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` before launch to skip the
-feedback prompt when leaving Auto through `/model`. The model picker retains its
-manual-feedback path and emits no automatic observation. This setting does not
-disable automatic capture on explicit `/smart-router off` commands or manual
-`/isaac-feedback` submissions. Isaac's
-collection permissions and opt-outs still apply. The default is `0`; unset and
-all values other than exactly `1` preserve the model-picker form below.
+acknowledgement leaves a successful off in place without confirming capture.
 
 Leaving Auto through `/model` still requires a reason of at least 16 characters
 after trimming surrounding whitespace when the feedback rule is enabled and the
-prompt is not skipped. Isaac sets `ISAAC_SMART_ROUTER_FEEDBACK` from its rollout
-setting or the user's override. Values `1`, `true`, `yes`, and `on` enable it
-(case-insensitive, with surrounding whitespace ignored); other values disable it.
-UG's routing presets and on/off toggles leave this setting unchanged.
+prompt is not skipped.
 The native form keeps routing on until Enter accepts a valid reason. It closes the
 form and shows the sending message and feedback ID before starting Isaac. The existing
 native background callback runs `isaac feedback --with-evidence` to capture and upload
@@ -400,16 +384,7 @@ reason leaves routing off and reports the failure in the transcript. The form ma
 After the form turns routing off, the mod logs `Smart Router is off` to the transcript, the
 reply an off without the form gives.
 
-Omnigent uses `/smart-router off --feedback-collected` after saving feedback
-through its own flow. In `ISAAC_LAUNCH_MODE=omni`, the marker suppresses duplicate
-automatic capture. Other launch modes ignore it. Neither form of the explicit
-off command opens a feedback prompt.
-
-With `ISAAC_LAUNCH_MODE=omni`, the Codex CLI command
-`ucode.cli codex --disable-smart-routing` keeps routing on unless
-`--feedback-collected` is supplied, whether or not the feedback rule is on.
-
-In sessions with `ISAAC_SMART_ROUTER_FEEDBACK` enabled, `/isaac-feedback` uses the native
+When manual feedback is enabled, `/isaac-feedback` uses the native
 form, evidence capture, and background uploader. It remains available
 after routing is turned off so users can report on an earlier routed task. It asks
 for a category when none was supplied, and for feedback text when the invocation is empty.
@@ -437,11 +412,9 @@ evidence. An invalid controls file remains unverified.
 
 Manual uploads belong to the running Claude session. Keep it open until completion;
 if interrupted, retry the saved evidence ID on the same machine. If capture did not
-finish, submit the feedback again. Automatic observations require an Isaac build
-with the `feedback --automatic-observation` collector and bounded sampling worker.
-The collector accepts prepare and commit in either order, using the same feedback
-ID and saved routing state. Builds without this collector capture no automatic
-event; a rejected handoff is recorded
+finish, submit the feedback again. The automatic collector accepts prepare and
+commit in either order, using the same feedback ID and saved routing state.
+A rejected handoff is recorded
 in Claude's debug log without interrupting off. Unconfirmed preparations create
 no report and are discarded when the sampler processes its expired queue entries.
 Evidence is collected in the background: the selected task stays fixed,
