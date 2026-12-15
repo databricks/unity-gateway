@@ -2041,7 +2041,9 @@ def test_routed_app_server_receives_caller_catalog_unchanged(monkeypatch, tmp_pa
             pass
 
     monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
-    catalog_arg = ["-c", f"model_catalog_json={tmp_path / 'catalog.json'}"]
+    catalog_path = tmp_path / "catalog.json"
+    catalog_path.write_text('{"models": [{"slug": "main.default.model"}]}')
+    catalog_arg = ["-c", f"model_catalog_json={catalog_path}"]
     with pytest.raises(RuntimeError, match="did not become ready"):
         v2.launch_codex(
             {"workspace": WS},
@@ -2054,7 +2056,7 @@ def test_routed_app_server_receives_caller_catalog_unchanged(monkeypatch, tmp_pa
         )
 
     assert sum("model_catalog_json=" in arg for arg in processes[0]) == 1
-    assert processes[0][processes[0].index("-c") :][:2] == catalog_arg
+    assert any(processes[0][i : i + 2] == catalog_arg for i in range(len(processes[0]) - 1))
 
 
 def test_app_server_that_never_becomes_ready_is_terminated(monkeypatch):
