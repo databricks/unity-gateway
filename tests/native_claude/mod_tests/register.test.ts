@@ -461,6 +461,7 @@ function feedbackSession(
   const logs: string[] = [];
   const debugLogs: string[] = [];
   const panes: string[] = [];
+  let offError: Error | undefined;
   on('process.run', ($, e) => {
     runs.push(e.argv);
     if (e.argv.includes('--with-evidence') || e.argv.includes('--automatic-observation')) {
@@ -481,6 +482,7 @@ function feedbackSession(
     }
     if (e.argv.includes('--disable-smart-routing')) {
       controlTimeouts.push(e.init?.timeoutMs);
+      if (offError) return Promise.reject(offError);
       if (offExitCode !== 0) {
         return { value: { exitCode: offExitCode, stdout: offReply ?? '', stderr: offStderr } };
       }
@@ -507,7 +509,8 @@ function feedbackSession(
   });
   on('ui.close', () => ({ value: undefined }));
   return { env, writes, controls, runs, logs, debugLogs, panes, observations, handoffs, feedbackEnvironments, controlTimeouts,
-    setOffExitCode: (code: number) => { offExitCode = code; } };
+    setOffExitCode: (code: number) => { offExitCode = code; },
+    setOffError: (error?: Error) => { offError = error; } };
 }
 
 async function feedbackPrompt($: EngineInterface, uuid: string): Promise<void> {
@@ -800,19 +803,22 @@ test('native off bounds failed writes and never reuses an observation', { option
   const routingContext = Object.fromEntries(ROUTING_CONTROL_KEYS.map(
     key => [key, key === 'ROUTER_POLICIES_VERSION' ? 'router-policies-v1' : '1'],
   ));
-  const { env, observations, handoffs, controlTimeouts, debugLogs, setOffExitCode } = feedbackSession(on, {
+  const { env, observations, handoffs, controlTimeouts, debugLogs, setOffExitCode, setOffError } = feedbackSession(on, {
     environment: routingContext, offExitCode: 1, offStderr,
   });
   for (let i = 0; i < 2; i++) {
+    if (i === 1) setOffError(new Error(offStderr));
+    debugLogs.length = 0;
     const result = await $.command.run({ command: 'smart-router', args: 'off' });
     expect(result.text).toContain('Could not update Smart Router');
     expect(result.text).not.toContain(offStderr);
-    expect(debugLogs.at(-1)).toContain(offStderr);
+    expect(debugLogs.at(-1)).toContain(i === 0 ? offStderr : 'Could not update Smart Router');
     expect(env).toMatchObject(routingContext);
   }
   expect(controlTimeouts).toEqual([30000, 30000]);
   expect(observations).toHaveLength(0);
   expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'prepare']);
+  setOffError();
   setOffExitCode(0);
   expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
   expect(observations).toHaveLength(1);

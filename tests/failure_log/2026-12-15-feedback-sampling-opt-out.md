@@ -1,5 +1,5 @@
 - date: 2026-12-15
-- test: `tests/test_smart_router_feedback.py::test_native_boolean_opt_out_prevents_collection`
+- test: `tests/test_smart_router_feedback.py::test_native_prompt_exemptions_preserve_collection_permissions`
 - kind: caught regression
 - PR: #2289
 

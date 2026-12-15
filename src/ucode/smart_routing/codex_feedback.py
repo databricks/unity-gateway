@@ -16,7 +16,12 @@ from uuid import UUID, uuid4
 from websockets.exceptions import ConnectionClosed
 
 from ucode.config_io import atomic_write_json
-from ucode.constants import AGENT_CODEX, SMART_ROUTING_ENV_KEYS
+from ucode.constants import (
+    AGENT_CODEX,
+    ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR,
+    SMART_ROUTING_ENV_KEYS,
+)
+from ucode.env import env_bool
 from ucode.smart_routing import codex_savings, feedback, route_validation, routing, session_log
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
@@ -322,9 +327,11 @@ class CodexSmartRouter:
                         "Use $smart-router off to turn Smart Router off. Routing is unchanged."
                     )
                 if arguments.get("reason") is not None:
+                    feedback_hint = ""
+                    if env_bool(ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR, self.environment):
+                        feedback_hint = "Run isaac feedback in a terminal to send a comment. "
                     raise ValueError(
-                        "Automatic observations accept no reason. "
-                        "Run isaac feedback in a terminal to send a comment. Routing is unchanged."
+                        f"Automatic observations accept no reason. {feedback_hint}Routing is unchanged."
                     )
             # Reporting can wait on the savings worker without changing router state.
             guard = (

@@ -265,12 +265,13 @@ def test_turning_on_needs_no_feedback(inline_feedback):
 
 
 def test_unavailable_native_collection_does_not_block_routing_off(
-    native_router, inline_feedback, monkeypatch
+    native_router, inline_feedback, monkeypatch, caplog
 ):
     import asyncio
 
     controls, run, popen, _ = inline_feedback
     monkeypatch.setattr(feedback.shutil, "which", lambda name: None)
+    caplog.set_level("DEBUG", logger=feedback.__name__)
     result = asyncio.run(
         native_router.call(
             {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}
@@ -280,6 +281,10 @@ def test_unavailable_native_collection_does_not_block_routing_off(
     assert not session_env.session_routing_enabled(controls)
     run.assert_not_called()
     popen.assert_not_called()
+    assert any(
+        record.name == feedback.__name__ and record.levelname == "DEBUG" and record.exc_info
+        for record in caplog.records
+    )
 
 
 @pytest.mark.parametrize("failure", ["foreign_session", "invalid_json", "timeout"])
@@ -866,15 +871,18 @@ def test_closing_codex_leaves_detached_feedback_running():
         process.communicate(timeout=3)
 
 
+@pytest.mark.parametrize(
+    "write_error",
+    [PermissionError("denied"), RuntimeError("failed")],
+    ids=["permission", "runtime"],
+)
 def test_native_toggle_failure_does_not_commit_feedback_or_request_approval(
-    native_router, inline_feedback, monkeypatch
+    native_router, inline_feedback, monkeypatch, write_error
 ):
     import asyncio
 
     controls, _, popen, calls = inline_feedback
-    monkeypatch.setattr(
-        session_env, "atomic_write_json", Mock(side_effect=PermissionError("denied"))
-    )
+    monkeypatch.setattr(session_env, "atomic_write_json", Mock(side_effect=write_error))
     response = asyncio.run(
         native_router.call(
             {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}
@@ -887,10 +895,15 @@ def test_native_toggle_failure_does_not_commit_feedback_or_request_approval(
     assert json.loads(calls[0][1]["input"])["stage"] == "prepare"
 
 
-def test_native_model_supplied_reason_cannot_bypass_prompt(native_router, inline_feedback):
+@pytest.mark.parametrize("feedback_enabled", ["0", "1"])
+def test_native_model_supplied_reason_cannot_bypass_prompt(
+    inline_feedback, monkeypatch, request, feedback_enabled
+):
     import asyncio
 
     controls, run, popen, _ = inline_feedback
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", feedback_enabled)
+    native_router = request.getfixturevalue("native_router")
     response = asyncio.run(
         native_router.call(
             {
@@ -902,6 +915,7 @@ def test_native_model_supplied_reason_cannot_bypass_prompt(native_router, inline
     )
     assert not response["success"]
     assert "accept no reason" in response["contentItems"][0]["text"]
+    assert ("isaac feedback" in response["contentItems"][0]["text"]) == (feedback_enabled == "1")
     run.assert_not_called()
     popen.assert_not_called()
     assert session_env.session_routing_enabled(controls)

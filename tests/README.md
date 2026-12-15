@@ -2027,7 +2027,10 @@ An already-off state with different ancillary overrides must not count as a new 
 
 `test_smart_router_feedback.py` covers native command authorization, session binding,
 removal of inherited Claude session identity, duplicate off commands, and failed or
-concurrent control writes. Manual model selection retains its form, empty-task selector and delivery handling,
+concurrent control writes. Permission and runtime write errors cannot confirm capture.
+Missing collectors leave off successful with a debug diagnostic, and manual Isaac
+feedback guidance appears only when feedback is enabled.
+Manual model selection retains its form, empty-task selector and delivery handling,
 including upload-start failure and a failed control write after upload starts.
 Direct collector/router cases preserve disclosure, empty/cancelled answers and the
 trimmed Unicode length boundary; a missing prior task still produces its analysis notice.
@@ -2044,7 +2047,7 @@ controlled transcript inspection and upload boundaries.
 manual feedback, collection gates and confirmed routing transitions. It checks
 duplicate suppression, Omni's already-collected marker, actionable control errors
 and frozen routing context. Missing launcher bindings prevent preparation and can be
-restored for a later off. Failed control-process results check the configured deadline,
+restored for a later off. Failed results and rejected control-process promises check the configured deadline,
 preservation of every routing key, fresh capture IDs on retry, and failure after re-enabling.
 `native_claude/mod_tests/auto-validation.test.ts` submits the Auto feedback form
 against a failing control writer while upload is pending. It checks that Auto and

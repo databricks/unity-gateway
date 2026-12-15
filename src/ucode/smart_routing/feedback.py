@@ -186,6 +186,9 @@ def queue_routing_off_observation(
         return lambda: send("commit")
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         # Collection must not prevent a user from disabling routing.
+        logging.getLogger(__name__).debug(
+            "Could not prepare routing-off observation", exc_info=True
+        )
         return None
 
 
