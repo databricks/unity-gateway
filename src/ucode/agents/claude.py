@@ -398,6 +398,19 @@ CLAUDE_OPTIONAL_CUSTOM_HEADER_NAMES = frozenset({AI_GATEWAY_REQUEST_TAGS_HEADER.
 CLAUDE_OPTIONAL_ATTRIBUTION_HEADER_NAMES = frozenset(
     {"user-agent", SMART_ROUTER_RECIPE_HEADER.casefold()}
 )
+CLAUDE_RELAY_CREDENTIAL_HEADER_NAMES = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "x-api-key",
+        "api-key",
+        "x-anthropic-api-key",
+        "anthropic-api-key",
+        "x-databricks-ai-gateway-token",
+        "cookie",
+        "set-cookie",
+    }
+)
 # Relayed drops the user scope to deliberately omit stale credentials. Only applied to relayed
 # launches — normal launches keep loading user settings (hooks/permissions) as before.
 _RELAYED_SETTING_SOURCES = "project,local"
@@ -735,10 +748,20 @@ def _managed_relayed_conflicts(path: Path) -> list[str]:
     return conflicts
 
 
-def _relay_conflicts_not_written_by_ug(path: Path, conflicts: list[str]) -> list[str]:
+def _relay_conflicts_not_written_by_ug(
+    path: Path, conflicts: list[str], expected_headers: str | None = None
+) -> list[str]:
     """Keep relay auth conflicts unless the live value is still ug's last managed write."""
-    if "env.ANTHROPIC_BASE_URL" in conflicts and _machine_managed_fixed_relay_url(path):
+    trusted_fixed_relay = _machine_managed_fixed_relay_url(path)
+    if "env.ANTHROPIC_BASE_URL" in conflicts and trusted_fixed_relay:
         conflicts = [conflict for conflict in conflicts if conflict != "env.ANTHROPIC_BASE_URL"]
+    if "env.ANTHROPIC_CUSTOM_HEADERS" in conflicts and expected_headers is not None:
+        if _machine_managed_fixed_relay_headers(path, expected_headers):
+            conflicts = [
+                conflict for conflict in conflicts if conflict != "env.ANTHROPIC_CUSTOM_HEADERS"
+            ]
+        elif trusted_fixed_relay:
+            return conflicts
     if not conflicts:
         return conflicts
     snapshots = managed_file_snapshots("claude", _parse_managed_settings)
@@ -758,6 +781,43 @@ def _relay_conflicts_not_written_by_ug(path: Path, conflicts: list[str]) -> list
         if _settings_path_value(existing, conflict.split("."))
         != _settings_path_value(last_applied, conflict.split("."))
     ]
+
+
+def _machine_managed_fixed_relay_headers(path: Path, expected_headers: str | None) -> bool:
+    """Recognize generated headers in a trusted fixed-relay file without user snapshots."""
+    if not machine_managed_file_is_trusted(path) or not isinstance(expected_headers, str):
+        return False
+    try:
+        text = read_managed_file(path)
+        settings = _parse_managed_settings(text) if text is not None else {}
+    except (RuntimeError, UnicodeError):
+        return False
+    env = settings.get("env")
+    if not isinstance(env, dict):
+        return False
+    fixed_url = background_service.url(CLAUDE_RELAY_PATH, port_number=CLAUDE_RELAY_FIXED_PORT)
+    if env.get("ANTHROPIC_BASE_URL") != fixed_url:
+        return False
+    live_headers = _parsed_header_values(env.get(ANTHROPIC_CUSTOM_HEADERS_ENV_KEY))
+    expected = _parsed_header_values(expected_headers)
+    if live_headers is None or expected is None:
+        return False
+    if CLAUDE_RELAY_CREDENTIAL_HEADER_NAMES.intersection(live_headers):
+        return False
+    return live_headers == expected
+
+
+def _parsed_header_values(value: object) -> dict[str, str] | None:
+    if not isinstance(value, str):
+        return None
+    headers = {}
+    for line in value.splitlines():
+        name, separator, header_value = line.partition(":")
+        name = name.strip().casefold()
+        if not separator or not name or name in headers:
+            return None
+        headers[name] = header_value.strip()
+    return headers
 
 
 def _machine_managed_fixed_relay_url(path: Path) -> bool:
@@ -2395,6 +2455,7 @@ def write_tool_config(
         ],
         passthrough_leaves=passthrough.record(),
         tracing_paths=otel_reserved_paths,
+        expected_relay_headers=overlay["env"].get(ANTHROPIC_CUSTOM_HEADERS_ENV_KEY),
         auto_picker=not (provider or parent_schema or relayed)
         and auto_configuration_enabled(managed_manifest),
         # Managed smart routing whose configure-time environment resolves to the
@@ -2936,6 +2997,7 @@ def _reconcile_managed_settings(
     auto_picker: bool = False,
     managed_auto_catalog: bool = False,
     tracing_paths: Sequence[list[str]] = (),
+    expected_relay_headers: str | None = None,
 ) -> bool:
     """Reconcile Claude Code's OS-managed settings so a bare ``claude`` uses the gateway.
 
@@ -2976,7 +3038,9 @@ def _reconcile_managed_settings(
     if relayed:
         conflicts = _managed_relayed_conflicts(path)
         if fixed_relay:
-            conflicts = _relay_conflicts_not_written_by_ug(path, conflicts)
+            conflicts = _relay_conflicts_not_written_by_ug(
+                path, conflicts, expected_headers=expected_relay_headers
+            )
         if conflicts:
             raise RuntimeError(
                 "Claude subscription relay cannot start because enterprise managed settings "

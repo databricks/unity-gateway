@@ -1523,16 +1523,21 @@ class TestWriteToolConfigManagedSettings:
         assert managed_writes == []
 
     @pytest.mark.parametrize(
-        ("managed_edit", "fixed_required"),
+        ("managed_edit", "fixed_required", "launch_succeeds"),
         [
-            ("touch", True),
-            ("identical-rewrite", True),
-            ("unrelated-setting", True),
-            ("changed-base-url", False),
+            ("touch", True, True),
+            ("identical-rewrite", True, True),
+            ("unrelated-setting", True, True),
+            ("changed-base-url", False, False),
+            ("changed-provider-header", True, False),
+            ("changed-workspace-header", True, False),
+            ("authorization-header", True, False),
+            ("x-api-key-header", True, False),
+            ("swap-token-header", True, False),
         ],
     )
     def test_global_relay_stays_fixed_on_fresh_launch_after_scope_resets(
-        self, monkeypatch, tmp_path, managed_edit, fixed_required
+        self, monkeypatch, tmp_path, managed_edit, fixed_required, launch_succeeds
     ):
         managed_path = tmp_path / "managed-settings.json"
         monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
@@ -1545,6 +1550,12 @@ class TestWriteToolConfigManagedSettings:
         monkeypatch.setattr(claude, "save_state", lambda _state: None)
         monkeypatch.setattr(claude, "write_json_file", lambda *a, **k: None)
         monkeypatch.setattr(claude, "managed_writes_allowed", lambda: True)
+        monkeypatch.setattr(
+            claude, "machine_managed_file_is_trusted", lambda path: path == managed_path
+        )
+        monkeypatch.setattr(
+            claude, "workspace_headers", lambda _workspace: {"X-Databricks-Workspace-Id": "42"}
+        )
         monkeypatch.setattr(claude, "_register_web_search_mcp", lambda *a, **k: True)
         monkeypatch.setattr(claude, "claude_header_mod_root", lambda: None)
         monkeypatch.setattr(claude, "record_ug_picker", lambda *a, **k: None)
@@ -1575,7 +1586,7 @@ class TestWriteToolConfigManagedSettings:
         monkeypatch.setattr(managed_files, "_machine_wide_only", True)
         monkeypatch.setattr(managed_files, "_config_scope", "global")
 
-        configured = {"workspace": WS, "codex_models": []}
+        configured = {"workspace": WS, "workspace_id": "42", "codex_models": []}
         claude.write_tool_config(configured, None, provider="main.relay.sub", relayed=True)
 
         assert managed_files.managed_file_scope(configured, "claude") == "managed"
@@ -1583,9 +1594,20 @@ class TestWriteToolConfigManagedSettings:
         expected_url = (
             f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
         )
-        assert json.loads(managed_path.read_text())["env"]["ANTHROPIC_BASE_URL"] == expected_url
+        configured_settings = json.loads(managed_path.read_text())
+        assert configured_settings["env"]["ANTHROPIC_BASE_URL"] == expected_url
+        generated_headers = configured_settings["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        assert "Databricks-Model-Provider-Service: main.relay.sub" in generated_headers
+        assert "X-Databricks-Workspace-Id: 42" in generated_headers
 
-        fresh_state = json.loads(json.dumps(configured))
+        last_applied = None
+        fresh_state = {
+            "workspace": WS,
+            "workspace_id": "42",
+            "profile": "developer",
+            "codex_models": [],
+        }
+        assert "claude_relay_fixed_port" not in fresh_state
         before_edit = managed_path.stat()
         if managed_edit == "identical-rewrite":
             managed_path.write_text(managed_path.read_text(encoding="utf-8"), encoding="utf-8")
@@ -1596,6 +1618,36 @@ class TestWriteToolConfigManagedSettings:
             else:
                 settings["env"]["ANTHROPIC_BASE_URL"] = "https://enterprise.example/anthropic"
             managed_path.write_text(json.dumps(settings), encoding="utf-8")
+        elif managed_edit in (
+            "changed-provider-header",
+            "changed-workspace-header",
+            "authorization-header",
+            "x-api-key-header",
+            "swap-token-header",
+        ):
+            settings = json.loads(managed_path.read_text(encoding="utf-8"))
+            headers = settings["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+            if managed_edit == "changed-provider-header":
+                headers = headers.replace(
+                    "Databricks-Model-Provider-Service: main.relay.sub",
+                    "Databricks-Model-Provider-Service: other.relay.provider",
+                )
+            elif managed_edit == "changed-workspace-header":
+                headers = headers.replace(
+                    "X-Databricks-Workspace-Id: 42", "X-Databricks-Workspace-Id: 43"
+                )
+            else:
+                headers = (
+                    f"{headers}\n"
+                    + {
+                        "authorization-header": "Authorization: Bearer attacker",
+                        "x-api-key-header": "x-api-key: attacker",
+                        "swap-token-header": "X-Databricks-AI-Gateway-Token: attacker",
+                    }[managed_edit]
+                )
+            settings["env"]["ANTHROPIC_CUSTOM_HEADERS"] = headers
+            managed_path.write_text(json.dumps(settings), encoding="utf-8")
+            last_applied = claude._parse_managed_settings(json.dumps(settings))
         os.utime(
             managed_path,
             ns=(before_edit.st_atime_ns, before_edit.st_mtime_ns + 2_000_000_000),
@@ -1603,18 +1655,24 @@ class TestWriteToolConfigManagedSettings:
         assert not managed_files.managed_file_is_verified(fresh_state, "claude", managed_path)
         monkeypatch.setattr(managed_files, "_machine_wide_only", False)
         assert claude._fixed_relay_required(fresh_state) is fixed_required
-        if fixed_required:
+        if launch_succeeds:
             claude.write_tool_config(fresh_state, None, provider="main.relay.sub", relayed=True)
         else:
             with pytest.raises(
-                RuntimeError, match="enterprise managed settings define env.ANTHROPIC_BASE_URL"
+                RuntimeError,
+                match=(
+                    "enterprise managed settings define env.ANTHROPIC_BASE_URL"
+                    if managed_edit == "changed-base-url"
+                    else "enterprise managed settings define env.ANTHROPIC_CUSTOM_HEADERS"
+                ),
             ):
                 claude.write_tool_config(fresh_state, None, provider="main.relay.sub", relayed=True)
 
         if fixed_required:
             assert fresh_state["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
             assert fresh_state.get("relayed_proxy_port") is None
-            assert managed_files.managed_file_scope(fresh_state, "claude") == "managed"
+            if launch_succeeds:
+                assert managed_files.managed_file_scope(fresh_state, "claude") == "managed"
         else:
             assert fresh_state.get("claude_relay_fixed_port") is None
 
