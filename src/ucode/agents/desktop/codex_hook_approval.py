@@ -132,7 +132,6 @@ def approve_hook() -> bool:
             if routing.installed_group() != group:
                 raise RuntimeError("UG hook changed during approval; run on again")
             if hook["trustStatus"] == "trusted":
-                print_note("Native Codex already trusts this UG handler.")
                 return True
             if routing.installed_group() != group or _reviewable_hook(request, group) != hook:
                 raise RuntimeError("UG hook changed during approval; run on again")
