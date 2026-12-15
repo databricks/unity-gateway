@@ -751,6 +751,26 @@ function scheduleAutoFallback($: EngineInterface, auto: AutoPicker, state: Routi
   });
 }
 
+// The stream router takes the few calls it needs. Claude's mod validator lets `$`
+// pass only into functions declared in this file, so this io is declared here and
+// must stay in sync with subagent-routing's `routeIo`.
+export function streamRouteIo($: any) {
+  return {
+    session: {id: () => $.session.id(), model: () => $.session.model()},
+    settings: {read: () => $.settings.read()},
+    readTask: () => readSessionUserTask({
+      sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
+    }),
+    routingEnabled: async () => isRoutingEnabled({
+      ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
+      ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
+    }),
+    process: {run: (command: readonly string[], init: {stdin: string; timeoutMs: number}) => $.process.run(command, init)},
+    clock: {now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick)},
+    ui: {invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text)},
+  };
+}
+
 export function register(on: On, options: PluginOptions): void {
   const backgroundWait = new WaitState();
   registerBackgroundWait(on, backgroundWait);
@@ -1023,13 +1043,8 @@ export function register(on: On, options: PluginOptions): void {
     const model = routedModels.model(e.agentId)
       ?? (auto && !e.agentId && await autoSelected($, auto) ? await mainModel($, auto) : undefined)
       ?? (auto ? autoTarget(auto, e.model) : undefined);
-    // The stream router takes the few calls it needs, as the validator follows `$` no further.
     const routing = {
-      session: {id: () => $.session.id(), model: () => $.session.model()},
-      settings: {read: () => $.settings.read()},
-      readTask: () => readSessionUserTask({
-        sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
-      }),
+      ...streamRouteIo($),
       reviewableSpawn: async () => {
         try {
           return canReviewRewrittenSpawn({
@@ -1050,13 +1065,6 @@ export function register(on: On, options: PluginOptions): void {
           return hasReviewGate(original.decision, rewritten.decision);
         } catch { return false; }
       },
-      routingEnabled: async () => isRoutingEnabled({
-        ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
-        ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
-      }),
-      process: {run: (command: readonly string[], init: {stdin: string; timeoutMs: number}) => $.process.run(command, init)},
-      clock: {now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick)},
-      ui: {invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text)},
     };
     return yield* routeAgentStream(routing, e, trackedStep(model ? {...e, model} : e));
   });
