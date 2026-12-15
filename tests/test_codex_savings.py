@@ -1430,12 +1430,24 @@ def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize(
-    ("interactive", "rate_delay", "priced"),
-    [(False, 1.0, True), (False, 8.0, False), (True, 1.0, True)],
-    ids=["app-server-fast-rates", "app-server-timeout", "prompt-route-fast-rates"],
+    ("interactive", "rate_delay", "priced", "custom_count"),
+    [
+        (False, 1.0, True, 0),
+        (False, 8.0, False, 0),
+        (True, 1.0, True, 0),
+        (False, 1.0, True, 6),
+        (True, 1.0, True, 6),
+    ],
+    ids=[
+        "app-server-fast-rates",
+        "app-server-timeout",
+        "prompt-route-fast-rates",
+        "app-server-custom-models",
+        "prompt-route-custom-models",
+    ],
 )
 def test_bounded_price_refresh_reserves_time_for_hosted_rates(
-    tmp_path, monkeypatch, rate_delay, priced, interactive
+    tmp_path, monkeypatch, rate_delay, priced, interactive, custom_count
 ):
     monkeypatch.setenv(
         SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
@@ -1444,10 +1456,39 @@ def test_bounded_price_refresh_reserves_time_for_hosted_rates(
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
     now = [0.0]
     monkeypatch.setattr(v2, "time", SimpleNamespace(monotonic=lambda: now[0], time=time.time))
+    threads = []
 
-    def unavailable_service(_name, _workspace, _token, *, timeout):
-        now[0] += timeout
-        return None, "model service lookup timed out"
+    def track_thread(*args, **kwargs):
+        thread = threading.Thread(*args, **kwargs)
+        threads.append(thread)
+        return thread
+
+    monkeypatch.setattr(
+        v2,
+        "threading",
+        SimpleNamespace(Thread=track_thread, Lock=threading.Lock, Event=threading.Event),
+    )
+    selected_main = "zz.models.main"
+    custom = [selected_main, *(f"aa.models.worker_{i}" for i in range(custom_count))]
+    unavailable = "zzz.models.unavailable"
+    models = [*custom, MAIN, unavailable] if custom_count else [MAIN, unavailable]
+
+    def service(name, _workspace, _token, *, timeout):
+        now[0] += min(2, timeout) if name != unavailable else timeout
+        if name == unavailable or timeout < 2:
+            return None, "model service lookup timed out"
+        return {
+            "config": {
+                "routing": {
+                    "destinations": [
+                        {
+                            "pay_per_token_config": {"model": f"models/system.ai.{MAIN}"},
+                            "traffic_percentage": 100,
+                        }
+                    ]
+                }
+            }
+        }, None
 
     def rates(_workspace, _token, models, *, timeout):
         now[0] += min(rate_delay, timeout)
@@ -1463,37 +1504,62 @@ def test_bounded_price_refresh_reserves_time_for_hosted_rates(
             for model in models
         ], None
 
-    monkeypatch.setattr(v2, "get_model_service", unavailable_service)
+    monkeypatch.setattr(v2, "get_model_service", service)
     monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
-    controls = tmp_path / "launch" / "env.json"
-    controls.parent.mkdir()
-    controls.write_text("{}")
-    cache = price_cache_path(
-        controls.parent if interactive else v2.APP_DIR / "price-cache", WORKSPACE
-    )
-    writes = SessionFileWrites()
-    refresh = None
-    try:
-        with v2._codex_savings_launch(
-            {"workspace": WORKSPACE},
-            controls,
-            "token",
-            [MAIN, "team.models.worker"],
-            interactive=interactive,
-            file_writes=writes,
-        ) as refresh:
-            # Exercise each launch's actual budget wiring: a metadata timeout
-            # still leaves time for hosted prices before the launch yields.
-            assert now[0] <= v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
-            assert read_price_cache(cache) == (
-                {MAIN: ModelPrice(input=Decimal(1))} if priced else None
-            )
-            # Metadata and rate failures stay retryable on the next launch.
-            assert pricing.read_price_cache_keys(cache) == ({MAIN} if priced else set())
-    finally:
-        if refresh is not None:
-            refresh.join(2)
-        writes.close()
+    previous = set()
+    for attempt in range(custom_count + 1):
+        controls = tmp_path / f"launch-{attempt}" / "env.json"
+        controls.parent.mkdir()
+        controls.write_text("{}")
+        cache = price_cache_path(
+            controls.parent if interactive else v2.APP_DIR / "price-cache", WORKSPACE
+        )
+        writes = SessionFileWrites()
+        before = now[0]
+        try:
+            with v2._codex_savings_launch(
+                {"workspace": WORKSPACE},
+                controls,
+                "token",
+                models,
+                interactive=interactive,
+                file_writes=writes,
+            ):
+                # Later prompt-route launches can skip the foreground wait after a
+                # metadata failure; finish their workers before inspecting the cache.
+                for thread in threads:
+                    thread.join(2)
+                    assert not thread.is_alive()
+                elapsed = now[0] - before
+                assert elapsed <= (
+                    10 + rate_delay
+                    if interactive and attempt
+                    else v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
+                )
+                prices = read_price_cache(cache)
+                if not custom_count:
+                    assert prices == ({MAIN: ModelPrice(input=Decimal(1))} if priced else None)
+                else:
+                    assert prices is not None
+                    # The explicitly selected main is useful on the first launch,
+                    # even when many earlier-alphabetical services need metadata.
+                    assert prices[selected_main] == ModelPrice(
+                        input=Decimal(1), billing_model=f"system.ai.{MAIN}"
+                    )
+                    assert prices[MAIN] == ModelPrice(input=Decimal(1))
+                    assert set(prices) > previous
+                    previous = set(prices)
+                # Metadata and rate failures stay retryable on the next launch.
+                assert unavailable not in pricing.read_price_cache_keys(cache)
+                assert pricing.read_price_cache_keys(cache) == set(prices or {})
+        finally:
+            for thread in threads:
+                thread.join(2)
+            writes.close()
+        if not custom_count or set(custom) <= previous:
+            break
+    if custom_count:
+        assert set(custom) <= previous
 
 
 def test_orchestrated_app_server_reuses_prices_across_launches(tmp_path, monkeypatch):

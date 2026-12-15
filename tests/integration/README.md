@@ -1,11 +1,7 @@
 # Integration tests
 
 Headless inactivity-policy and savings-accounting component coverage is described in
-[the test index](../README.md), including app-server bounds for trickling responses and
-price-refresh budgets through app-server and interactive prompt-route launches. Interactive
-background requests retain their full timeout and can populate prices after the launch wait.
-The same component coverage distinguishes disabled usage from lost model metadata,
-definitive service errors from outages, and completed evidence from unfinished requests.
+[the test index](../README.md).
 No live waiting-policy CI journey is claimed.
 
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
@@ -3148,23 +3144,8 @@ Untimed rows cannot crowd out new responses; malformed zero-token history rows
 mark the history incomplete without changing valid session totals.
 Native component startup checks cover resolved aliases and empty initial request history;
 they do not make live model calls.
-Codex accounting, cache retry, disabled-only overflow, pending session starts during overflow, report
-validation and non-JSON error diagnostics are covered in the
+Codex savings component coverage is described in the
 [detailed test index](../README.md#smart-routing-savings).
-Overflow preserves complete totals only when all lost events were disabled.
-Positive cache writes with no served model suppress earlier savings.
-Component cases cap custom metadata so it leaves time to fetch fast hosted rates during
-startup. App-server requests share a timeout; interactive background requests can finish
-after the launch wait and clear its failure stamp. These cases make no live network requests.
-Cache-copy and prompt-route component cases preserve retryable custom-price invalidations
-across launches during a rates outage; live cache invalidation is not covered here.
-Numeric UC namespaces retain distinct prices and costs in component tests, which also
-reject older ambiguous price caches. Deferred child errors preserve the routing state
-when received: disabled errors leave prior totals intact; enabled or unknown errors suppress them.
-Deferred settings that conflict with a late spawn receipt suppress both the footer
-and usage report, including after repeated receipts; matching settings preserve exact costs.
-Metadata from unknown threads leaves known costs visible in both surfaces until
-usage arrives; those usage events still require attribution before totals are shown.
 These component tests use controlled native events. CUJ7 separately requires a
 completed native task with a custom main model, hosted children, correlated gateway
 responses and a readable usage report; see the [CUJ guide](../e2e_cuj/README.md).

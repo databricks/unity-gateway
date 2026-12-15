@@ -1,6 +1,5 @@
 """Smart-routing CUJ: execute once, then report each contract assertion separately."""
 
-import hashlib
 import json
 import re
 from contextlib import contextmanager
@@ -45,6 +44,7 @@ from .helpers.evidence import (
     SessionEvidence,
     SessionObservation,
     assert_inference_evidence,
+    assert_subagent_routing_evidence,
     canonical_model,
     claude_file_task,
     completed_codex_usage_reports,
@@ -1003,24 +1003,11 @@ class TestCujSmartRouting(BaseCujTest):
                 }
                 assert completed_children, (agent, children.keys())
                 decisions = read_jsonl(decisions_path)[decision_count:]
-                task_field = "task_sha256" if agent == CODEX else "task_name"
-                decision_tasks = {decision[task_field] for decision in decisions}
                 requests = recorder.requests_after(checkpoint)
-                routes = []
-                for request in requests:
-                    if request.path != ROUTING_PATH:
-                        continue
-                    prompt = request.payload.get("task", {}).get("prompt")
-                    if not isinstance(prompt, str):
-                        continue
-                    key = (
-                        hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-                        if agent == CODEX
-                        else prompt
-                    )
-                    if key in decision_tasks:
-                        routes.append(request)
-                assert bool(routes) == subagent_routed, (agent, routes)
+                routed_requests = assert_subagent_routing_evidence(
+                    recorder, requests, agent, decisions
+                )
+                assert bool(routed_requests) == subagent_routed, (agent, routed_requests)
                 if subagent_routed:
                     assert_subagent_routed(
                         session,
@@ -1028,42 +1015,30 @@ class TestCujSmartRouting(BaseCujTest):
                         child_task,
                         decision_ids={decision["decision_id"] for decision in decisions},
                     )
-                    route_prompt = routes[0].payload["task"]["prompt"]
-                    assert isinstance(route_prompt, str) and route_prompt.strip()
                     if agent == CLAUDE:
-                        assert child_task.filename in route_prompt
-                    response = recorder.response_for(routes[0])
-                    assert response.status_code == 200
-                    selections = response.payload["route_selection"]
-                    assert len(selections) == 1
-                    inference = task_inference_request(
-                        requests,
-                        agent,
-                        route_prompt,
-                        after=routes[0].sequence,
-                    )
-                    inference = served_inference_request(recorder, requests, inference, agent)
-                    assert canonical_model(inference.payload["model"]) == canonical_model(
-                        selections[0]["route_option"]["model"]
-                    )
-                    assert routes[0].payload["route_selector"]["router_name"] == launch_recipe
-                    if agent == CODEX:
-                        assert "x-codex-turn-metadata" in inference.headers, (
-                            f"{agent}: missing x-codex-turn-metadata on child inference"
-                        )
-                        child_metadata = json.loads(inference.headers["x-codex-turn-metadata"])
-                        assert child_metadata["agent_name"].startswith("/root/")
-                        assert child_metadata["agent_name"].endswith("__sr_on")
-                        assert "smart_router_recipe_name" not in inference.payload
                         assert (
-                            inference.headers.get("databricks-smart-router-recipe") == launch_recipe
+                            child_task.filename in routed_requests[0][1].payload["task"]["prompt"]
                         )
-                    elif agent == CLAUDE:
-                        child_metadata = inference.payload
-                        assert "databricks-smart-router-recipe" not in inference.headers
-                    else:
-                        raise AssertionError(f"Unsupported agent: {agent}")
-                    assert child_metadata.get("smart_router_recipe_name") == launch_recipe
+                    for _decision, route, inference in routed_requests:
+                        assert route.payload["route_selector"]["router_name"] == launch_recipe
+                        if agent == CODEX:
+                            assert "x-codex-turn-metadata" in inference.headers, (
+                                f"{agent}: missing x-codex-turn-metadata on child inference"
+                            )
+                            child_metadata = json.loads(inference.headers["x-codex-turn-metadata"])
+                            assert child_metadata["agent_name"].startswith("/root/")
+                            assert child_metadata["agent_name"].endswith("__sr_on")
+                            assert "smart_router_recipe_name" not in inference.payload
+                            assert (
+                                inference.headers.get("databricks-smart-router-recipe")
+                                == launch_recipe
+                            )
+                        elif agent == CLAUDE:
+                            child_metadata = inference.payload
+                            assert "databricks-smart-router-recipe" not in inference.headers
+                        else:
+                            raise AssertionError(f"Unsupported agent: {agent}")
+                        assert child_metadata.get("smart_router_recipe_name") == launch_recipe
                 else:
                     assert read_jsonl(decisions_path) == original_decisions
                     assert not any(

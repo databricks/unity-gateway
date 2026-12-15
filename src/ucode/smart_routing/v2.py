@@ -559,9 +559,10 @@ def _savings_billing_models(
     unpriceable services, including services that are missing or access-denied.
     """
     resolved = {}
-    unavailable = {name for name in model_services if not name.startswith("system.ai.")}
+    custom = dict.fromkeys(name for name in model_services if not name.startswith("system.ai."))
+    unavailable = set(custom)
     deadline = time.monotonic() + timeout
-    for name in sorted(unavailable):
+    for name in custom:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             metrics.failure(
@@ -650,10 +651,14 @@ def _refresh_savings_prices(
         if request_timeout is not None:
             # App-server launches have one allowance for both request phases.
             metadata_timeout = min(metadata_timeout, request_timeout / 2)
+        # Spend the bounded metadata allowance on missing prices first. Stable
+        # ordering keeps the selected main first among equally cold services and
+        # lets subsequent launches progress before revalidating warm entries.
+        cached_keys = pricing.read_price_cache_keys(price_cache)
         aliases, unavailable = _savings_billing_models(
             workspace,
             token,
-            model_services,
+            sorted(model_services, key=lambda name: pricing.model_key(name) in cached_keys),
             timeout=metadata_timeout,
         )
         hosted = {name for name in model_services if name.startswith("system.ai.")}
@@ -945,17 +950,18 @@ def _codex_savings_launch(
                 },
                 create_parent=False,
             )
-        services = {service for model in models if (service := _savings_model_service(model))}
+        services = list(
+            dict.fromkeys(service for model in models if (service := _savings_model_service(model)))
+        )
         if interactive:
             # A prompt-route session prices its first turn, so it waits for missing rates.
-            codex_services = sorted(services)
             codex_plan = _prepare_launch_price_refresh(
-                AGENT_CODEX, workspace, codex_services, price_cache
+                AGENT_CODEX, workspace, services, price_cache
             )
             _start_savings_price_refresh(
                 workspace,
                 token,
-                codex_services,
+                services,
                 price_cache,
                 file_writes=file_writes,
                 join_timeout=codex_plan.join_timeout,
@@ -966,11 +972,11 @@ def _codex_savings_launch(
             # prompt, and a POSIX launch execs this process away, so the fetch cannot
             # outlive startup: refresh only what the fresh cache lacks, bounded in time.
             cached = pricing.read_price_cache_keys(price_cache)
-            missing = {service for service in services if pricing.model_key(service) not in cached}
+            missing = [service for service in services if pricing.model_key(service) not in cached]
             if missing:
                 prepared = threading.Thread(
                     target=_refresh_savings_prices,
-                    args=(workspace, token, sorted(missing), price_cache),
+                    args=(workspace, token, missing, price_cache),
                     kwargs={
                         "file_writes": file_writes,
                         "request_timeout": APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS,
@@ -2354,9 +2360,9 @@ def launch_codex(
             session_env_path,
             token,
             [
+                *([root_model] if isinstance(root_model, str) else []),
                 *available_models,
                 start_model,
-                *([root_model] if isinstance(root_model, str) else []),
             ],
             interactive=not app_server_launch,
             file_writes=session_file_writes,

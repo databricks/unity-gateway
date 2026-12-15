@@ -1,6 +1,5 @@
 """CUJ7: model discovery and scoped inference in a dedicated unmanaged workspace."""
 
-import hashlib
 import json
 import os
 import re
@@ -44,10 +43,10 @@ from .helpers.constants import (
     WORKSPACE_POLICY_PATH,
 )
 from .helpers.evidence import (
-    ROUTING_PATH,
     SessionEvidence,
     assert_claude_headless_model,
     assert_inference_evidence,
+    assert_subagent_routing_evidence,
     canonical_model,
     claude_file_task,
     completed_codex_usage_reports,
@@ -483,7 +482,9 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
     @pytest.mark.codex
     @pytest.mark.tui
     @pytest.mark.harness_latest
-    def test_ug_codex_custom_main_smart_router_usage(self, live_session, request_recorder):
+    def test_ug_codex_custom_main_smart_router_usage(
+        self, live_session, request_recorder, monkeypatch
+    ):
         """Scenario: select a custom UC main model, route a file task, then ask for usage.
 
         Expected: the custom GPT parent and a hosted routed child complete the task
@@ -495,12 +496,14 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         session, recorder = live_session, request_recorder
         main = CODEX_LUNA_MODEL_SERVICE
         failure = None
-        previous = session.env.get("SMART_ROUTER_CONFIG_VERSION")
-        previous_tmp = session.env.get("TMPDIR")
         launch_tmp = session.home / "launch-tmp"
         launch_tmp.mkdir()
-        session.env["TMPDIR"] = str(launch_tmp)
-        session.env["SMART_ROUTER_CONFIG_VERSION"] = SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL
+        monkeypatch.setitem(session.env, "TMPDIR", str(launch_tmp))
+        monkeypatch.setitem(
+            session.env,
+            "SMART_ROUTER_CONFIG_VERSION",
+            SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+        )
         try:
             service = self.workspace.api_client.do(
                 "GET", f"/api/2.1/unity-catalog/model-services/{main}"
@@ -562,39 +565,13 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                 )
                 requests = recorder.requests_after(checkpoint)
                 parent_request = task_inference_request(requests, CODEX, task.prompt)
+                parent_request = served_inference_request(recorder, requests, parent_request, CODEX)
                 assert_served(recorder, parent_request, main)
-                for decision in decisions:
+                for decision, _route, inference in assert_subagent_routing_evidence(
+                    recorder, requests, CODEX, decisions
+                ):
                     assert decision["router_model"].startswith("system.ai."), decision
-                    assert canonical_model(decision["requested_model"]) == canonical_model(
-                        decision["router_model"]
-                    ), decision
-                    routes = [
-                        request
-                        for request in requests
-                        if request.path == ROUTING_PATH
-                        and isinstance(task_payload := request.payload.get("task"), dict)
-                        and isinstance(prompt := task_payload.get("prompt"), str)
-                        and hashlib.sha256(prompt.encode()).hexdigest() == decision["task_sha256"]
-                    ]
-                    assert routes, decision
-                    for request in routes:
-                        response = recorder.response_for(request)
-                        assert response.status_code == 200
-                        selections = response.payload["route_selection"]
-                        assert all(
-                            selection["route_option"] in request.payload["route_options"]
-                            for selection in selections
-                        ), selections
-                        assert len(selections) == 1
-                        assert selections[0]["route_option"]["model"] == decision["router_model"]
-                        inference = task_inference_request(
-                            requests,
-                            CODEX,
-                            request.payload["task"]["prompt"],
-                            after=request.sequence,
-                        )
-                        served = served_inference_request(recorder, requests, inference, CODEX)
-                        assert_served(recorder, served, decision["requested_model"])
+                    assert_served(recorder, inference, decision["requested_model"])
                 assert_completed_task_model(session, CODEX, task.value, main)
                 usage_records = {
                     path: len(records) for path, records in agent_sessions(session, CODEX).items()
@@ -637,14 +614,6 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             raise
         finally:
             recorder.record_evidence(session, failure)
-            if previous is None:
-                session.env.pop("SMART_ROUTER_CONFIG_VERSION", None)
-            else:
-                session.env["SMART_ROUTER_CONFIG_VERSION"] = previous
-            if previous_tmp is None:
-                session.env.pop("TMPDIR", None)
-            else:
-                session.env["TMPDIR"] = previous_tmp
 
 
 def _record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, reports):

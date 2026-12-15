@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from abc import ABC, abstractmethod
@@ -452,3 +453,42 @@ def task_inference_request(requests, agent, prompt, *, after=0):
             ):
                 return request
     raise AssertionError("No tool-capable inference request contained the exact task prompt")
+
+
+def assert_subagent_routing_evidence(recorder, requests, agent, decisions):
+    """Correlate every decision with its routing responses and served child requests."""
+    assert agent in {CLAUDE, CODEX}, agent
+    matched = []
+    for decision in decisions:
+        routes = []
+        for request in requests:
+            if request.path != ROUTING_PATH:
+                continue
+            task = request.payload.get("task")
+            prompt = task.get("prompt") if isinstance(task, dict) else None
+            if not isinstance(prompt, str):
+                continue
+            key = hashlib.sha256(prompt.encode()).hexdigest() if agent == CODEX else prompt
+            if key == decision["task_sha256" if agent == CODEX else "task_name"]:
+                routes.append(request)
+        assert routes, decision
+        assert canonical_model(decision["requested_model"]) == canonical_model(
+            decision["router_model"]
+        ), decision
+        for route in routes:
+            prompt = route.payload["task"]["prompt"]
+            assert prompt.strip(), route.payload
+            response = recorder.response_for(route)
+            assert response.status_code == 200
+            selections = response.payload["route_selection"]
+            assert len(selections) == 1, selections
+            selection = selections[0]["route_option"]
+            assert selection in route.payload["route_options"], selections
+            assert selection["model"] == decision["router_model"], decision
+            inference = task_inference_request(requests, agent, prompt, after=route.sequence)
+            inference = served_inference_request(recorder, requests, inference, agent)
+            assert canonical_model(inference.payload["model"]) == canonical_model(
+                selection["model"]
+            )
+            matched.append((decision, route, inference))
+    return matched

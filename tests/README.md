@@ -3110,6 +3110,9 @@ For the native custom-main journey, see
 `test_cuj_evidence.py` retains its report negative controls through the shared reader.
 Its offline HTML and invalid UTF-8 cases verify that CUJ accounting diagnostics
 retain non-JSON gateway errors alongside native usage without waiting for unfinished requests.
+CUJ4 and CUJ7 share decision, routing-response and served-child correlation. Offline
+checks reject missing routes and bad later responses or selections after an earlier success.
+CUJ7 uses the existing native-retry reader for both parent and child inference.
 
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
@@ -3125,6 +3128,8 @@ App-server launches share one timeout allowance across metadata and hosted rates
 Interactive prompt-route launches cap custom metadata at half their wait while keeping
 the background rates request's full timeout. Controlled-clock checks exercise both launch
 paths: metadata that times out leaves time for fast hosted prices before the launch yields.
+Repeated launches with several custom services price the selected main first, then
+make progress on missing prices before revalidating warm entries, within the same budgets.
 `test_claude_smart_routing_v2.py` also checks that rates arriving after the launch stops
 waiting still populate both price caches and clear the temporary failure stamp.
 Trickling metadata and rates can outlast their socket timeouts; a separate launch bound

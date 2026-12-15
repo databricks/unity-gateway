@@ -11,12 +11,14 @@ import pytest
 from tests.e2e_cuj.helpers import tui_request_recorder
 from tests.e2e_cuj.helpers.constants import CLAUDE, CODEX, INFERENCE_PATHS
 from tests.e2e_cuj.helpers.evidence import (
+    ROUTING_PATH,
     BaseCujHelper,
     ClaudeCujHelper,
     CodexCujHelper,
     SessionEvidence,
     assert_claude_headless_model,
     assert_inference_evidence,
+    assert_subagent_routing_evidence,
     canonical_model,
     completed_codex_usage_reports,
     completed_turn,
@@ -856,6 +858,75 @@ def test_cuj_inference_evidence_requires_exact_task_model_schema_and_response(ag
             assert_inference_evidence(
                 recorder, 0, agent, task, model, parent_schema="ug_e2e.models"
             )
+
+
+@pytest.mark.parametrize("agent", [CLAUDE, CODEX])
+@pytest.mark.parametrize("failure", [None, "missing-route", "route-status", "selection"])
+def test_subagent_routing_evidence_checks_each_correlated_request(agent, failure):
+    model = "claude-sonnet-4-6" if agent == CLAUDE else "gpt-6-astra"
+    option = {"model": f"system.ai.{model}"}
+    other = {"model": "system.ai.other"}
+    prompts = ["Read the first task file", "Read the second task file"]
+    decisions = [
+        {
+            "task_name": prompt,
+            "task_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+            "router_model": option["model"],
+            "requested_model": model,
+        }
+        for prompt in prompts
+    ]
+    # Ignore unrelated malformed tasks, but inspect every matching route, including
+    # multiple routes for one decision rather than accepting its first success.
+    requests = [RecordedRequest(0, "POST", ROUTING_PATH, {}, b'{"task": null}')]
+    responses = {}
+    for index, prompt in enumerate([*prompts, prompts[-1]]):
+        route = RecordedRequest(
+            2 * index + 1,
+            "POST",
+            ROUTING_PATH,
+            {},
+            json.dumps({"task": {"prompt": prompt}, "route_options": [option, other]}).encode(),
+        )
+        inference = RecordedRequest(
+            route.sequence + 1,
+            "POST",
+            INFERENCE_PATHS[agent],
+            {},
+            json.dumps(
+                {
+                    "model": model,
+                    "messages" if agent == CLAUDE else "input": [
+                        {"role": "user", "content": prompt}
+                    ],
+                    "tools": [{"name": "read_file"}],
+                }
+            ).encode(),
+        )
+        requests.extend([route, inference])
+        responses[route.sequence] = RecordedResponse(
+            503 if failure == "route-status" and index == 2 else 200,
+            {},
+            json.dumps(
+                {
+                    "route_selection": [
+                        {"route_option": other if failure == "selection" and index == 2 else option}
+                    ]
+                }
+            ).encode(),
+        )
+        responses[inference.sequence] = RecordedResponse(200, {}, b"completed response")
+    if failure == "missing-route":
+        decisions[-1]["task_name"] = "Missing task"
+        decisions[-1]["task_sha256"] = hashlib.sha256(b"Missing task").hexdigest()
+    recorder = SimpleNamespace(response_for=lambda request, **_kwargs: responses[request.sequence])
+    if failure is None:
+        matched = assert_subagent_routing_evidence(recorder, requests, agent, decisions)
+        assert {route.sequence for _, route, _ in matched} == {1, 3, 5}
+        assert {inference.sequence for _, _, inference in matched} == {2, 4, 6}
+    else:
+        with pytest.raises(AssertionError):
+            assert_subagent_routing_evidence(recorder, requests, agent, decisions)
 
 
 @pytest.mark.parametrize("failure", [None, "model", "tokens", "error", "side_model"])
