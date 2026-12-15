@@ -404,7 +404,9 @@ traffic default.
 Region- and provider-prefixed GPT targets reuse native metadata and deduplicate with unprefixed destinations;
 component checks cover fallbacks, missing GPT metadata, and preserved incompatibility errors.
 Dotted Bedrock GPT IDs and provider-qualified targets retain their request IDs while reusing
-native context/reasoning metadata; three-part custom service names still require destination lookup.
+native context/reasoning metadata, with or without dotted model versions. Explicit OpenAI
+provider prefixes are recognized; three-part custom services, including GPT-named services
+with dotted versions, still require destination lookup.
 Selected-credential lookup uses controlled time; the separate deadline case advances it
 to verify that exhausted lookups do not run.
 Manual live validation on 2026-11-18 used a separate arclet, the `eng-ml-inference` profile,

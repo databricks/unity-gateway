@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -73,7 +74,17 @@ _HOSTED_DEFAULTS = {
 
 
 def _model_key(slug: str) -> str:
-    if "/" in slug or len(slug.split(".", 3)) == 4:
+    namespace = re.split(r"\.(?!\d)", slug)[:-1]
+    is_provider_model = (
+        len(namespace) >= 3
+        or namespace == ["openai"]
+        or (
+            len(namespace) == 2
+            and namespace[0] in {"us", "eu", "global"}
+            and namespace[1] == "openai"
+        )
+    )
+    if "/" in slug or is_provider_model:
         bare = bare_model_name(slug)
         if bare.startswith("gpt-"):
             slug = bare

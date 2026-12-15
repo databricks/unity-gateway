@@ -106,7 +106,12 @@ def test_provider_labels_keep_dotted_versions_and_full_slugs(bundled):
         "us.openai.gpt-5.6-sol",
         "eu.openai.gpt-5.6-sol",
         "global.openai.gpt-5.6-sol",
+        "us.openai.gpt-5-6-sol",
+        "eu.openai.gpt-5-6-sol",
+        "global.openai.gpt-5-6-sol",
+        "openai.gpt-5.6-sol",
         "main.team.provider.gpt-5.6-sol",
+        "main.team.provider.gpt-5-6-sol",
         "main.team.provider.us.openai.gpt-5.6-sol",
     ],
 )
@@ -119,8 +124,11 @@ def test_provider_qualified_gpt_uses_native_metadata(bundled, name):
     assert model["base_instructions"] == bundled[1]["base_instructions"]
 
 
-def test_gpt_named_custom_service_does_not_infer_destination(bundled):
-    name = "main.team.gpt-5-6-sol"
+@pytest.mark.parametrize(
+    "name",
+    ["main.team.gpt-5-6-sol", "main.team.gpt-5.6-sol", "main.openai.gpt-5.6-sol"],
+)
+def test_gpt_named_custom_service_does_not_infer_destination(bundled, name):
     model = catalog.build_codex_catalog(bundled, [name])["models"][0]
 
     assert model["slug"] == name
@@ -143,6 +151,8 @@ def test_only_selected_gpt_models_get_hidden_routing_aliases(bundled):
         "system.ai.gpt-99",
         "databricks-gpt-99",
         "eu/gpt-99",
+        "us.openai.gpt-99",
+        "openai.gpt-99",
         "main.team.provider.us.openai.gpt-99",
     ],
 )
@@ -254,6 +264,8 @@ def test_destination_identity_overrides_misleading_gpt_service_name(bundled, tar
         "system.ai.databricks-gpt-6-astra",
         "databricks-gpt-6-astra",
         "eu/gpt-6-astra",
+        "us.openai.gpt-6-astra",
+        "openai.gpt-6-astra",
         "main.team.provider.us.openai.gpt-6-astra",
     ],
 )
@@ -273,6 +285,8 @@ def test_destination_model_resource_uses_native_metadata(bundled, target):
         "gpt-6-astra",
         "eu/gpt-6-astra",
         "openai/gpt-6-astra",
+        "us.openai.gpt-6-astra",
+        "openai.gpt-6-astra",
         "main.team.provider.us.openai.gpt-6-astra",
     ],
 )
