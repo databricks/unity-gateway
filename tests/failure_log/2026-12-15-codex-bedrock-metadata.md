@@ -13,3 +13,5 @@ Review caught version dots being counted as namespace separators. Twelve added
 cases failed against the initial patch, covering custom services with dotted
 versions and explicit OpenAI provider prefixes with undotted model versions.
 Namespace matching now ignores version dots and recognizes provider prefixes.
+Four additional cases caught omitted APAC/Australia/Japan and mixed-case
+prefixes; these now match the region prefixes already recognized by pricing.

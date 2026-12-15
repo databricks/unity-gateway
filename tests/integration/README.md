@@ -327,8 +327,8 @@ Region- and provider-prefixed GPT destination and fallback metadata have compone
 the prefix normalization has not been validated through live inference.
 Dotted Bedrock GPT IDs and provider-qualified targets are included in those component checks,
 with native context/reasoning metadata and unchanged request IDs, with or without dotted
-model versions. Three-part custom services with dotted versions retain generic defaults
-until destination lookup. Live Bedrock validation is pending.
+model versions. Three-part custom services, including GPT-named ones with or without dotted
+versions, retain generic defaults until destination lookup. Live Bedrock validation is pending.
 
 `../test_agent_codex.py::TestCodexManagedConfig` covers managed catalog backup and rollback with
 real backup/revert logic and temporary-file privileged writers: a second user's configure/revert,

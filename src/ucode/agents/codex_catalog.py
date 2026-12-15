@@ -74,13 +74,13 @@ _HOSTED_DEFAULTS = {
 
 
 def _model_key(slug: str) -> str:
-    namespace = re.split(r"\.(?!\d)", slug)[:-1]
+    namespace = re.split(r"\.(?!\d)", slug.lower())[:-1]
     is_provider_model = (
         len(namespace) >= 3
         or namespace == ["openai"]
         or (
             len(namespace) == 2
-            and namespace[0] in {"us", "eu", "global"}
+            and namespace[0] in {"us", "eu", "apac", "au", "jp", "global"}
             and namespace[1] == "openai"
         )
     )
