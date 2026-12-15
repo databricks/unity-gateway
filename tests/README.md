@@ -2790,6 +2790,16 @@ uses an isolated native-command seam; on/off never repair catalogs. The Windows-
 executes generated hooks through real cmd.exe with spaces and shell metacharacters in paths. Native macOS/Windows
 inference and rendering remain separate live checks; no local pass establishes those outcomes.
 
+Managed Desktop coverage adds policy-trusted requirements for MDM and local shared
+administrator configure, per-user profile resolution, workspace binding, on/off without
+policy removal, old-user-handler migration and duplicate-route suppression. User sources
+cannot claim managed status. Published-config tests retain foreign admin hooks and check
+repeat setup, shared-runtime and version eligibility, while user-only approval tests stay
+unchanged. A native Codex 0.177.4 check in an isolated Linux container loaded generated
+requirements as one enabled, managed, policy-trusted handler without a trust hash or
+approval; its generated command executed successfully. This is configuration/native-hook
+evidence, not macOS MDM enrollment, Desktop UI or inference evidence.
+
 `test_codex_hook_approval.py` covers the interactive default-No review, exact native
 handler/key/hash approval, verification, changed/foreign/disabled handlers, and
 noninteractive/unavailable fallbacks with controlled native API responses. It never

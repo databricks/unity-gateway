@@ -25,6 +25,126 @@ PARENT = "system.ai.gpt-6-1-sol"
 CHILD = "system.ai.kimi-k3-1-pro"
 
 
+@pytest.fixture
+def managed_device(device, monkeypatch):
+    requirements = device.root / "requirements.toml"
+    monkeypatch.setattr(managed_files, "CODEX_SYSTEM_REQUIREMENTS_PATH", requirements)
+    monkeypatch.setattr(config_io, "APP_DIR", device.root / "ug-user")
+    monkeypatch.setattr(
+        desktop.workspace, "workspace_id_args", lambda host: ["--workspace-id", "123"]
+    )
+
+    def install():
+        group = desktop.managed_group(WS)
+        requirements.write_text(tomlkit.dumps({"hooks": {"PreToolUse": [group]}}))
+        return group
+
+    return device, install
+
+
+def test_managed_on_off_preserves_policy_and_never_requests_approval(managed_device, monkeypatch):
+    device, install = managed_device
+    assert command("on").exit_code == 0
+    foreign = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo user"}]}
+    path = desktop.hooks_path()
+    document = read_hooks()
+    document["hooks"]["PreToolUse"].append(foreign)
+    path.write_text(json.dumps(document))
+    group = install()
+    policy = managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH.read_bytes()
+    monkeypatch.setattr(
+        cli, "_stdin_is_interactive", lambda: pytest.fail("managed hook needs no approval")
+    )
+
+    assert desktop.status(device.state) == (True, True)
+    result = command("on")
+    assert result.exit_code == 0, result.output
+    assert read_hooks()["hooks"]["PreToolUse"] == [foreign]
+    assert desktop.installed_group() == group
+    for action, enabled in (("off", False), ("on", True), ("off", False)):
+        result = command(action)
+        assert result.exit_code == 0, result.output
+        assert desktop.status(device.state) == (enabled, True)
+        assert managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH.read_bytes() == policy
+
+
+def test_managed_hook_routes_without_user_setup_and_honors_off(managed_device, routed, monkeypatch):
+    device, install = managed_device
+    group = install()
+    system = device.root / "system-config.toml"
+    user = device.home / "config.toml"
+    system.write_bytes(user.read_bytes())
+    user.unlink()
+    monkeypatch.setattr(desktop, "codex_system_config_path", lambda: system)
+    monkeypatch.setattr(cli, "load_state", lambda: {})
+    policy = device.root / "machine-policy.json"
+    monkeypatch.setattr(managed_config, "MANAGED_CONFIG_PATH", policy)
+    policy.write_text(
+        json.dumps(
+            {
+                "workspace": desktop.workspace.workspace_key(WS, "123"),
+                "config": {
+                    "enabled_agents": [
+                        {
+                            "agent": "CODING_AGENT_CODEX",
+                            "config": {"models": {"model_services": [PARENT, CHILD]}},
+                        }
+                    ]
+                },
+            }
+        )
+    )
+    tokens = []
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *args: tokens.append(args) or "synthetic-token"
+    )
+    argv = shlex.split(group["hooks"][0]["command"])
+    result = invoke(payload(device), argv)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["model"] == CHILD
+    assert tokens == [(WS, None, False)]
+    assert len(routed) == 1
+    assert command("off").exit_code == 0
+    assert invoke(payload(device), argv).stdout == ""
+    assert len(routed) == 1
+
+
+def test_managed_hook_supersedes_old_user_handler_without_double_routing(managed_device, routed):
+    device, install = managed_device
+    old_argv = installed_argv()
+    group = install()
+    assert invoke(payload(device), old_argv).stdout == ""
+    assert routed == []
+    assert invoke(payload(device), shlex.split(group["hooks"][0]["command"])).exit_code == 0
+    assert len(routed) == 1
+
+
+def test_managed_hook_rejects_another_workspace_before_auth(managed_device, routed, monkeypatch):
+    device, install = managed_device
+    group = install()
+    device.state["workspace"] = "https://other.example"
+    config_path = device.home / "config.toml"
+    settings = tomlkit.parse(config_path.read_text())
+    settings["model_providers"]["Databricks"]["base_url"] = (
+        "https://other.example/ai-gateway/codex/v1"
+    )
+    config_path.write_text(tomlkit.dumps(settings))
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *args: pytest.fail("wrong workspace authenticated")
+    )
+    assert invoke(payload(device), shlex.split(group["hooks"][0]["command"])).stdout == ""
+    assert routed == []
+
+
+def test_user_hook_cannot_claim_managed_source(managed_device):
+    device, _ = managed_device
+    group = desktop.managed_group(WS)
+    desktop.hooks_path().write_text(json.dumps({"hooks": {"PreToolUse": [group]}}))
+    assert desktop.managed_binding() is None
+    assert desktop.status(device.state) == (False, False)
+    assert invoke(payload(device), shlex.split(group["hooks"][0]["command"])).stdout == ""
+
+
 def command(action, *flags):
     return CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", action, *flags])
 
@@ -38,7 +158,10 @@ def installed_argv():
 
 
 def invoke(payload, argv=None):
-    return CliRunner().invoke(cli.app, (argv or installed_argv())[3:], input=json.dumps(payload))
+    args = argv or installed_argv()
+    return CliRunner().invoke(
+        cli.app, args[args.index("codex-router-hook") :], input=json.dumps(payload)
+    )
 
 
 def payload(device, *, parent="gpt-6.1-sol", version="v2", tool="collaborationspawn_agent"):

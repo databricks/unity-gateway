@@ -84,9 +84,13 @@ def routing_catalog_entries(catalog: dict) -> list[dict]:
     return entries
 
 
-def enable_code_mode_collaboration(catalog: dict) -> None:
+def enable_code_mode_collaboration(catalog: dict, *, only_native_v2: bool = False) -> None:
     """Expose native collaboration to code mode without changing model protocols."""
     for model in routing_catalog_entries(catalog):
+        if only_native_v2 and not (
+            model.get("multi_agent_version") == "v2" and model.get("tool_mode") == "code_mode_only"
+        ):
+            continue
         model["multi_agent_tools_in_code_mode"] = True
 
 

@@ -3463,17 +3463,24 @@ def codex_desktop_smart_routing_cmd(
             print_note(
                 f"Codex Desktop routing preference: {'on' if status.enabled else 'off'}. "
                 f"Binding: {'current' if status.current else 'absent, edited, or stale; run on again'}. "
-                "Native approval is not checked."
+                + (
+                    "Hook is trusted by managed policy."
+                    if codex_routing.managed_binding() is not None
+                    else "Native approval is not checked."
+                )
             )
-            if status.enabled:
+            if status.enabled and codex_routing.managed_binding() is None:
                 print_note(approval_guidance)
         elif action == "on":
             codex_routing.configure(load_state())
-            from ucode.agents.desktop.codex_hook_approval import approve_hook
+            if codex_routing.managed_binding() is not None:
+                print_success("Codex Desktop routing enabled. Hook is trusted by managed policy.")
+            else:
+                from ucode.agents.desktop.codex_hook_approval import approve_hook
 
-            print_success("Codex Desktop routing hook installed.")
-            if not (_stdin_is_interactive() and approve_hook()):
-                print_note(approval_guidance)
+                print_success("Codex Desktop routing hook installed.")
+                if not (_stdin_is_interactive() and approve_hook()):
+                    print_note(approval_guidance)
             print_note("Restart Desktop and start a fresh conversation.")
         else:
             if codex_routing.remove():

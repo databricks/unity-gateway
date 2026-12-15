@@ -1,5 +1,34 @@
 # Codex Desktop subagent routing
 
+## Managed installation
+
+With Smart Routing enabled in the workspace's agent configuration, MDM's
+`ug configure --global --mdm` installs UG's hook in native `requirements.toml`.
+Codex trusts that managed source by policy; users do not approve this hook.
+An administrator running `ug configure --global` locally gets the same behavior.
+This requires Codex 0.177.4 or newer and a shared UG/Python installation, as supplied
+by the MDM scripts. A user-home installation is not installed as a system hook.
+Provider-service and model-location configurations retain the limitations below.
+
+The managed command resolves the developer's own authentication and native catalog
+when it runs, without referring to MDM's root-account home or profile. Configure
+prepares the machine catalog, preserving explicit model restrictions. Unrestricted
+managed installs retain bundled models. No trust hashes or bypass flags are written.
+
+Managed hooks remain installed when a user runs `ug codex-desktop-smart-routing off`;
+a per-user, workspace-scoped preference disables routing. On re-enables it without
+approval. User configure removes unchanged UG user hooks superseded by the managed
+source; retained user hooks cannot also route. Other hooks and edited handlers stay
+untouched and retain their own native approval requirements.
+
+Native Codex 0.177.4 was checked in an isolated Linux container against generated
+requirements: it reports one enabled UG handler with `isManaged: true` and
+`trustStatus: managed`, with no warnings, errors or user approval. The generated
+command also executes successfully. This does not establish macOS MDM enrollment
+or a live Desktop inference run.
+
+## User installation
+
 Configure Codex for your chosen workspace/profile, then enable routing:
 
 ```bash
@@ -12,7 +41,7 @@ gateway configurations receive a Desktop catalog, including when no static model
 was selected. Unrestricted catalogs retain the native bundled menu; static managed
 lists stay restrictive, and routing only offers configured workspace candidates.
 GPT v2 models keep their native protocol/tool mode and expose collaboration
-to code mode. Configure does not enable routing or approve hooks.
+to code mode. Without a managed hook, configure does not enable routing or approve hooks.
 The user CLI catalog retains native metadata. UG-owned machine-wide catalogs also
 expose collaboration, because native managed settings take precedence over the
 Desktop reference; their exact admin model restrictions remain unchanged.
@@ -56,10 +85,10 @@ ug codex-desktop-smart-routing status
 ug codex-desktop-smart-routing off
 ```
 
-The installed, unchanged hook is the opt-in. Off removes it while preserving other
+For a user installation, the installed, unchanged hook is the opt-in. Off removes it while preserving other
 hooks. Edited handlers remain on disk but cannot route. On refuses conflicting edits
 or older handlers; remove those manually before enabling again. There is no separate
-preference database, catalog backup, or specialized diagnostic command. Status checks
+preference database for user-installed hooks, catalog backup, or specialized diagnostic command. Status checks
 hook presence and stale configuration, not native trust or inference. Routing commands
 are user-only and accept neither `--user` nor `--global`; root `ug --dry-run ...` makes
 no changes. Revert includes hook cleanup. Unreadable or symlinked hook files are

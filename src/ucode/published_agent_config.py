@@ -266,6 +266,19 @@ def _codex_identity(entry: dict) -> dict:
     return {"command": entry.get("command")}
 
 
+def _codex_desktop_routing_enabled(manifest: dict) -> bool:
+    eligible = (
+        "smart_routing" in agent_features(manifest, "codex")
+        and not managed_provider_service(manifest, "codex")
+        and not managed_unity_catalog_location(manifest, "codex")
+        and not managed_files.per_user_paths([sys.executable])
+    )
+    if not eligible:
+        return False
+    version = codex_agent._parse_version(agent_version("codex"))
+    return version is not None and version >= (0, 177, 4)
+
+
 def codex_requirements_ug_values(
     manifest: dict,
     workspace: str,
@@ -317,6 +330,16 @@ def codex_requirements_ug_values(
             ug_mcp[codex_statusline.SERVER_NAME] = {"identity": {"command": sys.executable}}
         if ug_mcp:
             values["mcp_servers"] = ug_mcp
+    if (
+        include_provider
+        and not provider
+        and not parent_schema
+        and _codex_desktop_routing_enabled(manifest)
+    ):
+        from ucode.agents.desktop import codex_routing
+
+        settings = _native(_agent_entry(manifest, "codex"), "codex", "config")
+        values["hooks"] = {"PreToolUse": [codex_routing.managed_group(workspace, settings)]}
     return values
 
 
@@ -881,11 +904,16 @@ def plan_agents(
             )
             machine_catalog = codex_machine_catalog_path()
             static = _codex_static_models(manifest)
-            catalog_path = machine_catalog if static else None
-            if static:
+            desktop_routing = _codex_desktop_routing_enabled(manifest)
+            catalog_path = machine_catalog if static or desktop_routing else None
+            if catalog_path is not None:
                 try:
                     catalog = prepare_codex_catalog(
-                        codex_agent.SPEC["binary"], static, workspace=workspace, get_token=get_token
+                        codex_agent.SPEC["binary"],
+                        static or [],
+                        workspace=workspace,
+                        get_token=get_token,
+                        **({"include_bundled": True} if not static else {}),
                     )
                 except RuntimeError as exc:
                     # An admin often deploys ug before Codex; the list then reaches Codex only
@@ -897,6 +925,10 @@ def plan_agents(
                         "the list."
                     )
                 else:
+                    if desktop_routing:
+                        from ucode.agents.codex_catalog import enable_code_mode_collaboration
+
+                        enable_code_mode_collaboration(catalog, only_native_v2=True)
                     # The catalog before the config.toml that names it, so Codex never reads a
                     # reference to a missing file.
                     plan.files[machine_catalog] = json.dumps(catalog, indent=2) + "\n"

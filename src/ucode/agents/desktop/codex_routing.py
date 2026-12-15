@@ -20,7 +20,7 @@ from typing import BinaryIO, NamedTuple
 
 import tomlkit
 
-from ucode import config_io, managed_config, workspace
+from ucode import config_io, managed_config, managed_files, workspace
 from ucode.codex_config import ModelVisibility, catalog_slugs, codex_managed_config_path
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import build_tool_base_url
@@ -89,7 +89,17 @@ def _write_hooks(document: dict, before: bytes | None) -> None:
 
 def _native_config(home: Path) -> dict:
     effective: dict = {}
-    for path in (codex_system_config_path(), home / "config.toml", codex_managed_config_path()):
+    requirements = (
+        managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
+        if managed_files.current_os() in (managed_files.OS.LINUX, managed_files.OS.MACOS)
+        else None
+    )
+    for path in (
+        codex_system_config_path(),
+        home / "config.toml",
+        codex_managed_config_path(),
+        requirements,
+    ):
         if path is None or not path.is_file():
             continue
         try:
@@ -191,9 +201,9 @@ def _spawn_tool_names(settings: dict) -> tuple[str, ...]:
     return legacy if namespace == "multi_agent_v1" else (*legacy, namespace + "spawn_agent")
 
 
-def _configuration(state: dict) -> dict:
+def _configuration(state: dict, *, managed: bool = False) -> dict:
     home = hooks_path().parent
-    connected = bool(state.get("workspace") and state_cli_profile(state))
+    connected = bool(state.get("workspace") and (managed or state_cli_profile(state)))
     settings = _native_config(home) if connected else {}
     if not _provider_matches(settings, state):
         raise RuntimeError(
@@ -230,7 +240,12 @@ def _configuration(state: dict) -> dict:
             ]
         }
     )
-    models = [model for model in _catalog_candidates(state) if codex_model_id(model) in native]
+    candidates = _catalog_candidates(state)
+    if managed and not candidates:
+        candidates = [
+            "system.ai." + model.replace(".", "-") for model in native if model.startswith("gpt-")
+        ]
+    models = [model for model in candidates if codex_model_id(model) in native]
     if not models:
         raise RuntimeError(
             "No configured models match the native catalog. Reconfigure Codex first."
@@ -259,6 +274,7 @@ def _configuration(state: dict) -> dict:
 def _hook_group(binding: dict) -> dict:
     argv = [
         binding["python"],
+        *(["-I"] if binding.get("managed") is True else []),
         "-m",
         "ucode.cli",
         "codex-router-hook",
@@ -268,9 +284,9 @@ def _hook_group(binding: dict) -> dict:
         json.dumps(binding, separators=(",", ":")),
         "--host",
         binding["workspace"],
-        "--profile",
-        binding["profile"],
     ]
+    if binding.get("profile"):
+        argv += ["--profile", binding["profile"]]
     if binding.get("workspace_id"):
         argv += ["--workspace-id", binding["workspace_id"]]
     script = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
@@ -306,6 +322,8 @@ def _mentions_routing(group: object) -> bool:
 def _owned_binding(group: dict) -> dict | None:
     try:
         argv = shlex.split(group["hooks"][0]["command"])
+        if len(argv) > 1 and argv[1] == "-I":
+            argv = [argv[0], *argv[2:]]
         if len(argv) < 8 or argv[1:7] != [
             "-m",
             "ucode.cli",
@@ -322,9 +340,82 @@ def _owned_binding(group: dict) -> dict | None:
 
 
 def _installed_binding() -> dict | None:
+    managed = managed_binding()
+    if managed is not None:
+        return managed
     document, _ = _read_hooks()
     groups = [group for group in _groups(document) if _mentions_routing(group)]
-    return _owned_binding(groups[0]) if len(groups) == 1 else None
+    binding = _owned_binding(groups[0]) if len(groups) == 1 else None
+    return binding if binding is not None and binding.get("managed") is not True else None
+
+
+def managed_group(host: str, settings: dict | None = None) -> dict:
+    selectors = workspace.workspace_id_args(host)
+    return _hook_group(
+        {
+            "managed": True,
+            "python": os.path.abspath(sys.executable),
+            "workspace": workspace.split_workspace_key(host)[0],
+            "workspace_id": selectors[1] if selectors else None,
+            "tools": list(_spawn_tool_names(settings or {})),
+            "enabled_since": 0,
+        }
+    )
+
+
+def managed_binding() -> dict | None:
+    paths = {codex_system_config_path(), codex_managed_config_path()}
+    if managed_files.current_os() in (managed_files.OS.LINUX, managed_files.OS.MACOS):
+        paths.add(managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH)
+    bindings = []
+    for path in paths:
+        if path is None or not path.is_file():
+            continue
+        document = tomlkit.parse(path.read_text(encoding="utf-8-sig")).unwrap()
+        for group in _groups(document):
+            binding = _owned_binding(group) if isinstance(group, dict) else None
+            if binding is not None and binding.get("managed") is True:
+                bindings.append(binding)
+    if len(bindings) > 1:
+        raise RuntimeError(
+            "Multiple managed UG routing hooks are installed; ask your administrator to reconcile them."
+        )
+    return bindings[0] if bindings else None
+
+
+def _managed_state(state: dict, binding: dict) -> dict:
+    if state.get("workspace") and workspace.state_workspace_key(state) == workspace.workspace_key(
+        binding["workspace"], binding.get("workspace_id")
+    ):
+        return state
+    return {
+        "workspace": binding["workspace"],
+        "workspace_id": binding.get("workspace_id"),
+    }
+
+
+def _managed_enabled(binding: dict) -> bool:
+    path = config_io.APP_DIR / "codex-desktop-routing.json"
+    raw = _read_bytes(path)
+    preference = json.loads(raw) if raw is not None else {}
+    if not isinstance(preference, dict):
+        return False
+    return (
+        preference.get(
+            workspace.workspace_key(binding["workspace"], binding.get("workspace_id")), True
+        )
+        is True
+    )
+
+
+def _set_managed_enabled(binding: dict, enabled: bool) -> None:
+    path = config_io.APP_DIR / "codex-desktop-routing.json"
+    raw = _read_bytes(path)
+    preference = json.loads(raw) if raw is not None else {}
+    if not isinstance(preference, dict):
+        raise RuntimeError("Cannot update malformed Codex Desktop routing preferences.")
+    preference[workspace.workspace_key(binding["workspace"], binding.get("workspace_id"))] = enabled
+    config_io.atomic_write_json(path, preference)
 
 
 def installed_group() -> dict | None:
@@ -340,6 +431,16 @@ def status(state: dict | None = None) -> RoutingStatus:
     installed = _installed_binding()
     if installed is None:
         return RoutingStatus(False, False)
+    if installed.get("managed") is True:
+        try:
+            enabled = _managed_enabled(installed)
+        except (OSError, RuntimeError, ValueError):
+            return RoutingStatus(False, False)
+        try:
+            _configuration(_managed_state(state or {}, installed), managed=True)
+            return RoutingStatus(enabled, True)
+        except (OSError, RuntimeError, ValueError):
+            return RoutingStatus(enabled, False)
     try:
         current = state is None or all(
             installed.get(key) == value
@@ -358,6 +459,12 @@ def _binding_configuration(configuration: dict) -> dict:
 
 def configure(state: dict) -> None:
     if config_io.is_dry_run() or machine_wide_only():
+        return
+    managed = managed_binding()
+    if managed is not None:
+        _configuration(_managed_state(state, managed), managed=True)
+        migrate_user_hook()
+        _set_managed_enabled(managed, True)
         return
     configuration = _binding_configuration(_configuration(state))
     with _locked():
@@ -388,6 +495,18 @@ def configure(state: dict) -> None:
 
 
 def remove() -> bool:
+    if config_io.is_dry_run() or machine_wide_only():
+        return False
+    managed = managed_binding()
+    if managed is not None:
+        enabled = _managed_enabled(managed)
+        migrate_user_hook()
+        _set_managed_enabled(managed, False)
+        return enabled
+    return migrate_user_hook()
+
+
+def migrate_user_hook() -> bool:
     if config_io.is_dry_run() or machine_wide_only() or not hooks_path().exists():
         return False
     with _locked():
@@ -454,15 +573,20 @@ def runtime_configuration(payload: dict, state: dict, binding: dict | None = Non
     binding = binding or installed
     if binding is None or installed != binding:
         return None
+    managed = binding.get("managed") is True
+    if managed:
+        if not _managed_enabled(binding):
+            return None
+        state = _managed_state(state, binding)
     metadata, context = _session_context(payload, hooks_path().parent)
     if metadata.get("originator") != "Codex Desktop":
         return None
-    configuration = _configuration(state)
-    if any(
+    configuration = _configuration(state, managed=managed)
+    if not managed and any(
         binding.get(key) != value for key, value in _binding_configuration(configuration).items()
     ):
         return None
-    if payload.get("tool_name") not in binding["tools"]:
+    if payload.get("tool_name") not in configuration["tools"]:
         return None
     if (
         metadata.get("model_provider") != "Databricks"
@@ -518,10 +642,10 @@ def route_hook(
         if current is None:
             return None
         native = current["native_models"]
-        host = configuration["workspace"]
-        if configuration.get("workspace_id"):
-            workspace.pin(host, configuration["workspace_id"])
-        token = token_loader(host, configuration["profile"], configuration["use_pat"])
+        host = current["workspace"]
+        if current.get("workspace_id"):
+            workspace.pin(host, current["workspace_id"])
+        token = token_loader(host, current["profile"], current["use_pat"])
         if not token:
             return None
         return route_pre_tool_use(

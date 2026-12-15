@@ -811,12 +811,7 @@ def write_tool_config(
 
     if desktop_gateway and catalog is not None:
         catalog = copy.deepcopy(catalog)
-        for model in catalog["models"]:
-            if (
-                model.get("multi_agent_version") == "v2"
-                and model.get("tool_mode") == "code_mode_only"
-            ):
-                model["multi_agent_tools_in_code_mode"] = True
+        enable_code_mode_collaboration(catalog, only_native_v2=True)
     tracing = bool(state.get("codex_otel_tracing"))
     include_provider = not (relay_compatible or desktop_model_service_relay)
     requirements_passthrough: SettingsPassthrough | None = None
@@ -891,6 +886,10 @@ def write_tool_config(
             sync_app_model_catalog(desktop_catalog, path=_desktop_catalog_path())
         else:
             detach_app_model_catalog(path=_desktop_catalog_path())
+        from ucode.agents.desktop import codex_routing
+
+        if codex_routing.managed_binding() is not None:
+            codex_routing.migrate_user_hook()
     _sync_desktop_tracing(workspace if tracing else None)
     return state
 

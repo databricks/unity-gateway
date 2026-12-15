@@ -1,5 +1,11 @@
 # Deploy Unity Gateway with MDM
 
+When the published configuration enables Codex Smart Routing, shared installs with
+Codex 0.177.4 or newer provision the Desktop routing hook through native managed
+requirements. Codex trusts this hook by policy, so it needs no user approval.
+Local administrator `ug configure --global` uses the same path. User-only installs
+retain the explicit approval prompt. See [Codex Desktop routing](../../docs/codex-desktop-smart-routing.md).
+
 Use mobile device management (MDM) to install Unity Gateway on a pilot device, apply the
 workspace's coding-agent configuration, and let developers sign in with their own accounts.
 The provisioning scripts install the latest Unity Gateway release from PyPI by default.
