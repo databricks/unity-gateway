@@ -66,9 +66,12 @@ from ucode.databricks import (
     AnthropicModelCatalog,
     build_auth_token_argv,
     fetch_endpoint_rates,
+    get_model_service,
     list_anthropic_model_catalog,
     list_anthropic_models,
+    looks_like_definitive_auth_failure,
     maybe_add_gpt_1m_suffix,
+    model_service_destination_models,
 )
 from ucode.launcher import exec_or_spawn
 from ucode.managed_files import published_agent_config_used
@@ -547,6 +550,73 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
     return sorted(services)
 
 
+def _savings_billing_models(
+    workspace: str, token: str, model_services: list[str], *, timeout: float = 10
+) -> tuple[dict[str, str], set[str]]:
+    """Resolve custom services only when all destinations share one hosted billing model.
+
+    Called inside the price-refresh worker. Names alone cannot establish a custom
+    service's prices. Return retryable failures separately from answered but
+    unpriceable services, including services that are missing or access-denied.
+    """
+    resolved = {}
+    custom = dict.fromkeys(name for name in model_services if not name.startswith("system.ai."))
+    unavailable = set(custom)
+    deadline = time.monotonic() + timeout
+    for name in custom:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            metrics.failure(
+                metrics.SAVINGS_PRICE_REFRESH_OPERATION,
+                "model service lookup timed out",
+                continued_with_fallback=True,
+                workspace=workspace,
+            )
+            break
+        service, reason = get_model_service(name, workspace, token, timeout=remaining)
+        if reason is not None or service is None:
+            metrics.failure(
+                metrics.SAVINGS_PRICE_REFRESH_OPERATION,
+                reason or "model service lookup failed",
+                continued_with_fallback=True,
+                workspace=workspace,
+            )
+            if (
+                reason is not None
+                and re.match(r"HTTP (403|404)\b", reason)
+                and not looks_like_definitive_auth_failure(reason)
+            ):
+                unavailable.remove(name)
+            continue
+        unavailable.remove(name)
+        targets = model_service_destination_models(service, pay_per_token_only=True)
+        if not targets or any(not target.startswith("system.ai.") for target in targets):
+            continue
+        models = {pricing.model_key(target) for target in targets}
+        if len(models) == 1:
+            resolved[name] = targets[0]
+    return resolved, unavailable
+
+
+def _keeps_verified_custom_price(
+    name: str,
+    price: pricing.ModelPrice | None,
+    aliases: dict[str, str],
+    unavailable: set[str],
+    *,
+    rates_failed: bool,
+) -> bool:
+    if price is None or price.billing_model is None:
+        return False
+    if not price.billing_model.startswith("system.ai."):
+        return False
+    if name in unavailable:
+        return True
+    return rates_failed and pricing.model_key(aliases.get(name, "")) == pricing.model_key(
+        price.billing_model
+    )
+
+
 class RefreshResult(Enum):
     """What a savings price refresh did."""
 
@@ -563,22 +633,47 @@ def _refresh_savings_prices(
     file_writes: SessionFileWrites | None = None,
     *,
     request_timeout: float | None = None,
+    metadata_timeout: float | None = None,
     on_answered: Callable[[], None] | None = None,
 ) -> RefreshResult:
     """Fetch this launch's per-token rates and cache them for the savings pricer.
 
     On failure unexpired cached rates remain usable; without them the estimate stays hidden.
-    Returns API_FAILED only when the rates API failed; SKIPPED covers no services,
+    Returns API_FAILED when a metadata or rates API failed; SKIPPED covers no services,
     an exited launch, and a failed local write. ``on_answered`` runs as soon as
-    the rates API answers, before the local write that may wait on a lock.
+    required APIs answer, before the local write that may wait on a lock.
     """
     if not model_services:
         return RefreshResult.SKIPPED
     fetched = False
     try:
-        rates, reason = fetch_endpoint_rates(
-            workspace, token, model_services, timeout=request_timeout or routing.REQUEST_TIMEOUT_S
+        deadline = time.monotonic() + request_timeout if request_timeout is not None else None
+        metadata_timeout = 10 if metadata_timeout is None else metadata_timeout
+        if request_timeout is not None:
+            # App-server launches have one allowance for both request phases.
+            metadata_timeout = min(metadata_timeout, request_timeout / 2)
+        # Spend the bounded metadata allowance on missing prices first. Stable
+        # ordering keeps the selected main first among equally cold services and
+        # lets subsequent launches progress before revalidating warm entries.
+        cached_keys = pricing.read_price_cache_keys(price_cache)
+        aliases, unavailable = _savings_billing_models(
+            workspace,
+            token,
+            sorted(model_services, key=lambda name: pricing.model_key(name) in cached_keys),
+            timeout=metadata_timeout,
         )
+        hosted = {name for name in model_services if name.startswith("system.ai.")}
+        hosted.update(aliases.values())
+        rates_timeout = (
+            deadline - time.monotonic() if deadline is not None else routing.REQUEST_TIMEOUT_S
+        )
+        rates, reason = [], None
+        if hosted:
+            rates, reason = (
+                fetch_endpoint_rates(workspace, token, sorted(hosted), timeout=rates_timeout)
+                if rates_timeout > 0
+                else ([], "endpoint rates lookup timed out")
+            )
         if reason is not None:
             metrics.failure(
                 metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -586,18 +681,48 @@ def _refresh_savings_prices(
                 continued_with_fallback=True,
                 workspace=workspace,
             )
-            return RefreshResult.API_FAILED
-        fetched = True
-        if on_answered is not None:
+        fetched = reason is None and not unavailable
+        if fetched and on_answered is not None:
             on_answered()
-        prices = pricing.prices_from_endpoint_rates(rates)
+        prices = pricing.prices_from_endpoint_rates(rates) if reason is None else {}
+        by_model = {pricing.model_key(name): price for name, price in prices.items()}
+        for name, model in aliases.items():
+            if (price := by_model.get(pricing.model_key(model))) is not None:
+                prices[name] = replace(price, billing_model=model)
+        cached = pricing.read_price_cache(price_cache) or {}
+        retained = {
+            name
+            for name in model_services
+            if _keeps_verified_custom_price(
+                name,
+                cached.get(pricing.model_key(name)),
+                aliases,
+                unavailable,
+                rates_failed=reason is not None,
+            )
+        }
+        failed = unavailable | (set(aliases) if reason is not None else set())
+        invalidated = failed - retained
+        refreshed = set(model_services) - retained - failed
+        if reason is not None:
+            # A rates outage cannot invalidate fresh hosted prices, but it must
+            # not preserve a custom price whose billing model changed or vanished.
+            refreshed -= hosted
+        if not (prices or refreshed or invalidated):
+            return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
+        # Only a previously verified, unexpired custom price can survive a failed
+        # lookup. Leaving it out of the update preserves its original expiry.
         # A late background response must not recreate an exited launch's directory.
         with (file_writes or SessionFileWrites()).publish() as active:
             if active:
                 pricing.write_price_cache(
-                    price_cache, prices, refreshed_models=model_services, create_parent=False
+                    price_cache,
+                    prices,
+                    refreshed_models=refreshed,
+                    invalidated_models=invalidated,
+                    create_parent=False,
                 )
-                return RefreshResult.WROTE
+                return RefreshResult.WROTE if fetched else RefreshResult.API_FAILED
             return RefreshResult.SKIPPED
     except Exception as error:  # noqa: BLE001 - background failures must not surface in the TUI
         metrics.failure(
@@ -606,7 +731,7 @@ def _refresh_savings_prices(
             continued_with_fallback=True,
             workspace=workspace,
         )
-        # Only a rates-API failure should stop later launches from waiting.
+        # Only an API failure should stop later launches from waiting.
         return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
 
 
@@ -703,7 +828,8 @@ def _start_savings_price_refresh(
     against the workspace's rates, so that launch waits for them (bounded) the
     way the app-server launch does. Passing ``persistent_cache`` makes the
     refresh warm that cache too, so the next launch of the same workspace seeds
-    from it instead of waiting again.
+    from it instead of waiting again. Custom metadata gets at most half the wait;
+    the background rates request keeps its own timeout and can finish after the join.
     """
     # Serializes the stamp writes of the refresh and of a deadline that expires
     # mid-refresh, so a refresh whose API already answered is never stamped.
@@ -725,17 +851,17 @@ def _start_savings_price_refresh(
                 model_services,
                 price_cache,
                 file_writes,
+                metadata_timeout=join_timeout / 2 if join_timeout is not None else None,
                 on_answered=mark_answered,
             )
             if persistent_cache is not None and refreshed is RefreshResult.API_FAILED:
                 # A recent failure means the next launch skips the wait.
                 _mark_refresh_failed(persistent_cache)
-                return
-            if persistent_cache is not None and refreshed is RefreshResult.WROTE:
+            if persistent_cache is not None and refreshed is not RefreshResult.SKIPPED:
                 # Later launches of this workspace start warm: copy this
                 # session's fresh rates under the cache's own lock, keeping
-                # each entry's own fetch time and unpriced markers, so other
-                # models' cached rates survive.
+                # each entry's own fetch time and invalidations, including
+                # billing changes learned during a partial API failure.
                 with suppress(OSError, RuntimeError, ValueError):
                     pricing.copy_fresh_price_entries(price_cache, persistent_cache)
 
@@ -825,17 +951,18 @@ def _codex_savings_launch(
                 },
                 create_parent=False,
             )
-        services = {service for model in models if (service := _savings_model_service(model))}
+        services = list(
+            dict.fromkeys(service for model in models if (service := _savings_model_service(model)))
+        )
         if interactive:
             # A prompt-route session prices its first turn, so it waits for missing rates.
-            codex_services = sorted(services)
             codex_plan = _prepare_launch_price_refresh(
-                AGENT_CODEX, workspace, codex_services, price_cache
+                AGENT_CODEX, workspace, services, price_cache
             )
             _start_savings_price_refresh(
                 workspace,
                 token,
-                codex_services,
+                services,
                 price_cache,
                 file_writes=file_writes,
                 join_timeout=codex_plan.join_timeout,
@@ -846,11 +973,11 @@ def _codex_savings_launch(
             # prompt, and a POSIX launch execs this process away, so the fetch cannot
             # outlive startup: refresh only what the fresh cache lacks, bounded in time.
             cached = pricing.read_price_cache_keys(price_cache)
-            missing = {service for service in services if pricing.model_key(service) not in cached}
+            missing = [service for service in services if pricing.model_key(service) not in cached]
             if missing:
                 prepared = threading.Thread(
                     target=_refresh_savings_prices,
-                    args=(workspace, token, sorted(missing), price_cache),
+                    args=(workspace, token, missing, price_cache),
                     kwargs={
                         "file_writes": file_writes,
                         "request_timeout": APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS,
@@ -2257,9 +2384,9 @@ def launch_codex(
             session_env_path,
             token,
             [
+                *([root_model] if isinstance(root_model, str) else []),
                 *available_models,
                 start_model,
-                *([root_model] if isinstance(root_model, str) else []),
             ],
             interactive=not app_server_launch,
             file_writes=session_file_writes,

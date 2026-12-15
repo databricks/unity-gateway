@@ -11,28 +11,72 @@ import pytest
 from tests.e2e_cuj.helpers import tui_request_recorder
 from tests.e2e_cuj.helpers.constants import CLAUDE, CODEX, INFERENCE_PATHS
 from tests.e2e_cuj.helpers.evidence import (
+    ROUTING_PATH,
     BaseCujHelper,
     ClaudeCujHelper,
     CodexCujHelper,
     SessionEvidence,
     assert_claude_headless_model,
     assert_inference_evidence,
+    assert_subagent_routing_evidence,
     canonical_model,
+    completed_codex_usage_reports,
     completed_turn,
     get_cuj_helper,
+    record_custom_main_accounting,
     task_inference_request,
 )
 from tests.e2e_cuj.helpers.tui_request_recorder import RecordedRequest, RecordedResponse
 from tests.e2e_cuj.test_cuj4_smart_routing import (
     _claude_usage_report_is_visible,
     _codex_savings_matches_selection,
-    _completed_codex_usage_reports,
     _smart_router_band_hidden,
     _smart_router_band_shown,
     _smart_router_hint_shown,
 )
 from tests.integration.utils.evidence import FileTask, read_jsonl
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
+
+
+@pytest.mark.parametrize("body", [b"<html>Service unavailable</html>", b"upstream error: \xff"])
+def test_custom_main_accounting_preserves_errors_without_waiting_for_pending_requests(
+    tmp_path, body
+):
+    records = {}
+    session = SimpleNamespace(home=tmp_path, record=records.__setitem__)
+    request = RecordedRequest(
+        1, "POST", "/api/ai-gateway/v2/endpoint-rates:batchGet", {}, b'{"model_services": []}'
+    )
+    pending = RecordedRequest(
+        2, "GET", "/api/2.1/unity-catalog/model-services/team.models.worker", {}, b""
+    )
+    response = RecordedResponse(503, {}, body)
+
+    def response_for(item):
+        assert item is not pending, "Timed out waiting for response to request 2"
+        return response
+
+    recorder = SimpleNamespace(
+        requests_after=lambda _checkpoint: [pending, request],
+        response_for=response_for,
+        recorded_response=lambda item: None if item is pending else response,
+    )
+    usage = tmp_path / ".ucode/codex-savings/workspace/session.json"
+    usage.parent.mkdir(parents=True)
+    usage.write_text('{"entries": []}')
+
+    record_custom_main_accounting(session, recorder, 0, tmp_path / "launch", [])
+
+    evidence = records["custom-main-savings-accounting-before-usage.json"]
+    assert evidence["exchanges"] == [
+        {
+            "path": request.path,
+            "request": {"model_services": []},
+            "status": 503,
+            "response": body.decode("utf-8", errors="replace"),
+        }
+    ]
+    assert evidence["usage"] == {str(usage.relative_to(tmp_path)): {"entries": []}}
 
 
 @pytest.mark.parametrize(
@@ -155,7 +199,7 @@ def test_cuj4_savings_matches_the_selection_in_the_native_footer_not_quoted_pros
 def test_cuj4_codex_usage_requires_a_fresh_root_result_and_its_completed_answer(tmp_path):
     session = SimpleNamespace(home=tmp_path)
     path = tmp_path / ".codex/sessions/root.jsonl"
-    report = "Smart Routing usage\nNo completed requests yet."
+    report = " Model  Cost   \n demo   $0.10  "
     result = {
         "type": "event_msg",
         "payload": {
@@ -180,22 +224,34 @@ def test_cuj4_codex_usage_requires_a_fresh_root_result_and_its_completed_answer(
         },
     }
     write_rows(path, [result, answer])
-    assert _completed_codex_usage_reports(session, {}) == []
+    assert completed_codex_usage_reports(session, {}) == []
     answer["payload"]["turn_id"] = "usage"
     write_rows(path, [result, answer])
-    assert _completed_codex_usage_reports(session, {}) == [report]
-    assert _completed_codex_usage_reports(session, {"root.jsonl": 2}) == []
+    assert completed_codex_usage_reports(session, {}) == [report]
+    assert completed_codex_usage_reports(session, {"root.jsonl": 2}) == []
     write_rows(path, [answer])
-    assert _completed_codex_usage_reports(session, {}) == []
+    assert completed_codex_usage_reports(session, {}) == []
     answer["payload"]["last_agent_message"] = "An invented estimate"
     write_rows(path, [result, answer])
     with pytest.raises(AssertionError):
-        _completed_codex_usage_reports(session, {})
+        completed_codex_usage_reports(session, {})
+    for displayed in (
+        " Model  Cost\n demo   $0.11",
+        " Model  Cost\ndemo   $0.10",
+        " Model  Cost demo   $0.10",
+    ):
+        answer["payload"]["last_agent_message"] = f"```text\n{displayed}\n```"
+        write_rows(path, [result, answer])
+        with pytest.raises(AssertionError):
+            completed_codex_usage_reports(session, {})
+    answer["payload"]["last_agent_message"] = "```text\n Model  Cost\n demo   $0.10\n```"
+    write_rows(path, [result, answer])
+    assert completed_codex_usage_reports(session, {}) == [report]
     write_rows(
         path,
         [{"type": "session_meta", "payload": {"source": {"subagent": {}}}}, result, answer],
     )
-    assert _completed_codex_usage_reports(session, {}) == []
+    assert completed_codex_usage_reports(session, {}) == []
 
 
 def test_cuj4_claude_usage_requires_numeric_costs_and_request_pane():
@@ -802,6 +858,75 @@ def test_cuj_inference_evidence_requires_exact_task_model_schema_and_response(ag
             assert_inference_evidence(
                 recorder, 0, agent, task, model, parent_schema="ug_e2e.models"
             )
+
+
+@pytest.mark.parametrize("agent", [CLAUDE, CODEX])
+@pytest.mark.parametrize("failure", [None, "missing-route", "route-status", "selection"])
+def test_subagent_routing_evidence_checks_each_correlated_request(agent, failure):
+    model = "claude-sonnet-4-6" if agent == CLAUDE else "gpt-6-astra"
+    option = {"model": f"system.ai.{model}"}
+    other = {"model": "system.ai.other"}
+    prompts = ["Read the first task file", "Read the second task file"]
+    decisions = [
+        {
+            "task_name": prompt,
+            "task_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+            "router_model": option["model"],
+            "requested_model": model,
+        }
+        for prompt in prompts
+    ]
+    # Ignore unrelated malformed tasks, but inspect every matching route, including
+    # multiple routes for one decision rather than accepting its first success.
+    requests = [RecordedRequest(0, "POST", ROUTING_PATH, {}, b'{"task": null}')]
+    responses = {}
+    for index, prompt in enumerate([*prompts, prompts[-1]]):
+        route = RecordedRequest(
+            2 * index + 1,
+            "POST",
+            ROUTING_PATH,
+            {},
+            json.dumps({"task": {"prompt": prompt}, "route_options": [option, other]}).encode(),
+        )
+        inference = RecordedRequest(
+            route.sequence + 1,
+            "POST",
+            INFERENCE_PATHS[agent],
+            {},
+            json.dumps(
+                {
+                    "model": model,
+                    "messages" if agent == CLAUDE else "input": [
+                        {"role": "user", "content": prompt}
+                    ],
+                    "tools": [{"name": "read_file"}],
+                }
+            ).encode(),
+        )
+        requests.extend([route, inference])
+        responses[route.sequence] = RecordedResponse(
+            503 if failure == "route-status" and index == 2 else 200,
+            {},
+            json.dumps(
+                {
+                    "route_selection": [
+                        {"route_option": other if failure == "selection" and index == 2 else option}
+                    ]
+                }
+            ).encode(),
+        )
+        responses[inference.sequence] = RecordedResponse(200, {}, b"completed response")
+    if failure == "missing-route":
+        decisions[-1]["task_name"] = "Missing task"
+        decisions[-1]["task_sha256"] = hashlib.sha256(b"Missing task").hexdigest()
+    recorder = SimpleNamespace(response_for=lambda request, **_kwargs: responses[request.sequence])
+    if failure is None:
+        matched = assert_subagent_routing_evidence(recorder, requests, agent, decisions)
+        assert {route.sequence for _, route, _ in matched} == {1, 3, 5}
+        assert {inference.sequence for _, _, inference in matched} == {2, 4, 6}
+    else:
+        with pytest.raises(AssertionError):
+            assert_subagent_routing_evidence(recorder, requests, agent, decisions)
 
 
 @pytest.mark.parametrize("failure", [None, "model", "tokens", "error", "side_model"])

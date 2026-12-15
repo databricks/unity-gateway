@@ -41,13 +41,15 @@ only that field in the next native attempt and end with a non-empty HTTP 200. Th
 inspect recorded traffic without modifying or replaying requests.
 Retries match system context and session metadata to exclude concurrent parent traffic.
 
-The test class selects the CUJ3 workspace, `https://dbc-bbdd5508-648e.cloud.databricks.com`.
-The shared `cuj` fixture supplies its authenticated SDK client and isolated local session;
+The catalog test classes select the CUJ3 workspace, `https://dbc-bbdd5508-648e.cloud.databricks.com`.
+The shared `cuj` fixture supplies an authenticated SDK client and isolated local session;
 workspace configuration remains read-only. Each case cleans up with public `ug revert` before
 the next case configures, including after failures. Set `UG_CUJ_SP_CLIENT_ID` and
 `UG_CUJ_SP_CLIENT_SECRET` before a live run.
 
-CI discovers each test file and runs it on its own runner with both pinned agents. No catalog-specific workflow or workspace secret is needed. Locally,
+CI discovers each test file and runs it on its own runner. Catalog tests retain the
+requested version (0.156.0 by default).
+No catalog-specific workspace secret is needed. Locally,
 install ug, both agents, and the Databricks CLI on a clean POSIX host, then run:
 
 ```bash
@@ -63,6 +65,31 @@ Collection only (no authentication or inference):
 uv run pytest -c tests/e2e_cuj/pytest.ini --confcutdir=tests/e2e_cuj \
   --collect-only tests/e2e_cuj
 ```
+
+## Custom-model usage in CUJ7
+
+`test_ug_codex_custom_main_smart_router_usage` in `test_cuj7_model_discovery.py` selects
+the existing custom `ug_e2e.models.gpt_luna` service as its main model, delegates a file
+task through the hosted routing catalog, then invokes `$smart-router usage`. It requires
+completed native parent/child turns, paired successful gateway responses and a priced
+report, retaining the native color capture.
+
+The case uses CUJ7's unmanaged workspace, `https://dbc-14e376e8-6541.cloud.databricks.com`,
+with fresh local launch evidence and isolated session fixtures. It shares the existing
+Codex 0.171.0 lane and time limits. It does not change workspace configuration or create
+model services. Startup validation rejects unsupported routing candidates before
+inference and retains the gateway validation result. The earlier CUJ3 custom catalog
+rejected its Kimi candidate before inference; it cannot validate savings until that
+catalog supports routing.
+
+The journey saves service routing metadata, actual price responses and the session's
+usage and price snapshots before routing assertions and again before checking the report,
+so an unavailable estimate is diagnosable. Hosted gateway selections match the receipt
+exactly, while native Codex aliases and report names must identify the same models.
+Report evidence requires a new completed answer preserving all visible text and layout;
+invisible trailing table padding may be trimmed by native Markdown. Its current live
+result must be checked separately from component tests. Custom child billing retains
+[component coverage](../README.md#smart-routing-savings), not a live pass.
 
 ## Model sources in CUJ9
 
