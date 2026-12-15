@@ -402,10 +402,7 @@ def test_configure_rebuilds_owned_profile_fields_without_records(tmp_path, direc
     result = _configure(state_path)
     assert result.profile_path == path
     assert _read(path)["inferenceProvider"] == "gateway"
-    if contents == b'{"unknown": true}':
-        assert _read(path)["unknown"] is True
-    else:
-        assert "unknown" not in _read(path)
+    assert "unknown" not in _read(path)
     assert _read(result.metadata_path) == {
         "entries": [{"id": desktop.PROFILE_ID, "name": "Unity Gateway"}],
         "appliedId": desktop.PROFILE_ID,
@@ -469,7 +466,7 @@ def test_reconfigure_preserves_cowork_egress_hosts_across_workspace_changes(
     "allowed_hosts",
     [pytest.param(["docs.example.com"], id="selected-hosts"), pytest.param([], id="deny-all")],
 )
-def test_reconfigure_preserves_user_preferences_and_refreshes_workspace_fields(
+def test_workspace_switch_preserves_allowlisted_preferences_and_refreshes_owned_fields(
     tmp_path, directory, allowed_hosts
 ):
     state_path = tmp_path / "state.json"
@@ -482,7 +479,6 @@ def test_reconfigure_preserves_user_preferences_and_refreshes_workspace_fields(
         ],
         "disabledBuiltinTools": [{"tool": "WebSearch", "surfaces": ["claude"]}],
         "builtinBrowserAllowedDomains": ["docs.example.com"],
-        "futureCapabilityPreference": {"enabled": False},
         "egressProxyUrl": "https://proxy.example.com",
     }
     profile.update(
@@ -490,6 +486,8 @@ def test_reconfigure_preserves_user_preferences_and_refreshes_workspace_fields(
         inferenceGatewayApiKey="stale-secret",
         gatewayUrl="https://old-workspace.example/gateway",
         workspaceUrl="https://old-workspace.example",
+        gatewayHost="https://old-workspace.example",
+        xDatabricksHeaders={"X-Workspace": "old"},
         defaultModel="old-model",
         alwaysStartWithDefaultModel=True,
         autoModeClassifierModel="old-model",
@@ -516,6 +514,9 @@ def test_reconfigure_preserves_user_preferences_and_refreshes_workspace_fields(
     assert "inferenceGatewayApiKey" not in updated
     assert "gatewayUrl" not in updated
     assert "workspaceUrl" not in updated
+    assert "gatewayHost" not in updated
+    assert "xDatabricksHeaders" not in updated
+    assert "futureCapabilityPreference" not in updated
     assert "defaultModel" not in updated
     assert "alwaysStartWithDefaultModel" not in updated
     assert "autoModeClassifierModel" not in updated
@@ -527,17 +528,21 @@ def test_reconfigure_preserves_user_preferences_and_refreshes_workspace_fields(
 
 
 @pytest.mark.parametrize("allowed_hosts", ["docs.example.com", ["docs.example.com", None]])
-def test_configure_refuses_malformed_cowork_egress_hosts(tmp_path, directory, allowed_hosts):
+def test_configure_skips_malformed_cowork_egress_hosts(tmp_path, directory, allowed_hosts, capsys):
     result = _configure(tmp_path / "state.json")
     profile = _read(result.profile_path)
     profile["coworkEgressAllowedHosts"] = allowed_hosts
     _write_json(result.profile_path, profile)
-    before = result.profile_path.read_bytes()
+    refreshed = _configure(
+        tmp_path / "state.json",
+        workspace="https://next-workspace.example",
+        models=("updated-model",),
+    )
 
-    with pytest.raises(desktop.ClaudeDesktopConflictError, match="coworkEgressAllowedHosts"):
-        _configure(tmp_path / "state.json", models=("updated-model",))
-
-    assert result.profile_path.read_bytes() == before
+    updated = _read(refreshed.profile_path)
+    assert updated["inferenceGatewayBaseUrl"].startswith("https://next-workspace.example/")
+    assert "coworkEgressAllowedHosts" not in updated
+    assert "Ignoring invalid Claude Desktop coworkEgressAllowedHosts" in capsys.readouterr().out
 
 
 def test_repeat_configure_and_workspace_switch_replace_same_file(tmp_path, directory):
@@ -615,7 +620,7 @@ def test_configure_replaces_renamed_entry_and_revert_removes_it(tmp_path, direct
     assert _read(result.metadata_path) == {"entries": []}
 
 
-def test_configure_drops_stale_fields_and_omitted_headers(tmp_path, directory):
+def test_configure_refreshes_owned_fields_and_drops_unallowlisted_fields(tmp_path, directory):
     state_path = tmp_path / "state.json"
     result = _configure(state_path)
     profile = _read(result.profile_path)
@@ -627,7 +632,7 @@ def test_configure_drops_stale_fields_and_omitted_headers(tmp_path, directory):
     assert _configure(state_path).changed
     refreshed = _read(result.profile_path)
     assert refreshed["inferenceProvider"] == "gateway"
-    assert refreshed["unknown"] == {"remove": True}
+    assert "unknown" not in refreshed
     assert "inferenceCustomHeaders" not in refreshed
 
 

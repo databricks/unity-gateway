@@ -658,15 +658,15 @@ the same profile rather than creating another one. The display name remains
 Each `ug configure` refreshes the reserved profile and updates its metadata
 entry and selection, whether or not previous UG state exists. It regenerates
 UG-owned connection, authentication, model, workspace, MCP, and tracing fields
-from the current workspace. It retains non-UG profile fields, including local
-preferences such as `coworkEgressAllowedHosts`, `allowedWorkspaceFolders`, and
-`disabledBuiltinTools`. An empty egress list (`[]`) stays empty; UG never adds
-or broadens allowed hosts. The egress list controls Web Fetch and sandbox network
-access, not provider-side Web Search. Other non-UG app profile fields are retained
-so newer Claude Desktop preferences survive a UG refresh. Do not add connection,
-credential, model, MCP, organization, or workspace-binding fields manually;
-UG refreshes or removes those fields when it configures the profile. Unsupported
-keys such as `_comment` are removed because Desktop warns about them.
+from the current workspace. It retains these local preferences: `coworkEgressAllowedHosts`,
+`allowedWorkspaceFolders`, `disabledBuiltinTools`, `builtinBrowserAllowedDomains`, and
+`egressProxyUrl`. An empty egress list (`[]`) stays empty; UG never adds or broadens allowed
+hosts. A malformed egress list is skipped with a warning so the new workspace configuration
+can be applied. The egress list controls Web Fetch and sandbox network access, not provider-side
+Web Search. Other fields, including unknown and legacy workspace-specific fields, are dropped;
+new Desktop preferences must be explicitly added to this list to survive configure. Do not add
+connection, credential, model, MCP, organization, or workspace-binding fields manually; UG
+refreshes or removes those fields when it configures the profile.
 
 `ug configure --global --mdm` rebuilds Claude Desktop's separate machine policy
 and leaves `configLibrary` profiles alone. When an administrator manages the

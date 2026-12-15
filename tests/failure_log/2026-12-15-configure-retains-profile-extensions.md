@@ -1,6 +1,7 @@
 - date: 2026-12-15
-- test: `tests/test_claude_desktop.py::test_configure_drops_stale_fields_and_omitted_headers`
+- test: `tests/test_claude_desktop.py::test_configure_refreshes_owned_fields_and_drops_unallowlisted_fields`, `tests/test_claude_desktop.py::test_configure_rebuilds_owned_profile_fields_without_records`
 - kind: change detector
+- PR: #2424
 
-The test expected a non-UG profile field named `unknown` to be deleted. Configure now refreshes
-UG-owned fields and retains other profile fields, including future Claude Desktop settings.
+The test now reflects the explicit preference allowlist: known local preferences survive, while
+unknown and legacy workspace-specific fields are removed during a profile refresh.

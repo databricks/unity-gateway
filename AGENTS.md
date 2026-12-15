@@ -433,10 +433,15 @@ and its tests.
 Claude Desktop third-party profiles live under `Claude-3p/configLibrary` in
 `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on current Windows releases,
 and `~/.config` on Linux. Windows can initialize the directory before first launch when Claude's registered MSIX package and executable are present. Linux requires Desktop to have opened once.
-UG reserves UUID `5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6` for its fully owned profile.
-Configure replaces the profile, updates its metadata entry, and selects it, retaining
-same-workspace connectors until MCP reconciliation succeeds. Changing workspaces
-replaces the same profile without retaining its connectors. Revert deletes that file and entry.
+UG reserves UUID `5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6` for its generated profile.
+Configure refreshes UG-owned connection, authentication, workspace, model, MCP, and tracing
+fields, updates the metadata entry, and selects it. It retains only these local preferences:
+`coworkEgressAllowedHosts`, `allowedWorkspaceFolders`, `disabledBuiltinTools`,
+`builtinBrowserAllowedDomains`, and `egressProxyUrl`. An empty egress-host list remains empty;
+an invalid value is skipped with a warning so configure can continue. Other profile fields,
+including unknown and legacy workspace-specific fields, are dropped. Same-workspace connectors
+are retained until MCP reconciliation succeeds; changing workspaces drops them. Revert deletes
+that file and entry.
 The generated profile enables the manual import wizard with `claudeAiImport.enabled: true`.
 Unrelated profiles and metadata are preserved. Only the previous selection is saved
 in `~/.ucode/claude-desktop.json`; profile contents are not restored on revert.

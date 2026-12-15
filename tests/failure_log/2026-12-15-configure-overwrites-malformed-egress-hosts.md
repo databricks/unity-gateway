@@ -1,7 +1,7 @@
 - date: 2026-12-15
-- test: `tests/test_claude_desktop.py::test_configure_refuses_malformed_cowork_egress_hosts`
+- test: `tests/test_claude_desktop.py::test_configure_skips_malformed_cowork_egress_hosts`
 - kind: caught regression
+- PR: #2424
 
-Reconfigure silently replaced a profile containing an invalid
-`coworkEgressAllowedHosts` value. Configure now refuses the update so it cannot
-discard a setting it cannot safely preserve.
+An invalid `coworkEgressAllowedHosts` value could block a workspace switch. Configure now warns,
+skips that malformed preference, and writes the current workspace profile.

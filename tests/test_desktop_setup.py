@@ -793,7 +793,7 @@ def test_non_claude_hosted_models_configure_desktop(desktop, monkeypatch, source
     assert profile["modelDiscoveryEnabled"] is False
 
 
-def test_reconfigure_refreshes_existing_profile_without_deletion(desktop, capsys, tmp_path):
+def test_reconfigure_refreshes_owned_fields_and_keeps_known_preferences(desktop, capsys, tmp_path):
     state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
     desktop_setup.configure_claude_desktop(state)
     metadata_path = desktop / "_meta.json"
@@ -805,7 +805,8 @@ def test_reconfigure_refreshes_existing_profile_without_deletion(desktop, capsys
     profile["inferenceGatewayBaseUrl"] = "https://outdated.example"
     profile["inferenceCredentialHelper"] = "/old/install/ug"
     profile["inferenceCustomHeaders"] = {"X-Outdated": "remove"}
-    profile["userOwned"] = {"keep": True}
+    profile["coworkEgressAllowedHosts"] = []
+    profile["userOwned"] = {"remove": True}
     profile_path.write_text(json.dumps(profile))
     capsys.readouterr()
 
@@ -834,7 +835,8 @@ def test_reconfigure_refreshes_existing_profile_without_deletion(desktop, capsys
         "x-databricks-use-coding-agent-mode": "true",
         "X-Admin": "updated",
     }
-    assert refreshed["userOwned"] == {"keep": True}
+    assert refreshed["coworkEgressAllowedHosts"] == []
+    assert "userOwned" not in refreshed
     assert {path.name for path in desktop.glob("*.json")} == {
         "_meta.json",
         f"{profile_id}.json",
@@ -844,10 +846,16 @@ def test_reconfigure_refreshes_existing_profile_without_deletion(desktop, capsys
     assert "Could not configure Claude Desktop" not in output
 
 
-def test_configure_overwrites_reserved_uuid_without_ownership_record(desktop, capsys):
+def test_configure_rebuilds_reserved_uuid_without_state_and_keeps_known_preferences(
+    desktop, capsys
+):
     profile_id = claude_desktop.PROFILE_ID
     profile_path = desktop / f"{profile_id}.json"
-    original_profile = {"inferenceProvider": "old-provider", "userOwned": {"keep": True}}
+    original_profile = {
+        "inferenceProvider": "old-provider",
+        "coworkEgressAllowedHosts": [],
+        "userOwned": {"keep": True},
+    }
     profile_path.write_text(json.dumps(original_profile))
     original_metadata = {
         "appliedId": profile_id,
@@ -863,7 +871,8 @@ def test_configure_overwrites_reserved_uuid_without_ownership_record(desktop, ca
     assert metadata["entries"] == [{"id": profile_id, "name": "Unity Gateway - chosen-profile"}]
     assert metadata["userMetadata"] == "keep"
     assert configured_profile(desktop)["inferenceProvider"] == "gateway"
-    assert configured_profile(desktop)["userOwned"] == {"keep": True}
+    assert configured_profile(desktop)["coworkEgressAllowedHosts"] == []
+    assert "userOwned" not in configured_profile(desktop)
     assert "Could not configure Claude Desktop" not in capsys.readouterr().out
 
     assert desktop_setup.revert_desktop() == "removed"

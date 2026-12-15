@@ -32,6 +32,8 @@ from ucode.agents.desktop import cowork, mdm, setup
 from ucode.databricks import AnthropicModelCatalog
 from ucode.skills_api import SkillRef
 
+_CLAUDE_DESKTOP_DIRECTORY = desktop.claude_desktop_directory
+
 WORKSPACE = "https://workspace.example"
 SKILL = SkillRef("main", "team", "review", "review")
 RUNTIME = {
@@ -227,9 +229,11 @@ def test_provision_update_and_remove_root_files(device):
 def test_repeated_global_mdm_command_refreshes_policy_without_changing_user_profile(
     device, monkeypatch
 ):
-    profile_directory = (
-        device.home / "Library" / "Application Support" / "Claude-3p" / "configLibrary"
-    )
+    monkeypatch.setenv("LOCALAPPDATA", str(device.home / "AppData" / "Local"))
+    monkeypatch.setattr(desktop, "claude_desktop_directory", _CLAUDE_DESKTOP_DIRECTORY)
+    profile_directory = desktop.claude_desktop_directory(home=device.home)
+    assert profile_directory is not None
+    profile_directory = Path(profile_directory)
     profile_directory.mkdir(parents=True)
     profile_path = profile_directory / f"{desktop.PROFILE_ID}.json"
     user_profile = {
