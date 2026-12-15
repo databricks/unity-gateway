@@ -513,10 +513,10 @@ async function writeSessionControls(
   const env = syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK:'0'} : undefined;
   const result = await $.process.run(args, env ? {env} : undefined);
   if (!nativeOff && result.exitCode === 0) return { kind: 'command-success' };
-  const reply = result.stdout?.trim().split('\n').pop() ?? '';
   if (result.exitCode !== 0) {
     const diagnostics = `Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`;
     if (nativeOff) {
+      const reply = result.stdout?.trim().split('\n').pop() ?? '';
       let userMessage: unknown;
       try { userMessage = JSON.parse(reply)?.error; } catch {}
       if (typeof userMessage === 'string' && userMessage.trim()) {
@@ -525,6 +525,7 @@ async function writeSessionControls(
     }
     throw new Error(diagnostics);
   }
+  const reply = result.stdout?.trim().split('\n').pop() ?? '';
   // A missing acknowledgement cannot confirm capture or undo a successful off.
   try {
     const changed = JSON.parse(reply)?.changed;
