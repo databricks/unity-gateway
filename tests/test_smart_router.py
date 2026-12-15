@@ -3,6 +3,7 @@
 import errno
 import hashlib
 import json
+import multiprocessing
 import os
 import re
 import stat
@@ -449,6 +450,85 @@ def test_session_controls_reply_with_the_session_state(tmp_path, agent):
         "✔ Smart Router is on for this session",
         "✔ Smart Router is already on for this session",
     ]
+
+
+def _write_overlapping_session_controls(env, ready, release, results):
+    with pytest.MonkeyPatch.context() as patch:
+        if release is not None:
+            write = session_env.atomic_write_json
+
+            def paused_write(*args, **kwargs):
+                ready.set()
+                if not release.wait(15):
+                    raise TimeoutError("The competing writer did not finish.")
+                return write(*args, **kwargs)
+
+            # Pause the filesystem boundary; both processes use the real control writer.
+            patch.setattr(session_env, "atomic_write_json", paused_write)
+        else:
+            ready.set()
+        results.put(
+            session_env.set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env)
+        )
+
+
+def test_overlapping_session_writers_confirm_one_change(tmp_path):
+    context = multiprocessing.get_context("spawn")
+    ready, competing_ready, release = (context.Event() for _ in range(3))
+    results = context.Queue()
+    env = {}
+    controls = session_env.start_session(env, directory=tmp_path)
+    first = context.Process(
+        target=_write_overlapping_session_controls, args=(env, ready, release, results)
+    )
+    second = context.Process(
+        target=_write_overlapping_session_controls, args=(env, competing_ready, None, results)
+    )
+    first.start()
+    try:
+        assert ready.wait(15), "The first writer never reached the filesystem."
+        second.start()
+        assert competing_ready.wait(15), "The competing writer never started."
+        second.join(1)
+        assert second.is_alive(), "A competing writer bypassed the unfinished change."
+    finally:
+        release.set()
+        for process in (first, second):
+            if process.pid is not None:
+                process.join(15)
+                if process.is_alive():
+                    process.kill()
+                    process.join(5)
+    assert first.exitcode == second.exitcode == 0
+    assert sorted(results.get(timeout=5) for _ in range(2)) == [False, True]
+    assert not session_env.session_routing_enabled(controls)
+
+
+def test_native_off_returns_only_actual_routing_transitions(tmp_path):
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(Path(__file__).parents[1] / "src"),
+        "COLUMNS": "20",
+        "UCODE_QUIET_STARTUP": "1",
+    }
+    controls = session_env.start_session(env, directory=tmp_path)
+    for before, changed in (
+        ({}, True),
+        (dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), False),
+        ({"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}, False),
+    ):
+        session_env.set_session_environment(before, env=env)
+        result = subprocess.run(
+            [sys.executable, "-m", "ucode.smart_routing.session_env", "--disable-smart-routing"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(result.stdout) == {"changed": changed}
+        assert not session_env.session_routing_enabled(controls)
 
 
 def test_subagent_router_failure_reports_safe_http_status(caplog):

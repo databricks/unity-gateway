@@ -104,7 +104,7 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
     if test_file.name == "register.test.ts":
         # Both native and Python handoffs use this wire contract fixture.
         contract = Path(__file__).parents[1] / "fixtures" / "routing_off_observation.json"
-        cli_env = {
+        control_env = {
             **{
                 key: os.environ[key]
                 for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP")
@@ -115,15 +115,21 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
             "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
             "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
             "ISAAC_SMART_ROUTER_FEEDBACK": "1",
-            "SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING": "1",
+            "COLUMNS": "20",
+            "UCODE_QUIET_STARTUP": "1",
         }
-        controls = session_env.start_session(cli_env, directory=tmp_path / "cli-session")
-        cli_off_replies = {}
-        # Exercise the producer too: copied reply strings cannot catch CLI drift.
+        controls = session_env.start_session(control_env, directory=tmp_path / "native-session")
+        off_replies = {}
+        # Exercise the real writer so its acknowledgement cannot drift from the consumer.
         for state in ("changed", "unchanged"):
             result = subprocess.run(
-                [sys.executable, "-m", "ucode.cli", "claude", "--disable-smart-routing"],
-                env=cli_env,
+                [
+                    sys.executable,
+                    "-m",
+                    "ucode.smart_routing.session_env",
+                    "--disable-smart-routing",
+                ],
+                env=control_env,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -131,10 +137,10 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
             )
             assert result.returncode == 0, result.stdout + result.stderr
             assert not session_env.session_routing_enabled(controls)
-            cli_off_replies[state] = result.stdout
+            off_replies[state] = result.stdout
         (test_path.parent / "observation-contract.ts").write_text(
             "export const observationContract = " + contract.read_text().strip() + ";\n"
-            "export const cliOffReplies = " + json.dumps(cli_off_replies) + ";\n"
+            "export const offReplies = " + json.dumps(off_replies) + ";\n"
         )
     diagnostics = os.environ.get("UCODE_NATIVE_MOD_DIAGNOSTICS")
     for command in ("validate", "test"):
@@ -2211,8 +2217,8 @@ print(json.dumps({"model": sys.argv[1], "rationale": "Cache boundary proof",
 
 @pytest.mark.parametrize("mode", ["direct", "omni"])
 @pytest.mark.parametrize("skip", [None, "1"], ids=["no-launch-exemption", "launch-exemption"])
-def test_off_uses_existing_cli_feedback_exemption(native_binary, tmp_path, mode, skip):
-    """Scenario: Disable routing in native Claude through the existing Python CLI.
+def test_off_uses_native_session_control_writer(native_binary, tmp_path, mode, skip):
+    """Scenario: Disable routing in native Claude with quiet, narrow terminal output.
 
     Expected: Off needs no reason and leaves the session's feedback settings unchanged.
     """
@@ -2224,6 +2230,8 @@ def test_off_uses_existing_cli_feedback_exemption(native_binary, tmp_path, mode,
         "ENABLE_SMART_ROUTING_V2": "0",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
         "ISAAC_LAUNCH_MODE": mode,
+        "COLUMNS": "20",
+        "UCODE_QUIET_STARTUP": "1",
         **{key: value for key, value in feedback_settings.items() if value is not None},
         "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
     }

@@ -1989,7 +1989,9 @@ versions can pass that probe; old, unparseable, or repeatedly timed-out versions
 the smart-routing gate. Plain launches retain their existing version rules.
 
 `test_smart_router.py` covers session controls and the unchanged CLI reason,
-Omni and prompt-skip rules. `test_smart_router_feedback.py` covers native command
+Omni and prompt-skip rules, plus competing process writes and structured native-off
+results under quiet/narrow output. An already-off state with different ancillary
+overrides must not count as a new routing transition. `test_smart_router_feedback.py` covers native command
 authorization, session binding, frozen routing keys (including savings, effort and policy),
 removal of inherited Claude session identity, prepare/commit correlation,
 duplicate off commands, failed or concurrent control writes, and the
@@ -2011,8 +2013,8 @@ controlled transcript inspection and upload boundaries.
 
 `native_claude/mod_tests/register.test.ts` covers native off without a form,
 pending or failed collection, complete pre-off routing context, concurrent commands,
-already-off CLI replies, saved routing controls, resumed sessions, and preserved
-manual feedback. Control failures return retry guidance and log raw CLI details
+already-off results, saved routing controls, resumed sessions, and preserved
+manual feedback. Control failures return retry guidance and log raw diagnostics
 only to debug. Boolean spellings exercise the shared parser directly; one native
 journey checks a normalized truthy opt-out. Overlapping marked and unmarked off commands honor Omni's
 already-collected marker in either order without suppressing a later transition.
@@ -2020,11 +2022,11 @@ An off arriving after confirmation reports its own control result. The direct/Om
 cases retain a null prior-task ID across a later prompt without a delayed capture.
 The context check covers every registered routing key. The native and Python handoffs share
 `fixtures/routing_off_observation.json`. The native tests consume changed and
-already-off replies from real Python CLI invocations, so a CLI reply change must
-still confirm actual transitions and suppress duplicate observations.
+already-off results from the real Python control writer; an unreadable acknowledgement
+must neither confirm capture nor undo a successful off.
 `native_claude/test_mod.py` runs the pinned
-Claude binary with the real, unchanged Python CLI in direct and Omni launch modes,
-with and without a launch prompt exemption. Off must update persisted/live routing
+Claude binary with the real Python control writer in direct and Omni launch modes,
+with and without a launch prompt exemption, under quiet/narrow output. Off must update persisted/live routing
 without changing the parent session's feedback settings.
 
 These checks make no model calls and do not establish live delivery or deployed

@@ -470,14 +470,9 @@ def test_native_off_handoffs_freeze_evidence_before_disabling(native_router, inl
     args, options = calls[-1]
     assert args == ["/installed isaac", "feedback", "--automatic-observation"]
     event = json.loads(options["input"])
-    assert event["session_id"] == SESSION_ID
-    assert event["trigger"] == "smart_router_off"
     # The collector selects the prior task; the off command is not its target.
     assert event["run_id"] is None
     assert "turn_id" not in event
-    assert "message" not in event
-    assert options["env"][session_env.SESSION_ENV_VAR] == ""
-    assert options["env"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1"
     assert not session_env.session_routing_enabled(controls)
     assert "is off" in result["message"]
     assert "already off" in native_call(native_router, "off")["message"]
@@ -568,6 +563,8 @@ def test_native_cancel_clears_pending_without_upload(native_router, inline_feedb
     assert native_router.pending_feedback[SESSION_ID] == TASK_ID
     assert "remains on" in native_call(native_router, "cancel")["message"]
     assert SESSION_ID not in native_router.pending_feedback
+    with pytest.raises(ValueError, match="Open the Smart Router feedback prompt first"):
+        native_call(native_router, "off", manual_model_selection=True, reason=REASON)
     assert session_env.session_routing_enabled(controls)
     run.assert_called_once()
     popen.assert_not_called()

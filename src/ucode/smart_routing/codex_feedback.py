@@ -20,6 +20,7 @@ from ucode.constants import AGENT_CODEX, SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import codex_savings, feedback, route_validation, routing, session_log
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
+    disable_session_routing,
     session_routing_enabled,
     set_session_environment,
     validation_dismissed_path,
@@ -443,8 +444,10 @@ class CodexSmartRouter:
             else None
         )
         try:
-            changed = set_session_environment(
-                {} if requested else dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env
+            changed = (
+                set_session_environment({}, env=env)
+                if requested
+                else disable_session_routing(env=env)
             )
         except RuntimeError:
             if not result:

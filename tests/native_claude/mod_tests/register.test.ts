@@ -3,7 +3,7 @@ import { expect, mock, test } from 'claude-code/testing';
 import { mergeExtraBody } from '../hooks/extra-body.ts';
 import { parseSmartRouterCommand, type RoutingOffObservation } from '../hooks/isaac-feedback.ts';
 import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
-import { cliOffReplies, observationContract } from './observation-contract.ts';
+import { offReplies, observationContract } from './observation-contract.ts';
 import { envBool, ROUTING_CONTROL_KEYS } from '../hooks/constants.ts';
 import { formatElapsed, helperSummary } from '../hooks/smart-routing-status.ts';
 
@@ -426,7 +426,7 @@ test('subagent routing guidance preserves the host description and is absent whe
   expect((await describe()).description).toBe(host);
 });
 
-const CLI_OFF = ['/ug/python', '-m', 'ucode.cli', 'claude', '--disable-smart-routing'];
+const NATIVE_OFF = ['/ug/python', '-m', 'ucode.smart_routing.session_env', '--disable-smart-routing'];
 const WITH_ISAAC = { ...ROUTED, isaacExecutable: '/isaac/bin/isaac', isaacFeedbackDirectory: '/isaac/feedback' };
 // Only the native engine's process, environment and UI boundaries are replaced.
 type FeedbackSessionOptions = {
@@ -434,13 +434,14 @@ type FeedbackSessionOptions = {
   offExitCode?: number;
   offStderr?: string;
   offAlreadyChanged?: boolean;
+  offReply?: string;
   collector?: 'ready' | 'failed' | 'unsupported' | Promise<void>;
   onCommit?: () => void;
 };
 
 function feedbackSession(
   on: On,
-  { environment = {}, offExitCode = 0, offStderr = '', offAlreadyChanged = false, collector = 'ready', onCommit }: FeedbackSessionOptions = {},
+  { environment = {}, offExitCode = 0, offStderr = '', offAlreadyChanged = false, offReply, collector = 'ready', onCommit }: FeedbackSessionOptions = {},
 ) {
   const { env, writes } = setup(on);
   Object.assign(env, {
@@ -483,7 +484,7 @@ function feedbackSession(
         && controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '0');
       controls.ENABLE_SMART_ROUTING_V2 = '0';
       controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = '0';
-      return { value: { exitCode, stdout: cliOffReplies[unchanged ? 'unchanged' : 'changed'], stderr: '' } };
+      return { value: { exitCode, stdout: offReply ?? offReplies[unchanged ? 'unchanged' : 'changed'], stderr: '' } };
     }
     if (e.argv.includes('--enable-smart-routing')) {
       for (const key of Object.keys(controls)) delete controls[key];
@@ -534,7 +535,7 @@ for (const mode of ['direct', 'omni']) {
     expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
     expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
     expect(panes).toEqual([]);
-    expect(runs).toContainEqual(CLI_OFF);
+    expect(runs).toContainEqual(NATIVE_OFF);
     expect(observations).toHaveLength(1);
     expect(Object.keys(observations[0].payload).sort()).toEqual([...observationContract.fields].sort());
     expect(observations[0].payload.schema_version).toBe(observationContract.schema_version);
@@ -639,11 +640,19 @@ for (const mode of ['direct', 'omni']) {
   }
 }
 
-test('an external off between preparation and the CLI write is not confirmed', { options: WITH_ISAAC }, async ($, on) => {
+test('an external off between preparation and the native write is not confirmed', { options: WITH_ISAAC }, async ($, on) => {
   const { env, observations, handoffs } = feedbackSession(on, { offAlreadyChanged: true });
   expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
   expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare']);
+  expect(observations).toEqual([]);
+});
+
+test('an unreadable control acknowledgement does not undo off or confirm capture', { options: WITH_ISAAC }, async ($, on) => {
+  const { env, observations, panes } = feedbackSession(on, { offReply: 'not-json' });
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(panes).toEqual([]);
   expect(observations).toEqual([]);
 });
 
@@ -676,7 +685,7 @@ for (const savedRouting of ['0', '1']) {
 
     expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
     expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-    expect(runs).toContainEqual(CLI_OFF);
+    expect(runs).toContainEqual(NATIVE_OFF);
     expect(panes).toEqual([]);
     if (savedRouting === '0') {
       expect(handoffs).toEqual([]);

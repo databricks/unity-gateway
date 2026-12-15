@@ -346,28 +346,30 @@ The baseline comes from native plugin options and survives `/clear`, `/compact`,
 plugin reloads. Toggles affect future requests and newly spawned hooks; already running
 child processes retain their inherited environment. No toggle writes settings or snapshots.
 
-An explicit `/smart-router on|off` also asks UG's CLI to replace the session controls that
-routing hooks apply over the environment, so an "off" saved earlier by the CLI or the skill
-cannot outlast the command. The mod writes no file itself: it runs the existing
-`--enable-smart-routing`/`--disable-smart-routing` entry point, which validates and replaces
-that file atomically. Session start restores only the launch baseline, so an override saved
-before `/clear` still survives it. The live skill-toggle journey and a native component
-test exercise the real CLI write; module tests replace the process boundary.
+An explicit `/smart-router on|off` also replaces the session controls that routing hooks
+apply over the environment, so an "off" saved earlier by the CLI or the skill cannot
+outlast the command. The mod writes no file itself: on uses UG's existing CLI, while
+native off invokes `ucode.smart_routing.session_env --disable-smart-routing` for a
+structured transition result. Both use the shared control writer, which locks the
+read/compare/replace operation across processes. Session start restores only the launch
+baseline, so an override saved before `/clear` still survives it. Native component tests
+exercise the real writer; module tests replace the process boundary.
 
 `/smart-router off` requires no feedback text and never waits for capture or an
 upload. With `ISAAC_SMART_ROUTER_FEEDBACK` enabled and Isaac collection permitted,
 the command hands off the native session and pre-switch routing context, then
-confirms a changed-state CLI reply using the same feedback ID. An already-off
-reply does not confirm a report. Repeated off
+confirms the writer's enabled-to-disabled transition using the same feedback ID.
+An already-off result does not confirm a report. Repeated off
 commands do not collect again, and capture failure does not prevent switching off.
 `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` suppresses the handoff before Isaac is started;
 `true`, `yes`, and `on` also opt out, ignoring case and surrounding whitespace.
 Isaac selects the preceding task from the captured transcript, excluding routing
 commands. The optional `run_id` is correlation metadata, not the report's task
 selector; a missing value does not prevent that lookup.
-The native command supplies `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1`
-only to its reasonless control subprocess. The CLI keeps its existing validation,
-and the session's collection permission and model-picker feedback policy are unchanged.
+The structured result does not depend on terminal width or quiet output. A missing
+acknowledgement leaves a successful off in place without confirming capture. The CLI
+keeps its existing validation, and the session's collection permission and model-picker
+feedback policy are unchanged.
 The command remains prompt-free when collection is disabled, fails, or the
 installed Isaac lacks automatic-observation support.
 

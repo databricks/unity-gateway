@@ -489,8 +489,7 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
   // tier, and ug's managed recipe mod owns it at the policy tier instead.
 }
 
-// The session-control file stays Python's to write: the CLI validates it and replaces it
-// atomically. The mod only requests the toggle it just applied to the environment.
+// Python serializes session-control writes across the native and CLI entry points.
 async function writeSessionControls(
   $: EngineInterface,
   enabled: boolean,
@@ -504,18 +503,18 @@ async function writeSessionControls(
     throw new Error('Smart Router session controls are unavailable for this session.');
   }
   const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
-  const args = [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
-  let env: Record<string, string> | undefined;
-  if (syncSessionControls === 'automatic') env = {ISAAC_SMART_ROUTER_FEEDBACK:'0'};
-  // Only explicit native off owns the automatic handoff and needs this exemption.
-  else if (syncSessionControls === 'native-off') env = {SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING:'1'};
+  const nativeOff = syncSessionControls === 'native-off';
+  const args = nativeOff
+    ? [python, '-m', 'ucode.smart_routing.session_env', DISABLE_ROUTING_FLAG]
+    : [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
+  const env = syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK:'0'} : undefined;
   const result = await $.process.run(args, env ? {env} : undefined);
   if (result.exitCode !== 0) {
     throw new Error(`Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`);
   }
-  // These CLI replies are an existing integration contract. An already-off reply
-  // acknowledges no transition and must not confirm another observation.
-  return result.stdout.includes(`${enabled ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY} for this session`);
+  if (!nativeOff) return true;
+  // A missing acknowledgement cannot confirm capture or undo a successful off.
+  try { return JSON.parse(result.stdout)?.changed === true; } catch { return false; }
 }
 
 async function setRouting(
@@ -1535,8 +1534,8 @@ export function register(on: On, options: PluginOptions): void {
               return changed;
             };
             feedback.paneId = 'auto-main';
-            if (!feedback.openRoutingOff) throw new Error('Feedback controls are unavailable.');
-            const error = await feedback.openRoutingOff();
+            if (!feedback.openAutoRoutingOff) throw new Error('Feedback controls are unavailable.');
+            const error = await feedback.openAutoRoutingOff();
             if (error) {
               feedback.paneId = undefined;
               if (manualOffRequest === request) manualOffRequest = undefined;

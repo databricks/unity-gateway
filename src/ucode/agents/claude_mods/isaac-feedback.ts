@@ -68,7 +68,7 @@ type FeedbackState = {
   cancelRoutingOff?: () => void;
   routingOffPending?: () => boolean;
   paneId?: 'auto-main';
-  openRoutingOff?: () => Promise<string | undefined>;
+  openAutoRoutingOff?: () => Promise<string | undefined>;
   pendingOff?: { command: SmartRouterCommand; result: Promise<{ text: string }> };
 };
 
@@ -209,7 +209,7 @@ async function openFeedbackForm(
   return false;
 }
 
-async function openRoutingOff(
+async function openAutoRoutingOff(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string,
 ): Promise<string | undefined> {
   if (state.submitted) return 'Feedback is being prepared.';
@@ -217,8 +217,7 @@ async function openRoutingOff(
     if (!state.readRoutingEnabled || !state.disableRouting) {
       throw new Error('Smart Router controls are unavailable.');
     }
-    if (!await state.readRoutingEnabled()
-      && !(state.paneId === 'auto-main' && state.routingOffPending?.())) return SMART_ROUTER_OFF_REPLY;
+    if (!await state.readRoutingEnabled() && !state.routingOffPending?.()) return SMART_ROUTER_OFF_REPLY;
     state.submitted = false;
     state.reason = '';
     state.category = 'smart-routing';
@@ -307,7 +306,7 @@ export function registerIsaacFeedback(
 ): void {
   on('session.append', {door:'command'}, ($, e, next) => {
     // Keep the engine-bound callback in this module for the native mod compiler.
-    state.openRoutingOff = () => openRoutingOff($, state, isaacExecutable, isaacFeedbackDirectory);
+    state.openAutoRoutingOff = () => openAutoRoutingOff($, state, isaacExecutable, isaacFeedbackDirectory);
     return next(e);
   });
   on('ui.close', ($, e, next) => {
@@ -321,7 +320,7 @@ export function registerIsaacFeedback(
   on('session.end', ($, e, next) => {
     state.lastPromptId = undefined;
     state.paneId = undefined;
-    state.openRoutingOff = undefined;
+    state.openAutoRoutingOff = undefined;
     state.cancelRoutingOff = undefined;
     state.routingOffPending = undefined;
     return next(e);

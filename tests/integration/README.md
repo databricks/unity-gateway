@@ -935,7 +935,7 @@ prepare/commit correlation, saved controls, duplicate events, collection failure
 and preserved manual-picker behavior. Codex handoffs retain every pre-off routing key,
 including savings, effort and policy, and exclude inherited Claude session identity.
 Boolean spelling coverage stays in parser tests, with a normalized opt-out checked through
-each native command path. Failed native Claude controls keep raw CLI diagnostics
+each native command path. Failed native Claude controls keep raw diagnostics
 out of the transcript. Native Claude cases check overlapping
 marked/unmarked off commands in both orders and a later independent transition.
 An off arriving after confirmation reports its own control result; a later prompt
@@ -943,8 +943,10 @@ cannot retarget an already-captured session with no known prior task.
 Manual-input disclosure, empty/cancelled answers and trimmed Unicode length have
 direct collector/router coverage, including upload-start and control-write failures.
 Delivery outcomes share one component picker journey; cancellation uses the selector cleanup cases.
-The native Claude/real CLI cases also check
-the subprocess-only prompt exemption in direct and Omni launches.
+The native Claude/real control-writer cases also check prompt-free off under quiet/narrow
+output in direct and Omni launches, preserving the parent session's feedback settings.
+Shared-writer component tests require one successful transition across competing
+processes. These checks do not cover older writers that do not take the shared lock.
 
 Live acceptance requires an approved session running the matching UG and Isaac
 changes. Trigger off, open its feedback ID on the receiving side, and verify the
