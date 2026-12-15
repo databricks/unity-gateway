@@ -55,6 +55,9 @@ MANAGED_FINGERPRINT_VERSION = 1
 _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH = Path("/etc/unitygateway/agents-state.json")
 CODEX_SYSTEM_REQUIREMENTS_PATH = Path("/etc/codex/requirements.toml")
 CODEX_SYSTEM_CONFIG_PATH = Path("/etc/codex/config.toml")
+# ug's machine-wide Codex catalog file name, the one constant every OS derives its catalog path
+# from (``codex.MANAGED_MODEL_CATALOG_NAME`` aliases it).
+CODEX_MODEL_CATALOG_NAME = "ug-model-catalog.json"
 _MISSING = object()
 _managed_write_batch: tuple[str, ...] = ()
 _managed_write_notice_shown = False
@@ -120,6 +123,17 @@ def current_os() -> OS:
 
 
 _POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH = Path("/etc/unitygateway/managed-settings.json")
+COPILOT_MANAGED_SETTINGS_PATHS = {
+    OS.LINUX: Path("/etc/github-copilot/managed-settings.json"),
+    OS.MACOS: Path("/Library/Application Support/GitHubCopilot/managed-settings.json"),
+}
+
+
+def copilot_managed_settings_path() -> Path | None:
+    """GitHub Copilot's device managed settings, which every Copilot client on the machine reads."""
+    if current_os() is OS.WINDOWS:
+        return _windows_copilot_managed_settings_path()
+    return COPILOT_MANAGED_SETTINGS_PATHS.get(current_os())
 
 
 def unity_gateway_managed_settings_path() -> Path:
@@ -153,6 +167,7 @@ _SUDO_REPLACE_TARGETS = {
             _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH,
             CODEX_SYSTEM_REQUIREMENTS_PATH,
             CODEX_SYSTEM_CONFIG_PATH,
+            COPILOT_MANAGED_SETTINGS_PATHS[OS.LINUX],
             *(CLAUDE_HEADER_MOD_ROOTS[OS.LINUX] / name for name in CLAUDE_HEADER_MOD_FILES),
         }
     ),
@@ -168,6 +183,7 @@ _SUDO_REPLACE_TARGETS = {
             CLAUDE_DESKTOP_POLICY_PATH,
             CLAUDE_DESKTOP_MDM_ROOT / "ug",
             CLAUDE_DESKTOP_MDM_ROOT / "otel-headers.sh",
+            COPILOT_MANAGED_SETTINGS_PATHS[OS.MACOS],
             *(CLAUDE_HEADER_MOD_ROOTS[OS.MACOS] / name for name in CLAUDE_HEADER_MOD_FILES),
         }
     ),
@@ -488,6 +504,17 @@ def codex_system_config_path() -> Path | None:
     return None
 
 
+def codex_model_catalog_path(system_config: Path | None = None) -> Path | None:
+    """ug's machine-wide Codex model catalog beside the system ``config.toml`` that names it."""
+    path = codex_system_config_path() if system_config is None else system_config
+    return path.with_name(CODEX_MODEL_CATALOG_NAME) if path is not None else None
+
+
+def windows_codex_model_catalog_path() -> Path:
+    """ug's machine-wide Codex model catalog beside the Windows system ``config.toml``."""
+    return windows_codex_system_config_path().with_name(CODEX_MODEL_CATALOG_NAME)
+
+
 def read_managed_file(path: Path) -> str | None:
     """Read a managed file strictly, returning ``None`` only when it is absent."""
     try:
@@ -573,8 +600,8 @@ _sudo_needs_password_cache: bool | None = None
 def _sudo_needs_password() -> bool:
     """False when sudo is passwordless, so the "Enter password" note would be misleading.
 
-    Only informs that note; whether and how writes happen is unchanged. Skips the probe (and
-    assumes a prompt) on Windows and in dry-run mode, where no sudo is run."""
+    Informs that note and interactive-wait metrics; whether and how writes happen is unchanged.
+    Skips the probe (and assumes a prompt) on Windows and in dry-run mode, where no sudo is run."""
     global _sudo_needs_password_cache
     if current_os() is OS.WINDOWS or is_dry_run():
         return True
@@ -1141,7 +1168,9 @@ def _reconcile_managed_file(
                 f"Refusing to update {display} managed settings at {path} non-interactively. "
                 "Run the command from an interactive terminal."
             )
-        raise RuntimeError(_windows_admin_required_message(display, path, "ug configure"))
+        raise ManagedFileWriteUnavailable(
+            _windows_admin_required_message(display, path, "ug configure")
+        )
     if current_text == desired_text:
         return "unchanged"
     if current_text is not None:
@@ -1302,6 +1331,7 @@ def revert_managed_file(
     parser: ManagedParser,
     dumper: ManagedDumper,
     companion_reference: tuple[str, Path] | None = None,
+    companion_referenced_elsewhere: bool = False,
 ) -> str:
     """Restore one managed file from its baseline while preserving later external edits."""
     manifest = _load_manifest()
@@ -1362,7 +1392,7 @@ def revert_managed_file(
             # Preserve a later writer's catalog, just as we preserve their TOML edits.
             if fingerprint == snapshot.get("last_applied_sha256"):
                 desired_doc = parser(desired_text) if desired_text is not None else {}
-                if desired_doc.get(key) == str(companion_path):
+                if desired_doc.get(key) == str(companion_path) or companion_referenced_elsewhere:
                     original = _original_text(snapshot)
                     if original is not None:
                         companion = (companion_path, original)
@@ -2119,6 +2149,7 @@ def _windows_codex_targets() -> tuple[Path, ...]:
     return (
         windows_codex_managed_settings_path(),
         windows_codex_system_config_path(),
+        windows_codex_model_catalog_path(),
     )
 
 
@@ -2128,7 +2159,12 @@ def _windows_managed_targets() -> tuple[Path, ...]:
         *_windows_codex_targets(),
         UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
         PUBLISHED_AGENT_CONFIG_MARKER_PATH,
+        _windows_copilot_managed_settings_path(),
     )
+
+
+def _windows_copilot_managed_settings_path() -> Path:
+    return system_cross_os.windows_program_files_dir() / "GitHubCopilot" / "managed-settings.json"
 
 
 def _validate_windows_target(path: Path) -> None:
@@ -2148,7 +2184,11 @@ def _validate_windows_target(path: Path) -> None:
         for folder in (path.parent, path.parent.parent):
             if folder.is_symlink() or folder.is_junction():
                 raise RuntimeError(f"Refusing to write managed settings through link {folder}")
-    elif path in (UNITY_GATEWAY_MANAGED_SETTINGS_PATH, PUBLISHED_AGENT_CONFIG_MARKER_PATH):
+    elif path in (
+        UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
+        PUBLISHED_AGENT_CONFIG_MARKER_PATH,
+        _windows_copilot_managed_settings_path(),
+    ):
         if path.parent.is_symlink() or path.parent.is_junction():
             raise RuntimeError(f"Refusing to write managed settings through link {path.parent}")
 
@@ -2361,6 +2401,6 @@ def _sudo_command(*args: str) -> list[str]:
     when no terminal is available."""
     if _running_as_root():
         return list(args)
-    if _sudo_may_prompt() and not is_dry_run():
+    if _sudo_may_prompt() and not is_dry_run() and _sudo_needs_password():
         metrics.mark_interactive_wait()
     return [_SUDO, *([] if _sudo_may_prompt() else ["-n"]), *args]

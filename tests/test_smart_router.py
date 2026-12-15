@@ -3,6 +3,7 @@
 import errno
 import hashlib
 import json
+import multiprocessing
 import os
 import re
 import stat
@@ -19,6 +20,7 @@ from typer.testing import CliRunner
 from ucode import cli, config_io, skills
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, SMART_ROUTING_ENV_KEYS
 from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
+from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 from ucode.skills import SMART_ROUTER_SKILL
 from ucode.smart_routing import orchestrator, pricing, session_env, v2
 
@@ -449,6 +451,174 @@ def test_session_controls_reply_with_the_session_state(tmp_path, agent):
         "✔ Smart Router is on for this session",
         "✔ Smart Router is already on for this session",
     ]
+
+
+@pytest.mark.parametrize(
+    ("current", "enabled"),
+    [
+        pytest.param({}, True, id="enabled"),
+        pytest.param(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), False, id="disabled"),
+        pytest.param(
+            {"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
+            False,
+            id="partial-disabled",
+        ),
+    ],
+)
+def test_unchanged_session_controls_need_only_read_access(tmp_path, monkeypatch, current, enabled):
+    controls = tmp_path / "env.json"
+    controls.write_text(json.dumps(current))
+    before = controls.read_bytes()
+    env = {session_env.SESSION_ENV_VAR: str(controls)}
+    open_path = Path.open
+
+    def deny_control_writes(path, mode="r", *args, **kwargs):
+        # Model a sandbox that allows control reads but denies creating or opening a writer.
+        if path.parent == tmp_path and any(flag in mode for flag in "wax+"):
+            raise PermissionError("The sandbox permits only reads.")
+        return open_path(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", deny_control_writes)
+    assert session_env.set_session_environment(current, env=env) is False
+    if not enabled:
+        assert session_env.disable_session_routing(env=env) is False
+    changed = dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if enabled else {}
+    with pytest.raises(RuntimeError, match="controls"):
+        session_env.set_session_environment(changed, env=env)
+    assert controls.read_bytes() == before
+
+
+def _write_overlapping_session_controls(env, ready, release, results):
+    with pytest.MonkeyPatch.context() as patch:
+        if release is not None:
+            write = session_env.atomic_write_json
+
+            def paused_write(*args, **kwargs):
+                ready.set()
+                if not release.wait(15):
+                    raise TimeoutError("The competing writer did not finish.")
+                return write(*args, **kwargs)
+
+            # Pause the filesystem boundary; both processes use the real control writer.
+            patch.setattr(session_env, "atomic_write_json", paused_write)
+        else:
+            ready.set()
+        results.put(
+            session_env.set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env)
+        )
+
+
+def test_overlapping_session_writers_confirm_one_change(tmp_path):
+    context = multiprocessing.get_context("spawn")
+    ready, competing_ready, release = (context.Event() for _ in range(3))
+    results = context.Queue()
+    env = {}
+    controls = session_env.start_session(env, directory=tmp_path)
+    first = context.Process(
+        target=_write_overlapping_session_controls, args=(env, ready, release, results)
+    )
+    second = context.Process(
+        target=_write_overlapping_session_controls, args=(env, competing_ready, None, results)
+    )
+    first.start()
+    try:
+        assert ready.wait(15), "The first writer never reached the filesystem."
+        second.start()
+        assert competing_ready.wait(15), "The competing writer never started."
+        second.join(1)
+        assert second.is_alive(), "A competing writer bypassed the unfinished change."
+    finally:
+        release.set()
+        for process in (first, second):
+            if process.pid is not None:
+                process.join(15)
+                if process.is_alive():
+                    process.kill()
+                    process.join(5)
+    assert first.exitcode == second.exitcode == 0
+    assert sorted(results.get(timeout=5) for _ in range(2)) == [False, True]
+    assert not session_env.session_routing_enabled(controls)
+
+
+def test_native_off_returns_only_actual_routing_transitions(tmp_path):
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(Path(__file__).parents[1] / "src"),
+        "COLUMNS": "20",
+        "UCODE_QUIET_STARTUP": "1",
+    }
+    controls = session_env.start_session(env, directory=tmp_path)
+    for before, changed in (
+        ({}, True),
+        (dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), False),
+        ({"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}, False),
+    ):
+        session_env.set_session_environment(before, env=env)
+        result = subprocess.run(
+            [sys.executable, "-m", "ucode.smart_routing.session_env", "--disable-smart-routing"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(result.stdout) == {"changed": changed}
+        assert not session_env.session_routing_enabled(controls)
+
+
+def test_native_off_reports_invalid_controls_as_a_structured_error(tmp_path):
+    controls = tmp_path / "env.json"
+    controls.write_text("[]")
+    result = subprocess.run(
+        [sys.executable, "-m", "ucode.smart_routing.session_env", "--disable-smart-routing"],
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(__file__).parents[1] / "src"),
+            session_env.SESSION_ENV_VAR: str(controls),
+        },
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    message = json.loads(result.stdout)["error"]
+    assert message == result.stderr.strip()
+    assert str(controls) in message and "invalid" in message
+    assert controls.read_text() == "[]"
+
+
+def test_native_off_reports_busy_controls_without_requesting_approval(tmp_path):
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")}
+    controls = session_env.start_session(env, directory=tmp_path)
+    before = controls.read_bytes()
+    with controls.with_suffix(".lock").open("a+b") as lock:
+        acquire_exclusive_file_lock(lock, timeout=0)
+        try:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "ucode.smart_routing.session_env",
+                    "--disable-smart-routing",
+                ],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        finally:
+            release_file_lock(lock)
+    assert result.returncode == 1
+    message = json.loads(result.stdout)["error"]
+    assert message == result.stderr.strip()
+    assert str(controls) in message
+    diagnostic = message.replace(str(controls), "").lower()
+    assert "busy" in diagnostic and "retry" in diagnostic
+    assert "approval" not in diagnostic
+    assert controls.read_bytes() == before
 
 
 def test_subagent_router_failure_reports_safe_http_status(caplog):
@@ -1164,9 +1334,12 @@ def test_core_parallel_owner_pin_arbitrates_model_and_effort(
     def select(*_args, **_kwargs):
         name = threading.current_thread().name
         barrier.wait(timeout=5)
+        first = name.endswith("_0")
         return routing.RoutingDecision(
-            model="model" if same_model else name,
-            reasoning_effort="high" if name.endswith("_0") else None,
+            # Real gateway slugs: the route record gates the effort against the
+            # selected model's levels, and a thread name is no model.
+            model="system.ai.claude-sonnet-5" if same_model or first else "system.ai.glm-5-3",
+            reasoning_effort="high" if first else None,
         ), None
 
     monkeypatch.setattr(v2, "request_claude_routing_decision", select)
@@ -1197,7 +1370,10 @@ def test_core_owner_effort_override_preserves_pin(monkeypatch, core_owner_case):
 
     def select(*_args, **_kwargs):
         calls.append(1)
-        return routing.RoutingDecision(model="model", reasoning_effort="high"), None
+        return (
+            routing.RoutingDecision(model="system.ai.claude-sonnet-5", reasoning_effort="high"),
+            None,
+        )
 
     monkeypatch.setattr(v2, "request_claude_routing_decision", select)
     explicit = {**payload, "tool_input": {**payload["tool_input"], "effort": "low"}}

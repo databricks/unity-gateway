@@ -29,7 +29,7 @@ import pytest
 from tests.conftest import e2e_state_for
 from tests.e2e_diagnostics import sanitize
 from tests.opencode_diagnostics import opencode_succeeded, run_opencode
-from tests.pi_timeout_diagnostics import run_pi
+from tests.pi_timeout_diagnostics import run_pi_validation
 from ucode.agents.request_tags import request_tags_header_value
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.databricks import (
@@ -103,7 +103,9 @@ def _run_agent(
     # The cross-OS helper resolves npm `.cmd` shims, which CreateProcess can't run by bare name.
     try:
         if pi_case is not None:
-            return run_pi(cmd, env if env is not None else dict(os.environ), timeout, *pi_case)
+            return run_pi_validation(
+                cmd, env if env is not None else dict(os.environ), timeout, *pi_case
+            )
         return subprocess_cross_os.run(
             cmd,
             capture_output=True,

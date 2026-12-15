@@ -15,9 +15,10 @@ import threading
 import time
 import tomllib
 import urllib.request
-from collections.abc import Callable, Mapping, MutableMapping
+from collections.abc import Callable, Iterable, Mapping, MutableMapping
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NoReturn, TextIO
@@ -31,12 +32,12 @@ from ucode.codex_config import (
     custom_catalog_models,
     custom_catalog_path,
     is_codex_app_server_launch,
+    managed_catalog_path,
     report_default_model,
 )
 from ucode.config_io import (
     APP_DIR,
     read_json_safe,
-    read_toml_safe,
     write_json_file,
     write_text_file,
 )
@@ -45,6 +46,7 @@ from ucode.constants import (
     AGENT_CODEX,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
@@ -54,6 +56,7 @@ from ucode.constants import (
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
+    SMART_ROUTING_CONFIG_KEYS,
     SMART_ROUTING_ENV_KEYS,
     TRUE_ENV_VALUES,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
@@ -92,6 +95,7 @@ from ucode.smart_routing import (
     routing,
     session_log,
 )
+from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
     ROUTE_SUBAGENT_MOD_EVENT,
@@ -123,7 +127,7 @@ from ucode.smart_routing.session_env import (
     validation_result_path,
 )
 from ucode.ug_headers import ug_headers
-from ucode.ui import print_note, print_warning
+from ucode.ui import print_note, print_warning, spinner
 from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     split_workspace_key,
@@ -313,9 +317,12 @@ def override_smart_routing(
     if enabled:
         return apply_enabled_version(env, agent=agent)
     target = os.environ if env is None else env
-    previous = {var: target.get(var) for var in SMART_ROUTING_ENV_KEYS}
+    previous = {var: target.get(var) for var in SMART_ROUTING_CONFIG_KEYS}
     previous.update(apply_config(target, agent=agent))
-    target.update(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
+    # The launch environment clears the config-key set, matching the mod's own
+    # off write: the revision flag goes to "0" here too, while the session
+    # controls' wholesale clear stays the eight session-visible keys.
+    target.update(dict.fromkeys(SMART_ROUTING_CONFIG_KEYS, "0"))
     return previous
 
 
@@ -336,7 +343,7 @@ def disable_smart_routing(
 ) -> dict[str, str | None]:
     """Temporarily remove the smart-routing env vars and return their prior values."""
     target = os.environ if env is None else env
-    previous = {var: target.pop(var, None) for var in SMART_ROUTING_ENV_KEYS}
+    previous = {var: target.pop(var, None) for var in SMART_ROUTING_CONFIG_KEYS}
     if SMART_ROUTER_CONFIG_VERSION_ENV_VAR in target:
         previous[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = target.pop(
             SMART_ROUTER_CONFIG_VERSION_ENV_VAR
@@ -367,12 +374,6 @@ def _wait_for_app_server(port: int, timeout: float) -> bool:
         except Exception:  # noqa: BLE001
             time.sleep(HEALTH_POLL_INTERVAL_SECONDS)
     return False
-
-
-def _claude_effort(effort: str | None) -> str | None:
-    """Claude's `max` needs the routed model's own level list, which the launch never
-    carries, so it falls back to the model's default; other levels pass through."""
-    return None if effort == "max" else effort
 
 
 def _switch_message(model: str, reason: str, effort: str | None = None) -> str:
@@ -453,9 +454,9 @@ def _claude_mod_launch_options(
     )
     isaac = shutil.which("isaac")
     return {
-        **{key: source.get(key, "") for key in SMART_ROUTING_ENV_KEYS},
+        **{key: source.get(key, "") for key in SMART_ROUTING_CONFIG_KEYS},
         # Native plugin options cannot represent null; preserve absent versus empty values.
-        "unset": [key for key in SMART_ROUTING_ENV_KEYS if key not in source],
+        "unset": [key for key in SMART_ROUTING_CONFIG_KEYS if key not in source],
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": (
@@ -546,6 +547,14 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
     return sorted(services)
 
 
+class RefreshResult(Enum):
+    """What a savings price refresh did."""
+
+    WROTE = "wrote"
+    API_FAILED = "api_failed"
+    SKIPPED = "skipped"
+
+
 def _refresh_savings_prices(
     workspace: str,
     token: str,
@@ -554,13 +563,18 @@ def _refresh_savings_prices(
     file_writes: SessionFileWrites | None = None,
     *,
     request_timeout: float | None = None,
-) -> None:
+    on_answered: Callable[[], None] | None = None,
+) -> RefreshResult:
     """Fetch this launch's per-token rates and cache them for the savings pricer.
 
     On failure unexpired cached rates remain usable; without them the estimate stays hidden.
+    Returns API_FAILED only when the rates API failed; SKIPPED covers no services,
+    an exited launch, and a failed local write. ``on_answered`` runs as soon as
+    the rates API answers, before the local write that may wait on a lock.
     """
     if not model_services:
-        return
+        return RefreshResult.SKIPPED
+    fetched = False
     try:
         rates, reason = fetch_endpoint_rates(
             workspace, token, model_services, timeout=request_timeout or routing.REQUEST_TIMEOUT_S
@@ -572,7 +586,10 @@ def _refresh_savings_prices(
                 continued_with_fallback=True,
                 workspace=workspace,
             )
-            return
+            return RefreshResult.API_FAILED
+        fetched = True
+        if on_answered is not None:
+            on_answered()
         prices = pricing.prices_from_endpoint_rates(rates)
         # A late background response must not recreate an exited launch's directory.
         with (file_writes or SessionFileWrites()).publish() as active:
@@ -580,6 +597,8 @@ def _refresh_savings_prices(
                 pricing.write_price_cache(
                     price_cache, prices, refreshed_models=model_services, create_parent=False
                 )
+                return RefreshResult.WROTE
+            return RefreshResult.SKIPPED
     except Exception as error:  # noqa: BLE001 - background failures must not surface in the TUI
         metrics.failure(
             metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -587,6 +606,86 @@ def _refresh_savings_prices(
             continued_with_fallback=True,
             workspace=workspace,
         )
+        # Only a rates-API failure should stop later launches from waiting.
+        return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
+
+
+def _prompt_route_launch(agent: str) -> bool:
+    """Whether this session's launch routes its prompts through the revision."""
+    # The prompt hook's own environment, so the launch and the hook agree.
+    try:
+        environment = effective_environment(agent=agent)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        return False
+    return (
+        orchestrator.prompt_route_active(agent, environment=environment)
+        and environment.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
+    )
+
+
+@dataclass(frozen=True)
+class LaunchPricePlan:
+    """A launch's price-refresh wait and the workspace cache its refresh warms."""
+
+    join_timeout: float | None = None
+    persistent_cache: Path | None = None
+
+
+def _prepare_launch_price_refresh(
+    agent: str, workspace: str, services: Iterable[str], price_cache: Path
+) -> LaunchPricePlan:
+    """Seed a prompt-route launch's cache and plan its price refresh.
+
+    Outside the prompt-route revision a launch neither waits nor warms the
+    workspace cache. Inside it, the workspace's fresh rates are seeded into the
+    launch's cache (each entry keeping its own fetch time), and the launch
+    waits, bounded like the app-server launch, only when the seeded cache still
+    lacks a rate the session needs and the rates API has not failed recently.
+    """
+    if not _prompt_route_launch(agent):
+        return LaunchPricePlan()
+    persistent = pricing.price_cache_path(APP_DIR / "price-cache", workspace)
+    pricing.copy_fresh_price_entries(persistent, price_cache)
+    needed = {key for service in services if (key := pricing.model_key(service))}
+    # Priced and explicitly unpriced keys both satisfy the wait, as for the
+    # app-server launch, so a session with one unpriced model does not wait.
+    cached = pricing.read_price_cache_keys(price_cache)
+    if (needed and needed <= cached) or _refresh_failed_recently(persistent):
+        return LaunchPricePlan(persistent_cache=persistent)
+    return LaunchPricePlan(APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS, persistent)
+
+
+_PRICE_REFRESH_FAILURE_SKIP_S = 10 * 60
+
+
+def _refresh_failed_recently(persistent: Path) -> bool:
+    """The rates API failed recently, so the bounded wait would just stall.
+
+    A stamp beside the cache records the last failure; a launch within ten
+    minutes of it skips the wait, so a failing rates API does not add its
+    bound to every launch.
+    """
+    try:
+        # A future stamp (clock skew) must not suppress the wait.
+        age = time.time() - _refresh_failed_stamp(persistent).stat().st_mtime
+        return 0 <= age < _PRICE_REFRESH_FAILURE_SKIP_S
+    except OSError:
+        return False
+
+
+def _refresh_failed_stamp(persistent: Path) -> Path:
+    return persistent.with_suffix(".refresh-failed")
+
+
+def _mark_refresh_failed(persistent: Path) -> None:
+    with suppress(OSError):
+        persistent.parent.mkdir(parents=True, exist_ok=True)
+        _refresh_failed_stamp(persistent).touch()
+
+
+def _clear_refresh_failed(persistent: Path) -> None:
+    with suppress(OSError):
+        _refresh_failed_stamp(persistent).unlink(missing_ok=True)
 
 
 def _start_savings_price_refresh(
@@ -595,15 +694,76 @@ def _start_savings_price_refresh(
     model_services: list[str],
     price_cache: Path,
     file_writes: SessionFileWrites | None = None,
+    join_timeout: float | None = None,
+    persistent_cache: Path | None = None,
 ) -> None:
-    """Refresh prices off the launch path so a slow rates API never delays agent startup."""
+    """Refresh prices off the launch path so a slow rates API never delays agent startup.
+
+    A per-prompt-route launch passes ``join_timeout``: its first turn routes
+    against the workspace's rates, so that launch waits for them (bounded) the
+    way the app-server launch does. Passing ``persistent_cache`` makes the
+    refresh warm that cache too, so the next launch of the same workspace seeds
+    from it instead of waiting again.
+    """
+    # Serializes the stamp writes of the refresh and of a deadline that expires
+    # mid-refresh, so a refresh whose API already answered is never stamped.
+    stamp_lock = threading.Lock()
+    answered = threading.Event()
     try:
-        threading.Thread(
-            target=_refresh_savings_prices,
-            args=(workspace, token, model_services, price_cache, file_writes),
+
+        def mark_answered():
+            # The rates API answered, so later launches may wait again.
+            with stamp_lock:
+                answered.set()
+                if persistent_cache is not None:
+                    _clear_refresh_failed(persistent_cache)
+
+        def refresh():
+            refreshed = _refresh_savings_prices(
+                workspace,
+                token,
+                model_services,
+                price_cache,
+                file_writes,
+                on_answered=mark_answered,
+            )
+            if persistent_cache is not None and refreshed is RefreshResult.API_FAILED:
+                # A recent failure means the next launch skips the wait.
+                _mark_refresh_failed(persistent_cache)
+                return
+            if persistent_cache is not None and refreshed is RefreshResult.WROTE:
+                # Later launches of this workspace start warm: copy this
+                # session's fresh rates under the cache's own lock, keeping
+                # each entry's own fetch time and unpriced markers, so other
+                # models' cached rates survive.
+                with suppress(OSError, RuntimeError, ValueError):
+                    pricing.copy_fresh_price_entries(price_cache, persistent_cache)
+
+        refresh_thread = threading.Thread(
+            target=refresh,
             name="ug-savings-prices",
             daemon=True,
-        ).start()
+        )
+        refresh_thread.start()
+        if join_timeout is not None:
+            # A slow rates API may still be mid-response when this bound expires;
+            # that turn answers with the standing context until the next refresh.
+            waited = time.monotonic()
+            with spinner("Loading model prices for routing"):
+                refresh_thread.join(join_timeout)
+            if persistent_cache is not None and refresh_thread.is_alive():
+                # The launch may exec before the refresh finishes, so stamp now
+                # unless the API already answered; a refresh that still
+                # completes clears the stamp.
+                with stamp_lock:
+                    if not answered.is_set():
+                        _mark_refresh_failed(persistent_cache)
+            metrics.record(
+                metrics.SAVINGS_PRICE_REFRESH_DURATION_MS,
+                round((time.monotonic() - waited) * 1000, 1),
+                workspace=workspace,
+                deadline_reached=refresh_thread.is_alive(),
+            )
     except Exception as error:  # noqa: BLE001 - optional prices must not block agent launch
         metrics.failure(
             metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -667,8 +827,19 @@ def _codex_savings_launch(
             )
         services = {service for model in models if (service := _savings_model_service(model))}
         if interactive:
+            # A prompt-route session prices its first turn, so it waits for missing rates.
+            codex_services = sorted(services)
+            codex_plan = _prepare_launch_price_refresh(
+                AGENT_CODEX, workspace, codex_services, price_cache
+            )
             _start_savings_price_refresh(
-                workspace, token, sorted(services), price_cache, file_writes=file_writes
+                workspace,
+                token,
+                codex_services,
+                price_cache,
+                file_writes=file_writes,
+                join_timeout=codex_plan.join_timeout,
+                persistent_cache=codex_plan.persistent_cache,
             )
         else:
             # The first app-server hook needs prices cached before the client can submit a
@@ -775,7 +946,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                 },
                 **{
                     key: {"type": "string", "title": key, "description": "Original routing flag"}
-                    for key in SMART_ROUTING_ENV_KEYS
+                    for key in SMART_ROUTING_CONFIG_KEYS
                 },
                 "unset": {
                     "type": "string",
@@ -875,6 +1046,7 @@ def request_claude_routing_decision(
     attribution_headers: Mapping[str, str] | None = None,
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
+    attachment_context: dict | None = None,
     accept_subagent_effort: bool = False,
     timeout: float = CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
 ) -> tuple[routing.RoutingDecision | None, str | None]:
@@ -902,6 +1074,7 @@ def request_claude_routing_decision(
         attribution_headers=attribution_headers,
         policy_version=policy_version,
         latest_user_instruction=latest_user_instruction,
+        attachment_context=attachment_context,
     )
 
 
@@ -910,6 +1083,8 @@ def _route_claude_prompt(
     token: str,
     prompt: str,
     model_ids: list[str] | None = None,
+    *,
+    session_id: str | None = None,
 ) -> routing.RoutingDecision:
     workspace = state.get("workspace")
     if not isinstance(workspace, str):
@@ -921,6 +1096,11 @@ def _route_claude_prompt(
             raise RuntimeError(
                 discovery_error or "Anthropic models endpoint returned no Claude models"
             )
+    # The PTY launch passes the held prompt's session id; a headless first prompt
+    # runs before a Claude session exists and passes None.
+    attachments, selection_timeout = routing_payload_within(
+        CLAUDE_ROUTE_SELECTION_TIMEOUT_S, prompt, session_id, agent=AGENT_CLAUDE
+    )
     decision, error = request_claude_routing_decision(
         workspace,
         token,
@@ -930,6 +1110,8 @@ def _route_claude_prompt(
         # The first prompt is the human's latest message; subagent spawns read the transcript.
         policy_version=routing.configured_policy_version(),
         latest_user_instruction=prompt,
+        attachment_context=attachments,
+        timeout=selection_timeout,
     )
     if decision is None:
         raise RuntimeError(error or "router returned no Claude model selection")
@@ -1100,6 +1282,16 @@ def _route_claude_subagent(
             selected_decision = pinned
             return pinned, None
         routing_attempted = True
+        # The spawn's own task text drives the attachment payload; the child's
+        # session id does not exist yet, so the parent's session supplies the
+        # inherited items. The resolver's time comes out of the selection timeout.
+        attachments, selection_timeout = routing_payload_within(
+            CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
+            task,
+            None,
+            payload.get("session_id"),
+            agent=AGENT_CLAUDE,
+        )
         decision, routing_failure = request_claude_routing_decision(
             workspace,
             token,
@@ -1109,7 +1301,9 @@ def _route_claude_subagent(
             attribution_headers=attribution,
             policy_version=policy_version,
             latest_user_instruction=user_instruction,
+            attachment_context=attachments,
             accept_subagent_effort=True,
+            timeout=selection_timeout,
         )
         selected_decision = decision
         return decision, routing_failure
@@ -1158,20 +1352,17 @@ def _route_claude_subagent(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
         return complete(None)
-    route = replace(
-        route,
-        decision=replace(
-            route.decision, reasoning_effort=_claude_effort(route.decision.reasoning_effort)
-        ),
-    )
     decline = orchestrator.selective_decline(payload, route.routed_model, agent=AGENT_CLAUDE)
     if not decline:
         candidate = replace(
             route.decision,
-            reasoning_effort=_claude_effort(
+            reasoning_effort=routing.routed_effort_level(
                 selected_decision.reasoning_effort
                 if selected_decision is not None
-                else route.decision.reasoning_effort
+                else route.decision.reasoning_effort,
+                route.routed_model,
+                read_catalog=False,
+                claude_route=True,
             ),
         )
         pinned = orchestrator.record_owner_pick(
@@ -1188,11 +1379,26 @@ def _route_claude_subagent(
             )
             pinned = replace(
                 pinned,
-                reasoning_effort=None
-                if explicit_effort
-                else _claude_effort(pinned.reasoning_effort),
+                reasoning_effort=None if explicit_effort else pinned.reasoning_effort,
             )
             route = replace(route, decision=pinned, routed_model=pinned.model)
+    if route.decision.reasoning_effort is not None:
+        # The record the mod reads, the decision record and the session log all carry
+        # the gated level, so every surface names the effort the child actually gets.
+        # The Claude route reads no Codex catalog: that catalog describes what Codex
+        # validates, and it lists claude models with none.
+        route = replace(
+            route,
+            decision=replace(
+                route.decision,
+                reasoning_effort=routing.routed_effort_level(
+                    route.decision.reasoning_effort,
+                    route.routed_model,
+                    read_catalog=False,
+                    claude_route=True,
+                ),
+            ),
+        )
     if audit_decision:
         audit_task = (
             routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
@@ -1567,8 +1773,8 @@ def launch_claude(
     )
     model_setting = _ClaudeModelSettingGuard(user_settings_path)
 
-    def route_prompt(prompt: str) -> claude_pty.FirstPromptRoute:
-        decision = _route_claude_prompt(state, token, prompt, model_ids)
+    def route_prompt(prompt: str, session_id: str | None = None) -> claude_pty.FirstPromptRoute:
+        decision = _route_claude_prompt(state, token, prompt, model_ids, session_id=session_id)
         return claude_pty.FirstPromptRoute(
             model=model_name(_unwrapped_claude_model_id(decision.model)),
             display_model=catalog.model_id_to_display_name.get(decision.model, decision.model),
@@ -1706,22 +1912,30 @@ def launch_claude(
                     mod_options["savings_statusline_receipt"] = str(
                         claude_statusline.receipt_path(session_path)
                     )
+                model_services = _savings_model_services(
+                    [
+                        *model_ids,
+                        launch_model,
+                        start_model,
+                        explicit_model_arg_value(remaining),
+                        default_model,
+                        orchestrator_root_model,
+                    ],
+                    {**settings, "env": effective_model_env},
+                )
+                # A prompt-route launch prices its first turn, so it waits for missing rates.
+                claude_workspace = state_workspace_key(state) or workspace
+                claude_plan = _prepare_launch_price_refresh(
+                    AGENT_CLAUDE, claude_workspace, model_services, price_cache
+                )
                 _start_savings_price_refresh(
-                    state_workspace_key(state) or workspace,
+                    claude_workspace,
                     token,
-                    _savings_model_services(
-                        [
-                            *model_ids,
-                            launch_model,
-                            start_model,
-                            explicit_model_arg_value(remaining),
-                            default_model,
-                            orchestrator_root_model,
-                        ],
-                        {**settings, "env": effective_model_env},
-                    ),
+                    model_services,
                     price_cache,
                     file_writes=file_writes,
+                    join_timeout=claude_plan.join_timeout,
+                    persistent_cache=claude_plan.persistent_cache,
                 )
             try:
                 write_json_file(settings_path, settings)
@@ -1820,15 +2034,9 @@ def _codex_routing_catalog(
 ) -> str:
     from ucode.agents.codex_catalog import prepare_codex_catalog
 
-    managed_path = codex_managed_config_path()
-    managed_catalog = None
-    if managed_path is not None:
-        reference = read_toml_safe(managed_path).get("model_catalog_json")
-        if isinstance(reference, str) and reference.strip():
-            managed_catalog = Path(reference).expanduser()
-            if not managed_catalog.is_absolute():
-                managed_catalog = managed_path.parent / managed_catalog
-            catalog_path = managed_catalog
+    managed_catalog = managed_catalog_path(codex_managed_config_path())
+    if managed_catalog is not None:
+        catalog_path = managed_catalog
     catalog = (
         read_json_safe(Path(catalog_path))
         if catalog_path
@@ -2024,7 +2232,7 @@ def launch_codex(
                 binary,
                 catalog_path,
                 list(dict.fromkeys([*available_models, start_model])),
-                session_env_path.with_suffix(".models.json"),
+                routing.session_catalog_path(session_env_path),
                 workspace=workspace,
                 get_token=lambda: token,
             )

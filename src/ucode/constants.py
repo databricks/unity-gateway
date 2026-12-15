@@ -30,6 +30,10 @@ CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR = "UCODE_CLAUDE_ORCHESTRATOR_EPOCH"
 ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR = "ENABLE_SMART_ROUTER_AUTO_MODE"
 ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR = "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI"
 ENABLE_SMART_ROUTING_EFFORT_ENV_VAR = "ENABLE_SMART_ROUTING_EFFORT"
+# Opt-in for the attachment-context resolver: off, no resolver code runs and no
+# routing request carries an attachment payload.
+ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR = "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT"
+ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR = "ENABLE_SMART_ROUTER_PROMPT_ROUTE"
 # Internal routing policy layer for routes:select, set only by the
 # SMART_ROUTER_CONFIG_VERSION preset resolver — never a user-facing knob.
 ROUTER_POLICIES_VERSION_ENV_VAR = "ROUTER_POLICIES_VERSION"
@@ -38,6 +42,7 @@ SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR = "UCODE_ORCHESTRATOR_ROOT_MODEL"
 SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR = "UCODE_ORCHESTRATOR_PRICE_CACHE"
 SMART_ROUTER_CONFIG_VERSION_ENV_VAR = "SMART_ROUTER_CONFIG_VERSION"
 ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR = "ISAAC_SMART_ROUTER_FEEDBACK"
+ISAAC_FEEDBACK_SAMPLING_DISABLED_ENV_VAR = "ISAAC_FEEDBACK_SAMPLING_DISABLED"
 SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING_ENV_VAR = (
     "SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING"
 )
@@ -52,6 +57,16 @@ SMART_ROUTING_ENV_KEYS = (
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ROUTER_POLICIES_VERSION_ENV_VAR,
+)
+# Every key a smart-routing version may set: the session-visible flags plus the
+# revision- and session-scoped flags (the per-prompt route and the attachment-context
+# opt-in), which version validation, session overrides,
+# restoration, and the native mod's setters must all carry while the routing-off
+# toggle's wholesale clear keeps writing exactly the eight session-visible keys.
+SMART_ROUTING_CONFIG_KEYS = (
+    *SMART_ROUTING_ENV_KEYS,
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
 )
 # The orchestrator's root model and price cache stay out of SMART_ROUTING_ENV_KEYS:
 # they are launch-scoped values the launcher derives per session (never presets, and
@@ -71,7 +86,17 @@ CODEX_HOSTED_MODEL_EFFORTS = {
     "deepseek-v4-1-flash": ("low", "high", "xhigh", "max"),
 }
 
+# Fallback reasoning efforts for gateway GPT models no catalog lists natively;
+# pre-reasoning GPT-3/GPT-4 models accept none (see agents/codex_catalog.py).
+GPT_FALLBACK_EFFORTS = ("low", "medium", "high")
+PRE_REASONING_GPT_PREFIXES = ("gpt-3", "gpt-4")
+
 _NON_VERSION_DOT_RE = re.compile(r"(?<!\d)\.|\.(?!\d)")
+
+
+def has_non_version_dot(model: str) -> bool:
+    """Whether a dot in ``model`` names a service path rather than a version."""
+    return bool(_NON_VERSION_DOT_RE.search(model))
 
 
 def match_codex_hosted_model[T](model: str, table: Mapping[str, T]) -> T | None:
@@ -119,6 +144,9 @@ UG_CLAUDE_SERVER_SIDE_WEB_SEARCH_ENV_VAR = "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH"
 UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR = "UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS"
 # Opt-in to pulling workspace coding agent configs marked opt_in_only=true.
 UG_FORCE_AGENT_CONFIG_ENV_VAR = "UG_FORCE_AGENT_CONFIG"
+# Set to "1" by `ug cloud` for a headless Claude run in a Sandbox; the Sandbox's ug reads and
+# removes it, so it never reaches the agent.
+CLOUD_HEADLESS_AUTO_ENV_VAR = "UCODE_CLOUD_HEADLESS_AUTO"
 # Saved by `ug configure --enable-server-side-web-search`; absent means off.
 CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY = "claude_server_side_web_search"
 MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY = "managed_model_source_expansions"

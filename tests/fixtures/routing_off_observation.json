@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "trigger": "smart_router_off",
+  "stages": ["prepare", "commit"],
+  "fields": ["schema_version", "feedback_id", "harness", "session_id", "trigger", "occurred_at", "run_id", "stage"]
+}

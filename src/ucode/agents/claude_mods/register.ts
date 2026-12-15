@@ -19,9 +19,11 @@ import {
   MODEL_SET_PREFIX,
   MODEL_KEPT_PREFIX,
   CLI_MODULE,
+  SESSION_ENV_MODULE,
   DISABLE_ROUTING_FLAG,
   ENABLE_ROUTING_FLAG,
   envBool,
+  ROUTING_CONTROL_KEYS,
   SMART_ROUTER_OFF_REPLY,
   SMART_ROUTER_ON_REPLY,
   OMNI_LAUNCH_MODE,
@@ -29,7 +31,7 @@ import {
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
-import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
+import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult } from './isaac-feedback.ts';
 import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled } from './routing-state.ts';
 import {
   AUTO_RETRY_HINT,
@@ -395,6 +397,8 @@ async function readEnvironment($: EngineInterface): Promise<Environment> {
     ENABLE_SMART_ROUTER_AUTO_MODE: await $.env.get('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI'),
     ENABLE_SMART_ROUTING_EFFORT: await $.env.get('ENABLE_SMART_ROUTING_EFFORT'),
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE: await $.env.get('ENABLE_SMART_ROUTER_PROMPT_ROUTE'),
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: await $.env.get('ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT'),
     ROUTER_POLICIES_VERSION: await $.env.get('ROUTER_POLICIES_VERSION'),
   };
 }
@@ -405,16 +409,7 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
   if (sessionFile) {
     try {
       const overrides = JSON.parse(await $.fs.read(sessionFile));
-      for (const key of [
-        'ENABLE_SMART_ROUTING_V2',
-        'ENABLE_SMART_ROUTING_SUBAGENT_ONLY',
-        'ENABLE_SMART_ROUTER_ORCHESTRATOR',
-        'ENABLE_SMART_ROUTING_SAVINGS',
-        'ENABLE_SMART_ROUTER_AUTO_MODE',
-        'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI',
-        'ENABLE_SMART_ROUTING_EFFORT',
-        'ROUTER_POLICIES_VERSION',
-      ]) {
+      for (const key of ROUTING_CONTROL_KEYS) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
       }
     } catch {
@@ -492,32 +487,61 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
   await $.env.set('ENABLE_SMART_ROUTER_AUTO_MODE', env.ENABLE_SMART_ROUTER_AUTO_MODE);
   await $.env.set('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI', env.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI);
   await $.env.set('ENABLE_SMART_ROUTING_EFFORT', env.ENABLE_SMART_ROUTING_EFFORT);
+  await $.env.set('ENABLE_SMART_ROUTER_PROMPT_ROUTE', env.ENABLE_SMART_ROUTER_PROMPT_ROUTE);
+  await $.env.set('ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT', env.ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT);
   await $.env.set('ROUTER_POLICIES_VERSION', env.ROUTER_POLICIES_VERSION);
   // `CLAUDE_CODE_EXTRA_BODY` is never written here: the guard denies that variable to the user
   // tier, and ug's managed recipe mod owns it at the policy tier instead.
 }
 
-// The session-control file stays Python's to write: the CLI validates it and replaces it
-// atomically. The mod only requests the toggle it just applied to the environment.
-async function writeSessionControls(
-  $: EngineInterface,
-  enabled: boolean,
-  syncSessionControls: 'automatic' | 'manual',
-  sessionControlArgs: readonly string[],
-): Promise<void> {
+async function sessionControlPython($: EngineInterface): Promise<string> {
   // Claude's capability scanner requires literal environment-variable names.
   const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON');
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (!python || !sessionFile) {
     throw new Error('Smart Router session controls are unavailable for this session.');
   }
+  return python;
+}
+
+// Python serializes session-control writes across the native and CLI entry points.
+async function writeSessionControls(
+  $: EngineInterface,
+  enabled: boolean,
+  syncSessionControls: 'automatic' | 'manual',
+  sessionControlArgs: readonly string[],
+): Promise<RoutingControlResult> {
+  const python = await sessionControlPython($);
   const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
   const args = [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
-  const result = await $.process.run(args, syncSessionControls === 'automatic'
-    ? {env:{ISAAC_SMART_ROUTER_FEEDBACK:'0'}} : undefined);
+  const env = syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK:'0'} : undefined;
+  const result = await $.process.run(args, env ? {env} : undefined);
   if (result.exitCode !== 0) {
     throw new Error(`Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`);
   }
+  return { kind: 'command-success' };
+}
+
+async function writeNativeOffControls($: EngineInterface): Promise<RoutingControlResult> {
+  const python = await sessionControlPython($);
+  const result = await $.process.run([python, '-m', SESSION_ENV_MODULE, DISABLE_ROUTING_FLAG], { timeoutMs: 30000 });
+  let reply: { changed?: unknown; error?: unknown } | undefined;
+  try { reply = JSON.parse(result.stdout?.trim().split('\n').pop() ?? ''); } catch {}
+  if (result.exitCode !== 0) {
+    const diagnostics = `Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`;
+    const userMessage = reply?.error;
+    if (typeof userMessage === 'string' && userMessage.trim()) {
+      throw new RoutingControlError(userMessage.trim(), diagnostics);
+    }
+    throw new Error(diagnostics);
+  }
+  const changed = reply?.changed;
+  if (typeof changed === 'boolean') return { kind: 'transition', changed };
+  // A missing acknowledgement cannot confirm capture or undo a successful off.
+  try {
+    $.ui.log('Smart Router controls returned an unreadable acknowledgement.', { to: 'debug' });
+  } catch {}
+  return { kind: 'unconfirmed' };
 }
 
 async function setRouting(
@@ -526,7 +550,22 @@ async function setRouting(
   enabled: boolean,
   syncSessionControls: 'automatic' | 'manual' | false,
   sessionControlArgs: readonly string[] = [],
-): Promise<void> {
+): Promise<RoutingControlResult> {
+  return applyRouting($, options, enabled, syncSessionControls
+    ? () => writeSessionControls($, enabled, syncSessionControls, sessionControlArgs)
+    : undefined);
+}
+
+async function setNativeRoutingOff($: EngineInterface, options: PluginOptions): Promise<RoutingControlResult> {
+  return applyRouting($, options, false, () => writeNativeOffControls($));
+}
+
+async function applyRouting(
+  $: EngineInterface,
+  options: PluginOptions,
+  enabled: boolean,
+  writeControls?: () => Promise<RoutingControlResult>,
+): Promise<RoutingControlResult> {
   const original = (key: string): string | undefined =>
     (options.unset as readonly string[]).includes(key) ? undefined : options[key] as string;
   const previous = await readEnvironment($);
@@ -538,6 +577,10 @@ async function setRouting(
     ENABLE_SMART_ROUTER_AUTO_MODE: original('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: enabled ? original('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI') : '0',
     ENABLE_SMART_ROUTING_EFFORT: enabled ? original('ENABLE_SMART_ROUTING_EFFORT') : '0',
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE: enabled ? original('ENABLE_SMART_ROUTER_PROMPT_ROUTE') : '0',
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: enabled
+      ? original('ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT')
+      : '0',
     // The preset-scoped policy version is preserved across toggles, never cleared.
     ROUTER_POLICIES_VERSION: original('ROUTER_POLICIES_VERSION'),
   };
@@ -545,12 +588,13 @@ async function setRouting(
     await writeEnvironment($, environment);
     // An explicit toggle must also replace the CLI/skill's saved session overrides,
     // which the routing hooks apply on top of the environment and would otherwise win.
-    if (syncSessionControls) {
-      await writeSessionControls($, enabled, syncSessionControls, sessionControlArgs);
-    }
+    const result: RoutingControlResult = writeControls
+      ? await writeControls()
+      : { kind: 'transition', changed: isRoutingEnabled(previous) !== enabled };
     savingsControlRevision += 1;
     setSavingsActive($, environment.ENABLE_SMART_ROUTING_SAVINGS === '1');
     $.ui.invalidate('tool.describe');
+    return result;
   } catch (error) {
     // Restore earlier successful writes if a later environment write is denied.
     await writeEnvironment($, previous);
@@ -749,6 +793,26 @@ function scheduleAutoFallback($: EngineInterface, auto: AutoPicker, state: Routi
       $.ui.toast(`Could not leave Auto: ${String(error)}. Select a model in /model.`);
     }
   });
+}
+
+// The stream router takes the few calls it needs. Claude's mod validator lets `$`
+// pass only into functions declared in this file, so this io is declared here and
+// must stay in sync with subagent-routing's `routeIo`.
+export function streamRouteIo($: any) {
+  return {
+    session: {id: () => $.session.id(), model: () => $.session.model()},
+    settings: {read: () => $.settings.read()},
+    readTask: () => readSessionUserTask({
+      sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
+    }),
+    routingEnabled: async () => isRoutingEnabled({
+      ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
+      ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
+    }),
+    process: {run: (command: readonly string[], init: {stdin: string; timeoutMs: number}) => $.process.run(command, init)},
+    clock: {now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick)},
+    ui: {invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text)},
+  };
 }
 
 export function register(on: On, options: PluginOptions): void {
@@ -1023,13 +1087,8 @@ export function register(on: On, options: PluginOptions): void {
     const model = routedModels.model(e.agentId)
       ?? (auto && !e.agentId && await autoSelected($, auto) ? await mainModel($, auto) : undefined)
       ?? (auto ? autoTarget(auto, e.model) : undefined);
-    // The stream router takes the few calls it needs, as the validator follows `$` no further.
     const routing = {
-      session: {id: () => $.session.id(), model: () => $.session.model()},
-      settings: {read: () => $.settings.read()},
-      readTask: () => readSessionUserTask({
-        sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
-      }),
+      ...streamRouteIo($),
       reviewableSpawn: async () => {
         try {
           return canReviewRewrittenSpawn({
@@ -1050,13 +1109,6 @@ export function register(on: On, options: PluginOptions): void {
           return hasReviewGate(original.decision, rewritten.decision);
         } catch { return false; }
       },
-      routingEnabled: async () => isRoutingEnabled({
-        ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
-        ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
-      }),
-      process: {run: (command: readonly string[], init: {stdin: string; timeoutMs: number}) => $.process.run(command, init)},
-      clock: {now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick)},
-      ui: {invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text)},
     };
     return yield* routeAgentStream(routing, e, trackedStep(model ? {...e, model} : e));
   });
@@ -1532,10 +1584,11 @@ export function register(on: On, options: PluginOptions): void {
               }
               showStatusBand();
               $.ui.invalidate('ui.render');
+              return { kind: 'command-success' };
             };
             feedback.paneId = 'auto-main';
-            if (!feedback.openRoutingOff) throw new Error('Feedback controls are unavailable.');
-            const error = await feedback.openRoutingOff();
+            if (!feedback.openAutoRoutingOff) throw new Error('Feedback controls are unavailable.');
+            const error = await feedback.openAutoRoutingOff();
             if (error) {
               feedback.paneId = undefined;
               if (manualOffRequest === request) manualOffRequest = undefined;
@@ -1593,24 +1646,28 @@ export function register(on: On, options: PluginOptions): void {
     if (!command) return {text: 'Usage: /smart-router on|off|logs|usage'};
     if (!launchedEnabled) return {text: 'Smart Router was not enabled for this session.'};
     if (command.action === 'off') {
-      feedback.readRoutingEnabled = async () => isRoutingEnabled(await readEnvironment($));
-      feedback.disableRouting = async (sessionControlArgs) => {
-        await setRouting($, options, false, 'manual', sessionControlArgs);
+      feedback.readRoutingEnabled = async () => {
+        // Missing launcher bindings must fail before observation preparation.
+        await sessionControlPython($);
+        return isRoutingEnabled(await readSessionEnvironment($));
+      };
+      feedback.disableRouting = async () => {
+        const result = await setNativeRoutingOff($, options);
         showStatusBand();
         $.ui.invalidate('ui.render');
+        return result;
       };
     }
     return next(e);
   });
   registerIsaacFeedback(on, feedback, options.isaacExecutable as string, options.isaacFeedbackDirectory as string);
-  // External integrations match the "smart-router" command name exactly.
+  // Explicit off is handled above; this handler enables routing after validation.
   on('command.run', {command: 'smart-router'}, async ($, e) => {
-    const action = parseSmartRouterCommand(e.args)?.action;
     const validateCommand = options.validateCommand as string[] | undefined;
-    let enabled = action === 'on';
+    let enabled = parseSmartRouterCommand(e.args)?.action === 'on';
     try {
       const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
-      enabled &&= !verdict?.disabled;
+      if (verdict?.disabled) enabled = false;
       await setRouting($, options, enabled, 'manual');
       if (enabled && options.orchestratorInstructions) scheduleRootPublication($, auto, rootPublication);
       showStatusBand();

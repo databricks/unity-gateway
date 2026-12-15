@@ -21,6 +21,7 @@ from auto_validation import AUTO_VALIDATION_CASES, check_auto_validation_case
 from session import Session, install_header_mod
 from test_credentials import _STREAM
 
+from tests.native_claude.command_diagnostics import run_native_mod_command
 from tests.native_claude.messages_api import messages_api
 from ucode.agents import claude
 from ucode.agents.claude import _enable_header_mod
@@ -72,6 +73,12 @@ def _recorded_usage(path: Path, entry_count: int, *, output_tokens: int = 0) -> 
 _MOD_TEST_ROOT = Path(__file__).with_name("mod_tests")
 
 
+# savings.test.ts alone needs ~24s of CPU locally and ~30s+ on loaded 4-core CI
+# runners, so the native plugin commands get a generous ceiling; 120s still
+# detects hangs well inside the job's 10-minute budget.
+NATIVE_PLUGIN_COMMAND_TIMEOUT = 120
+
+
 @pytest.mark.parametrize("case", AUTO_VALIDATION_CASES)
 def test_auto_validation_native_confirmations(native_binary, tmp_path, case):
     """Exercise Auto validation and feedback through native model confirmations."""
@@ -100,34 +107,59 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
     test_path = path / "tests" / test_file.relative_to(_MOD_TEST_ROOT)
     test_path.parent.mkdir(parents=True)
     shutil.copyfile(test_file, test_path)
-    for command in ("validate", "test"):
-        started = time.monotonic()
-        try:
+    if test_file.name == "register.test.ts":
+        # Both native and Python handoffs use this wire contract fixture.
+        contract = Path(__file__).parents[1] / "fixtures" / "routing_off_observation.json"
+        control_env = {
+            **{
+                key: os.environ[key]
+                for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP")
+                if key in os.environ
+            },
+            "HOME": str(tmp_path),
+            "USERPROFILE": str(tmp_path),
+            "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+            "ISAAC_SMART_ROUTER_FEEDBACK": "1",
+            "COLUMNS": "20",
+            "UCODE_QUIET_STARTUP": "1",
+        }
+        controls = session_env.start_session(control_env, directory=tmp_path / "native-session")
+        off_replies = {}
+        # Exercise the real writer so its acknowledgement cannot drift from the consumer.
+        for state in ("changed", "unchanged"):
             result = subprocess.run(
-                [native_binary, "plugin", command, str(path)],
+                [
+                    sys.executable,
+                    "-m",
+                    "ucode.smart_routing.session_env",
+                    "--disable-smart-routing",
+                ],
+                env=control_env,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=30,
             )
+            assert result.returncode == 0, result.stdout + result.stderr
+            assert not session_env.session_routing_enabled(controls)
+            off_replies[state] = result.stdout
+        (test_path.parent / "observation-contract.ts").write_text(
+            "export const observationContract = " + contract.read_text().strip() + ";\n"
+            "export const offReplies = " + json.dumps(off_replies) + ";\n"
+        )
+    diagnostics = os.environ.get("UCODE_NATIVE_MOD_DIAGNOSTICS")
+    for command in ("validate", "test"):
+        try:
+            result = run_native_mod_command(
+                [native_binary, "plugin", command, str(path)],
+                command=command,
+                test_name=str(test_file.relative_to(_MOD_TEST_ROOT)),
+                timeout=NATIVE_PLUGIN_COMMAND_TIMEOUT,
+                diagnostics_dir=Path(diagnostics) if diagnostics else None,
+            )
         except subprocess.TimeoutExpired as exc:
             # Pytest's exception repr truncates output needed to locate a slow native case.
-            try:
-                affinity = sorted(os.sched_getaffinity(0))
-            except (AttributeError, OSError):
-                affinity = None
-            print(
-                json.dumps(
-                    {
-                        "native_mod_command": command,
-                        "native_mod_test_file": str(test_file.relative_to(_MOD_TEST_ROOT)),
-                        "elapsed_seconds": time.monotonic() - started,
-                        "worker": os.environ.get("PYTEST_XDIST_WORKER"),
-                        "worker_count": os.environ.get("PYTEST_XDIST_WORKER_COUNT"),
-                        "cpu_count": os.cpu_count(),
-                        "affinity": affinity,
-                    }
-                )
-            )
             for output in (exc.stdout, exc.stderr):
                 if output:
                     print(
@@ -152,7 +184,7 @@ def test_header_mod_validation_and_merge(native_binary, tmp_path):
             [native_binary, "plugin", command, str(plugin)],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=NATIVE_PLUGIN_COMMAND_TIMEOUT,
         )
         assert result.returncode == 0, result.stdout + result.stderr
         if command == "validate":
@@ -324,7 +356,7 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
             [native_binary, "plugin", command, str(plugin)],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=NATIVE_PLUGIN_COMMAND_TIMEOUT,
         )
         assert result.returncode == 0, result.stdout + result.stderr
         if command == "validate":
@@ -2189,26 +2221,47 @@ print(json.dumps({"model": sys.argv[1], "rationale": "Cache boundary proof",
         thread.join(timeout=5)
 
 
-@pytest.mark.parametrize("mode", ["direct", "omni"])
-def test_off_skips_isaac_feedback_when_enabled(native_binary, tmp_path, mode):
-    """Scenario: Disable routing in real Claude with the feedback bypass set to 1.
+@pytest.mark.parametrize(
+    ("mode", "skip"),
+    [("direct", None), ("omni", "1")],
+    ids=["direct-no-launch-exemption", "omni-launch-exemption"],
+)
+def test_off_uses_native_session_control_writer(native_binary, tmp_path, mode, skip):
+    """Scenario: Disable routing in native Claude with quiet, narrow terminal output.
 
-    Expected: Plain off disables persisted and live routing without asking for feedback.
+    Expected: Off needs no reason and leaves the session's feedback settings unchanged.
     """
+    feedback_settings = {
+        "ISAAC_SMART_ROUTER_FEEDBACK": "1",
+        "SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING": skip,
+    }
     env = {
         "ENABLE_SMART_ROUTING_V2": "0",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
         "ISAAC_LAUNCH_MODE": mode,
-        "ISAAC_SMART_ROUTER_FEEDBACK": "1",
-        "SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING": "1",
+        "COLUMNS": "20",
+        "UCODE_QUIET_STARTUP": "1",
+        **{key: value for key, value in feedback_settings.items() if value is not None},
         "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
     }
+    inspect_feedback = (
+        "import json, os; "
+        f"print(json.dumps({{key: os.environ.get(key) for key in {list(feedback_settings)!r}}}))"
+    )
     controls = session_env.start_session(env)
     try:
-        with Session(native_binary, tmp_path / mode, env) as session:
+        with Session(
+            native_binary,
+            tmp_path / mode,
+            env,
+            route_command=[sys.executable, "-c", inspect_feedback],
+        ) as session:
             result = session.send("/smart-router off")["result"]
             assert "Smart Router is off" in result
             assert json.loads(controls.read_text())["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
-            assert session.observe()["environment"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
+            observed = session.observe()
+            assert observed["environment"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
+            assert observed["route"]["exitCode"] == 0, observed["route"]
+            assert json.loads(observed["route"]["stdout"]) == feedback_settings
     finally:
         shutil.rmtree(controls.parent)

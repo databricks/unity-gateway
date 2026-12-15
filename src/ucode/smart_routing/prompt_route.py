@@ -39,6 +39,8 @@ PROMPT_HOOK_TIMEOUT_S = 35.0
 # the launch's own 20 s Claude-side selection budget, whatever the refresh left of the
 # hook's deadline — a slow routes:select blocks the turn for that long and no longer.
 ROUTE_SELECTION_TIMEOUT_S = 20.0
+# The least time the routing request keeps when the attachment resolver runs first.
+MIN_ROUTE_REQUEST_S = 5.0
 # The grace a killed refresh child gets between terminate and kill.
 REFRESH_KILL_GRACE_S = 2.0
 # The hook process is registered with PROMPT_HOOK_TIMEOUT_S from its launch, and the
@@ -211,10 +213,24 @@ def prompt_route_decision(
     if remaining <= 0:
         return None
     from ucode.smart_routing import routing, v2
+    from ucode.smart_routing.attachment_context import routing_payload
 
     # This prompt is the human's latest message, so it is the policy layer's instruction too.
     policy_version = routing.configured_policy_version()
     latest_user_instruction = prompt if policy_version else None
+    # The first prompt's own session resolves its attachments; there is no
+    # parent session to inherit items from.
+    # The optional resolver never takes the time routes:select needs, so a slow one
+    # costs only the payload, never the routing decision.
+    attachments = routing_payload(
+        prompt,
+        payload.get("session_id"),
+        agent=agent,
+        budget=remaining - MIN_ROUTE_REQUEST_S,
+    )
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
     if agent == AGENT_CLAUDE:
         decision, _ = v2.request_claude_routing_decision(
             host,
@@ -224,6 +240,7 @@ def prompt_route_decision(
             provider,
             policy_version=policy_version,
             latest_user_instruction=latest_user_instruction,
+            attachment_context=attachments,
             timeout=min(ROUTE_SELECTION_TIMEOUT_S, remaining),
         )
         return decision
@@ -237,6 +254,7 @@ def prompt_route_decision(
         **({"provider": provider} if provider else {}),
         policy_version=policy_version,
         latest_user_instruction=latest_user_instruction,
+        attachment_context=attachments,
         timeout=min(ROUTE_SELECTION_TIMEOUT_S, remaining),
     )
     return decision
