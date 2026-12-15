@@ -347,6 +347,10 @@ def _replace_session_environment(
         try:
             lock = stack.enter_context(path.with_suffix(".lock").open("a+b"))
             acquire_exclusive_file_lock(lock, timeout=5)
+        except TimeoutError as exc:
+            raise RuntimeError(
+                f"Smart Router session controls at {path} are busy. Retry the command."
+            ) from exc
         except OSError as exc:
             raise RuntimeError(
                 f"Could not lock Smart Router session controls at {path}. {permission_help}"

@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 from ucode import cli, config_io, skills
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, SMART_ROUTING_ENV_KEYS
 from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
+from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 from ucode.skills import SMART_ROUTER_SKILL
 from ucode.smart_routing import orchestrator, pricing, session_env, v2
 
@@ -576,6 +577,38 @@ def test_native_off_reports_invalid_controls_as_a_structured_error(tmp_path):
     assert message == result.stderr.strip()
     assert str(controls) in message and "invalid" in message
     assert controls.read_text() == "[]"
+
+
+def test_native_off_reports_busy_controls_without_requesting_approval(tmp_path):
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")}
+    controls = session_env.start_session(env, directory=tmp_path)
+    before = controls.read_bytes()
+    with controls.with_suffix(".lock").open("a+b") as lock:
+        acquire_exclusive_file_lock(lock, timeout=0)
+        try:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "ucode.smart_routing.session_env",
+                    "--disable-smart-routing",
+                ],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        finally:
+            release_file_lock(lock)
+    assert result.returncode == 1
+    message = json.loads(result.stdout)["error"]
+    assert message == result.stderr.strip()
+    assert str(controls) in message
+    diagnostic = message.replace(str(controls), "").lower()
+    assert "busy" in diagnostic and "retry" in diagnostic
+    assert "approval" not in diagnostic
+    assert controls.read_bytes() == before
 
 
 def test_subagent_router_failure_reports_safe_http_status(caplog):

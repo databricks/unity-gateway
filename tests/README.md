@@ -2002,6 +2002,7 @@ the smart-routing gate. Plain launches retain their existing version rules.
 `test_smart_router.py` covers session controls and the unchanged CLI reason,
 Omni and prompt-skip rules, plus competing process writes and structured native-off
 results under quiet/narrow output, including structured errors for invalid controls.
+A busy lock asks the user to retry without requesting approval or changing the controls.
 Unchanged controls work with read-only access,
 while a real change still requires write permission. An already-off state with different ancillary
 overrides must not count as a new routing transition. `test_smart_router_feedback.py` covers native command
@@ -2031,7 +2032,7 @@ manual feedback. Unbound controls prepare no evidence and can recover when bound
 Control failures preserve the writer's intended error and permission guidance;
 raw subprocess diagnostics remain only in debug. Boolean spellings exercise the shared parser directly; one native
 journey checks a normalized truthy opt-out. Overlapping marked and unmarked off commands honor Omni's
-already-collected marker in either order without suppressing a later transition.
+already-collected marker in either order; repeated off is inert and later transitions get new IDs.
 An off arriving after confirmation reports its own control result. The direct/Omni
 cases retain a null prior-task ID across a later prompt without a delayed capture.
 The context check covers every registered routing key. The native and Python handoffs share

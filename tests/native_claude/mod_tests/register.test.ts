@@ -614,17 +614,6 @@ test('--feedback-collected remains an off-only compatibility marker', { options:
   expect(observations).toEqual([]);
 });
 
-test('repeated off is inert and off after on has a new feedback ID', { options: WITH_ISAAC }, async ($, on) => {
-  const { observations } = feedbackSession(on);
-  await $.command.run({ command: 'smart-router', args: 'off' });
-  await $.command.run({ command: 'smart-router', args: 'off' });
-  expect(observations).toHaveLength(1);
-  await $.command.run({ command: 'smart-router', args: 'on' });
-  await $.command.run({ command: 'smart-router', args: 'off' });
-  expect(observations).toHaveLength(2);
-  expect(observations[0].payload.feedback_id).not.toBe(observations[1].payload.feedback_id);
-});
-
 test('concurrent off commits only the changed transition', { options: WITH_ISAAC }, async ($, on) => {
   const { env, observations, panes } = feedbackSession(on);
   await Promise.all([
@@ -662,6 +651,8 @@ for (const mode of ['direct', 'omni']) {
       expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
       expect(panes).toEqual([]);
       const reports = mode === 'omni' ? 0 : 1;
+      expect(observations).toHaveLength(reports);
+      await $.command.run({ command: 'smart-router', args: 'off' });
       expect(observations).toHaveLength(reports);
 
       // A marker for the completed transition must not suppress a later one.
@@ -770,30 +761,19 @@ for (const mode of ['manual', 'automatic']) {
   }
 }
 
-for (const outcome of ['failed', 'unsupported'] as const) {
+for (const outcome of ['failed', 'unsupported', 'delayed success', 'delayed failure'] as const) {
   test(`a ${outcome} collector cannot delay off`, { options: WITH_ISAAC }, async ($, on) => {
-    const { env, panes, observations, handoffs } = feedbackSession(on, { collector: outcome });
-    expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
-    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-    expect(panes).toEqual([]);
-    expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'commit']);
-    expect(observations).toHaveLength(1);
-    expect(observations[0].payload.feedback_id).toBe(handoffs[0].payload.feedback_id);
-  });
-}
-
-for (const failed of [false, true]) {
-  test(`off commits before preparation ${failed ? 'rejects' : 'completes'}`, { options: WITH_ISAAC }, async ($, on) => {
     let finishPreparation = () => {};
-    const preparation = new Promise<void>((resolve, reject) => {
-      finishPreparation = () => failed ? reject(new Error('collector timed out')) : resolve();
-    });
+    const collector = outcome === 'failed' || outcome === 'unsupported' ? outcome
+      : new Promise<void>((resolve, reject) => {
+        finishPreparation = () => outcome === 'delayed failure' ? reject(new Error('collector timed out')) : resolve();
+      });
     let onCommit = () => {};
     const committed = new Promise<void>((resolve) => { onCommit = resolve; });
-    const { env, panes, observations, handoffs } = feedbackSession(on, { collector: preparation, onCommit });
+    const { env, panes, observations, handoffs } = feedbackSession(on, { collector, onCommit });
 
     try {
-      await $.command.run({ command: 'smart-router', args: 'off' });
+      expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
       expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
       expect(panes).toEqual([]);
       expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'commit']);

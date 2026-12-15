@@ -934,7 +934,7 @@ command's `/model` guidance before completing manual selection; command errors f
 saved diagnostic. It uses fixture Messages responses, not live inference.
 
 Native routing-off component tests cover session/command binding,
-read-only no-op controls and serialized competing writes,
+read-only no-op controls, serialized competing writes, and busy-lock retry guidance,
 prepare/commit correlation, saved controls, duplicate events, collection failures,
 and preserved manual-picker behavior. Codex handoffs retain every pre-off routing key,
 including savings, effort and policy, and exclude inherited Claude session identity.
