@@ -5,6 +5,7 @@ from __future__ import annotations
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -21,6 +22,8 @@ class LaunchOptions:
     codex_catalog_models: list[str] | None = None
     codex_catalog_arg: list[str] | None = None
     codex_catalog_disables_code_mode: bool = False
+    codex_config_catalog_models: list[str] | None = None
+    codex_config_catalog_path: Path | None = None
     claude_gateway_catalog: AnthropicModelCatalog | None = field(
         default=None, repr=False, compare=False
     )

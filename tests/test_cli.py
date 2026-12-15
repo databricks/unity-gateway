@@ -10997,6 +10997,116 @@ class TestCodexCallerCatalog:
         db_mod.clear_model_services_cache()
         return launches
 
+    @pytest.mark.parametrize(
+        ("ug_owned", "first_launch"), [(False, False), (False, True), (True, False)]
+    )
+    def test_config_catalog_cold_then_warm_skips_discovery(
+        self, gateways, monkeypatch, tmp_path, ug_owned, first_launch
+    ):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        state = cli_mod.load_state()
+        state.pop("gateway_verified", None)
+        if first_launch:
+            state["available_tools"] = []
+        real_save_state(state)
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        catalog = (
+            cli_mod.codex_agent.CODEX_MODEL_CATALOG_PATH if ug_owned else tmp_path / "catalog.json"
+        )
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        original = json.dumps({"models": [{"slug": "configured-model"}]})
+        catalog.write_text(original)
+        (tmp_path / "config.toml").write_text(f"model_catalog_json = {json.dumps(str(catalog))}\n")
+        monkeypatch.setattr(cli_mod, "configure_tool", agents.configure_tool)
+
+        cold = runner.invoke(app, ["codex"])
+        assert cold.exit_code == 0, cold.output
+        assert gateway.probes() and gateway.requests == gateway.probes()
+        recorded = len(gateway.requests)
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        warm = runner.invoke(app, ["codex"])
+
+        assert warm.exit_code == 0, warm.output
+        assert len(gateway.requests) == recorded
+        assert catalog.read_text() == original
+        assert len(launches) == 2
+
+    @pytest.mark.parametrize("contents", [None, "{", '{"models": []}'])
+    def test_invalid_config_catalog_falls_back_to_discovery(
+        self, gateways, monkeypatch, tmp_path, contents
+    ):
+        gateway = gateways()
+        self._setup(gateway, monkeypatch, tmp_path)
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        catalog = tmp_path / "catalog.json"
+        if contents is not None:
+            catalog.write_text(contents)
+        (tmp_path / "config.toml").write_text(f"model_catalog_json = {json.dumps(str(catalog))}\n")
+
+        result = runner.invoke(app, ["codex"])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.probes() and len(gateway.requests) > len(gateway.probes())
+
+    def test_explicit_catalog_takes_precedence_over_config(self, gateways, monkeypatch, tmp_path):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        configured = tmp_path / "configured.json"
+        supplied = tmp_path / "supplied.json"
+        configured.write_text(json.dumps({"models": [{"slug": "configured-model"}]}))
+        supplied.write_text(json.dumps({"models": [{"slug": "supplied-model"}]}))
+        (tmp_path / "config.toml").write_text(
+            f"model_catalog_json = {json.dumps(str(configured))}\n"
+        )
+        args = ["-c", f"model_catalog_json={supplied}"]
+
+        result = runner.invoke(app, ["codex", "--", *args])
+
+        assert result.exit_code == 0, result.output
+        assert launches[0][-2:] == args
+        assert 'model="supplied-model"' in launches[0]
+        assert gateway.requests == []
+
+    def test_project_catalog_does_not_reuse_a_lower_precedence_config(
+        self, gateways, monkeypatch, tmp_path
+    ):
+        gateway = gateways()
+        self._setup(gateway, monkeypatch, tmp_path)
+        codex_home = tmp_path / "codex-home"
+        codex_home.mkdir()
+        monkeypatch.setenv("CODEX_HOME", str(codex_home))
+        catalog = tmp_path / "catalog.json"
+        catalog.write_text(json.dumps({"models": [{"slug": "configured-model"}]}))
+        (codex_home / "config.toml").write_text(
+            f"model_catalog_json = {json.dumps(str(catalog))}\n"
+        )
+        project = tmp_path / "project"
+        (project / ".codex").mkdir(parents=True)
+        (project / ".codex" / "config.toml").write_text('model_catalog_json = "other.json"\n')
+        monkeypatch.chdir(project)
+
+        result = runner.invoke(app, ["codex"])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.probes() and len(gateway.requests) > len(gateway.probes())
+
+    def test_relative_config_catalog_is_resolved_from_codex_home(
+        self, gateways, monkeypatch, tmp_path
+    ):
+        gateway = gateways()
+        self._setup(gateway, monkeypatch, tmp_path)
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        (tmp_path / "catalog.json").write_text(json.dumps({"models": [{"slug": "model"}]}))
+        (tmp_path / "config.toml").write_text('model_catalog_json = "catalog.json"\n')
+
+        result = runner.invoke(app, ["codex"])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.requests == []
+
     @pytest.mark.parametrize(("valid", "managed"), [(True, False), (False, False), (True, True)])
     def test_first_launch_probes_gateway_and_discovers_only_without_valid_catalog(
         self, gateways, monkeypatch, tmp_path, valid, managed
