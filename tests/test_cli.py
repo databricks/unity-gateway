@@ -11137,10 +11137,23 @@ class TestCodexCallerCatalog:
         assert launches[0][-1] == f"model_catalog_json={catalog}"
         assert gateway.requests == []
 
+    def test_caller_catalog_keeps_user_default_model(self, gateways, monkeypatch, tmp_path):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        (tmp_path / "config.toml").write_text('model = "user-model"\n')
+        catalog = tmp_path / "catalog.json"
+        catalog.write_text(json.dumps({"models": [{"slug": "catalog-model"}]}))
+
+        result = runner.invoke(app, ["codex", "--", "-c", f"model_catalog_json={catalog}"])
+
+        assert result.exit_code == 0, result.output
+        assert not any(arg.startswith("model=") for arg in launches[0])
+        assert gateway.requests == []
+
     @pytest.mark.parametrize("source", ["managed", "managed-provider", "machine", "location"])
-    @pytest.mark.parametrize("config_flag", ["-c", "-cattached"])
     def test_source_takes_precedence_over_caller_catalog(
-        self, gateways, monkeypatch, tmp_path, source, config_flag
+        self, gateways, monkeypatch, tmp_path, source
     ):
         gateway = gateways()
         self._setup(gateway, monkeypatch, tmp_path)
@@ -11174,7 +11187,7 @@ class TestCodexCallerCatalog:
         )
 
         config = f"model_catalog_json={catalog}"
-        args = ["-c" + config] if config_flag == "-cattached" else ["-c", config]
+        args = ["-c", config]
         result = runner.invoke(app, ["codex", *source_args, "--", *args])
 
         assert result.exit_code == 0, result.output

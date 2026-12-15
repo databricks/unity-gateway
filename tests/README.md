@@ -1803,8 +1803,9 @@ external discovery and the Claude CLI; they do not establish live search coverag
 including blank/non-string names, whitespace normalization, and an entirely invalid list.
 
 `TestCodexCallerCatalog` in `test_cli.py` checks cold and warm catalog launches against a
-loopback gateway, including the cold probe, discovery fallback, and provider argument order.
-Authentication, native catalog validation, and process handoff are stubbed.
+loopback gateway, including the cold probe, discovery fallback, managed and location precedence,
+smart-routing models, and provider argument order. Authentication and process handoff are
+stubbed; the provider test also stubs native catalog validation.
 
 `test_metrics.py` covers interactive prompt labels on nested configuration/dependency timings
 and startup handoff/finish, non-interactive input, terminal sudo with and without a password,

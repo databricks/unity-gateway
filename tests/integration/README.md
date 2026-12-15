@@ -895,8 +895,8 @@ Claude's decoy catalog includes both decoys while the scoped picker excludes bot
 CI collects it through the shared `dedicated-cuj` job. Its request checks accept the known
 Claude thinking-display 400 only with a successful, otherwise identical native retry.
 
-Caller-supplied Codex catalog startup is covered by loopback component tests in
-`tests/test_cli.py`; this journey does not verify that path.
+The CUJ3 catalog discovery journey does not cover caller-supplied Codex catalog startup;
+`TestCodexCallerCatalog` in `tests/test_cli.py` covers it with loopback component tests.
 
 The Claude Bedrock journeys use Unity Catalog service-credential auth
 (`eng-ml-inference-bedrock-inference`) and frontier models. The configure journey selects
