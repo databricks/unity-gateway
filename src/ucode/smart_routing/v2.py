@@ -553,13 +553,14 @@ def _refresh_savings_prices(
     file_writes: SessionFileWrites | None = None,
     *,
     request_timeout: float | None = None,
-) -> None:
+) -> bool:
     """Fetch this launch's per-token rates and cache them for the savings pricer.
 
     On failure unexpired cached rates remain usable; without them the estimate stays hidden.
+    Returns whether the rates were fetched and written.
     """
     if not model_services:
-        return
+        return False
     try:
         rates, reason = fetch_endpoint_rates(
             workspace, token, model_services, timeout=request_timeout or routing.REQUEST_TIMEOUT_S
@@ -571,7 +572,7 @@ def _refresh_savings_prices(
                 continued_with_fallback=True,
                 workspace=workspace,
             )
-            return
+            return False
         prices = pricing.prices_from_endpoint_rates(rates)
         # A late background response must not recreate an exited launch's directory.
         with (file_writes or SessionFileWrites()).publish() as active:
@@ -579,6 +580,8 @@ def _refresh_savings_prices(
                 pricing.write_price_cache(
                     price_cache, prices, refreshed_models=model_services, create_parent=False
                 )
+                return True
+            return False
     except Exception as error:  # noqa: BLE001 - background failures must not surface in the TUI
         metrics.failure(
             metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -586,6 +589,7 @@ def _refresh_savings_prices(
             continued_with_fallback=True,
             workspace=workspace,
         )
+        return False
 
 
 def _prompt_route_launch(agent: str) -> bool:
@@ -669,22 +673,20 @@ def _start_savings_price_refresh(
     try:
 
         def refresh():
-            try:
-                _refresh_savings_prices(
-                    workspace,
-                    token,
-                    model_services,
-                    price_cache,
-                    file_writes,
-                    **({"request_timeout": join_timeout} if join_timeout is not None else {}),
-                )
-            except Exception:
-                if persistent_cache is not None:
-                    # A recent failure means the next launch skips the wait.
-                    with suppress(OSError):
-                        persistent_cache.parent.mkdir(parents=True, exist_ok=True)
-                        persistent_cache.with_suffix(".refresh-failed").touch()
-                raise
+            refreshed = _refresh_savings_prices(
+                workspace,
+                token,
+                model_services,
+                price_cache,
+                file_writes,
+                **({"request_timeout": join_timeout} if join_timeout is not None else {}),
+            )
+            if persistent_cache is not None and not refreshed:
+                # A recent failure means the next launch skips the wait.
+                with suppress(OSError):
+                    persistent_cache.parent.mkdir(parents=True, exist_ok=True)
+                    persistent_cache.with_suffix(".refresh-failed").touch()
+                return
             if persistent_cache is not None:
                 # Later launches of this workspace start warm: copy this
                 # session's fresh rates under the cache's own lock, keeping
@@ -705,7 +707,7 @@ def _start_savings_price_refresh(
             waited = time.monotonic()
             prepared.join(join_timeout)
             metrics.record(
-                f"{metrics.SAVINGS_PRICE_REFRESH_OPERATION}_duration_ms",
+                metrics.SAVINGS_PRICE_REFRESH_DURATION_MS,
                 round((time.monotonic() - waited) * 1000, 1),
                 workspace=workspace,
             )
@@ -787,7 +789,13 @@ def _codex_savings_launch(
                 AGENT_CODEX, workspace, sorted(services)
             )
             if codex_prompt_route and codex_persistent is not None:
-                _seed_launch_price_cache(codex_persistent, price_cache)
+                if (
+                    not _seed_launch_price_cache(codex_persistent, price_cache)
+                    and codex_join_timeout is None
+                    and not _refresh_failed_recently(codex_persistent)
+                ):
+                    # The copy failed, so the launch cannot assume warm rates.
+                    codex_join_timeout = APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
             _start_savings_price_refresh(
                 workspace,
                 token,
@@ -1871,7 +1879,13 @@ def launch_claude(
                     AGENT_CLAUDE, claude_workspace, model_services
                 )
                 if claude_prompt_route and claude_persistent is not None:
-                    _seed_launch_price_cache(claude_persistent, price_cache)
+                    if (
+                        not _seed_launch_price_cache(claude_persistent, price_cache)
+                        and claude_join_timeout is None
+                        and not _refresh_failed_recently(claude_persistent)
+                    ):
+                        # The copy failed, so the launch cannot assume warm rates.
+                        claude_join_timeout = APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
                 _start_savings_price_refresh(
                     claude_workspace,
                     token,

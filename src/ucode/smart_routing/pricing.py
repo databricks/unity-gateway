@@ -34,8 +34,6 @@ from ucode.os_compatibility.file_lock_cross_os import (
 _PRICE_CACHE_VERSION = 2
 # Launches refresh rates; failed refreshes may use each model's last rates for one day.
 _PRICE_CACHE_MAX_AGE_SECONDS = 24 * 60 * 60
-# Public so callers outside pricing can mirror a cache entry's freshness window.
-PRICE_CACHE_MAX_AGE_SECONDS = _PRICE_CACHE_MAX_AGE_SECONDS
 _MILLION = Decimal(1_000_000)
 _CONTEXT_SUFFIX_RE = re.compile(r"\[[^\]]*\]$")
 _ANTHROPIC_AIGW_PREFIX_RE = re.compile(r"^anthropic-aigw-[0-9a-f]{7,8}-")
@@ -246,8 +244,10 @@ def _merge_price_entries(
     *,
     newer_wins: bool = False,
 ) -> None:
-    """Merge validated entries into a cache under its lock, keeping the newer
-    fetch time per model so a stale copy never overwrites a fresh rate.
+    """Merge validated entries into a cache under its lock.
+
+    A refresh replaces each model's entry; with ``newer_wins`` (the copy path)
+    an entry replaces the target's only when its fetch time is newer.
 
     One writer serves both a refresh (whose entries carry their own stamp)
     and a copy (whose entries carry their source's stamps): the lock, the

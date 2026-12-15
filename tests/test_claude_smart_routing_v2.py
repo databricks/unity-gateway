@@ -5327,10 +5327,11 @@ def test_refresh_failure_writes_the_stamp(monkeypatch, tmp_path):
     )
     persistent = pricing.price_cache_path(v2.APP_DIR / "price-cache", "workspace.example")
 
-    def failing_refresh(*_args, **_kwargs):
+    def failing_fetch(*_args, **_kwargs):
         raise RuntimeError("rates down")
 
-    monkeypatch.setattr(v2, "_refresh_savings_prices", failing_refresh)
+    # The real refresh swallows the fetch error, as it does in production.
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", failing_fetch)
     v2._start_savings_price_refresh(
         "workspace.example",
         "token",
@@ -5339,6 +5340,10 @@ def test_refresh_failure_writes_the_stamp(monkeypatch, tmp_path):
         join_timeout=8.0,
         persistent_cache=persistent,
     )
-    # The thread raised; the stamp landed beside the cache.
-    time.sleep(0.2)
     assert persistent.with_suffix(".refresh-failed").exists()
+
+
+def test_price_refresh_wait_is_a_registered_duration_metric():
+    from ucode import metrics
+
+    assert metrics.SAVINGS_PRICE_REFRESH_DURATION_MS in metrics.DURATION_METRICS
