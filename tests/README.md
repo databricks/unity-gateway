@@ -2029,8 +2029,9 @@ controlled transcript inspection and upload boundaries.
 `native_claude/mod_tests/register.test.ts` covers saved controls, resumed sessions,
 manual feedback, collection gates and confirmed routing transitions. It checks
 duplicate suppression, Omni's already-collected marker, actionable control errors
-and frozen routing context. A failed control-process result checks the configured deadline,
-preservation of every routing key, and a fresh capture on a successful retry.
+and frozen routing context. Missing launcher bindings prevent preparation and can be
+restored for a later off. Failed control-process results check the configured deadline,
+preservation of every routing key, fresh capture IDs on retry, and failure after re-enabling.
 `native_claude/mod_tests/auto-validation.test.ts` submits the Auto feedback form
 against a failing control writer while upload is pending. It checks that Auto and
 routing remain enabled, the user gets retry guidance without an off-success reply,

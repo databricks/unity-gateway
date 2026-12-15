@@ -1,7 +1,7 @@
 import type { AgentInfo, EngineInterface, On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
 import { mergeExtraBody } from '../hooks/extra-body.ts';
-import { createIsaacFeedbackState, parseSmartRouterCommand, registerIsaacFeedback, type RoutingOffObservation } from '../hooks/isaac-feedback.ts';
+import { parseSmartRouterCommand, type RoutingOffObservation } from '../hooks/isaac-feedback.ts';
 import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
 import { offReplies, observationContract } from './observation-contract.ts';
 import { envBool, ROUTING_CONTROL_KEYS } from '../hooks/constants.ts';
@@ -525,37 +525,23 @@ async function feedbackPrompt($: EngineInterface, uuid: string): Promise<void> {
   }
 }
 
-test('unbound controls do not prepare evidence and can be bound for a later off', async () => {
-  const env: Record<string, string> = { ISAAC_SMART_ROUTER_FEEDBACK: '1', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' };
-  const handoffs: RoutingOffObservation[] = [];
-  // Exercise the registered handler with controlled engine I/O, including collection permission.
-  const engine = {
-    env: { get: async (key: string) => env[key] },
-    session: { id: async () => 'session-1' },
-    process: { run: async (_args: readonly string[], init: { stdin: string }) => {
-      handoffs.push(JSON.parse(init.stdin));
-      return { exitCode: 0, stdout: '', stderr: '' };
-    } },
-    ui: { log: () => {} },
-  } as unknown as EngineInterface;
-  const state = createIsaacFeedbackState();
-  state.readRoutingEnabled = async () => true;
-  let off!: ($: EngineInterface, event: { args: string }, next: () => never) => Promise<{ text?: string }>;
-  const commands = ((event: string, filter: { command?: string }, handler: typeof off) => {
-    if (event === 'command.run' && filter.command === 'smart-router') off = handler;
-  }) as On;
-  registerIsaacFeedback(commands, state, '/isaac/bin/isaac', '/isaac/feedback');
-  const runOff = () => off(engine, { args: 'off' }, () => { throw new Error('Off was not handled.'); });
-  expect((await runOff()).text).toContain('Could not update Smart Router');
-  expect(handoffs).toEqual([]);
+for (const binding of ['UCODE_SESSION_ENV_FILE', 'UCODE_SMART_ROUTER_PYTHON']) {
+  test(`off without ${binding} prepares no evidence and can retry after binding`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, handoffs, observations, runs } = feedbackSession(on);
+    const original = env[binding];
+    delete env[binding];
+    expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toContain('Could not update Smart Router');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    expect(handoffs).toEqual([]);
+    expect(runs).toEqual([]);
 
-  state.disableRouting = async () => {
-    env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = '0';
-    return { kind: 'transition', changed: true };
-  };
-  expect((await runOff()).text).toBe('Smart Router is off');
-  expect(handoffs.map(item => item.stage)).toEqual(['prepare', 'commit']);
-});
+    env[binding] = original;
+    expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'commit']);
+    expect(observations[0].payload.feedback_id).toBe(handoffs[0].payload.feedback_id);
+  });
+}
 
 test('off uses an observed prompt without inspecting the session', { options: WITH_ISAAC }, async ($, on) => {
   const { env, runs, observations, handoffs } = feedbackSession(on);
@@ -811,49 +797,36 @@ test('native off preserves actionable control errors without raw diagnostics', {
   expect(observations).toEqual([]);
 });
 
-test('native off uses a deadline and lets a failed command retry', { options: WITH_ISAAC }, async ($, on) => {
+test('native off bounds failed writes and never reuses an observation', { options: WITH_ISAAC }, async ($, on) => {
+  const offStderr = 'Traceback (most recent call last):\nRuntimeError: synthetic session-control failure';
   const routingContext = Object.fromEntries(ROUTING_CONTROL_KEYS.map(
     key => [key, key === 'ROUTER_POLICIES_VERSION' ? 'router-policies-v1' : '1'],
   ));
-  const { env, observations, handoffs, controlTimeouts, setOffExitCode } = feedbackSession(on, {
-    environment: routingContext, offExitCode: 1,
+  const { env, observations, handoffs, controlTimeouts, debugLogs, setOffExitCode } = feedbackSession(on, {
+    environment: routingContext, offExitCode: 1, offStderr,
   });
-  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toContain('Could not update Smart Router');
-  expect(controlTimeouts).toEqual([30000]);
-  expect(env).toMatchObject(routingContext);
-  expect(observations).toEqual([]);
-
-  setOffExitCode(0);
-  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
-  expect(controlTimeouts).toEqual([30000, 30000]);
-  expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'prepare', 'commit']);
-  expect(observations).toHaveLength(1);
-  expect(observations[0].env).toMatchObject(routingContext);
-  expect(observations[0].payload.feedback_id).not.toBe(handoffs[0].payload.feedback_id);
-  expect(observations[0].payload.feedback_id).toBe(handoffs[1].payload.feedback_id);
-});
-
-test('failed controls do not commit or reuse an observation', { options: WITH_ISAAC }, async ($, on) => {
-  const offStderr = 'Traceback (most recent call last):\nRuntimeError: synthetic session-control failure';
-  const { env, observations, handoffs, debugLogs, setOffExitCode } = feedbackSession(on, { offExitCode: 1, offStderr });
   for (let i = 0; i < 2; i++) {
     const result = await $.command.run({ command: 'smart-router', args: 'off' });
     expect(result.text).toContain('Could not update Smart Router');
     expect(result.text).not.toContain(offStderr);
     expect(debugLogs.at(-1)).toContain(offStderr);
-    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    expect(env).toMatchObject(routingContext);
   }
+  expect(controlTimeouts).toEqual([30000, 30000]);
   expect(observations).toHaveLength(0);
   expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'prepare']);
   setOffExitCode(0);
-  await $.command.run({ command: 'smart-router', args: 'off' });
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
   expect(observations).toHaveLength(1);
   const successfulObservation = observations[0];
+  expect(successfulObservation.env).toMatchObject(routingContext);
+  expect(successfulObservation.payload.feedback_id).toBe(handoffs[2].payload.feedback_id);
   await $.command.run({ command: 'smart-router', args: 'on' });
   setOffExitCode(1);
   expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toContain('Could not update Smart Router');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   expect(observations).toEqual([successfulObservation]);
+  expect(controlTimeouts).toEqual([30000, 30000, 30000, 30000]);
   expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'prepare', 'prepare', 'commit', 'prepare']);
   const preparations = handoffs.filter(item => item.payload.stage === 'prepare');
   expect(new Set(preparations.map(item => item.payload.feedback_id)).size).toBe(4);
