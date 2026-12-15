@@ -1591,15 +1591,11 @@ class TestGlobalCli:
         )
         result = _configure("--agents", agent, *(["--dry-run"] if dry_run else []))
         output = " ".join(result.output.split())
+        assert result.exit_code == machine.EXIT_FETCH, result.output
+        assert "Could not check whether" in output
         assert reason in output
         assert written == {}
         assert json.loads(auto_path.read_text(encoding="utf-8")) == existing_auto
-        if dry_run:
-            assert result.exit_code == 0, result.output
-            assert "A real `ug configure --global` would stop here" in output
-        else:
-            assert result.exit_code == machine.EXIT_FETCH, result.output
-            assert "Could not check whether" in output
 
     @pytest.mark.parametrize("agent", ["claude", "codex"])
     def test_a_non_relayed_provider_service_still_writes(

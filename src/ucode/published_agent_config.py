@@ -1228,7 +1228,7 @@ def run(
     enabled_agents = [a for a in agents if a in enabled]
     get_token = functools.cache(lambda: token if token is not None else sign_in(host, profile))
     if token is not None or not dry_run:
-        _reject_relayed_services(manifest, enabled_agents, host, get_token, dry_run=dry_run)
+        _reject_relayed_services(manifest, enabled_agents, host, get_token)
     else:
         _warn_unverified_provider_services(manifest, enabled_agents)
     mcp_entries: dict[str, dict[str, dict]] = {"claude": {}, "codex": {}}
@@ -1340,8 +1340,6 @@ def _reject_relayed_services(
     agents: list[str],
     host: str,
     get_token: Callable[[], str],
-    *,
-    dry_run: bool = False,
 ) -> None:
     """Refuse a model provider service that relays a subscription: each developer signs in to it
     through a local proxy, which machine-wide files can't express."""
@@ -1353,13 +1351,8 @@ def _reject_relayed_services(
         seen.add(service_name)
         service, reason = get_model_provider_service(service_name, host, get_token())
         if service is None:
-            if dry_run:
-                print_warning(
-                    f"A real `ug configure --global` would stop here: could not check whether "
-                    f"model provider service '{service_name}' relays a subscription: {reason}."
-                )
-                continue
-            # A failed read can't prove the service isn't relayed, so fail closed before writing.
+            # A failed read can't prove the service isn't relayed, so fail closed before writing
+            # (including authenticated --dry-run preflights, matching MCP and model-source fetches).
             raise ManagedRunError(
                 EXIT_FETCH,
                 f"Could not check whether model provider service '{service_name}' relays a "
