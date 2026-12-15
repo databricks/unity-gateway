@@ -3860,12 +3860,13 @@ def _write_launch_marker(tool_args: list[str]) -> None:
                 path = arg.partition("=")[2] or path
             elif arg in CLAUDE_VALUE_OPTIONS and next(args, "") == "--":
                 break
-        if not path:
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        if not path or not nofollow or not stat.S_ISREG(os.lstat(path).st_mode):
             return
         flags = (
             os.O_WRONLY
             | os.O_APPEND
-            | getattr(os, "O_NOFOLLOW", 0)
+            | nofollow
             | getattr(os, "O_NONBLOCK", 0)
             | getattr(os, "O_BINARY", 0)
         )

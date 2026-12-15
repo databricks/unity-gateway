@@ -6,6 +6,7 @@ import json
 import multiprocessing
 import os
 import re
+import select
 import shlex
 import subprocess
 import sys
@@ -4471,6 +4472,7 @@ class TestClaudeLaunch:
             ),
         )
 
+    @pytest.mark.skipif(not getattr(os, "O_NOFOLLOW", 0), reason="requires O_NOFOLLOW")
     @pytest.mark.parametrize("equals", [False, True])
     def test_debug_file_marker_preserves_contents_and_arguments(
         self, monkeypatch, tmp_path, equals
@@ -4491,6 +4493,7 @@ class TestClaudeLaunch:
         )
         assert handoffs == [args]
 
+    @pytest.mark.skipif(not getattr(os, "O_NOFOLLOW", 0), reason="requires O_NOFOLLOW")
     def test_debug_file_last_nonempty_before_separator(self, monkeypatch, tmp_path):
         first, last, ignored = (tmp_path / name for name in ("first", "last", "ignored"))
         for path in (first, last, ignored):
@@ -4514,6 +4517,7 @@ class TestClaudeLaunch:
         assert not first.read_bytes() and not ignored.read_bytes()
         assert b"[DEBUG] Launching Claude with Unity Gateway\n" in last.read_bytes()
 
+    @pytest.mark.skipif(not getattr(os, "O_NOFOLLOW", 0), reason="requires O_NOFOLLOW")
     def test_debug_file_value_is_consumed_as_a_path(self, monkeypatch, tmp_path):
         monkeypatch.chdir(tmp_path)
         intended = tmp_path / "--debug-file=other"
@@ -4564,6 +4568,54 @@ class TestClaudeLaunch:
         assert len(handoffs) == len(paths)
         assert not missing.exists() and not target.read_bytes()
         assert not unwritable.read_bytes()
+
+    @pytest.mark.parametrize("symlink", [False, True])
+    def test_debug_file_without_nofollow_is_not_opened(self, monkeypatch, tmp_path, symlink):
+        target = tmp_path / "target"
+        target.touch()
+        path = target
+        if symlink:
+            path = tmp_path / "link"
+            try:
+                path.symlink_to(target)
+            except (OSError, NotImplementedError):
+                pytest.skip("symlink creation unavailable")
+        handoffs = []
+        monkeypatch.setattr(
+            claude, "_launch_configured_claude", lambda *args, **kwargs: handoffs.append(True)
+        )
+        monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+        open_file = os.open
+
+        def checked_open(name, *args, **kwargs):
+            assert os.fspath(name) != str(path)
+            return open_file(name, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", checked_open)
+        claude.launch({}, ["--debug-file", str(path)], options=LaunchOptions())
+
+        assert handoffs == [True]
+        assert not target.read_bytes()
+
+    @pytest.mark.skipif(
+        not hasattr(os, "mkfifo") or not getattr(os, "O_NOFOLLOW", 0),
+        reason="requires FIFO and O_NOFOLLOW",
+    )
+    def test_debug_fifo_does_not_signal_reader(self, monkeypatch, tmp_path):
+        fifo = tmp_path / "fifo"
+        os.mkfifo(fifo)
+        reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+        handoffs = []
+        monkeypatch.setattr(
+            claude, "_launch_configured_claude", lambda *args, **kwargs: handoffs.append(True)
+        )
+        try:
+            assert not select.select([reader], [], [], 0)[0]
+            claude.launch({}, ["--debug-file", str(fifo)], options=LaunchOptions())
+            assert not select.select([reader], [], [], 0)[0]
+        finally:
+            os.close(reader)
+        assert handoffs == [True]
 
     def test_gateway_discovery_enabled_for_relayed_provider(self, monkeypatch):
         calls: list[tuple[dict, str, list[str]]] = []
