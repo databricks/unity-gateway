@@ -3161,6 +3161,8 @@ across launches during a rates outage; live cache invalidation is not covered he
 Numeric UC namespaces retain distinct prices and costs in component tests, which also
 reject older ambiguous price caches. Deferred child errors preserve the routing state
 when received: disabled errors leave prior totals intact; enabled or unknown errors suppress them.
+Deferred settings that conflict with a late spawn receipt suppress both the footer
+and usage report, including after repeated receipts; matching settings preserve exact costs.
 These component tests use controlled native events. CUJ7 separately requires a
 completed native task with a custom main model, hosted children, correlated gateway
 responses and a readable usage report; see the [CUJ guide](../e2e_cuj/README.md).

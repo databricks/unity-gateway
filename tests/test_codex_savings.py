@@ -1102,16 +1102,44 @@ def test_deferred_child_usage_preserves_controls(events, enabled, error):
     assert events.display()["savings"] == (before if enabled is False else None)
 
 
-@pytest.mark.parametrize("native_model", [MAIN, CHEAP])
-def test_deferred_nested_child_retains_native_model_validation(events, native_model):
-    events.spawn("grandchild", model=native_model, parent="child", receipt=False)
-    events.receipt("grandchild", parent="child", call="nested")
-    events.child_turn("grandchild", "nested-turn")
+@pytest.mark.parametrize(
+    ("model_event", "native_model", "requested_model"),
+    [
+        ("thread/started", CHEAP, CHEAP),
+        ("thread/started", MAIN, CHEAP),
+        ("thread/settings/updated", MAIN, MAIN),
+        ("thread/settings/updated", CHEAP, MAIN),
+    ],
+)
+def test_deferred_nested_child_retains_native_model_validation(
+    events, model_event, native_model, requested_model
+):
+    if model_event == "thread/started":
+        events.spawn("grandchild", model=native_model, parent="child", receipt=False)
+        events.receipt("grandchild", model=requested_model, parent="child", call="nested")
+        events.child_turn("grandchild", "nested-turn")
+    else:
+        events.emit(
+            "thread/settings/updated",
+            {"threadId": "grandchild", "threadSettings": {"model": native_model}},
+        )
+        events.child_turn("grandchild", "nested-turn")
+        events.receipt("grandchild", model=requested_model, parent="child", call="nested")
     events.child_turn()
     events.receipt()
-    assert events.display()["savings"] == (
-        {"saved": True, "amount": "$19.80", "percent": "90%"} if native_model == CHEAP else None
-    )
+    display = events.display()["savings"]
+    events.start(turn="usage")
+    report = events.account.usage_report("root", "usage")
+    if native_model != requested_model:
+        assert display is None
+        assert report == codex_savings.USAGE_UNAVAILABLE
+    else:
+        amount, percent, actual = (
+            ("$19.80", "90%", "$2.2000") if native_model == CHEAP else ("$9.90", "45%", "$12.1000")
+        )
+        assert display == {"saved": True, "amount": amount, "percent": percent}
+        assert f"Actual estimated cost: {actual}" in " ".join(report.split())
+        assert "Baseline estimated cost: $22.0000" in " ".join(report.split())
 
 
 def test_deferred_child_is_accounted_only_to_its_parent_session(events):

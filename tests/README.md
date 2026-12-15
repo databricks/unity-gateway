@@ -3134,8 +3134,11 @@ invalidates its persistent price during a rates outage. Older cache copies canno
 that price, and later successful refreshes can replace the retryable invalidation.
 Early child events retain their original baseline, event time and
 controls until native parentage and the hook receipt arrive, including errors while
-routing is enabled, disabled or unknown. Cases cover nested model
-mismatches, unrouted children and session isolation. Buffer overflow preserves prior
+routing is enabled, disabled or unknown. Cases cover nested model mismatches from
+thread starts and settings received before a child turn and its late receipt.
+Conflicting replay suppresses both the footer and usage report through repeated
+receipts; matching replay retains exact costs. Unrouted children and session isolation
+are also covered. Buffer overflow preserves prior
 savings when only disabled usage was lost. Losing model or parentage metadata, or an
 enabled or unknown-state event, suppresses existing estimates. Pending session-start
 requests survive either case, and fully observed work after disabled-usage-only overflow

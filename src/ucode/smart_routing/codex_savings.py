@@ -505,7 +505,11 @@ class Accounting:
                 continue
             details = self.threads.setdefault(child, {"root": document["session_id"]})
             requested = _text(item.get("model"))
-            actual = details.get("model") or requested
+            # Replay can supply the native model before its first turn. Keep
+            # completed turns pending until that model agrees with this receipt.
+            details.update(routed=None, model=details.get("model") or requested, selected=selected)
+            self._replay(child)
+            actual = details.get("model")
             child_routed = routed
             if child_routed and (
                 not selected
@@ -515,8 +519,7 @@ class Accounting:
                 or model_key(selected) != model_key(actual)
             ):
                 child_routed = None
-            details.update(routed=child_routed, model=actual, selected=selected)
-            self._replay(child)
+            details["routed"] = child_routed
             for key in list(self.turns):
                 if key[0] == child:
                     self._finish(key)
