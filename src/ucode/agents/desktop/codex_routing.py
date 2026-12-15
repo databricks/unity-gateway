@@ -21,6 +21,7 @@ from typing import BinaryIO, NamedTuple
 import tomlkit
 
 from ucode import config_io, managed_config, managed_files, workspace
+from ucode.agents.codex_catalog import routing_catalog_entries
 from ucode.codex_config import ModelVisibility, catalog_slugs, codex_managed_config_path
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import build_tool_base_url
@@ -219,9 +220,12 @@ def _configuration(state: dict, *, managed: bool = False) -> dict:
         )
     data = _read_bytes(Path(reference))
     catalog = json.loads(data) if data is not None else {}
-    rows = catalog.get("models") if isinstance(catalog, dict) else None
-    if not isinstance(rows, list) or not rows or not all(isinstance(row, dict) for row in rows):
-        raise RuntimeError("Invalid native catalog. Run ug configure --agents codex first.")
+    try:
+        rows = routing_catalog_entries(catalog)
+    except RuntimeError as exc:
+        raise RuntimeError(
+            "Invalid native catalog. Run ug configure --agents codex first."
+        ) from exc
     if any(
         row.get("multi_agent_version") == "v2"
         and row.get("tool_mode") == "code_mode_only"
@@ -394,11 +398,16 @@ def _managed_state(state: dict, binding: dict) -> dict:
     }
 
 
-def _managed_enabled(binding: dict) -> bool:
+def _read_preferences() -> dict | None:
     path = config_io.APP_DIR / "codex-desktop-routing.json"
     raw = _read_bytes(path)
     preference = json.loads(raw) if raw is not None else {}
-    if not isinstance(preference, dict):
+    return preference if isinstance(preference, dict) else None
+
+
+def _managed_enabled(binding: dict) -> bool:
+    preference = _read_preferences()
+    if preference is None:
         return False
     return preference.get(
         workspace.workspace_key(binding["workspace"], binding.get("workspace_id")), True
@@ -407,9 +416,8 @@ def _managed_enabled(binding: dict) -> bool:
 
 def _set_managed_enabled(binding: dict, enabled: bool | str) -> None:
     path = config_io.APP_DIR / "codex-desktop-routing.json"
-    raw = _read_bytes(path)
-    preference = json.loads(raw) if raw is not None else {}
-    if not isinstance(preference, dict):
+    preference = _read_preferences()
+    if preference is None:
         raise RuntimeError("Cannot update malformed Codex Desktop routing preferences.")
     preference[workspace.workspace_key(binding["workspace"], binding.get("workspace_id"))] = enabled
     config_io.atomic_write_json(path, preference)
@@ -503,10 +511,8 @@ def configure_from_policy(state: dict) -> None:
     key = workspace.state_workspace_key(state)
     if not key:
         return
-    path = config_io.APP_DIR / "codex-desktop-routing.json"
-    raw = _read_bytes(path)
-    preferences = json.loads(raw) if raw is not None else {}
-    if not isinstance(preferences, dict):
+    preferences = _read_preferences()
+    if preferences is None:
         raise RuntimeError("Cannot read Codex Desktop routing preferences.")
     installed = _installed_binding()
     previous = bool(
@@ -542,9 +548,17 @@ def remove(state: dict | None = None) -> bool:
         migrate_user_hook()
         _set_managed_enabled(managed, False)
         return enabled
+    removed = migrate_user_hook()
     if state and state.get("workspace"):
-        _set_managed_enabled(state, False)
-    return migrate_user_hook()
+        try:
+            _set_managed_enabled(state, False)
+        except (OSError, RuntimeError, ValueError) as exc:
+            result = "UG user hook removed, but" if removed else "No owned user hook was removed;"
+            raise RuntimeError(
+                f"{result} could not save the off preference: {exc}. "
+                "Routing may be re-enabled by configure."
+            ) from exc
+    return removed
 
 
 def migrate_user_hook() -> bool:

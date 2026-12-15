@@ -75,9 +75,12 @@ class MacApp:
 
         The native client reports failed AX calls on stderr; they are kept on ``ax_errors`` so
         the waiters can tell a partial tree of a busy app from the whole screen."""
+        return [line.split("\t") for line in self._read_tree("tree")]
+
+    def _read_tree(self, operation: str) -> list[str]:
         assert self.proc.poll() is None, f"{self.name} exited with {self.proc.returncode}"
         result = subprocess.run(
-            [str(self.client), "tree", str(self.proc.pid)],
+            [str(self.client), operation, str(self.proc.pid)],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -89,7 +92,24 @@ class MacApp:
             for line in result.stderr.splitlines()
             if line.startswith("AX error: ")
         ]
-        return [line.split("\t") for line in result.stdout.splitlines()]
+        return result.stdout.splitlines()
+
+    def read_scoped_tree(self) -> list[tuple[int, list[str]]]:
+        rows = [line.split("\t") for line in self._read_tree("tree-depth")]
+        return [(int(row[0]), row[1:]) for row in rows]
+
+    def click_scoped(self, index: int, label: str, rows: list[list[str]]) -> None:
+        import json
+
+        self.session.run(
+            "click-scoped",
+            str(self.proc.pid),
+            str(index),
+            label,
+            json.dumps(["\t".join(row) for row in rows]),
+            binary=self.client,
+            timeout=90,
+        )
 
     def wait_for(self, role: str, label: str | None, timeout: float) -> list[list[str]]:
         """Wait for a ``role`` element labelled ``label`` (any label if None)."""

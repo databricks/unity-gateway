@@ -2,6 +2,7 @@
 
 import json
 import queue
+import shlex
 import subprocess
 import threading
 import time
@@ -21,27 +22,100 @@ def _desktop_row_text(row: list[str]) -> str:
     return "\n".join(str(value) for value in row[1:] if value is not None)
 
 
+def _is_requested_file_read(value: str, session, task) -> bool:
+    try:
+        args = shlex.split(value)
+    except ValueError:
+        return False
+    if len(args) != 2 or args[0] not in {"cat", "/bin/cat", "/usr/bin/cat"}:
+        return False
+    path = Path(args[1])
+    return (session.cwd / path).resolve() == (session.cwd / task.filename).resolve()
+
+
+def _pending_file_read(session, task) -> str | None:
+    pending = []
+    for records in agent_sessions(session, "codex").values():
+        payloads = [record.get("payload", {}) for record in records]
+        completed = {
+            item.get("call_id") for item in payloads if item.get("type") == "function_call_output"
+        }
+        for item in payloads:
+            if (
+                item.get("type") != "function_call"
+                or item.get("name") != "exec_command"
+                or not item.get("call_id")
+                or item["call_id"] in completed
+            ):
+                continue
+            try:
+                args = json.loads(item.get("arguments", ""))
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(args, dict) or not set(args) <= {
+                "cmd",
+                "workdir",
+                "yield_time_ms",
+                "max_output_tokens",
+            }:
+                continue
+            command = args.get("cmd")
+            workdir = args.get("workdir", str(session.cwd))
+            if (
+                isinstance(command, str)
+                and isinstance(workdir, str)
+                and Path(workdir).resolve() == session.cwd.resolve()
+                and _is_requested_file_read(command, session, task)
+            ):
+                pending.append(command)
+    return pending[0] if len(pending) == 1 else None
+
+
+def _file_approval_scope(tree, button_index: int, command: str):
+    depth = tree[button_index][0]
+    for index in range(button_index - 1, -1, -1):
+        parent_depth, parent = tree[index]
+        if parent_depth >= depth:
+            continue
+        depth = parent_depth
+        if parent[0] in {"AXWebArea", "AXWindow", "AXApplication"}:
+            break
+        end = index + 1
+        while end < len(tree) and tree[end][0] > parent_depth:
+            end += 1
+        rows = [row for _, row in tree[index:end]]
+        content = [str(value) for row in rows if row[0] != "AXButton" for value in row[1:] if value]
+        if content and all(value == command for value in content):
+            return index, rows
+    return None
+
+
 def wait_for_desktop_file_task(app, session, task, timeout: float = 300) -> None:
     """Complete a Desktop file task, approving only its read-only tool if asked."""
     deadline = time.monotonic() + timeout
     approved = False
     while True:
-        tree = app.read_tree()
-        text = "\n".join(_desktop_row_text(row) for row in tree)
+        scoped = app.read_scoped_tree()
+        tree = [row for _, row in scoped]
         allow_buttons = [
-            row
-            for row in tree
+            (index, row)
+            for index, row in enumerate(tree)
             if row[0] == "AXButton" and any(label in row[1:] for label in {"Allow once", "Allow"})
         ]
         if allow_buttons and not approved:
-            assert len(allow_buttons) == 1 and task.filename in text, {
+            assert len(allow_buttons) == 1, {
                 "buttons": allow_buttons,
                 "task": task.filename,
                 "tree": tree,
             }
-            button = allow_buttons[0]
+            index, button = allow_buttons[0]
             label = next(value for value in button[1:] if value in {"Allow once", "Allow"})
-            app.click("AXButton", label)
+            command = _pending_file_read(session, task)
+            assert command is not None, "Approval did not identify a pending file-read tool call"
+            scope = _file_approval_scope(scoped, index, command)
+            assert scope is not None, "Approval did not identify the requested file read"
+            assert _pending_file_read(session, task) == command, "File-read tool call changed"
+            app.click_scoped(scope[0], label, scope[1])
             approved = True
         if task.completed(session, "codex", child=True) and task.completed(
             session, "codex", child=False

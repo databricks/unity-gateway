@@ -28,13 +28,17 @@ func report(_ message: String) {
 // attribute. A failed call must never masquerade as an empty tree.
 struct Snapshot {
     var elements: [AXUIElement] = []
+    var depths: [Int] = []
     var errors: [String] = []
+    var errorParents: [Int] = []
 }
 
 func snapshot(_ application: AXUIElement) -> Snapshot {
     var result = Snapshot()
     func walk(_ element: AXUIElement, _ depth: Int) {
         result.elements.append(element)
+        result.depths.append(depth)
+        let index = result.elements.count - 1
         guard depth < 80 else { return }
         var children: CFTypeRef?
         let error = AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children)
@@ -42,12 +46,27 @@ func snapshot(_ application: AXUIElement) -> Snapshot {
         if error == .attributeUnsupported { return }
         guard error == .success, let list = children as? [AXUIElement] else {
             result.errors.append("children of \(attribute(element, kAXRoleAttribute)) at depth \(depth): \(error)")
+            result.errorParents.append(index)
             return
         }
         for child in list { walk(child, depth + 1) }
     }
     walk(application, 0)
     return result
+}
+
+func scopedTarget(_ snap: Snapshot, _ index: Int, _ label: String, _ expected: [String]) -> AXUIElement? {
+    guard index >= 0 && index < snap.elements.count else { return nil }
+    let depth = snap.depths[index]
+    var end = index + 1
+    while end < snap.elements.count && snap.depths[end] > depth { end += 1 }
+    guard !snap.errorParents.contains(where: { $0 >= index && $0 < end }) else { return nil }
+    let elements = Array(snap.elements[index..<end])
+    guard elements.map({ row($0) }) == expected else { return nil }
+    let buttons = elements.filter { element in
+        attribute(element, kAXRoleAttribute) == "AXButton" && labels.contains { attribute(element, $0) == label }
+    }
+    return buttons.count == 1 ? buttons[0] : nil
 }
 
 // A CFTypeRef must be type-checked before the forced CF downcast: `as?` cannot fail on a
@@ -79,12 +98,21 @@ guard arguments.count >= 3, let pid = pid_t(arguments[2]) else { fatalError("usa
 guard AXIsProcessTrusted() else { fatalError("This process is not trusted for Accessibility") }
 let application = AXUIElementCreateApplication(pid)
 switch arguments[1] {
-case "tree":
+case "tree", "tree-depth":
     let snap = snapshot(application)
-    for element in snap.elements { print(row(element)) }
+    for (index, element) in snap.elements.enumerated() {
+        print(arguments[1] == "tree-depth" ? "\(snap.depths[index])\t\(row(element))" : row(element))
+    }
     for error in snap.errors { report("AX error: \(error)") }
-case "click" where arguments.count == 5 || arguments.count == 6:
-    let wait = arguments.count == 6 ? Double(arguments[5]) ?? 60 : 60
+case "click", "click-scoped":
+    let scoped = arguments[1] == "click-scoped"
+    guard scoped ? arguments.count == 6 : (arguments.count == 5 || arguments.count == 6) else {
+        fatalError("invalid click arguments")
+    }
+    let scopeIndex = scoped ? Int(arguments[3]) : nil
+    let expected = scoped ? (try? JSONSerialization.jsonObject(with: Data(arguments[5].utf8))) as? [String] : nil
+    if scoped && (scopeIndex == nil || expected == nil) { fatalError("invalid approval scope") }
+    let wait = !scoped && arguments.count == 6 ? Double(arguments[5]) ?? 60 : 60
     let deadline = Date().addingTimeInterval(wait)
     var activated = false
     while true {
@@ -93,10 +121,12 @@ case "click" where arguments.count == 5 || arguments.count == 6:
         // time rather than in advance.
         activated = activated || NSRunningApplication(processIdentifier: pid)?.activate() == true
         var snap = snapshot(application)
-        if let target = snap.elements.first(where: { element in
+        let target = scoped ? scopedTarget(snap, scopeIndex!, arguments[4], expected!) : snap.elements.first(where: { element in
             attribute(element, kAXRoleAttribute) == arguments[3]
                 && (arguments[4].isEmpty || labels.contains { attribute(element, $0) == arguments[4] })
-        }) {
+        })
+        if scoped && target == nil { fatalError("approval scope changed") }
+        if let target {
             let (position, positionError) = pointValue(target, kAXPositionAttribute)
             let (size, sizeError) = sizeValue(target, kAXSizeAttribute)
             if positionError == .success && sizeError == .success && activated {
@@ -109,6 +139,11 @@ case "click" where arguments.count == 5 || arguments.count == 6:
                 if settledPositionError == .success, settledSizeError == .success,
                     abs(settledPosition.x - position.x) < 1, abs(settledPosition.y - position.y) < 1,
                     abs(settledSize.width - size.width) < 1, abs(settledSize.height - size.height) < 1 {
+                    if scoped {
+                        let current = snapshot(application)
+                        guard let confirmed = scopedTarget(current, scopeIndex!, arguments[4], expected!),
+                            CFEqual(target, confirmed) else { fatalError("approval scope changed") }
+                    }
                     let centre = CGPoint(
                         x: settledPosition.x + settledSize.width / 2,
                         y: settledPosition.y + settledSize.height / 2

@@ -4,6 +4,7 @@ import copy
 import io
 import json
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -25,6 +26,79 @@ from tests.integration.utils.codex_desktop import (
 QUERY = "Databricks Unity Catalog documentation a13b42"
 MARKER = "b39c21"
 MODEL = "system.ai.gpt-5-6-sol"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "matching",
+        "unrelated",
+        "missing-tool",
+        "multiple",
+        "shell",
+        "mixed-tools",
+        "completed",
+        "other-tool",
+        "other-workdir",
+        "two-calls",
+    ],
+)
+def test_desktop_file_approval_requires_scoped_read_command(tmp_path, monkeypatch, case):
+    # Model the platform-only AX tree; the matching path and click guard stay real.
+    filename = "input-123.txt"
+    path = tmp_path / filename
+    command = "cat " + shlex.quote(str(path))
+    if case == "unrelated":
+        command = "rm " + shlex.quote(str(path))
+    elif case == "missing-tool":
+        command = f"Read {path}"
+    elif case == "shell":
+        command += " && rm other"
+    tree = [
+        (0, ["AXApplication", "", "", ""]),
+        (1, ["AXWebArea", "", "", ""]),
+        (2, ["AXStaticText", f"Read {path}", "", ""]),
+        (2, ["AXGroup", "", "", ""]),
+        (3, ["AXStaticText", command, "", ""]),
+        (3, ["AXButton", "Allow once", "", ""]),
+    ]
+    if case == "multiple":
+        tree.append((3, ["AXButton", "Allow", "", ""]))
+    elif case == "mixed-tools":
+        tree.insert(5, (3, ["AXStaticText", "rm other", "", ""]))
+    clicks = []
+    app = SimpleNamespace(
+        read_scoped_tree=lambda: tree,
+        click_scoped=lambda *args: clicks.append(args),
+        session=SimpleNamespace(record=lambda *args: None),
+        name="codex",
+    )
+    task = SimpleNamespace(filename=filename, completed=lambda *args, **kwargs: bool(clicks))
+    session = SimpleNamespace(cwd=tmp_path)
+    args = {"cmd": command}
+    if case == "other-workdir":
+        args["workdir"] = str(tmp_path.parent)
+    call = {
+        "type": "function_call",
+        "name": "exec_command",
+        "call_id": "call-1",
+        "arguments": json.dumps(args),
+    }
+    if case == "other-tool":
+        call["name"] = "other_tool"
+    records = [{"payload": call}]
+    if case == "completed":
+        records.append({"payload": {"type": "function_call_output", "call_id": "call-1"}})
+    elif case == "two-calls":
+        records.append({"payload": {**call, "call_id": "call-2"}})
+    monkeypatch.setattr(codex_desktop, "agent_sessions", lambda *args: {"session": records})
+    if case == "matching":
+        codex_desktop.wait_for_desktop_file_task(app, session, task, timeout=0)
+        assert len(clicks) == 1 and clicks[0][0:2] == (3, "Allow once")
+    else:
+        with pytest.raises(AssertionError):
+            codex_desktop.wait_for_desktop_file_task(app, session, task, timeout=0)
+        assert not clicks
 
 
 def test_persistent_windows_uia_protocol_preserves_process_and_errors():

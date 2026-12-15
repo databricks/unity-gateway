@@ -310,6 +310,73 @@ def test_on_off_preserve_all_configuration_and_other_hooks(device):
     assert desktop.status() == (False, False)
 
 
+@pytest.mark.parametrize("kind", ["malformed", "symlink"])
+def test_off_removes_owned_hook_when_preference_is_unwritable(device, kind):
+    assert command("on").exit_code == 0
+    hooks = read_hooks()
+    other = {"matcher": "Bash", "hooks": []}
+    edited = copy.deepcopy(hooks["hooks"]["PreToolUse"][0])
+    edited["hooks"][0]["timeout"] = 99
+    hooks["hooks"]["PreToolUse"].extend([other, edited])
+    desktop.hooks_path().write_text(json.dumps(hooks))
+    preference = config_io.APP_DIR / "codex-desktop-routing.json"
+    preference.unlink()
+    target = device.root / "other-preferences.json"
+    target.write_text("{broken")
+    if kind == "symlink":
+        try:
+            preference.symlink_to(target)
+        except OSError as exc:
+            pytest.skip(f"Cannot create symlink: {exc}")
+    else:
+        preference.write_text("{broken")
+    config = (device.home / "config.toml").read_bytes()
+    result = command("off")
+    assert result.exit_code == 1
+    assert "removed" in result.output and "preference" in result.output
+    assert read_hooks()["hooks"]["PreToolUse"] == [other, edited]
+    assert preference.read_text() == "{broken" and target.read_text() == "{broken"
+    assert preference.is_symlink() is (kind == "symlink")
+    assert (device.home / "config.toml").read_bytes() == config
+
+
+@pytest.mark.parametrize(
+    "value,enabled",
+    [(None, True), (False, False), (True, True), ("policy", True), ("invalid", False)],
+)
+def test_managed_preference_values_and_workspace_isolation(managed_device, value, enabled):
+    device, install = managed_device
+    install()
+    binding = desktop.managed_binding()
+    path = config_io.APP_DIR / "codex-desktop-routing.json"
+    preferences = {"https://other.example": False}
+    if value is not None:
+        preferences[desktop.workspace.state_workspace_key(device.state)] = value
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(preferences))
+    assert desktop._managed_enabled(binding) is enabled
+
+
+def test_non_object_preferences_fail_closed_and_are_preserved(managed_device):
+    device, install = managed_device
+    install()
+    path = config_io.APP_DIR / "codex-desktop-routing.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[]")
+    assert desktop.status(device.state) == (False, True)
+    assert command("off").exit_code == 1
+    assert path.read_text() == "[]"
+    assert desktop.managed_binding() is not None
+
+
+@pytest.mark.parametrize("catalog", [None, {}, {"models": []}, {"models": [1]}])
+def test_on_reports_invalid_catalog_structure(device, catalog):
+    codex._desktop_catalog_path().write_text(json.dumps(catalog))
+    result = command("on")
+    assert result.exit_code == 1
+    assert "Invalid native catalog" in result.output
+
+
 def test_on_automatically_approves_and_status_does_not_request_approval(device, native_approval):
     path = device.home / "config.toml"
     before = path.read_bytes()

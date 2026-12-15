@@ -3306,6 +3306,8 @@ catalog. Automatic native approval has controlled API component coverage in
 The macOS journey checks native automatic trust for UG's handler, completes a child file
 read, and correlates its native transcript model with the routing decision while preserving
 the parent. Explicit-model and off scenarios retain native delegation without decisions.
+If an approval appears, the driver requires a matching pending `exec_command` and exact `cat`
+of the task file in the same native accessibility subtree; other requests fail closed.
 Its on/off commands are inherently user-only and do not take configure's `--user` flag.
 Fresh CLI discovery still requires no Desktop catalog; only explicit configure prepares it.
 Its native execution still needs verification. Child-header rendering is deferred.
