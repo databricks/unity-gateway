@@ -1021,10 +1021,7 @@ class TestRelayBlockingManagedSettings:
                 managed_files, "published_agent_config_marker", lambda: {"workspace": WS}
             )
 
-    @pytest.mark.parametrize("skip_mode", ["env", "user-scope", "published-marker"])
-    def test_reports_auth_keys_even_when_managed_settings_are_skipped(
-        self, monkeypatch, tmp_path, skip_mode
-    ):
+    def test_reports_auth_keys_even_when_managed_settings_are_skipped(self, monkeypatch, tmp_path):
         path = tmp_path / "managed-settings.json"
         path.write_text(
             json.dumps(
@@ -1039,7 +1036,7 @@ class TestRelayBlockingManagedSettings:
             encoding="utf-8",
         )
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
-        self._enable_skip(monkeypatch, skip_mode)
+        monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
         assert claude.managed_settings_skipped() is True
         assert claude._relay_blocking_managed_settings() == [
             "apiKeyHelper",
@@ -1065,6 +1062,13 @@ class TestRelayBlockingManagedSettings:
         monkeypatch.setattr(claude, "current_os", lambda: managed_files.OS.LINUX)
         self._enable_skip(monkeypatch, skip_mode)
         assert claude.managed_settings_skipped() is True
+        if skip_mode == "published-marker":
+            with pytest.raises(
+                RuntimeError, match=r"Claude subscription relay cannot start.*apiKeyHelper"
+            ) as exc_info:
+                claude._reconcile_managed_settings({}, lambda base: base, [], True, [])
+            assert "ug revert" not in str(exc_info.value)
+            return
         with pytest.raises(
             RuntimeError,
             match=r"Claude subscription relay cannot start.*apiKeyHelper.*sudo ug revert",

@@ -1238,6 +1238,57 @@ class TestGlobalCli:
         assert result.exit_code == machine.EXIT_WRITE, result.output
         assert "Cannot remove Claude Auto settings" in result.output
 
+    def test_run_cleans_claude_auto_and_rolls_back_snapshot_on_failure(self, monkeypatch, writes):
+        written, _ = writes
+        path = claude.managed_settings_path()
+        assert path is not None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        original = {"modelOverrides": {"ug-auto-old": "main", "admin": "keep"}, "other": True}
+        path.write_text(json.dumps(original), encoding="utf-8")
+
+        # Direct run() with codex only removes stale ug-auto-* keys from Claude's managed file.
+        machine.run(
+            key=WS,
+            raw=_raw_config(codex_config={}),
+            agents=["codex"],
+            dry_run=False,
+            token="tok",
+            profile=None,
+        )
+        assert json.loads(path.read_text(encoding="utf-8")) == {
+            "modelOverrides": {"admin": "keep"},
+            "other": True,
+        }
+
+        # A failure after Auto cleanup rolls back both Codex writes and the extra Claude backup.
+        for codex_path in (
+            managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH,
+            managed_files_mod.CODEX_SYSTEM_CONFIG_PATH,
+            managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH,
+        ):
+            codex_path.unlink(missing_ok=True)
+        path.write_text(json.dumps(original), encoding="utf-8")
+        written.clear()
+        monkeypatch.setattr(
+            machine,
+            "save_managed_state",
+            lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("marker write failed")),
+        )
+        with pytest.raises(machine.ManagedRunError) as exc_info:
+            machine.run(
+                key=WS,
+                raw=_raw_config(codex_config={}),
+                agents=["codex"],
+                dry_run=False,
+                token="tok",
+                profile=None,
+            )
+        assert exc_info.value.code == machine.EXIT_WRITE
+        assert json.loads(path.read_text(encoding="utf-8")) == original
+        assert written.get(path) == json.dumps(original)
+        assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+
     def test_static_catalog_reuses_configure_credentials(self, monkeypatch, writes, global_cli):
         raw = _raw_config(codex_config={"models": {"model_services": ["main.team.opaque"]}})
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
