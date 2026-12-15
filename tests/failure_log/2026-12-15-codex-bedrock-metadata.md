@@ -15,3 +15,8 @@ versions and explicit OpenAI provider prefixes with undotted model versions.
 Namespace matching now ignores version dots and recognizes provider prefixes.
 Four additional cases caught omitted APAC/Australia/Japan and mixed-case
 prefixes; these now match the region prefixes already recognized by pricing.
+
+Polly caught metadata-key reuse dropping distinct provider routes from unscoped
+native menus. Four menu cases failed before separating route identity from
+metadata identity. Only existing native alias keys now deduplicate against
+native models; provider prefixes remain part of route identity.
