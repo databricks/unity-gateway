@@ -275,15 +275,16 @@ async function turnRoutingOff(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, command: SmartRouterCommand,
 ): Promise<{ text: string }> {
   const disableRouting = state.disableRouting;
-  const observation = await prepareRoutingOffObservation($, state, isaacExecutable, command);
+  let confirm: (() => void) | undefined;
   try {
+    const observation = await prepareRoutingOffObservation($, state, isaacExecutable, command);
     if (!disableRouting) throw new Error('Smart Router controls are unavailable.');
     const changed = await disableRouting([]);
     // A concurrent off may have replaced the controls or supplied Omni's collected marker.
     if (changed && observation) {
       try {
         if (!hasCollectedOmniFeedback(command, await $.env.get('ISAAC_LAUNCH_MODE'))) {
-          observation.confirm();
+          confirm = observation.confirm;
         }
       } catch {
         // Optional capture must not change the outcome of a successful toggle.
@@ -293,7 +294,11 @@ async function turnRoutingOff(
     const detail = error instanceof Error ? error.message : String(error);
     try { $.ui.log(`Could not update Smart Router: ${detail}`, { to: 'debug' }); } catch {}
     return { text: 'Could not update Smart Router. Retry /smart-router off or restart through UG.' };
+  } finally {
+    // Later commands cannot amend an observation once confirmation is dispatched.
+    state.pendingOff = undefined;
   }
+  confirm?.();
   return { text: SMART_ROUTER_OFF_REPLY };
 }
 
@@ -378,11 +383,7 @@ export function registerIsaacFeedback(
       return state.pendingOff.result;
     }
     state.pendingOff = { command, result: turnRoutingOff($, state, isaacExecutable, command) };
-    try {
-      return await state.pendingOff.result;
-    } finally {
-      state.pendingOff = undefined;
-    }
+    return state.pendingOff.result;
   });
 
   on('ui.render', { component: 'Pane' }, ($, e, next) => {

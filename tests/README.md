@@ -2016,6 +2016,8 @@ manual feedback. Control failures return retry guidance and log raw CLI details
 only to debug. Boolean spellings exercise the shared parser directly; one native
 journey checks a normalized truthy opt-out. Overlapping marked and unmarked off commands honor Omni's
 already-collected marker in either order without suppressing a later transition.
+An off arriving after confirmation reports its own control result. The direct/Omni
+cases retain a null prior-task ID across a later prompt without a delayed capture.
 The context check covers every registered routing key. The native and Python handoffs share
 `fixtures/routing_off_observation.json`. The native tests consume changed and
 already-off replies from real Python CLI invocations, so a CLI reply change must

@@ -436,12 +436,11 @@ type FeedbackSessionOptions = {
   offAlreadyChanged?: boolean;
   collector?: 'ready' | 'failed' | 'unsupported' | Promise<void>;
   onCommit?: () => void;
-  inspection?: Promise<string>;
 };
 
 function feedbackSession(
   on: On,
-  { environment = {}, offExitCode = 0, offStderr = '', offAlreadyChanged = false, collector = 'ready', onCommit, inspection }: FeedbackSessionOptions = {},
+  { environment = {}, offExitCode = 0, offStderr = '', offAlreadyChanged = false, collector = 'ready', onCommit }: FeedbackSessionOptions = {},
 ) {
   const { env, writes } = setup(on);
   Object.assign(env, {
@@ -464,9 +463,6 @@ function feedbackSession(
     runs.push(e.argv);
     if (e.argv.includes('--with-evidence') || e.argv.includes('--automatic-observation')) {
       feedbackEnvironments.push(e.init?.env ?? {});
-    }
-    if (e.argv.includes('--inspect-target') && inspection) {
-      return inspection.then(stdout => ({ value: { exitCode: 0, stdout, stderr: '' } }));
     }
     if (e.argv.includes('--automatic-observation')) {
       const payload = JSON.parse(e.init?.stdin ?? '{}');
@@ -522,23 +518,6 @@ async function feedbackPrompt($: EngineInterface, uuid: string): Promise<void> {
   }
 }
 
-test('resumed off hands off before returning without waiting for target inspection', { options: WITH_ISAAC }, async ($, on) => {
-  const { env, runs, panes, observations, handoffs } = feedbackSession(on, { inspection: new Promise(() => {}) });
-  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-  expect(panes).toEqual([]);
-  // The user can exit now; no later engine callback may be needed to dispatch capture.
-  expect(handoffs.map(item => [item.payload.stage, item.payload.run_id])).toEqual([['prepare', null], ['commit', null]]);
-  expect(runs.some(argv => argv.includes('--inspect-target'))).toBe(false);
-  await feedbackPrompt($, 'new-task-after-off');
-  expect(observations).toHaveLength(1);
-  expect(observations[0].payload.feedback_id).toBe(handoffs[0].payload.feedback_id);
-  expect(observations[0].payload.session_id).toBe('session-1');
-  expect(observations[0].payload.run_id).toBe(null);
-  expect(observations[0].env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-  expect(observations[0].env.UCODE_SESSION_ENV_FILE).toBe('');
-});
-
 test('off uses an observed prompt without inspecting the session', { options: WITH_ISAAC }, async ($, on) => {
   const { env, runs, observations, handoffs } = feedbackSession(on);
   await feedbackPrompt($, 'observed-task');
@@ -567,6 +546,10 @@ for (const mode of ['direct', 'omni']) {
     expect(handoffs.map(item => [item.payload.stage, item.routing])).toEqual([['prepare', '1'], ['commit', '0']]);
     expect(handoffs.map(item => item.payload.stage)).toEqual(observationContract.stages);
     expect(handoffs[0].payload.feedback_id).toBe(handoffs[1].payload.feedback_id);
+    expect(handoffs.map(item => item.payload.run_id)).toEqual([null, null]);
+    await feedbackPrompt($, 'new-task-after-off');
+    expect(observations).toHaveLength(1);
+    expect(observations[0].payload.run_id).toBe(null);
   });
 }
 
@@ -617,6 +600,23 @@ test('concurrent off commits only the changed transition', { options: WITH_ISAAC
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
   expect(panes).toEqual([]);
   expect(observations).toHaveLength(1);
+});
+
+test('a late off reports its own control failure after confirmation', { options: WITH_ISAAC }, async ($, on) => {
+  let lateReply: Promise<string | undefined> | undefined;
+  const { env, observations, panes, setOffExitCode } = feedbackSession(on, {
+    environment: { ISAAC_LAUNCH_MODE: 'omni' },
+    onCommit: () => {
+      setOffExitCode(1);
+      lateReply = $.command.run({ command: 'smart-router', args: 'off --feedback-collected' }).then(reply => reply.text);
+    },
+  });
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+  expect(lateReply).toBeDefined();
+  expect(await lateReply).toContain('Could not update Smart Router');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(observations).toHaveLength(1);
+  expect(panes).toEqual([]);
 });
 
 for (const mode of ['direct', 'omni']) {

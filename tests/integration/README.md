@@ -938,6 +938,8 @@ Boolean spelling coverage stays in parser tests, with a normalized opt-out check
 each native command path. Failed native Claude controls keep raw CLI diagnostics
 out of the transcript. Native Claude cases check overlapping
 marked/unmarked off commands in both orders and a later independent transition.
+An off arriving after confirmation reports its own control result; a later prompt
+cannot retarget an already-captured session with no known prior task.
 Manual-input disclosure, empty/cancelled answers and trimmed Unicode length have
 direct collector/router coverage, including upload-start and control-write failures.
 Delivery outcomes share one component picker journey; cancellation uses the selector cleanup cases.
