@@ -63,46 +63,6 @@ def assert_response(response: RecordedResponse):
     assert response.payload["result"] == "ok"
 
 
-def test_recorded_response_waits_up_to_the_timeout_for_an_in_flight_response():
-    release = threading.Event()
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format, *args):
-            pass
-
-        def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            release.wait(10)
-            body = b'{"result": "ok"}'
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            with TuiRequestRecorder(f"http://127.0.0.1:{server.server_address[1]}") as recorder:
-                path = "/test/requests"
-                client = threading.Thread(
-                    target=lambda: httpx.post(f"{recorder.url}{path}", json={}), daemon=True
-                )
-                client.start()
-                request = recorder.expect_request(method="POST", path=path)
-                assert recorder.recorded_response(request) is None
-                assert recorder.recorded_response(request, timeout=0.05) is None
-                release.set()
-                response = recorder.recorded_response(request, timeout=10)
-                assert response is not None and response.status_code == 200
-                assert recorder.recorded_response(request) is response
-                client.join(10)
-        finally:
-            release.set()
-            server.shutdown()
-            thread.join()
-
-
 def test_route_diagnostics_include_every_recorded_prompt_without_disclosing_it(recorder):
     path = "/ai-gateway/routing/v1/routes:select"
     prompts = ["first private prompt", "second private prompt"]
@@ -971,6 +931,20 @@ def _start_held_request(recorder):
     thread.start()
     recorder.expect_request(method="GET", path="/held", timeout=5)
     return thread, bodies
+
+
+def test_recorded_response_waits_up_to_the_timeout_for_an_in_flight_response(held_upstream):
+    endpoint, release = held_upstream
+    with TuiRequestRecorder(endpoint) as recorder:
+        thread, _ = _start_held_request(recorder)
+        request = recorder.expect_request(method="GET", path="/held")
+        assert recorder.recorded_response(request) is None
+        assert recorder.recorded_response(request, timeout=0.05) is None
+        release.set()
+        response = recorder.recorded_response(request, timeout=10)
+        assert response is not None and response.status_code == 200
+        assert recorder.recorded_response(request) is response
+        thread.join(5)
 
 
 def test_teardown_waits_for_in_flight_forward_before_closing_client(held_upstream):

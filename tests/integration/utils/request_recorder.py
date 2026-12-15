@@ -287,15 +287,10 @@ class TuiRequestRecorder:
 
     def response_for(self, request: RecordedRequest, *, timeout: float = 30) -> RecordedResponse:
         """Wait for the response sent back for a recorded request."""
-        deadline = time.monotonic() + timeout
-        with self._condition:
-            while request.sequence not in self._responses:
-                if (remaining := deadline - time.monotonic()) <= 0:
-                    raise AssertionError(
-                        f"Timed out waiting for response to request {request.sequence}"
-                    )
-                self._condition.wait(remaining)
-            return self._responses[request.sequence]
+        response = self.recorded_response(request, timeout=timeout)
+        if response is None:
+            raise AssertionError(f"Timed out waiting for response to request {request.sequence}")
+        return response
 
     def recorded_response(
         self, request: RecordedRequest, *, timeout: float = 0
