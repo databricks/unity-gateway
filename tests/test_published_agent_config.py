@@ -1663,7 +1663,21 @@ class TestGlobalCli:
         )
         result = _configure("--agents", agent)
         assert result.exit_code == 0, result.output
-        assert written != {}
+        if agent == "claude":
+            claude_path = claude.managed_settings_path()
+            assert claude_path in written
+            doc = json.loads(written[claude_path])
+            assert doc["apiKeyHelper"]
+            assert "main.direct.apikey" in doc["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        else:
+            req_path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+            assert req_path in written
+            doc = tomllib.loads(written[req_path])
+            assert doc["model_provider"] == "Databricks"
+            assert (
+                "Databricks-Model-Provider-Service"
+                in (doc["model_providers"]["Databricks"]["env_http_headers"])
+            )
 
     def test_a_failed_read_before_the_first_managed_run_merges(
         self, monkeypatch, writes, global_cli

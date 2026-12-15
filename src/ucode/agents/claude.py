@@ -2859,12 +2859,9 @@ def _managed_relay_conflict_revert_hint(*, then_configure: bool = False) -> str:
         return " If ucode previously created them, run `ug revert` first."
     if published_agent_config_used():
         return ""
-    if current_os() is OS.WINDOWS:
-        return (
-            " If ug wrote them, an administrator can remove them with `ug revert` from an "
-            "elevated terminal (Run as administrator)."
-        )
-    return " If ug wrote them, an administrator can remove them with `sudo ug revert`."
+    # Plain `ug revert` reads the user's backup manifest and elevates writes itself; `sudo`
+    # switches HOME to root and would miss it.
+    return " If ug previously created them, run `ug revert`."
 
 
 def _raise_if_managed_relayed_conflicts(path: Path, *, skipped: bool) -> None:

@@ -833,6 +833,8 @@ class TestStaticModelsNeedSubscriptionRelay:
         "claude_static_models": ["main.default.relayed", "main.default.oss", "system.ai.kimi"],
     }
 
+    _REAL_RELAY_BLOCKING = staticmethod(claude._relay_blocking_managed_settings)
+
     @pytest.fixture(autouse=True)
     def _no_managed_settings(self, monkeypatch):
         monkeypatch.setattr(claude, "_relay_blocking_managed_settings", lambda: [])
@@ -914,8 +916,7 @@ class TestStaticModelsNeedSubscriptionRelay:
         path = tmp_path / "managed-settings.json"
         path.write_text(json.dumps({"apiKeyHelper": "ug auth-token"}), encoding="utf-8")
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
-        monkeypatch.setattr(claude, "current_os", lambda: managed_files.OS.LINUX)
-        monkeypatch.setattr(claude, "_relay_blocking_managed_settings", lambda: ["apiKeyHelper"])
+        monkeypatch.setattr(claude, "_relay_blocking_managed_settings", self._REAL_RELAY_BLOCKING)
         TestRelayBlockingManagedSettings._enable_skip(monkeypatch, skip_mode)
         self._relay_backed(monkeypatch)
         assert not claude.static_models_need_subscription_relay(dict(self._STATE), configuring=True)
@@ -923,8 +924,10 @@ class TestStaticModelsNeedSubscriptionRelay:
         with pytest.raises(RuntimeError) as exc_info:
             claude._reconcile_managed_settings({}, lambda base: base, [], True, [])
         offers_revert = skip_mode != "published-marker"
-        assert ("sudo ug revert" in note) is offers_revert
-        assert ("sudo ug revert" in str(exc_info.value)) is offers_revert
+        assert ("run `ug revert`" in note) is offers_revert
+        assert ("run `ug revert`" in str(exc_info.value)) is offers_revert
+        assert "sudo ug revert" not in note
+        assert "sudo ug revert" not in str(exc_info.value)
 
     def test_configure_saves_the_result_and_launch_reuses_it(self, monkeypatch):
         looked_up = self._relay_backed(monkeypatch)
@@ -1090,16 +1093,10 @@ class TestRelayBlockingManagedSettings:
             return
         with pytest.raises(
             RuntimeError,
-            match=r"Claude subscription relay cannot start.*apiKeyHelper.*sudo ug revert",
-        ):
+            match=r"Claude subscription relay cannot start.*apiKeyHelper.*run `ug revert`",
+        ) as exc_info:
             claude._reconcile_managed_settings({}, lambda base: base, [], True, [])
-
-        monkeypatch.setattr(claude, "current_os", lambda: managed_files.OS.WINDOWS)
-        with pytest.raises(
-            RuntimeError,
-            match=r"Claude subscription relay cannot start.*ug revert.*elevated terminal",
-        ):
-            claude._reconcile_managed_settings({}, lambda base: base, [], True, [])
+        assert "sudo ug revert" not in str(exc_info.value)
 
     @pytest.mark.parametrize("skip_mode", ["env", "user-scope", "published-marker"])
     def test_reconcile_allows_non_relayed_and_clean_relayed_when_skipped(
