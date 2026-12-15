@@ -1995,10 +1995,14 @@ duplicate off commands, failed or concurrent control writes, and the
 `ISAAC_SMART_ROUTER_FEEDBACK` and `ISAAC_FEEDBACK_SAMPLING_DISABLED` gates before
 handoff, including textual boolean opt-outs. Explicit native off requires no reason;
 manual model selection retains its form, empty-task selector and delivery handling.
+Direct collector/router cases preserve disclosure, empty/cancelled answers and the
+trimmed Unicode length boundary; a missing prior task still produces its analysis notice.
 
 `test_codex_metadata.py` covers the interposer's forwarding and ownership checks,
 interrupts, manual-picker cancellation and stale replies, and overlapping manual
-deliveries. Caller-owned tools remain untouched. These are component checks with
+deliveries. One parameterized picker journey covers cancellation, successful delivery,
+unconfirmed delivery and monitor failure while checking model and effort preservation.
+Caller-owned tools remain untouched. These are component checks with
 controlled transcript inspection and upload boundaries.
 
 `native_claude/mod_tests/register.test.ts` covers native off without a form,

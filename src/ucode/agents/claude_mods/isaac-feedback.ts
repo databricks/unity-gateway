@@ -59,7 +59,7 @@ type FeedbackState = {
   category?: FeedbackCategory;
   turnOff?: boolean;
   readRoutingEnabled?: () => Promise<boolean>;
-  disableRouting?: (sessionControlArgs: readonly string[]) => Promise<boolean | void>;
+  disableRouting?: (sessionControlArgs: readonly string[]) => Promise<boolean>;
   cancelRoutingOff?: () => void;
   routingOffPending?: () => boolean;
   paneId?: 'auto-main';

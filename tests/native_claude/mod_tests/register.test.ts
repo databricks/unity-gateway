@@ -765,22 +765,6 @@ for (const failed of [false, true]) {
   });
 }
 
-test('failed off after re-enable cannot reuse a successful transition', { options: WITH_ISAAC }, async ($, on) => {
-  const { env, observations, handoffs, setOffExitCode } = feedbackSession(on);
-  await $.command.run({ command: 'smart-router', args: 'off' });
-  expect(observations).toHaveLength(1);
-  const firstObservation = observations[0];
-  await $.command.run({ command: 'smart-router', args: 'on' });
-  setOffExitCode(1);
-
-  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toContain('Could not update Smart Router');
-
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-  expect(observations).toEqual([firstObservation]);
-  expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'commit', 'prepare']);
-  expect(handoffs[2].payload.feedback_id).not.toBe(firstObservation.payload.feedback_id);
-});
-
 test('failed controls do not commit or reuse an observation', { options: WITH_ISAAC }, async ($, on) => {
   const offStderr = 'Request native command approval to write the session controls.';
   const { env, observations, handoffs, setOffExitCode } = feedbackSession(on, { offExitCode: 1, offStderr });
@@ -795,8 +779,15 @@ test('failed controls do not commit or reuse an observation', { options: WITH_IS
   setOffExitCode(0);
   await $.command.run({ command: 'smart-router', args: 'off' });
   expect(observations).toHaveLength(1);
-  expect(observations[0].payload.feedback_id).not.toBe(handoffs[0].payload.feedback_id);
-  expect(observations[0].payload.feedback_id).not.toBe(handoffs[1].payload.feedback_id);
+  const successfulObservation = observations[0];
+  await $.command.run({ command: 'smart-router', args: 'on' });
+  setOffExitCode(1);
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toContain('Could not update Smart Router');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+  expect(observations).toEqual([successfulObservation]);
+  expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'prepare', 'prepare', 'commit', 'prepare']);
+  const preparations = handoffs.filter(item => item.payload.stage === 'prepare');
+  expect(new Set(preparations.map(item => item.payload.feedback_id)).size).toBe(4);
 });
 
 for (const [enabled, skip, disabled] of [

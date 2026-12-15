@@ -934,6 +934,8 @@ Native routing-off component tests cover session/command binding,
 prepare/commit correlation, saved controls, duplicate events, collection failures,
 and preserved manual-picker behavior. Native Claude cases check overlapping
 marked/unmarked off commands in both orders and a later independent transition.
+Manual-input disclosure, empty/cancelled answers and trimmed Unicode length have
+direct collector/router coverage; delivery outcomes share one component picker journey.
 The native Claude/real CLI cases also check
 the subprocess-only prompt exemption in direct and Omni launches.
 

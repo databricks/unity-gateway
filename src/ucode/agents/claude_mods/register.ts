@@ -1492,8 +1492,9 @@ export function register(on: On, options: PluginOptions): void {
               request.phase = 'committing';
               switchingAuto = true;
               let disabled = false;
+              let changed = false;
               try {
-                await setRouting($, options, false, 'manual', sessionControlArgs);
+                changed = await setRouting($, options, false, 'manual', sessionControlArgs);
                 disabled = true;
                 if (manualOffRequest !== request) throw new Error('The model selection changed while updating routing.');
                 await runInternalModel($, internalModels, request.manualModel);
@@ -1531,6 +1532,7 @@ export function register(on: On, options: PluginOptions): void {
               }
               showStatusBand();
               $.ui.invalidate('ui.render');
+              return changed;
             };
             feedback.paneId = 'auto-main';
             if (!feedback.openRoutingOff) throw new Error('Feedback controls are unavailable.');

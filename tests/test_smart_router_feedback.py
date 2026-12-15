@@ -1,10 +1,11 @@
 """Codex off collection with a controlled Isaac subprocess boundary."""
 
+import asyncio
 import json
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -19,6 +20,7 @@ from ucode.smart_routing.codex_feedback import (
     TOOL_SPEC,
     CodexSmartRouter,
     ThreadOwnership,
+    collect_feedback,
 )
 
 runner = CliRunner()
@@ -551,9 +553,50 @@ def test_manual_feedback_without_prior_task_keeps_empty_task_selector(
         [], 0, json.dumps({"session_id": SESSION_ID}), ""
     )
     assert native_call(native_router, "off", manual_model_selection=True) == {"needs_reason": True}
-    native_call(native_router, "off", manual_model_selection=True, reason=REASON)
+    result = native_call(native_router, "off", manual_model_selection=True, reason=REASON)
+    assert any("no task or model request to analyze" in notice for notice in result["notices"])
     args, _ = calls[-1]
     assert args[args.index("--turn-id") + 1] == "no-prior-task"
+
+
+@pytest.mark.parametrize("entry", ["inline", "text"])
+@pytest.mark.parametrize("length", [15, 16])
+def test_manual_feedback_discloses_capture_and_counts_trimmed_unicode(
+    native_router, inline_feedback, entry, length
+):
+    controls, _, popen, calls = inline_feedback
+    reason = "  " + "界" * length + "  "
+    note = "user_note: " + reason
+    answers = [["Provide a reason", note]] if entry == "inline" else [["Provide a reason"], [note]]
+    ask = AsyncMock(side_effect=answers)
+    assert native_call(native_router, "off", manual_model_selection=True) == {"needs_reason": True}
+    assert asyncio.run(collect_feedback(ask)) == reason
+    for call in ask.call_args_list:
+        question = call.args[0]["question"]
+        assert "reason" in question and "session details" in question and "Isaac team" in question
+    result = native_call(native_router, "off", manual_model_selection=True, reason=reason)
+    if length < 16:
+        assert result["validation_error"] == "reason_too_short"
+        assert session_env.session_routing_enabled(controls)
+        popen.assert_not_called()
+    else:
+        assert not session_env.session_routing_enabled(controls)
+        popen.assert_called_once()
+        assert calls[-1][1]["input"] == reason
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        pytest.param([None], id="missing-choice"),
+        pytest.param([[]], id="empty-choice"),
+        pytest.param([["Cancel", "user_note: " + REASON]], id="cancel-with-note"),
+        pytest.param([["Provide a reason"], None], id="missing-text"),
+        pytest.param([["Provide a reason"], []], id="empty-text"),
+    ],
+)
+def test_manual_feedback_empty_or_cancelled_answers_return_no_reason(answers):
+    assert asyncio.run(collect_feedback(AsyncMock(side_effect=answers))) is None
 
 
 @pytest.mark.parametrize("disabled", ["true", "yes", "on", " TRUE "])

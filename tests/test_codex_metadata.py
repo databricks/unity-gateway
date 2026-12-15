@@ -1044,70 +1044,6 @@ def test_native_tool_preparation_does_not_block_interrupts_or_other_frames(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(
-    "delivery,error,entry",
-    [
-        ("submitted", False, "inline"),
-        ("unconfirmed", False, "text"),
-        ("unconfirmed", True, "inline"),
-    ],
-)
-def test_manual_selection_delivery_notice_without_model_or_shell(
-    running_interposer, monkeypatch, delivery, error, entry
-):
-    from ucode.smart_routing import feedback
-
-    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "1")
-    monkeypatch.delenv("ISAAC_LAUNCH_MODE", raising=False)
-    # Only transcript inspection and the external uploader are replaced.
-    monkeypatch.setattr(feedback, "prepare_codex_feedback", Mock(return_value=None))
-    process = object()
-    submit = Mock(return_value=process)
-    monkeypatch.setattr(feedback, "submit_codex_feedback", submit)
-
-    async def run():
-        checked, release = asyncio.Event(), asyncio.Event()
-
-        async def wait_for_feedback(upload):
-            assert upload is process
-            checked.set()
-            await release.wait()
-            if error:
-                raise OSError("status unavailable")
-            return delivery == "submitted"
-
-        monkeypatch.setattr(feedback, "wait_for_feedback", wait_for_feedback)
-        async with running_interposer(auto_picker=True) as (_, upstream, tui, controls):
-            thread_id, _ = await register_auto_picker(upstream, tui)
-            prompt = await open_auto_selection(upstream, tui, thread_id, "gpt-two", "high")
-            if entry == "text":
-                await answer_auto_prompt(upstream, tui, prompt, ["Provide a reason"])
-                prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
-                assert prompt["params"]["questions"][0]["options"] is None
-            await answer_auto_prompt(
-                upstream,
-                tui,
-                prompt,
-                (["Provide a reason"] if entry == "inline" else [])
-                + ["user_note: I want a fixed manual model."],
-            )
-            await ack_picker_requests(upstream, 2)
-            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
-            assert updated["params"]["threadSettings"]["model"] == "gpt-two"
-            assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
-            await asyncio.wait_for(checked.wait(), 2)
-            assert tui.outgoing.empty(), "the model switch must finish before the upload"
-            release.set()
-            notice = await asyncio.wait_for(tui.outgoing.get(), 2)
-            assert notice["method"] == "warning"
-            assert notice["params"]["threadId"] == thread_id
-            assert ("unconfirmed" if error else delivery) in notice["params"]["message"]
-            assert submit.call_args.args[0] in notice["params"]["message"]
-            assert upstream.outgoing.empty(), "delivery must not start a model or shell request"
-
-    asyncio.run(run())
-
-
 def test_overlapping_pending_deliveries_keep_each_process_during_backpressure(
     running_interposer, monkeypatch
 ):
@@ -1956,9 +1892,12 @@ def test_auto_effort_selection_applies_and_saves_or_rolls_back(running_interpose
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("accept", [False, True])
+@pytest.mark.parametrize(
+    "outcome,entry",
+    [("cancel", "inline"), ("submitted", "inline"), ("unconfirmed", "text"), ("error", "inline")],
+)
 def test_auto_manual_selection_feedback_preserves_effort_and_monitors_delivery(
-    running_interposer, monkeypatch, accept
+    running_interposer, monkeypatch, outcome, entry
 ):
     from ucode.smart_routing import feedback
 
@@ -1968,24 +1907,39 @@ def test_auto_manual_selection_feedback_preserves_effort_and_monitors_delivery(
     monkeypatch.setattr(feedback, "prepare_codex_feedback", Mock(return_value=None))
     process = object()
     submit = Mock(return_value=process)
-    delivery = AsyncMock(return_value=True)
     monkeypatch.setattr(feedback, "submit_codex_feedback", submit)
-    monkeypatch.setattr(feedback, "wait_for_feedback", delivery)
 
     async def run():
+        checked, release = asyncio.Event(), asyncio.Event()
+
+        async def wait_for_feedback(upload):
+            assert upload is process
+            checked.set()
+            await release.wait()
+            if outcome == "error":
+                raise OSError("status unavailable")
+            return outcome == "submitted"
+
+        delivery = AsyncMock(side_effect=wait_for_feedback)
+        monkeypatch.setattr(feedback, "wait_for_feedback", delivery)
         async with running_interposer(auto_picker=True) as (_, upstream, tui, controls):
             thread_id, _ = await register_auto_picker(upstream, tui)
             prompt = await open_auto_selection(upstream, tui, thread_id, "gpt-two", "high")
             assert prompt["params"]["questions"][0]["id"] == "smart_router_feedback"
+            if entry == "text":
+                await answer_auto_prompt(upstream, tui, prompt, ["Provide a reason"])
+                prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+                assert prompt["params"]["questions"][0]["options"] is None
             await answer_auto_prompt(
                 upstream,
                 tui,
                 prompt,
-                ["Provide a reason", "user_note: I want a fixed manual model."]
-                if accept
-                else ["Cancel"],
+                ["Cancel"]
+                if outcome == "cancel"
+                else (["Provide a reason"] if entry == "inline" else [])
+                + ["user_note: I want a fixed manual model."],
             )
-            if not accept:
+            if outcome == "cancel":
                 updated = await asyncio.wait_for(tui.outgoing.get(), 2)
                 assert updated["params"]["threadSettings"]["effort"] == "medium"
                 assert json.loads(controls.read_text()) == {}
@@ -2002,18 +1956,21 @@ def test_auto_manual_selection_feedback_preserves_effort_and_monitors_delivery(
                 "model_reasoning_effort": "high",
             }
             upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
-            messages = [await asyncio.wait_for(tui.outgoing.get(), 2) for _ in range(2)]
-            notice = next(message for message in messages if message["method"] == "warning")
-            report_id = submit.call_args.args[0]
-            assert "Feedback submitted successfully." in notice["params"]["message"]
-            assert report_id in notice["params"]["message"]
-            delivery.assert_awaited_once_with(process)
-            updated = next(
-                message for message in messages if message["method"] == "thread/settings/updated"
-            )
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["method"] == "thread/settings/updated"
             assert updated["params"]["threadSettings"]["model"] == "gpt-two"
             assert updated["params"]["threadSettings"]["effort"] == "high"
             assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
+            await asyncio.wait_for(checked.wait(), 2)
+            assert tui.outgoing.empty(), "the model switch must finish before the upload"
+            release.set()
+            notice = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert notice["method"] == "warning"
+            assert notice["params"]["threadId"] == thread_id
+            assert ("unconfirmed" if outcome == "error" else outcome) in notice["params"]["message"]
+            assert submit.call_args.args[0] in notice["params"]["message"]
+            delivery.assert_awaited_once_with(process)
+            assert upstream.outgoing.empty(), "delivery must not start a model or shell request"
 
     asyncio.run(run())
 
