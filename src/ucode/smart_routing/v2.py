@@ -730,7 +730,7 @@ def _start_savings_price_refresh(
                 metrics.SAVINGS_PRICE_REFRESH_DURATION_MS,
                 round((time.monotonic() - waited) * 1000, 1),
                 workspace=workspace,
-                timed_out=prepared.is_alive(),
+                deadline_reached=prepared.is_alive(),
             )
     except Exception as error:  # noqa: BLE001 - optional prices must not block agent launch
         metrics.failure(

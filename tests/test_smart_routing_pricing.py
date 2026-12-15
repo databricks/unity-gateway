@@ -361,8 +361,8 @@ def test_copy_preserves_unpriced_markers(tmp_path):
     """A copy keeps the target's unpriced entries, not just priced ones."""
     source = tmp_path / "source.json"
     target = tmp_path / "target.json"
-    # The source has one priced model; the target already has an unpriced marker.
-    pricing.write_price_cache(source, {"model-b": OPUS})
+    # The source prices model-a, but the target's unpriced marker for it is newer.
+    pricing.write_price_cache(source, {"model-a": OPUS, "model-b": OPUS}, now=time.time() - 600)
     pricing.write_price_cache(target, refreshed_models=["model-a"], prices={"model-b": OPUS})
     assert pricing.copy_fresh_price_entries(source, target)
     payload = json.loads(target.read_text("utf-8"))
@@ -439,7 +439,7 @@ def test_merge_reads_the_target_inside_the_lock(tmp_path, monkeypatch):
         return original_lock(*args, **kwargs)
 
     monkeypatch.setattr(pricing, "acquire_exclusive_file_lock", concurrent_lock)
-    pricing._merge_price_entries(target, {"claude-haiku-5-5": (OPUS, time.time())})
+    pricing.write_price_cache(target, {"claude-haiku-5-5": OPUS}, create_parent=False)
     assert landed.is_set()
     payload = json.loads(target.read_text("utf-8"))
     # All three entries survive: the original, the concurrent writer's, and the merge's.
@@ -448,26 +448,12 @@ def test_merge_reads_the_target_inside_the_lock(tmp_path, monkeypatch):
     assert "claude-haiku-5-5" in payload["models"]
 
 
-def test_copy_keeps_newer_target_entries_over_older_source(tmp_path):
-    """A copy of an older source entry keeps the target's newer one."""
-    source = tmp_path / "source.json"
-    target = tmp_path / "target.json"
-    # The target has an entry stamped now; the source has a stale one.
-    pricing.write_price_cache(target, {"claude-opus-5-5": OPUS})
-    pricing.write_price_cache(source, {"claude-opus-5-5": OPUS}, now=time.time() - 3600)
-    assert pricing.copy_fresh_price_entries(source, target)
-    payload = json.loads(target.read_text("utf-8"))
-    # The target's newer entry survives the stale copy.
-    assert abs(payload["models"]["claude-opus-5-5"]["fetched_at"] - time.time()) < 30
-
-
 def test_write_price_cache_always_replaces(tmp_path):
     """A refresh's write replaces even when its stamp is older than the target's."""
     target = tmp_path / "target.json"
     old = time.time() - 3600
     # The target has a recent entry; the refresh stamps an older one.
     pricing.write_price_cache(target, {"claude-opus-5-5": OPUS})
-    time.sleep(0.01)
     pricing.write_price_cache(target, {"claude-opus-5-5": SONNET_4}, now=old)
     payload = json.loads(target.read_text("utf-8"))
     # The refresh's entry replaced the target's, despite the older stamp.
@@ -478,7 +464,6 @@ def test_write_price_cache_replaces_unpriced_over_priced(tmp_path):
     """A refresh's unpriced marker replaces the target's priced entry."""
     target = tmp_path / "target.json"
     pricing.write_price_cache(target, {"claude-opus-5-5": OPUS})
-    time.sleep(0.01)
     pricing.write_price_cache(
         target, {}, refreshed_models=["claude-opus-5-5"], now=time.time() - 3600
     )
