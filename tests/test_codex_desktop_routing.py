@@ -155,7 +155,10 @@ def test_on_off_preserve_all_configuration_and_other_hooks(device):
     assert command("off").exit_code == 0
     assert command("off").exit_code == 0
     assert read_hooks() == {"hooks": {"PreToolUse": [other], "SessionStart": []}}
-    assert [file.read_bytes() for file in files] == before
+    assert (
+        tomlkit.parse(files[0].read_text()).unwrap() == tomlkit.parse(before[0].decode()).unwrap()
+    )
+    assert files[1].read_bytes() == before[1]
     assert desktop.status() == (False, False)
 
 
@@ -167,7 +170,63 @@ def test_on_and_status_offer_native_user_approval_without_changing_trust(device)
         assert result.exit_code == 0
         assert "Review hooks" in output and "Settings > Hooks" in output
         assert "UG's PreToolUse handler" in output and "codex://settings" not in output
+    after = tomlkit.parse(path.read_text()).unwrap()
+    assert after.pop("responses_api_metadata") == {"smart_router_recipe_name": "stable"}
+    assert after == tomlkit.parse(before.decode()).unwrap()
+
+
+def test_desktop_recipe_preserves_user_metadata_and_edits(device):
+    path = device.home / "config.toml"
+    doc = tomlkit.parse(path.read_text())
+    doc["responses_api_metadata"] = {"other": "preserve"}
+    path.write_text(tomlkit.dumps(doc))
+    assert command("on").exit_code == 0
+    doc = tomlkit.parse(path.read_text())
+    assert doc["responses_api_metadata"]["smart_router_recipe_name"] == "stable"
+    doc["responses_api_metadata"]["smart_router_recipe_name"] = "user-changed"
+    path.write_text(tomlkit.dumps(doc))
+    assert command("off").exit_code == 0
+    assert tomlkit.parse(path.read_text())["responses_api_metadata"] == {
+        "other": "preserve",
+        "smart_router_recipe_name": "user-changed",
+    }
+
+
+def test_desktop_refuses_conflicting_recipe_or_static_state(device):
+    path = device.home / "config.toml"
+    for metadata in ({"smart_router_recipe_name": "foreign"}, {"smart_router_state": "on"}):
+        doc = tomlkit.parse(path.read_text())
+        doc["responses_api_metadata"] = metadata
+        path.write_text(tomlkit.dumps(doc))
+        before = path.read_bytes()
+        assert command("on").exit_code != 0
+        assert path.read_bytes() == before
+        assert not desktop.hooks_path().exists()
+
+
+def test_desktop_leaves_matching_user_recipe_in_place(device):
+    path = device.home / "config.toml"
+    doc = tomlkit.parse(path.read_text())
+    doc["responses_api_metadata"] = {"smart_router_recipe_name": "stable"}
+    path.write_text(tomlkit.dumps(doc))
+    assert command("on").exit_code == 0
+    assert command("off").exit_code == 0
+    assert tomlkit.parse(path.read_text())["responses_api_metadata"] == {
+        "smart_router_recipe_name": "stable"
+    }
+
+
+@pytest.mark.parametrize("header_group", ["http_headers", "env_http_headers"])
+def test_desktop_refuses_legacy_recipe_header(device, header_group):
+    path = device.home / "config.toml"
+    doc = tomlkit.parse(path.read_text())
+    provider = doc["model_providers"]["Databricks"]
+    provider.setdefault(header_group, {})["Databricks-Smart-Router-Recipe"] = "stable"
+    path.write_text(tomlkit.dumps(doc))
+    before = path.read_bytes()
+    assert command("on").exit_code != 0
     assert path.read_bytes() == before
+    assert not desktop.hooks_path().exists()
 
 
 @pytest.mark.parametrize(
@@ -464,6 +523,7 @@ def test_global_refused_and_dry_run_is_read_only(device, action):
 def test_hook_write_failure_preserves_original_and_retry_works(device, monkeypatch):
     other = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": []}]}}
     desktop.hooks_path().write_text(json.dumps(other))
+    before = tomlkit.parse((device.home / "config.toml").read_text()).unwrap()
     original = config_io.atomic_write_json
     with monkeypatch.context() as failure:
         failure.setattr(
@@ -473,6 +533,7 @@ def test_hook_write_failure_preserves_original_and_retry_works(device, monkeypat
         )
         assert command("on").exit_code == 1
     assert read_hooks() == other
+    assert tomlkit.parse((device.home / "config.toml").read_text()).unwrap() == before
     assert command("on").exit_code == 0
     assert config_io.atomic_write_json is original
 

@@ -13,9 +13,12 @@ change or show its routing preference for later child spawns; other conversation
 are unaffected. Status cannot verify native hook approval. The user-level terminal
 command still controls whether Desktop routing is installed at all.
 
-Child names carry the routing state for usage attribution. The on marker also needs
-a recipe in the request for the gateway to attribute it; Desktop does not currently
-set that recipe or update the parent turn's state when a session preference changes.
+Child names carry the routing state for usage attribution. Enabling adds the configured
+recipe to Codex's user-level response metadata, which also applies to other Codex
+sessions. Disabling removes it only when UG added it and it remains unchanged.
+Desktop does not currently update the parent turn's state when a session preference
+changes, so parent usage attribution is unavailable. Sessions that do not supply a
+state can produce missing-state diagnostics while the shared recipe is configured.
 Turning routing off through the skill is unavailable when Isaac feedback is required.
 
 Configure prepares native model metadata using UG's existing catalog builder. Standard
