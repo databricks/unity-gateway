@@ -151,9 +151,10 @@ host key before every connection, so a key mismatch is a real warning sign, not 
 the launch stops and tells you to create a new Sandbox and report a persistent mismatch, never to
 remove the pinned key.
 
-The Databricks CLI's tunnel prints progress lines to stderr. ug writes them to a private log for each
-run under `~/.ucode/cloud-logs` (the newest 20 are kept) instead of your terminal. A failed connection
-shows the last few lines of that log, redacted, and the log's path.
+The Databricks CLI's tunnel prints progress lines to stderr. For agent launches, ug writes them to a
+private log under `~/.ucode/cloud-logs` (the newest 20 are kept) instead of your terminal. A failed
+connection shows the last few lines of that log, redacted, and the log's path. `ug cloud shell` keeps
+tunnel output on stderr so authentication and connection errors remain visible after handoff to SSH.
 
 ## Coding agent configuration
 
@@ -200,10 +201,12 @@ at most once per update interval.
 ## Headless Claude permission mode
 
 A headless `ug cloud claude -p "task"` runs Claude with `--permission-mode auto` in the Sandbox. The
-default applies only when you did not choose a mode: no `--permission-mode`,
-`--dangerously-skip-permissions` or `--allow-dangerously-skip-permissions` on the command line, and
-no `permissions.defaultMode` in the settings that apply (managed, project, user, ucode's settings, or
-a `--settings` value). A mode set in the workspace config therefore wins.
+default applies only when you did not choose a mode: no `--permission-mode` or
+`--dangerously-skip-permissions` on the command line, and no `permissions.defaultMode` in the settings
+that apply (managed, project, user, ucode's settings, or a `--settings` value). A mode set in the
+workspace config therefore wins. `--allow-dangerously-skip-permissions` only makes bypass available;
+it does not select a mode, so the auto default still applies. BOM-prefixed native settings are read
+like Claude reads them; if a settings file cannot be inspected, ug does not add the auto override.
 
 The default needs the Sandbox to run a ug that reads the request: `--ug-version local` (the default)
 or a release or git build that includes it. A Sandbox image's own ug ignores it, so `--ug-version

@@ -373,6 +373,31 @@ def test_headless_sandbox_claude_keeps_a_default_mode_set_by_settings(
     assert "auto" not in seen["argv"]
 
 
+@pytest.mark.parametrize("filename", ["user-settings.json", "ucode-settings.json"])
+def test_headless_sandbox_claude_preserves_bom_permission_settings(monkeypatch, tmp_path, filename):
+    path = tmp_path / filename
+    path.write_text(json.dumps({"permissions": {"defaultMode": "plan"}}), encoding="utf-8-sig")
+    original = path.read_bytes()
+    seen = _launch_for_sandbox(monkeypatch, tmp_path, ["-p", "task"])
+    assert "--permission-mode" not in seen["argv"]
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("contents", ["invalid JSON", "[]", "directory", "invalid-utf8"])
+def test_headless_sandbox_claude_leaves_unreadable_native_settings_authoritative(
+    monkeypatch, tmp_path, contents
+):
+    path = tmp_path / "user-settings.json"
+    if contents == "directory":
+        path.mkdir()
+    elif contents == "invalid-utf8":
+        path.write_bytes(b"\xff")
+    else:
+        path.write_text(contents, encoding="utf-8")
+    seen = _launch_for_sandbox(monkeypatch, tmp_path, ["-p", "task"])
+    assert "--permission-mode" not in seen["argv"]
+
+
 def test_headless_sandbox_claude_ignores_settings_without_a_default_mode(monkeypatch, tmp_path):
     seen = _launch_for_sandbox(
         monkeypatch,

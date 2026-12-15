@@ -530,9 +530,10 @@ def _launch_default_agent(ctx: typer.Context) -> None:
         typer.echo(ctx.get_help())
         raise typer.Exit()
     timer = _PhaseTimer()
-    with timer.reporting(), timer.phase("resolve"):
-        t = resolve(ctx)
-    launch(ctx, _default_agent(t), t, timer=timer)
+    with timer.reporting():
+        with timer.phase("resolve"):
+            t = resolve(ctx)
+        launch(ctx, _default_agent(t), t, timer=timer)
 
 
 def resolve(ctx: typer.Context) -> Target:
@@ -668,7 +669,7 @@ def _with_log_excerpt(endpoint: SSHEndpoint, message: str) -> str:
     return f"{message}\n{excerpt}" if excerpt else message
 
 
-def ssh_endpoint(t: Target, sid: str) -> SSHEndpoint:
+def ssh_endpoint(t: Target, sid: str, *, log_tunnel_stderr: bool = True) -> SSHEndpoint:
     raw = checked(t, [*t.cli("ssh", sid), "--", "-G"])
     config: dict[str, str] = {}
     for line in raw.splitlines():
@@ -687,7 +688,7 @@ def ssh_endpoint(t: Target, sid: str) -> SSHEndpoint:
         raise RuntimeError(
             "Could not resolve Sandbox SSH settings. Check databricks sandbox ssh ID -- -G."
         )
-    log = _new_run_log()
+    log = _new_run_log() if log_tunnel_stderr else None
     passthrough = []
     for key, name in _PASSTHROUGH_SSH_OPTIONS.items():
         value = config.get(key, "")
@@ -2040,7 +2041,8 @@ def shell(ctx: typer.Context, sandbox_id: str) -> None:
     if not SANDBOX_ID_RE.fullmatch(sandbox_id):
         raise typer.BadParameter("Invalid Sandbox ID.")
     apply_environment(t)
-    endpoint = ssh_endpoint(t, sandbox_id)
+    # The exec handoff cannot print a failure excerpt, so keep tunnel diagnostics visible.
+    endpoint = ssh_endpoint(t, sandbox_id, log_tunnel_stderr=False)
     # Land where the agent's files are, falling back to the home directory when the
     # project directory does not exist yet.
     directory = shlex.quote(t.directory)

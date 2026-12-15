@@ -3290,5 +3290,8 @@ CLI version gate; SSH settings from `ssh -G` (ProxyCommand, host-key alias and s
 host-key changes explained); remote auth repair limited to unconfigured Sandboxes; quiet remote
 startup and the compatibility path for older images; resume scope and pointers (forks do not
 overwrite them); normalized workspace comparisons in saved state and hints; and the option boundary
-around `--` and nested-launch flags. `tests/cloud_live.py` is the opt-in live driver. It is not run
-by the unit suite.
+around `--` and nested-launch flags. Regressions cover a single complete timing summary for bare
+`ug cloud` and shell tunnel failures remaining on stderr. `test_claude_launch_settings.py` covers
+headless auto defaults with the bypass-availability flag, BOM-prefixed permission settings, and
+unreadable native settings. `tests/cloud_live.py` is the opt-in live driver. It is not run by the
+unit suite; these cases do not establish live Sandbox or native Claude behavior.

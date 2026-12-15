@@ -3284,3 +3284,7 @@ failures remain fatal. PAT tests cover safe phase diagnostics, the parent timeou
 DNS-only creation retries; quarantine/workflow contracts distinguish unavailable lists from
 valid empty lists and bound independent cleanup steps. These Linux component checks do not
 establish native macOS recovery or identify the observed PAT timeout's network cause.
+
+Cloud Sandbox timing summaries, shell tunnel stderr, and headless Claude permission-setting
+precedence have component regressions in `../test_cloud.py` and
+`../test_claude_launch_settings.py`; live Sandbox/native Claude verification is still outstanding.

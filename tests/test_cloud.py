@@ -1439,6 +1439,23 @@ def test_shell_opens_in_the_agent_directory_with_login_shell(fake, monkeypatch):
     assert '"${SHELL:-/bin/bash}" -l' in script
 
 
+@_POSIX_ONLY
+def test_shell_keeps_tunnel_errors_on_stderr(fake, monkeypatch, tmp_path):
+    tunnel = tmp_path / "failing-tunnel"
+    tunnel.write_text("#!/bin/sh\nprintf 'Sandbox not found\\n' >&2\nexit 1\n")
+    tunnel.chmod(0o700)
+    config = G_CONFIG.replace(
+        "databricks sandbox ssh test-sbx --proxy --profile test", shlex.quote(str(tunnel))
+    )
+    monkeypatch.setattr(cloud, "checked", lambda _target, _args: config)
+    result = invoke("--profile", "test", "shell", "test-sbx")
+    assert result.exit_code == 0, result.output
+    proxy = next(arg.split("=", 1)[1] for arg in fake.exec_argv if arg.startswith("ProxyCommand="))
+    error = subprocess.run(["/bin/sh", "-c", proxy], capture_output=True, text=True, timeout=10)
+    assert error.returncode == 1
+    assert "Sandbox not found" in error.stderr
+
+
 def test_detached_launch_not_misclassified(fake):
     result = invoke("--profile", "test", "claude", "--bg")
     assert result.exit_code != 0
@@ -2026,6 +2043,19 @@ def test_phase_timings_print_once_when_requested(fake, monkeypatch):
     assert {"create", "ssh-endpoint", "probe", "auth", "policy-verify", "agent", "delete"} <= set(
         names
     )
+    assert names[-1] == "total"
+
+
+def test_bare_cloud_reports_one_complete_timing_summary(fake, monkeypatch):
+    interactive(monkeypatch)
+    _managed_default(monkeypatch, None)
+    monkeypatch.setenv(cloud.TIMING_ENV, "1")
+    result = invoke("--profile", "test")
+    assert result.exit_code == 0, result.output
+    timings = [line for line in result.output.splitlines() if line.startswith("Timings: ")]
+    assert len(timings) == 1
+    names = [name for name, _seconds in re.findall(r"([a-z-]+) (\d+\.\d)s", timings[0])]
+    assert {"resolve", "create", "agent"} <= set(names)
     assert names[-1] == "total"
 
 

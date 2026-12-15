@@ -3819,8 +3819,13 @@ def _headless_auto_args(tool_args: list[str]) -> list[str]:
     ):
         return tool_args
     caller_values, _ = _extract_caller_settings(tool_args)
-    settings = [read_json_safe(path) for path in native_settings_paths()]
-    settings.append(read_json_safe(CLAUDE_SETTINGS_PATH))
+    settings = []
+    for path in (*native_settings_paths(), CLAUDE_SETTINGS_PATH):
+        try:
+            settings.append(read_native_settings(path))
+        except (RuntimeError, OSError, ValueError):
+            # Never override a permission mode in settings we could not inspect.
+            return tool_args
     for value in caller_values:
         try:
             settings.append(_load_caller_settings(value))
