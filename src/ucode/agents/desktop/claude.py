@@ -60,6 +60,9 @@ _USER_PREFERENCE_PROFILE_FIELDS = frozenset(
         "egressProxyUrl",
     }
 )
+_WORKSPACE_BOUND_PREFERENCE_PROFILE_FIELDS = frozenset(
+    {"builtinBrowserAllowedDomains", "coworkEgressAllowedHosts", "egressProxyUrl"}
+)
 
 
 @dataclass(frozen=True)
@@ -162,25 +165,22 @@ def configure_claude_desktop(
                 )
             except ClaudeDesktopConflictError:
                 previous = {}
+            same_workspace = previous.get("inferenceGatewayBaseUrl") == rendered[
+                "inferenceGatewayBaseUrl"
+            ] and _workspace_selectors(previous) == _workspace_selectors(rendered)
             for key, value in previous.items():
                 if key not in _USER_PREFERENCE_PROFILE_FIELDS:
                     continue
-                if key == "coworkEgressAllowedHosts":
-                    if not isinstance(value, list) or any(
-                        not isinstance(host, str) for host in value
-                    ):
-                        print_warning(
-                            "Ignoring invalid Claude Desktop coworkEgressAllowedHosts "
-                            "while refreshing the Unity Gateway profile."
-                        )
-                        continue
-                    value = list(value)
+                if not _is_valid_user_preference_profile_value(key, value):
+                    print_warning(
+                        f"Ignoring invalid Claude Desktop {key} while refreshing "
+                        "the Unity Gateway profile."
+                    )
+                    continue
+                if key in _WORKSPACE_BOUND_PREFERENCE_PROFILE_FIELDS and not same_workspace:
+                    continue
                 rendered[key] = value
-            if (
-                previous.get("inferenceGatewayBaseUrl") == rendered["inferenceGatewayBaseUrl"]
-                and _workspace_selectors(previous) == _workspace_selectors(rendered)
-                and isinstance(previous.get("managedMcpServers"), list)
-            ):
+            if same_workspace and isinstance(previous.get("managedMcpServers"), list):
                 rendered["managedMcpServers"] = previous["managedMcpServers"]
         metadata_before = desktop_config.read_optional_bytes(paths.metadata)
         state_before = desktop_config.read_optional_bytes(paths.state)
@@ -286,6 +286,22 @@ def _workspace_selectors(profile: Mapping[str, object]) -> dict[str, object]:
         for name, value in headers.items()
         if name.casefold() in {"x-databricks-org-id", "x-databricks-workspace-id"}
     }
+
+
+def _is_valid_user_preference_profile_value(key: str, value: object) -> bool:
+    if key in {"builtinBrowserAllowedDomains", "coworkEgressAllowedHosts", "disabledBuiltinTools"}:
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
+    if key == "allowedWorkspaceFolders":
+        return isinstance(value, list) and all(
+            isinstance(folder, dict)
+            and isinstance(folder.get("path"), str)
+            and ("mode" not in folder or isinstance(folder["mode"], str))
+            and ("isDefaultSelected" not in folder or isinstance(folder["isDefaultSelected"], bool))
+            for folder in value
+        )
+    if key == "egressProxyUrl":
+        return isinstance(value, str)
+    return False
 
 
 def _profile_matches_workspace(profile: dict, workspace: str, headers: dict) -> bool:

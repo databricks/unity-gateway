@@ -106,7 +106,7 @@ def test_user_configure_scopes_retain_desktop_preferences(desktop_configuration,
     preferences = {
         "coworkEgressAllowedHosts": [],
         "allowedWorkspaceFolders": [{"path": "~/Projects", "mode": "ro"}],
-        "disabledBuiltinTools": [{"tool": "WebSearch", "surfaces": ["claude"]}],
+        "disabledBuiltinTools": ["WebSearch"],
         "builtinBrowserAllowedDomains": ["docs.example.com"],
         "egressProxyUrl": "https://proxy.example.com",
     }

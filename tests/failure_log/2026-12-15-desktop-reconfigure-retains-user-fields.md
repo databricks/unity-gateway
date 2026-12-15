@@ -3,5 +3,6 @@
 - kind: change detector
 - PR: #2424
 
-The test now expects the profile's known local preferences to survive reconfigure while
-unallowlisted fields are removed.
+The test now expects a device-level folder preference to survive reconfigure while unallowlisted
+fields are removed. Workspace-bound network preferences are retained only for the same workspace
+identity.

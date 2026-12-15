@@ -44,6 +44,7 @@ def _configure(
     workspace: str = "https://workspace.example",
     models: tuple[str, ...] = ("databricks/anthropic/claude-sonnet-4", "openai/gpt-oss"),
     profile_key: str | None = None,
+    custom_headers: dict[str, str] | None = None,
 ) -> desktop.ConfigureResult:
     return desktop.configure_claude_desktop(
         model_ids=models,
@@ -56,6 +57,7 @@ def _configure(
             "--profile",
             profile_key or "selectedprofile",
         ),
+        custom_headers=custom_headers,
         state_path=state_path,
         profile_key=profile_key,
     )
@@ -443,7 +445,7 @@ def test_reconfigure_preserves_connectors_only_for_same_workspace(tmp_path, dire
         pytest.param([], id="deny-all-hosts"),
     ],
 )
-def test_reconfigure_preserves_cowork_egress_hosts_across_workspace_changes(
+def test_reconfigure_preserves_cowork_egress_hosts_for_same_workspace(
     tmp_path, directory, allowed_hosts
 ):
     state_path = tmp_path / "state.json"
@@ -452,37 +454,35 @@ def test_reconfigure_preserves_cowork_egress_hosts_across_workspace_changes(
     profile["coworkEgressAllowedHosts"] = allowed_hosts
     _write_json(first.profile_path, profile)
 
-    for workspace, model in (
-        ("https://workspace.example", "updated-model"),
-        ("https://other.example", "other-model"),
-    ):
-        refreshed = _configure(state_path, workspace=workspace, models=(model,))
+    refreshed = _configure(state_path, models=("updated-model",))
 
-        assert refreshed.profile_path == first.profile_path
-        assert _read(refreshed.profile_path)["coworkEgressAllowedHosts"] == allowed_hosts
+    assert refreshed.profile_path == first.profile_path
+    assert _read(refreshed.profile_path)["coworkEgressAllowedHosts"] == allowed_hosts
 
 
 @pytest.mark.parametrize(
-    "allowed_hosts",
-    [pytest.param(["docs.example.com"], id="selected-hosts"), pytest.param([], id="deny-all")],
+    "workspace_change",
+    ["workspace-url", "workspace-selector"],
 )
-def test_workspace_switch_preserves_allowlisted_preferences_and_refreshes_owned_fields(
-    tmp_path, directory, allowed_hosts
+def test_workspace_switch_drops_network_preferences_and_refreshes_owned_fields(
+    tmp_path, directory, workspace_change
 ):
     state_path = tmp_path / "state.json"
-    first = _configure(state_path, profile_key="first")
+    original_selector = {"X-Databricks-Workspace-Id": "workspace-a"}
+    first = _configure(state_path, profile_key="first", custom_headers=original_selector)
     profile = _read(first.profile_path)
     preferences = {
-        "coworkEgressAllowedHosts": allowed_hosts,
+        "coworkEgressAllowedHosts": ["docs.example.com"],
         "allowedWorkspaceFolders": [
             {"path": "~/Projects", "mode": "ro", "isDefaultSelected": True}
         ],
-        "disabledBuiltinTools": [{"tool": "WebSearch", "surfaces": ["claude"]}],
+        "disabledBuiltinTools": ["WebSearch"],
         "builtinBrowserAllowedDomains": ["docs.example.com"],
         "egressProxyUrl": "https://proxy.example.com",
     }
     profile.update(
         preferences,
+        futureCapabilityPreference={"enabled": False},
         inferenceGatewayApiKey="stale-secret",
         gatewayUrl="https://old-workspace.example/gateway",
         workspaceUrl="https://old-workspace.example",
@@ -499,16 +499,32 @@ def test_workspace_switch_preserves_allowlisted_preferences_and_refreshes_owned_
     )
     _write_json(first.profile_path, profile)
 
+    if workspace_change == "workspace-url":
+        workspace = "https://new-workspace.example"
+        selector = original_selector
+    else:
+        workspace = "https://workspace.example"
+        selector = {"X-Databricks-Workspace-Id": "workspace-b"}
     refreshed = _configure(
         state_path,
-        workspace="https://new-workspace.example",
+        workspace=workspace,
         models=("new-model",),
         profile_key="second",
+        custom_headers=selector,
     )
 
     updated = _read(refreshed.profile_path)
-    assert {key: updated[key] for key in preferences} == preferences
-    assert updated["inferenceGatewayBaseUrl"].startswith("https://new-workspace.example/")
+    assert updated["allowedWorkspaceFolders"] == preferences["allowedWorkspaceFolders"]
+    assert updated["disabledBuiltinTools"] == preferences["disabledBuiltinTools"]
+    assert "coworkEgressAllowedHosts" not in updated
+    assert "builtinBrowserAllowedDomains" not in updated
+    assert "egressProxyUrl" not in updated
+    assert "futureCapabilityPreference" not in updated
+    assert updated["inferenceGatewayBaseUrl"].startswith(f"{workspace}/")
+    assert (
+        updated["inferenceCustomHeaders"]["X-Databricks-Workspace-Id"]
+        == selector["X-Databricks-Workspace-Id"]
+    )
     assert updated["inferenceModels"] == [{"name": "new-model"}]
     assert updated["inferenceCredentialHelperArgs"][-1] == "second"
     assert "inferenceGatewayApiKey" not in updated
@@ -516,7 +532,6 @@ def test_workspace_switch_preserves_allowlisted_preferences_and_refreshes_owned_
     assert "workspaceUrl" not in updated
     assert "gatewayHost" not in updated
     assert "xDatabricksHeaders" not in updated
-    assert "futureCapabilityPreference" not in updated
     assert "defaultModel" not in updated
     assert "alwaysStartWithDefaultModel" not in updated
     assert "autoModeClassifierModel" not in updated
@@ -543,6 +558,30 @@ def test_configure_skips_malformed_cowork_egress_hosts(tmp_path, directory, allo
     assert updated["inferenceGatewayBaseUrl"].startswith("https://next-workspace.example/")
     assert "coworkEgressAllowedHosts" not in updated
     assert "Ignoring invalid Claude Desktop coworkEgressAllowedHosts" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("allowedWorkspaceFolders", [{"path": 42, "mode": "ro"}]),
+        ("disabledBuiltinTools", [42]),
+        ("builtinBrowserAllowedDomains", "docs.example.com"),
+        ("egressProxyUrl", ["https://proxy.example.com"]),
+    ],
+)
+def test_configure_skips_malformed_profile_preferences(tmp_path, directory, key, value, capsys):
+    state_path = tmp_path / "state.json"
+    result = _configure(state_path)
+    profile = _read(result.profile_path)
+    profile[key] = value
+    _write_json(result.profile_path, profile)
+
+    refreshed = _configure(state_path, models=("updated-model",))
+
+    updated = _read(refreshed.profile_path)
+    assert updated["inferenceModels"] == [{"name": "updated-model"}]
+    assert key not in updated
+    assert f"Ignoring invalid Claude Desktop {key}" in capsys.readouterr().out
 
 
 def test_repeat_configure_and_workspace_switch_replace_same_file(tmp_path, directory):

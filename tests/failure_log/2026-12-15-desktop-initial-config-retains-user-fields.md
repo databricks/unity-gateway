@@ -3,5 +3,6 @@
 - kind: change detector
 - PR: #2424
 
-The test now expects a known local preference to survive even without saved UG state, while an
-unknown `userOwned` field is removed from the reserved profile.
+The test now expects a device-level folder preference to survive even without saved UG state,
+while an unknown `userOwned` field is removed. Workspace-bound network preferences require a
+matching workspace identity and are not retained from an unowned or stale profile.

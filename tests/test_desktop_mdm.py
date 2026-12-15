@@ -229,17 +229,21 @@ def test_provision_update_and_remove_root_files(device):
 def test_repeated_global_mdm_command_refreshes_policy_without_changing_user_profile(
     device, monkeypatch
 ):
-    monkeypatch.setenv("LOCALAPPDATA", str(device.home / "AppData" / "Local"))
     monkeypatch.setattr(desktop, "claude_desktop_directory", _CLAUDE_DESKTOP_DIRECTORY)
-    profile_directory = desktop.claude_desktop_directory(home=device.home)
+    monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="darwin"))
+    profile_directory = setup.claude_desktop_directory()
     assert profile_directory is not None
     profile_directory = Path(profile_directory)
+    assert profile_directory == desktop.claude_desktop_directory(home=device.home)
     profile_directory.mkdir(parents=True)
     profile_path = profile_directory / f"{desktop.PROFILE_ID}.json"
     user_profile = {
         "coworkEgressAllowedHosts": [],
         "allowedWorkspaceFolders": [{"path": "~/Projects", "mode": "ro"}],
-        "disabledBuiltinTools": [{"tool": "WebSearch", "surfaces": ["claude"]}],
+        "disabledBuiltinTools": ["WebSearch"],
+        "builtinBrowserAllowedDomains": ["docs.example.com"],
+        "egressProxyUrl": "https://proxy.example.com",
     }
     profile_path.write_text(json.dumps(user_profile), encoding="utf-8")
     profile_before = profile_path.read_bytes()
@@ -257,7 +261,6 @@ def test_repeated_global_mdm_command_refreshes_policy_without_changing_user_prof
     )
     monkeypatch.setattr(published_agent_config, "check_privileges", lambda: None)
     monkeypatch.setattr(published_agent_config, "run", lambda **_kwargs: None)
-    monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="darwin"))
 
     runner = CliRunner()
     first = runner.invoke(

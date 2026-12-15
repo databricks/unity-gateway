@@ -3,5 +3,5 @@
 - kind: change detector
 - PR: #2424
 
-The test now reflects the explicit preference allowlist: known local preferences survive, while
-unknown and legacy workspace-specific fields are removed during a profile refresh.
+The tests now reflect the explicit preference allowlist: known local preferences survive only
+within their ownership scope, while unknown and legacy workspace-specific fields are removed.

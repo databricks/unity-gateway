@@ -1521,12 +1521,13 @@ Runtime checks retain isolated Python import probing, shared virtualenv paths, e
 Databricks/Claude CLI trust validation within MDM, and provisioning-credential scrubbing. Global
 Desktop skips unsupported PAT/custom OAuth and shared-host selections with warnings,
 while CLI configuration continues.
-Claude profile refresh tests retain only the explicit local preference fields across the real
-default and `--user` configure routes: egress hosts
-(including an empty deny-all list), allowed folders, disabled tools, browser domains, and proxy
-preferences. They drop unknown, legacy, and stale workspace-bound fields while refreshing the
-connection/model/auth values. Malformed egress preferences are skipped with a warning so a
-workspace switch can complete. A repeated `ug configure --global
+Claude profile refresh tests retain five validated local preference fields across repeated
+same-workspace default and `--user` configure routes: egress hosts (including an empty deny-all
+list), allowed folders, disabled tools, browser domains, and proxy preferences. Workspace URL or
+selector changes clear the network preferences while preserving folder and disabled-tool choices.
+Unknown, malformed, legacy, and stale workspace-bound fields are dropped while connection/model/auth
+values refresh. Malformed values are skipped with a warning so configure can continue. A repeated
+`ug configure --global
 --mdm` CLI test verifies the Desktop machine policy refreshes its workspace, models, headers,
 and MCP list while the user's platform-specific `configLibrary` profile remains byte-for-byte
 unchanged.

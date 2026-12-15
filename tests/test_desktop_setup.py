@@ -805,7 +805,7 @@ def test_reconfigure_refreshes_owned_fields_and_keeps_known_preferences(desktop,
     profile["inferenceGatewayBaseUrl"] = "https://outdated.example"
     profile["inferenceCredentialHelper"] = "/old/install/ug"
     profile["inferenceCustomHeaders"] = {"X-Outdated": "remove"}
-    profile["coworkEgressAllowedHosts"] = []
+    profile["allowedWorkspaceFolders"] = [{"path": "~/Projects", "mode": "ro"}]
     profile["userOwned"] = {"remove": True}
     profile_path.write_text(json.dumps(profile))
     capsys.readouterr()
@@ -835,7 +835,7 @@ def test_reconfigure_refreshes_owned_fields_and_keeps_known_preferences(desktop,
         "x-databricks-use-coding-agent-mode": "true",
         "X-Admin": "updated",
     }
-    assert refreshed["coworkEgressAllowedHosts"] == []
+    assert refreshed["allowedWorkspaceFolders"] == [{"path": "~/Projects", "mode": "ro"}]
     assert "userOwned" not in refreshed
     assert {path.name for path in desktop.glob("*.json")} == {
         "_meta.json",
@@ -853,7 +853,7 @@ def test_configure_rebuilds_reserved_uuid_without_state_and_keeps_known_preferen
     profile_path = desktop / f"{profile_id}.json"
     original_profile = {
         "inferenceProvider": "old-provider",
-        "coworkEgressAllowedHosts": [],
+        "allowedWorkspaceFolders": [{"path": "~/Projects", "mode": "ro"}],
         "userOwned": {"keep": True},
     }
     profile_path.write_text(json.dumps(original_profile))
@@ -871,7 +871,9 @@ def test_configure_rebuilds_reserved_uuid_without_state_and_keeps_known_preferen
     assert metadata["entries"] == [{"id": profile_id, "name": "Unity Gateway - chosen-profile"}]
     assert metadata["userMetadata"] == "keep"
     assert configured_profile(desktop)["inferenceProvider"] == "gateway"
-    assert configured_profile(desktop)["coworkEgressAllowedHosts"] == []
+    assert configured_profile(desktop)["allowedWorkspaceFolders"] == [
+        {"path": "~/Projects", "mode": "ro"}
+    ]
     assert "userOwned" not in configured_profile(desktop)
     assert "Could not configure Claude Desktop" not in capsys.readouterr().out
 
