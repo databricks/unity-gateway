@@ -1068,8 +1068,8 @@ def sign_in(host: str, profile: str | None, *, require_existing: bool = False) -
         if require_existing:
             raise SignInUnavailable(
                 EXIT_FETCH,
-                f"A cached Databricks credential for {host} is required to verify model provider "
-                "metadata during a dry run. Sign in before previewing this configuration.",
+                f"A cached Databricks credential for {host} is required for this dry run. "
+                "Sign in before previewing this configuration.",
             ) from exc
         raise SignInUnavailable(EXIT_FETCH, f"Could not authenticate to {host}: {exc}") from exc
 

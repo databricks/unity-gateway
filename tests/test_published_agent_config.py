@@ -1219,6 +1219,7 @@ def global_cli(monkeypatch, writes, installed):
     from ucode.agents.desktop import setup as desktop_setup
 
     desktop: list[dict] = []
+    monkeypatch.setattr(machine, "fetch_databricks_token_without_reauth", lambda *_: "cached-token")
     monkeypatch.setattr(cli_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
     monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
     monkeypatch.setattr(
@@ -1832,6 +1833,74 @@ class TestGlobalCli:
         )
 
         result = _configure("--dry-run", "--agents", "claude", "--from-file", str(draft))
+
+        assert result.exit_code == machine.EXIT_FETCH
+        assert "cached Databricks credential" in result.output
+        assert "previewing this configuration" in result.output
+        assert writes[0] == {} and global_cli == []
+
+    def test_preview_published_relay_uses_cached_token_without_reauth(
+        self, monkeypatch, writes, global_cli
+    ):
+        raw = _raw_config(
+            claude_config={
+                "models": {"model_provider_service": "main.relay.sub"},
+                "default_models": {"default_model": "main.relay.sub"},
+            }
+        )
+        monkeypatch.setattr(machine, "fetch_databricks_token_without_reauth", lambda *_: "cached")
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda *_a, **_kw: pytest.fail("a dry-run must not try to re-authenticate"),
+        )
+        fetched = []
+
+        def get_managed_config(host, token):
+            fetched.append((host, token))
+            return raw, None
+
+        monkeypatch.setattr(machine, "get_managed_config", get_managed_config)
+        monkeypatch.setattr(
+            machine,
+            "get_model_provider_service",
+            lambda name, host, token: ({"name": name, "relayed": True}, None),
+        )
+
+        result = _configure("--dry-run", "--agents", "claude")
+
+        assert result.exit_code == 0, result.output
+        assert fetched == [(WS, "cached")]
+        assert (
+            f"127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}" in result.output
+        )
+        assert "apiKeyHelper" not in result.output
+        assert writes[0] == {}
+
+    def test_preview_published_relay_without_cached_token_does_not_start_login(
+        self, monkeypatch, writes, global_cli
+    ):
+        def no_cached_token(*_args):
+            raise RuntimeError("no cached credential")
+
+        monkeypatch.setattr(machine, "fetch_databricks_token_without_reauth", no_cached_token)
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda *_a, **_kw: pytest.fail("a dry-run must not try to re-authenticate"),
+        )
+        monkeypatch.setattr(
+            cli_mod,
+            "ensure_databricks_auth",
+            lambda *_a, **_kw: pytest.fail("a dry-run must not start an interactive login"),
+        )
+        monkeypatch.setattr(
+            machine,
+            "get_managed_config",
+            lambda *_a: pytest.fail("a published preview needs a token before fetching config"),
+        )
+
+        result = _configure("--dry-run", "--agents", "claude")
 
         assert result.exit_code == machine.EXIT_FETCH
         assert "cached Databricks credential" in result.output

@@ -6966,9 +6966,9 @@ def _configure_global_from_agent_config(
                     published_agent_config.EXIT_USAGE, str(exc)
                 ) from exc
             try:
-                token = published_agent_config.sign_in(host, profile)
+                token = published_agent_config.sign_in(host, profile, require_existing=dry_run)
             except published_agent_config.SignInUnavailable:
-                if published_agent_config_used():
+                if dry_run or published_agent_config_used():
                     raise
                 # Sign in as the merge would, so the published configuration decides the run.
                 try:
