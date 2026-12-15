@@ -12,3 +12,5 @@ Run 49654937478 confirmed runtime eligibility but still produced no output or re
 Run 49655913931 reported a caught `JSONDecodeError` before routing. Diagnostics now identify the application source line without printing input data.
 
 Run 49656854246 located the error at decoding the binding argument. Click expands `%PATH%` in Windows command arguments, corrupting the binding's JSON when a literal directory name contains it. Disable that expansion for the internal Codex hook command; native Windows validation remains pending.
+
+Run 49657838189 confirmed direct dispatch and its loopback selection now work, while the generated PowerShell command still fails before the request. Encode native arguments for PowerShell's Windows command-line parsing and recognize the exact old handler for migration; Windows validation remains pending.

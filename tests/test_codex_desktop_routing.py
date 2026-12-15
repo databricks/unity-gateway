@@ -186,6 +186,20 @@ def installed_argv():
     return shlex.split(read_hooks()["hooks"]["PreToolUse"][-1]["hooks"][0]["command"])
 
 
+def test_reconfigure_migrates_only_unedited_legacy_windows_handler(device):
+    assert command("on").exit_code == 0
+    binding = desktop._installed_binding()
+    legacy = desktop._hook_group(binding, legacy_windows=True)
+    foreign = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo foreign"}]}
+    desktop.hooks_path().write_text(json.dumps({"hooks": {"PreToolUse": [legacy, foreign]}}))
+    assert command("on").exit_code == 0
+    groups = read_hooks()["hooks"]["PreToolUse"]
+    assert foreign in groups
+    assert len(groups) == 2
+    assert desktop._owned_binding(groups[-1]) is not None
+    assert groups[-1] != legacy
+
+
 def invoke(payload, argv=None):
     args = argv or installed_argv()
     return CliRunner().invoke(

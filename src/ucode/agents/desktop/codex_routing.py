@@ -275,7 +275,7 @@ def _configuration(state: dict, *, managed: bool = False) -> dict:
     }
 
 
-def _hook_group(binding: dict) -> dict:
+def _hook_group(binding: dict, *, legacy_windows: bool = False) -> dict:
     argv = [
         binding["python"],
         *(["-I"] if binding.get("managed") is True else []),
@@ -293,7 +293,13 @@ def _hook_group(binding: dict) -> dict:
         argv += ["--profile", binding["profile"]]
     if binding.get("workspace_id"):
         argv += ["--workspace-id", binding["workspace_id"]]
-    script = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
+    windows_argv = argv[:1]
+    for arg in argv[1:]:
+        encoded = subprocess.list2cmdline([arg]) if not legacy_windows else arg
+        if not legacy_windows and (not arg or any(char in arg for char in " \t")):
+            encoded = encoded[1:-1]
+        windows_argv.append(encoded)
+    script = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in windows_argv)
     script += "; exit $LASTEXITCODE"
     powershell = windows_system32_dir() / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     windows_command = subprocess.list2cmdline(
@@ -338,7 +344,12 @@ def _owned_binding(group: dict) -> dict | None:
         ]:
             return None
         binding = json.loads(argv[7])
-        return binding if binding["python"] == argv[0] and group == _hook_group(binding) else None
+        return (
+            binding
+            if binding["python"] == argv[0]
+            and group in (_hook_group(binding), _hook_group(binding, legacy_windows=True))
+            else None
+        )
     except (KeyError, IndexError, TypeError, ValueError):
         return None
 
@@ -485,6 +496,7 @@ def configure(state: dict, *, preference: bool | str = True) -> None:
             previous
             and previous.get("python") == os.path.abspath(sys.executable)
             and all(previous.get(key) == value for key, value in configuration.items())
+            and marked[0] == _hook_group(previous)
         ):
             _set_managed_enabled(configuration, preference)
             return
