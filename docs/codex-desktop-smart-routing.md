@@ -7,6 +7,17 @@ ug configure --agents codex
 ug codex-desktop-smart-routing on
 ```
 
+After approving the hook and starting a new conversation, use `$smart-router off`,
+`$smart-router on`, or `$smart-router status` in that conversation. These commands
+change or show its routing preference for later child spawns; other conversations
+are unaffected. Status cannot verify native hook approval. The user-level terminal
+command still controls whether Desktop routing is installed at all.
+
+Child names carry the routing state for usage attribution. The on marker also needs
+a recipe in the request for the gateway to attribute it; Desktop does not currently
+set that recipe or update the parent turn's state when a session preference changes.
+Turning routing off through the skill is unavailable when Isaac feedback is required.
+
 Configure prepares native model metadata using UG's existing catalog builder. Standard
 gateway configurations receive a Desktop catalog, including when no static model list
 was selected. Unrestricted catalogs retain the native bundled menu; static managed
