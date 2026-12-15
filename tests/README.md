@@ -755,10 +755,11 @@ journeys use vendor model IDs.
 `test_agent_claude.py` covers relayed argv construction and settings merging: credential blanks
 override caller values while preferences survive, normal launches remain unchanged, and managed
 settings conflicts remain rejected. Subscription-status argv uses the fixed credential blanks.
-Fixed-port subscription relay coverage also checks that a fresh launch preserves a verified
-machine-managed endpoint, unmanaged `--user` and `UG_SKIP_OS_SETTINGS` launches remain dynamic,
-and revert removes Claude's listener while preserving other background-service listeners. These
-component checks do not establish native or live subscription/gateway behavior.
+Fixed-port subscription relay coverage checks fresh launches after managed-file touches, rewrites,
+and unrelated edits; a changed enterprise base URL remains authoritative. Unmanaged `--user` and
+`UG_SKIP_OS_SETTINGS` launches remain dynamic. Revert removes Claude's listener while preserving
+other listeners and retains retry state when stopping the service fails. These component checks do
+not establish native or live subscription/gateway behavior.
 
 `test_budget.py` covers the workspace-authenticated spend-status client in
 `src/ucode/budget.py`:

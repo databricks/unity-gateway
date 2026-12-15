@@ -775,7 +775,7 @@ def _fixed_relay_required(state: dict) -> bool:
     if state.get("claude_relay_fixed_port") != CLAUDE_RELAY_FIXED_PORT:
         return False
     path = _managed_settings_path()
-    if path is None or not managed_file_is_verified(state, "claude", path):
+    if path is None:
         return False
     try:
         text = read_managed_file(path)
@@ -783,9 +783,14 @@ def _fixed_relay_required(state: dict) -> bool:
     except RuntimeError:
         return False
     env = settings.get("env")
-    return isinstance(env, dict) and env.get("ANTHROPIC_BASE_URL") == background_service.url(
-        CLAUDE_RELAY_PATH, port_number=CLAUDE_RELAY_FIXED_PORT
-    )
+    fixed_url = background_service.url(CLAUDE_RELAY_PATH, port_number=CLAUDE_RELAY_FIXED_PORT)
+    if not isinstance(env, dict) or env.get("ANTHROPIC_BASE_URL") != fixed_url:
+        return False
+    if managed_file_is_verified(state, "claude", path):
+        return True
+    last_applied = managed_file_snapshots("claude", _parse_managed_settings).last_applied_by_ug
+    applied_env = last_applied.get("env") if isinstance(last_applied, dict) else None
+    return isinstance(applied_env, dict) and applied_env.get("ANTHROPIC_BASE_URL") == fixed_url
 
 
 def _web_search_mcp_entry(

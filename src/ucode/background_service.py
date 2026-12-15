@@ -337,22 +337,82 @@ def ensure(
     _run(["systemctl", "--user", "restart", service.unit])
 
 
-def remove(service: BackgroundService) -> bool:
+def _service_probe_status() -> ProbeResult:
+    return probe()[0]
+
+
+def _raise_if_service_still_running() -> None:
+    if _service_probe_status() in ("ours", "stale"):
+        raise RuntimeError("ug's background service is still running after the stop request.")
+
+
+def _launchd_job_loaded(target: str) -> bool:
+    try:
+        return _run(["launchctl", "print", target])
+    except RuntimeError as exc:
+        if "could not find service" in str(exc).casefold():
+            return False
+        raise
+
+
+def _windows_task_missing(error: RuntimeError) -> bool:
+    message = str(error).casefold()
+    return "cannot find the file specified" in message or "cannot find the task" in message
+
+
+def remove(service: BackgroundService, *, require_stopped: bool = False) -> bool:
     """Stop and remove ``service`` if ug installed it; returns whether it did."""
     path = service_path(service)
     if path.is_symlink():
         raise RuntimeError(f"Refusing to remove a symlinked service file: {path}")
     if not installed(service):
+        if require_stopped:
+            _raise_if_service_still_running()
         return False
     if current_os() is OS.MACOS:
-        _run(["launchctl", "bootout", f"gui/{os.getuid()}/{service.label}"], check=False)
+        target = f"gui/{os.getuid()}/{service.label}"
+        if require_stopped:
+            if _launchd_job_loaded(target):
+                _run(["launchctl", "bootout", target])
+                _wait_unloaded(target)
+                if _launchd_job_loaded(target):
+                    raise RuntimeError(f"launchd service {service.label} is still loaded.")
+            _raise_if_service_still_running()
+        else:
+            _run(["launchctl", "bootout", target], check=False)
         path.unlink(missing_ok=True)
         return True
     if current_os() is OS.WINDOWS:
         task = ["/TN", service.label]
-        _run(["schtasks", "/End", *task], check=False)
-        _run(["schtasks", "/Delete", *task, "/F"], check=False)
+        if require_stopped:
+            try:
+                _run(["schtasks", "/Query", *task])
+            except RuntimeError as exc:
+                if not _windows_task_missing(exc):
+                    raise
+                _raise_if_service_still_running()
+                path.unlink(missing_ok=True)
+                return True
+            stopped = _run(["schtasks", "/End", *task], check=False)
+            status = _service_probe_status()
+            if status in ("ours", "stale") or (not stopped and status != "down"):
+                raise RuntimeError(f"Could not verify that scheduled task {service.label} stopped.")
+            _run(["schtasks", "/Delete", *task, "/F"])
+        else:
+            _run(["schtasks", "/End", *task], check=False)
+            _run(["schtasks", "/Delete", *task, "/F"], check=False)
         path.unlink(missing_ok=True)
+        return True
+    if require_stopped:
+        _run(["systemctl", "--user", "disable", "--now", service.unit])
+        _raise_if_service_still_running()
+        unit_text = _read(path)
+        path.unlink(missing_ok=True)
+        try:
+            _run(["systemctl", "--user", "daemon-reload"])
+        except Exception:  # noqa: BLE001 -- restore the retryable service definition on failure.
+            _write_private(path, unit_text)
+            raise
         return True
     _run(["systemctl", "--user", "disable", "--now", service.unit], check=False)
     path.unlink(missing_ok=True)
@@ -784,9 +844,11 @@ def disable(name: str) -> bool:
             return False
         del current[name]
         if not current:
-            remove(SERVICE)
-            if installed(RENAMED_SERVICE):
-                remove(RENAMED_SERVICE)
+            for service in (SERVICE, RENAMED_SERVICE):
+                if installed(service):
+                    remove(service, require_stopped=True)
+            if not installed(SERVICE) and not installed(RENAMED_SERVICE):
+                _raise_if_service_still_running()
             config_path().unlink(missing_ok=True)
             _renamed_config_path().unlink(missing_ok=True)
             return True

@@ -1522,8 +1522,17 @@ class TestWriteToolConfigManagedSettings:
             claude.write_tool_config({"workspace": WS, "codex_models": []}, "databricks-claude-x")
         assert managed_writes == []
 
+    @pytest.mark.parametrize(
+        ("managed_edit", "fixed_required"),
+        [
+            ("touch", True),
+            ("identical-rewrite", True),
+            ("unrelated-setting", True),
+            ("changed-base-url", False),
+        ],
+    )
     def test_global_relay_stays_fixed_on_fresh_launch_after_scope_resets(
-        self, monkeypatch, tmp_path
+        self, monkeypatch, tmp_path, managed_edit, fixed_required
     ):
         managed_path = tmp_path / "managed-settings.json"
         monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
@@ -1577,12 +1586,37 @@ class TestWriteToolConfigManagedSettings:
         assert json.loads(managed_path.read_text())["env"]["ANTHROPIC_BASE_URL"] == expected_url
 
         fresh_state = json.loads(json.dumps(configured))
+        before_edit = managed_path.stat()
+        if managed_edit == "identical-rewrite":
+            managed_path.write_text(managed_path.read_text(encoding="utf-8"), encoding="utf-8")
+        elif managed_edit in ("unrelated-setting", "changed-base-url"):
+            settings = json.loads(managed_path.read_text(encoding="utf-8"))
+            if managed_edit == "unrelated-setting":
+                settings["adminSetting"] = "preserved"
+            else:
+                settings["env"]["ANTHROPIC_BASE_URL"] = "https://enterprise.example/anthropic"
+            managed_path.write_text(json.dumps(settings), encoding="utf-8")
+        os.utime(
+            managed_path,
+            ns=(before_edit.st_atime_ns, before_edit.st_mtime_ns + 2_000_000_000),
+        )
+        assert not managed_files.managed_file_is_verified(fresh_state, "claude", managed_path)
         monkeypatch.setattr(managed_files, "_machine_wide_only", False)
-        claude.write_tool_config(fresh_state, None, provider="main.relay.sub", relayed=True)
+        assert claude._fixed_relay_required(fresh_state) is fixed_required
+        if fixed_required:
+            claude.write_tool_config(fresh_state, None, provider="main.relay.sub", relayed=True)
+        else:
+            with pytest.raises(
+                RuntimeError, match="enterprise managed settings define env.ANTHROPIC_BASE_URL"
+            ):
+                claude.write_tool_config(fresh_state, None, provider="main.relay.sub", relayed=True)
 
-        assert fresh_state["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
-        assert fresh_state.get("relayed_proxy_port") is None
-        assert managed_files.managed_file_scope(fresh_state, "claude") == "managed"
+        if fixed_required:
+            assert fresh_state["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
+            assert fresh_state.get("relayed_proxy_port") is None
+            assert managed_files.managed_file_scope(fresh_state, "claude") == "managed"
+        else:
+            assert fresh_state.get("claude_relay_fixed_port") is None
 
     @pytest.mark.parametrize("opt_out", ["user", "skip-os-settings"])
     def test_unmanaged_opt_out_keeps_relay_dynamic_when_fixed_port_is_occupied(

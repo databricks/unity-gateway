@@ -334,7 +334,9 @@ def units(monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        background_service, "remove", lambda service: calls.append(("remove", service.unit)) or True
+        background_service,
+        "remove",
+        lambda service, **_kwargs: calls.append(("remove", service.unit)) or True,
     )
     monkeypatch.setattr(
         background_service, "installed", lambda service: service is background_service.SERVICE
@@ -586,7 +588,8 @@ def test_a_port_held_by_another_program_is_refused(units, monkeypatch):
         background_service.enable(background_service.Listener("alpha", "/alpha/", "ucode.x:a"))
 
 
-def test_disable_stops_the_service_with_its_last_listener(units):
+def test_disable_stops_the_service_with_its_last_listener(units, monkeypatch):
+    monkeypatch.setattr(background_service, "probe_port", lambda *_a, **_k: ("down", frozenset()))
     background_service.enable(background_service.Listener("alpha", "/alpha/", "ucode.x:a"))
     background_service.enable(background_service.Listener("beta", "/beta/", "ucode.x:b"))
     units.clear()
@@ -596,6 +599,73 @@ def test_disable_stops_the_service_with_its_last_listener(units):
     assert units[-1] == ("remove", "ug-background.service")
     assert not background_service.config_path().exists()
     assert not background_service.disable("beta")
+
+
+def test_disabling_last_listener_keeps_registry_when_service_stop_fails(tmp_path, monkeypatch):
+    _os(monkeypatch, managed_files.OS.LINUX)
+    monkeypatch.setattr(background_service.config_io, "APP_DIR", tmp_path / "app")
+    entry = background_service.Listener("claude", "/claude/", "ucode.x:claude")
+    background_service._save(
+        {
+            "port": 24681,
+            "key": "test-key",
+            "listeners": {entry.name: background_service.asdict(entry)},
+        }
+    )
+    unit_path = background_service.service_path(background_service.SERVICE)
+    unit_path.parent.mkdir(parents=True, exist_ok=True)
+    unit_path.write_text(background_service.MARKER, encoding="utf-8")
+    monkeypatch.setattr(
+        background_service.subprocess_cross_os,
+        "run",
+        Mock(side_effect=CalledProcessError(1, ["systemctl"], stderr="stop failed")),
+    )
+
+    with pytest.raises(RuntimeError, match="stop failed"):
+        background_service.disable(entry.name)
+
+    assert background_service.listener(entry.name) == entry
+    assert unit_path.exists()
+    assert background_service.config_path().exists()
+
+
+@pytest.mark.parametrize(
+    "os_value", [managed_files.OS.LINUX, managed_files.OS.MACOS, managed_files.OS.WINDOWS]
+)
+def test_verified_remove_is_idempotent_and_checks_platform_stop(tmp_path, monkeypatch, os_value):
+    _os(monkeypatch, os_value)
+    monkeypatch.setattr(background_service.config_io, "APP_DIR", tmp_path / "app")
+    path = background_service.service_path(background_service.SERVICE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(background_service.MARKER, encoding="utf-8")
+    monkeypatch.setattr(
+        background_service,
+        "installed",
+        lambda service: service is background_service.SERVICE and path.is_file(),
+    )
+    commands = []
+    loaded = True
+
+    def run(argv, **_kwargs):
+        nonlocal loaded
+        commands.append(argv)
+        if argv[:2] == ["launchctl", "print"] and not loaded:
+            raise CalledProcessError(113, argv, stderr="Could not find service")
+        if argv[:2] == ["launchctl", "bootout"]:
+            loaded = False
+        return Mock(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(background_service.subprocess_cross_os, "run", run)
+
+    assert background_service.remove(background_service.SERVICE, require_stopped=True)
+    assert not path.exists()
+    assert not background_service.remove(background_service.SERVICE, require_stopped=True)
+    if os_value is managed_files.OS.LINUX:
+        assert [argv[-1] for argv in commands] == ["ug-background.service", "daemon-reload"]
+    elif os_value is managed_files.OS.MACOS:
+        assert [argv[1] for argv in commands] == ["print", "bootout", "print", "print"]
+    else:
+        assert [argv[1] for argv in commands] == ["/Query", "/End", "/Delete"]
 
 
 def test_disabling_claude_relay_keeps_other_listeners_running(units, monkeypatch):
@@ -861,11 +931,11 @@ def _renamed_install(monkeypatch, units, *, comes_up: bool) -> int:
             service is background_service.SERVICE or (service is old and old.unit not in removed)
         ),
     )
-    real_remove = background_service.remove
+    unit_remove = background_service.remove
 
-    def remove(service):
+    def remove(service, **kwargs):
         removed.add(service.unit)
-        return real_remove(service)
+        return unit_remove(service, **kwargs)
 
     monkeypatch.setattr(background_service, "remove", remove)
     monkeypatch.setattr(
@@ -917,6 +987,7 @@ def test_a_new_service_that_doesnt_answer_keeps_the_renamed_one(units, monkeypat
 
 def test_revert_removes_the_renamed_service_and_config(units, monkeypatch):
     _renamed_install(monkeypatch, units, comes_up=True)
+    monkeypatch.setattr(background_service, "probe_port", lambda *_a, **_k: ("down", frozenset()))
 
     assert background_service.disable("alpha")
 
