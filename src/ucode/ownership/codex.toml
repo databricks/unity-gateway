@@ -29,7 +29,7 @@ note = "Unity Gateway defines the gateway provider."
 path = "model_catalog_json"
 class = "reserved"
 in_managed_file = false
-note = "Use `models.sources`. Unity Gateway names its model catalog in managed_config.toml."
+note = "Use `models.sources`. Unity Gateway names its model catalog in config.toml."
 
 [[requirements]]
 path = "models.new_thread"
@@ -89,8 +89,7 @@ note = "The default model comes from `default_models.default_model`."
 [[config]]
 path = "model_catalog_json"
 class = "reserved"
-in_managed_file = false
-note = "Use `models.sources`. Unity Gateway names its model catalog in managed_config.toml."
+note = "Use `models.sources`. Unity Gateway names its model catalog here when the workspace curates models; a developer's own `model_catalog_json` overrides it."
 
 [[config]]
 path = "mcp_servers"

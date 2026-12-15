@@ -371,9 +371,6 @@ def global_chain(monkeypatch, tmp_path):
     monkeypatch.setattr(mf_mod, "CODEX_SYSTEM_REQUIREMENTS_PATH", tmp_path / "codex" / "req.toml")
     monkeypatch.setattr(mf_mod, "CODEX_SYSTEM_CONFIG_PATH", tmp_path / "codex" / "config.toml")
     monkeypatch.setattr(pac_mod, "CODEX_MANAGED_CONFIG_PATH", tmp_path / "codex" / "mc.toml")
-    monkeypatch.setattr(
-        pac_mod, "CODEX_MANAGED_CATALOG_PATH", tmp_path / "codex" / "ug-model-catalog.json"
-    )
     monkeypatch.setattr(mf_mod, "UNITY_GATEWAY_MANAGED_SETTINGS_PATH", tmp_path / "ug" / "ms.json")
     written: dict = {}
 

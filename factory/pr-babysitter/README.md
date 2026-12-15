@@ -75,7 +75,7 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
   makes that one PR skip (with the reason in the plan) instead of failing the scan.
 - Push time: a head's age is the earliest check start on it; if there are no checks yet, the
   first cycle to see the head records a `seen` event and waits. Commit dates are not used.
-- `/integration-test` is posted as `/integration-test <head sha>`, so a later push cannot get
+- `/integration-test <head sha>` includes the full 40-character reviewed head SHA, so a later push cannot get
   a secret-bearing run on a commit the babysitter did not plan; the SHA is recorded in the
   state event.
 - The cycle lock is a compare-and-swap on a git ref. Its commit message holds the holder's

@@ -324,7 +324,7 @@ class TestSudoReplace:
             return process
 
         monkeypatch.setattr(managed_files.subprocess, "Popen", popen)
-        monkeypatch.setattr(managed_files, "print_note", notes.append)
+        monkeypatch.setattr(managed_files, "print_important", notes.append)
 
         with managed_files.managed_write_session():
             managed_files._print_managed_write_permission("Claude Code")
@@ -346,7 +346,7 @@ class TestSudoReplace:
 
         monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.LINUX)
         monkeypatch.setattr(managed_files.subprocess, "Popen", popen)
-        monkeypatch.setattr(managed_files, "print_note", notes.append)
+        monkeypatch.setattr(managed_files, "print_important", notes.append)
         first = tmp_path / "one.json"
         second = tmp_path / "two.json"
         monkeypatch.setitem(
@@ -370,7 +370,7 @@ class TestSudoReplace:
     def test_reused_worker_still_reports_batch_success(self, monkeypatch):
         successes: list[str] = []
         monkeypatch.setattr(managed_files.subprocess, "Popen", _FakeSudoWorkerProcess)
-        monkeypatch.setattr(managed_files, "print_note", lambda _message: None)
+        monkeypatch.setattr(managed_files, "print_important", lambda _message: None)
         monkeypatch.setattr(managed_files, "print_success", successes.append)
 
         with managed_files.managed_write_session():
@@ -1795,7 +1795,7 @@ class TestManagedFileLifecycle:
         notes: list[str] = []
         successes: list[str] = []
 
-        monkeypatch.setattr(managed_files, "print_note", notes.append)
+        monkeypatch.setattr(managed_files, "print_important", notes.append)
         monkeypatch.setattr(managed_files, "print_success", successes.append)
         monkeypatch.setattr(
             managed_files,
@@ -2276,7 +2276,7 @@ class TestPasswordNote:
     def test_passwordless_sudo_suppresses_the_note_and_is_checked_once(self, monkeypatch):
         notes: list[str] = []
         commands = self._fake_sudo(monkeypatch, 0)
-        monkeypatch.setattr(managed_files, "print_note", notes.append)
+        monkeypatch.setattr(managed_files, "print_important", notes.append)
 
         managed_files._print_managed_write_permission("Claude Code")
         managed_files._print_managed_write_permission("Codex")
@@ -2287,7 +2287,7 @@ class TestPasswordNote:
     def test_sudo_needing_a_password_still_prints_the_note(self, monkeypatch):
         notes: list[str] = []
         self._fake_sudo(monkeypatch, 1)
-        monkeypatch.setattr(managed_files, "print_note", notes.append)
+        monkeypatch.setattr(managed_files, "print_important", notes.append)
 
         managed_files._print_managed_write_permission("Codex")
 
@@ -2296,7 +2296,7 @@ class TestPasswordNote:
     def test_passwordless_batch_still_reports_success(self, monkeypatch):
         successes: list[str] = []
         self._fake_sudo(monkeypatch, 0)
-        monkeypatch.setattr(managed_files, "print_note", lambda _message: None)
+        monkeypatch.setattr(managed_files, "print_important", lambda _message: None)
         monkeypatch.setattr(managed_files, "print_success", successes.append)
 
         with managed_files.managed_write_batch(["Codex"]):

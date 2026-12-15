@@ -125,8 +125,16 @@ def test_orchestrator_injects_the_installed_agent_instructions(
 
     assert output is not None
     context = output["hookSpecificOutput"]["additionalContext"]
-    assert context.endswith(f"\n\n{agent} instructions")
-    assert context.endswith(installed.joinpath("SKILL.md").read_text())
+    workflow = installed.joinpath("SKILL.md").read_text()
+    assert workflow == f"{agent} instructions"
+    guidance = (
+        f"\n\n{orchestrator.THIN_ROOT_GUIDANCE}"
+        f"\n\n{orchestrator.FAST_DISPATCH_GUIDANCE}"
+        f"\n\n{orchestrator.REVIEW_ROLE_GUIDANCE}"
+        if agent == "codex"
+        else ""
+    )
+    assert context.endswith(workflow + guidance)
 
     session_env.set_session_environment({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"})
     output = orchestrator.hook_output(payload, agent=agent)

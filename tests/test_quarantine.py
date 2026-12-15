@@ -1,15 +1,25 @@
 from __future__ import annotations
 
 import base64
+import datetime
 import io
+import ipaddress
 import json
+import os
+import ssl
 import subprocess
 import sys
 import textwrap
+import threading
 import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 
 from scripts import quarantine_fetch
 from tests import quarantine as quarantine_plugin
@@ -209,6 +219,28 @@ def test_run_query_raises_on_psql_failure(monkeypatch):
         )
 
 
+def test_retry_on_timeout_backs_off_then_succeeds():
+    sleeps = []
+    attempts = []
+
+    def flaky_call():
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise subprocess.TimeoutExpired(["psql"], 15)
+        return "rows"
+
+    assert quarantine_fetch.retry_on_timeout(flaky_call, sleep=sleeps.append) == "rows"
+    assert sleeps == [2, 4]  # bounded backoff, not a tight retry loop
+
+
+def test_retry_on_timeout_gives_up_after_the_last_attempt():
+    def always_times_out():
+        raise subprocess.TimeoutExpired(["psql"], 15)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        quarantine_fetch.retry_on_timeout(always_times_out, attempts=3, sleep=lambda _s: None)
+
+
 def _fetch_env(**overrides):
     return {
         "LAKEBASE_WORKSPACE_HOST": "ws.example.com",
@@ -322,6 +354,120 @@ def test_required_fails_loudly_when_the_fetch_fails(tmp_path, monkeypatch):
     output = tmp_path / "q.json"
     assert quarantine_fetch.main([str(output), "--required"]) == 1
     assert not output.exists()
+
+
+class _WorkspaceHandler(BaseHTTPRequestHandler):
+    # The two endpoints quarantine_fetch hits after the static bearer token: the SCIM
+    # identity and the one-hour Lakebase password. Serves plain JSON over loopback TLS.
+    def log_message(self, format, *args):  # noqa: A002
+        pass
+
+    def _json(self, payload):
+        body = json.dumps(payload).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/api/2.0/preview/scim/v2/Me":
+            self._json({"userName": "ci-bot@databricks.com"})
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        if self.path == "/api/2.0/postgres/credentials":
+            self._json({"token": "pg-tok"})
+        else:
+            self.send_error(404)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake psql fixture is a POSIX script")
+def test_main_required_retries_a_timed_out_psql_call(tmp_path):
+    """The flake this PR fixes, end to end with no patching: run the real script with
+    `--required` against a loopback HTTPS workspace and a fake psql on PATH whose first
+    call outlasts the 15s per-attempt timeout (pooler cold start). The retry must deliver
+    the rows and psql must run exactly twice — the main() → fetch() → run_query() wiring
+    that turns --required into the retry budget."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "quarantine fetch fixture")])
+    now = datetime.datetime.now(datetime.UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=1))
+        .not_valid_after(now + datetime.timedelta(hours=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    ca = tmp_path / "ca.pem"
+    ca.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    key_path = tmp_path / "key.pem"
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    key_path.chmod(0o600)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _WorkspaceHandler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(ca, key_path)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    count = tmp_path / "psql_calls"
+    psql = bin_dir / "psql"
+    psql.write_text(
+        "#!/bin/sh\n"
+        'n=$(cat "$PSQL_CALLS" 2>/dev/null || echo 0)\n'
+        'echo $((n + 1)) > "$PSQL_CALLS"\n'
+        'if [ "$n" -eq 0 ]; then sleep 16; fi\n'  # first call outlasts the fetcher's 15s timeout
+        "printf 'test_id,reason,failing_lanes\\ntests/t.py::a,r,{}\\n'\n"
+    )
+    psql.chmod(0o755)
+
+    output = tmp_path / "q.json"
+    result = subprocess.run(
+        [sys.executable, "scripts/quarantine_fetch.py", str(output), "--required"],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+        timeout=120,
+        check=False,
+        env={
+            "PATH": f"{bin_dir}{os.pathsep}/usr/bin:/bin",
+            "PSQL_CALLS": str(count),
+            "SSL_CERT_FILE": str(ca),  # the child's urllib must trust the loopback workspace
+            "LAKEBASE_WORKSPACE_HOST": f"127.0.0.1:{server.server_port}",
+            "LAKEBASE_ENDPOINT": "projects/p/endpoints/e",
+            "LAKEBASE_PG_HOST": "pooler.example.com",
+            "LAKEBASE_PG_DATABASE": "db",
+            "QUARANTINE_TABLE": "t",
+            "QUARANTINE_REPO": "o/r",
+            "DATABRICKS_BEARER": "tok",
+        },
+    )  # fmt: skip
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=5)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert count.read_text().strip() == "2"  # one timed-out attempt, one retry
+    assert json.loads(output.read_text()) == {
+        "tests": [{"test_id": "tests/t.py::a", "reason": "r", "failing_lanes": []}]
+    }
 
 
 _INNER_SUITE = textwrap.dedent(
@@ -622,9 +768,9 @@ def test_cowork_script_any_of_flag_is_true_when_any_listed_id_is_quarantined(mon
         "+cowork::macos::databricks::routing-off"
     )
     _, outputs = _cowork_output(monkeypatch, tmp_path, listing, pairs=(pair,))
-    assert outputs == "routing-bootstrap=true\n"
+    assert outputs == "list-status=loaded\nrouting-bootstrap=true\n"
     _, outputs = _cowork_output(monkeypatch, tmp_path, json.dumps({"tests": []}), pairs=(pair,))
-    assert outputs == "routing-bootstrap=false\n"
+    assert outputs == "list-status=loaded_empty\nrouting-bootstrap=false\n"
 
 
 @pytest.mark.parametrize("pair", ["a=+b", "a=b+", "a=b++c", "a=", "=b", "a"])
@@ -652,14 +798,15 @@ def test_cowork_script_flags_only_quarantined_checks(monkeypatch, tmp_path):
         "::warning::Cowork check quarantined: cowork::windows::databricks::file "
         "(no reason recorded)\n"
     )
-    assert outputs == "inference=true\nfile=true\n"
+    assert outputs == "list-status=loaded\ninference=true\nfile=true\n"
 
 
 def test_cowork_script_fails_open_without_the_quarantined_ids(monkeypatch, tmp_path):
     listing = json.dumps({"tests": [{"test_id": "cowork::macos::databricks::skill"}]})
-    for source in (listing, "{not json", None):
-        _, outputs = _cowork_output(monkeypatch, tmp_path, source)
-        assert outputs == "inference=false\nfile=false\n"
+    for source, status in ((listing, "loaded"), ("{not json", "invalid"), (None, "unavailable")):
+        stdout, outputs = _cowork_output(monkeypatch, tmp_path, source)
+        assert outputs == f"list-status={status}\ninference=false\nfile=false\n"
+        assert ("without quarantine softening" in stdout) is (status != "loaded")
 
 
 def test_cowork_script_treats_scheduled_runs_like_any_other(monkeypatch, tmp_path):
@@ -669,4 +816,23 @@ def test_cowork_script_treats_scheduled_runs_like_any_other(monkeypatch, tmp_pat
         {"tests": [{"test_id": "cowork::windows::databricks::inference", "reason": "2/10 failed"}]}
     )
     _, outputs = _cowork_output(monkeypatch, tmp_path, listing, event="schedule")
-    assert outputs == "inference=true\nfile=false\n"
+    assert outputs == "list-status=loaded\ninference=true\nfile=false\n"
+
+
+@pytest.mark.parametrize(
+    ("listing", "status"),
+    [
+        ('{"tests": []}', "loaded_empty"),
+        ('{"tests": {}}', "invalid"),
+        ('{"tests": [null]}', "invalid"),
+        ('{"tests": [{"test_id": 1}]}', "invalid"),
+        (None, "unavailable"),
+    ],
+)
+def test_cowork_quarantine_status_distinguishes_empty_from_unavailable(
+    monkeypatch, tmp_path, listing, status
+):
+    stdout, outputs = _cowork_output(monkeypatch, tmp_path, listing)
+    assert f"list-status={status}\n" in outputs
+    assert "inference=false\nfile=false\n" in outputs
+    assert ("::warning::" in stdout) is (status != "loaded_empty")

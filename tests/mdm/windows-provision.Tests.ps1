@@ -64,6 +64,20 @@ Assert-Throws { Get-OverrideArgs '' 'eng,,ml' } 'non-empty group names'
 Assert-Throws { Get-OverrideArgs '' ' , ' } 'non-empty group names'
 Write-Output 'PASS: Principal and Group default from the environment and Get-OverrideArgs validates and forwards them'
 
+Assert-Equal ($provisionText.Contains('$UgVersion = $UgVersion.Trim()')) $true
+Assert-Equal ($provisionText.Contains('if ($UgVersion -and $UgRef) { throw ''Set either UgVersion or UgRef, not both.'' }')) $true
+Assert-Equal ($provisionText.Contains('if ($UgVersion -and $UgVersion -notmatch ''^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$'') {')) $true
+Assert-Equal ($provisionText.Contains('throw "UgVersion ''$UgVersion'' is not a release or pre-release version (e.g. 0.2.3, 0.2.3rc1)."')) $true
+Assert-Equal ($provisionText.Contains('$ugPackage = ''unity-gateway''')) $true
+Assert-Equal ($provisionText.Contains('if ($UgRef) { $ugPackage = "git+$UgRepo@$UgRef" }')) $true
+Assert-Equal ($provisionText.Contains('elseif ($UgVersion) { $ugPackage = "unity-gateway==$UgVersion" }')) $true
+Assert-Equal ($provisionText.Contains('--force --reinstall')) $true
+# Install defaults to the latest PyPI release; -UgVersion pins it and -UgRef is the
+# explicit git override; the two are mutually exclusive and provisioning records the
+# resolved version without failing over a parse problem.
+$ugParams = $ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -in 'UgVersion', 'UgRef' }
+Assert-Equal ($ugParams.Count) 2
+Assert-Equal ($provisionText.Contains('$installedVersion = $null')) $true
 $dir = Join-Path ([IO.Path]::GetTempPath()) "ug-mdm-test-$([guid]::NewGuid())"
 $oldSkip = $env:UG_SKIP_OS_SETTINGS
 New-Item -ItemType Directory -Path $dir | Out-Null

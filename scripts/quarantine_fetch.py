@@ -19,6 +19,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -41,6 +42,22 @@ QUERY = (
 )
 DEFAULT_BRANCH = "main"
 TIMEOUT_SECONDS = 15
+PSQL_ATTEMPTS = 3
+
+
+def retry_on_timeout(call, attempts=PSQL_ATTEMPTS, sleep=None):
+    """Run a read-only psql call, retrying TimeoutExpired with 2s/4s backoff: a timed-out
+    read has no side effects, so rerunning it is always safe."""
+    if sleep is None:
+        sleep = time.sleep
+    for attempt in range(1, attempts + 1):
+        try:
+            return call()
+        except subprocess.TimeoutExpired:
+            if attempt == attempts:
+                raise
+            print(f"quarantine: psql timed out (attempt {attempt} of {attempts}), retrying")
+            sleep(2 * attempt)
 
 
 def workspace_base(host: str) -> str:
@@ -152,7 +169,9 @@ def parse_rows(csv_text: str) -> list[dict[str, object]]:
     ]
 
 
-def run_query(env: dict[str, str], user: str, password: str) -> list[dict[str, object]]:
+def run_query(
+    env: dict[str, str], user: str, password: str, attempts: int = PSQL_ATTEMPTS
+) -> list[dict[str, object]]:
     """One read-only psql query; the repo is a psql variable, never interpolated into the SQL.
     The query goes over stdin because psql only expands :'var' in stdin/-f input, not in -c."""
     command = [
@@ -171,18 +190,22 @@ def run_query(env: dict[str, str], user: str, password: str) -> list[dict[str, o
         "--set",
         f"branch={env.get('QUARANTINE_BRANCH') or DEFAULT_BRANCH}",
     ]
+
     # Runs in the ubuntu-only quarantine-list job with stdlib only, before UG is installed.
     # libpq defaults to sslmode=prefer, which an active MITM could downgrade to plaintext and
     # capture the minted token; require TLS for this connection.
-    result = subprocess.run(  # noqa: TID251
-        command,
-        input=QUERY.format(table=env["QUARANTINE_TABLE"]),
-        capture_output=True,
-        text=True,
-        timeout=TIMEOUT_SECONDS,
-        env={**os.environ, "PGPASSWORD": password, "PGSSLMODE": "require"},
-        check=False,
-    )
+    def _attempt():
+        return subprocess.run(  # noqa: TID251
+            command,
+            input=QUERY.format(table=env["QUARANTINE_TABLE"]),
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT_SECONDS,
+            env={**os.environ, "PGPASSWORD": password, "PGSSLMODE": "require"},
+            check=False,
+        )
+
+    result = retry_on_timeout(_attempt, attempts=attempts)
     if result.returncode != 0:
         raise ValueError(
             f"psql on {env['LAKEBASE_PG_HOST']} -> exit {result.returncode}: {result.stderr.strip()}"
@@ -191,7 +214,7 @@ def run_query(env: dict[str, str], user: str, password: str) -> list[dict[str, o
     return parse_rows(result.stdout)
 
 
-def fetch(env: dict[str, str]) -> list[dict[str, object]]:
+def fetch(env: dict[str, str], psql_attempts: int = PSQL_ATTEMPTS) -> list[dict[str, object]]:
     """The whole chain, tried once per credential source (m2m first, then the static bearer)
     so a workspace the service principal cannot reach still works with the bearer."""
     host = env["LAKEBASE_WORKSPACE_HOST"]
@@ -216,7 +239,7 @@ def fetch(env: dict[str, str]) -> list[dict[str, object]]:
             user = env.get("LAKEBASE_PG_USER", "").strip() or identity_name(base, token)
             print(f"quarantine: CI identity {user} on {host}")
             password = mint_pg_password(base, token, env["LAKEBASE_ENDPOINT"])
-            return run_query(env, user, password)
+            return run_query(env, user, password, psql_attempts)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             print(f"quarantine: {source} credential chain failed: {type(error).__name__}: {error}")
             failures.append(error)
@@ -234,8 +257,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     tests: list[dict[str, object]] = []
+    # Fail-open runs skip the psql retries: an empty quarantine list is acceptable there, so
+    # a Lakebase outage should cost one 15s timeout, not minutes of retries.
+    psql_attempts = PSQL_ATTEMPTS if args.required else 1
     try:
-        tests = fetch(dict(os.environ))
+        tests = fetch(dict(os.environ), psql_attempts)
         print(f"quarantine: {len(tests)} active quarantined test(s)")
     except (
         OSError,

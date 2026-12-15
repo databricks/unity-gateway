@@ -34,10 +34,8 @@ export function headerLines(base: string | undefined, extra: string | undefined)
 
 async function apply($: EngineInterface): Promise<void> {
   // Claude's capability scanner requires literal environment-variable names.
-  const merged = headerLines(
-    await $.env.get('ANTHROPIC_CUSTOM_HEADERS'),
-    await $.env.get('UG_HEADERS'),
-  );
+  const base = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
+  const merged = headerLines(base, await $.env.get('UG_HEADERS'));
   if (merged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', merged);
 }
 

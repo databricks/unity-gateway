@@ -366,7 +366,7 @@ class TestCodexWriteConfig:
         codex.write_tool_config(state)
 
         assert read_toml_safe(config_path)["model"] == "gpt-5.6-sol"
-        assert codex._smart_routing_config_model(state) == "gpt-5.6-sol"
+        assert codex.settings_default_model(state) == "gpt-5.6-sol"
 
     def test_removes_discovered_model_id(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
@@ -1231,6 +1231,101 @@ class TestCodexLaunch:
         assert os.environ["OAUTH_TOKEN"] == "fresh-token"
         assert launches[0][-1] == "--search"
 
+    @pytest.mark.parametrize(
+        ("profile_model", "managed_file_model", "managed_model", "tool_args", "expected"),
+        [
+            # The model set in Codex's settings is reported, on the profile file, the
+            # managed config file, or the workspace's published default alike.
+            ('model = "gpt-profile"', None, None, ["exec", "hi"], "gpt-profile"),
+            (None, None, "gpt-published", ["exec", "hi"], "gpt-published"),
+            (
+                'model = "gpt-profile"',
+                'model = "gpt-managed-file"',
+                None,
+                ["exec", "hi"],
+                "gpt-managed-file",
+            ),
+            ('model = "gpt-profile"', None, "gpt-published", ["exec", "hi"], "gpt-published"),
+            # With no settings model, nothing is reported.
+            (None, None, None, ["--search"], None),
+            # A caller's `-m` never overrides the settings model.
+            ('model = "gpt-profile"', None, None, ["-m", "gpt-caller"], "gpt-profile"),
+        ],
+        ids=[
+            "profile-settings-model",
+            "published-default",
+            "managed-file-beats-profile",
+            "published-default-beats-profile",
+            "no-settings-model",
+            "settings-beats-caller-model",
+        ],
+    )
+    def test_launch_reports_the_settings_default_model(
+        self,
+        tmp_path,
+        monkeypatch,
+        profile_model,
+        managed_file_model,
+        managed_model,
+        tool_args,
+        expected,
+    ):
+        """A non-routed launch reports the model set in Codex's settings, and nothing
+        otherwise — caller model choices never feed it."""
+        launches = self._patch(tmp_path, monkeypatch)
+        # Keep the managed layer hermetic: a silent profile makes the launch read it.
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: tmp_path / "managed_config.toml"
+        )
+        if managed_file_model:
+            (tmp_path / "managed_config.toml").write_text(
+                f"{managed_file_model}\n", encoding="utf-8"
+            )
+        if profile_model:
+            path = codex.CODEX_CONFIG_PATH
+            path.write_text(f"{profile_model}\n" + path.read_text(), encoding="utf-8")
+        state = {"workspace": WS}
+        if managed_model:
+            state["codex_default_model"] = managed_model
+        codex.launch(state, tool_args, options=LaunchOptions())
+
+        metadata = [
+            arg for arg in launches[0] if arg.startswith("responses_api_metadata.default_model=")
+        ]
+        assert metadata == (
+            [f'responses_api_metadata.default_model="{expected}"'] if expected else []
+        )
+
+    @pytest.mark.parametrize(
+        ("managed_model", "expected"),
+        [("admin-model", 'responses_api_metadata.default_model="admin-model"'), (None, None)],
+        ids=["settings-model", "no-settings-model"],
+    )
+    def test_legacy_layout_launch_reports_the_settings_default_model(
+        self, tmp_path, monkeypatch, managed_model, expected
+    ):
+        """The legacy `--profile`-only layout reports the settings default model too."""
+        launches = self._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "agent_version", lambda binary: "0.133.0")
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: tmp_path / "managed_config.toml"
+        )
+        state = {"workspace": WS}
+        if managed_model:
+            state["codex_default_model"] = managed_model
+        codex.launch(state, ["exec", "hi"], options=LaunchOptions())
+
+        metadata = [
+            arg for arg in launches[0] if arg.startswith("responses_api_metadata.default_model=")
+        ]
+        assert metadata == ([expected] if expected else [])
+        assert launches[0][: -len(["exec", "hi"])] == [
+            "codex",
+            *(["--config", expected] if expected else []),
+            "--profile",
+            "ucode",
+        ]
+
     @pytest.mark.parametrize("custom_catalog", [None, "/user/isaac-app-model-catalog.json"])
     def test_native_update_detaches_catalog_without_discovery(
         self, tmp_path, monkeypatch, custom_catalog
@@ -1274,6 +1369,151 @@ class TestCodexLaunch:
         assert len(launches) == 1
         assert launches[0][-1] == "update"
         assert read_toml_safe(shared_path).get("model_catalog_json") == custom_catalog
+
+    @pytest.mark.parametrize(
+        ("system_catalog", "user_catalog", "cli_catalog", "expected"),
+        [
+            (True, False, False, True),
+            (False, True, False, False),
+            (False, False, True, False),
+            (False, False, False, True),
+        ],
+        ids=["admin-system-default", "user-config", "cli-config", "ug-applies-list"],
+    )
+    def test_static_catalog_steps_aside_for_lower_overrides(
+        self, tmp_path, monkeypatch, system_catalog, user_catalog, cli_catalog, expected
+    ):
+        launches = self._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(
+            codex, "codex_system_config_path", lambda: tmp_path / "etc-codex" / "config.toml"
+        )
+        app_catalog = tmp_path / "app-catalog.json"
+        monkeypatch.setattr(codex, "CODEX_MODEL_CATALOG_PATH", app_catalog)
+        profile_path = codex.CODEX_CONFIG_PATH
+        # json.dumps quotes the path as a valid TOML string, backslashes included (Windows).
+        profile_path.write_text(
+            f"model_catalog_json = {json.dumps(str(app_catalog))}\n" + profile_path.read_text(),
+            encoding="utf-8",
+        )
+        if system_catalog:
+            (tmp_path / "etc-codex").mkdir()
+            (tmp_path / "etc-codex" / "config.toml").write_text(
+                'model_catalog_json = "/machine/catalog.json"\n', encoding="utf-8"
+            )
+        if user_catalog:
+            codex.user_mcp_config_path().write_text(
+                'model_catalog_json = "/user/catalog.json"\n', encoding="utf-8"
+            )
+        tool_args = ["-c", "model_catalog_json=/caller/catalog.json"] if cli_catalog else []
+
+        codex.launch({"workspace": WS}, tool_args, options=LaunchOptions())
+
+        # The launch must not pass its own `-c` when a catalog the user controls is in play.
+        ug_reference = f"model_catalog_json={json.dumps(str(app_catalog))}"
+        assert (ug_reference in launches[0]) is expected
+
+    def _launch_with_static_catalog(self, tmp_path, monkeypatch):
+        """A profile carrying ug's per-user static catalog reference, ready to step aside."""
+        launches = self._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(
+            codex, "codex_system_config_path", lambda: tmp_path / "etc-codex" / "config.toml"
+        )
+        app_catalog = tmp_path / "app-catalog.json"
+        monkeypatch.setattr(codex, "CODEX_MODEL_CATALOG_PATH", app_catalog)
+        app_catalog.write_text(
+            json.dumps({"models": [{"slug": "gpt-5", "visibility": "list"}]}), encoding="utf-8"
+        )
+        profile_path = codex.CODEX_CONFIG_PATH
+        profile_path.write_text(
+            f"model_catalog_json = {json.dumps(str(app_catalog))}\n" + profile_path.read_text(),
+            encoding="utf-8",
+        )
+        return launches, app_catalog
+
+    @pytest.mark.parametrize(
+        "with_machine_default", [False, True], ids=["relay-only", "with-machine-default"]
+    )
+    def test_desktop_relay_catalog_keeps_the_cli_static_reference(
+        self, tmp_path, monkeypatch, with_machine_default
+    ):
+        """ug writes the Desktop relay's catalog into the developer's own config.toml; it serves
+        the app's relay launches and outranks system config.toml, so the CLI launch must keep its
+        static-list `-c` whether or not a matching machine catalog exists."""
+        launches, app_catalog = self._launch_with_static_catalog(tmp_path, monkeypatch)
+        relay_catalog = app_catalog.with_name("codex-model-catalog-desktop-relay.json")
+        codex.user_mcp_config_path().write_text(
+            f"model_catalog_json = {json.dumps(str(relay_catalog))}\n", encoding="utf-8"
+        )
+        if with_machine_default:
+            machine_catalog = tmp_path / "etc-codex" / "ug-model-catalog.json"
+            machine_catalog.parent.mkdir()
+            machine_catalog.write_text(
+                json.dumps({"models": [{"slug": "gpt-5", "visibility": "list"}]}),
+                encoding="utf-8",
+            )
+            (tmp_path / "etc-codex" / "config.toml").write_text(
+                f"model_catalog_json = {json.dumps(str(machine_catalog))}\n", encoding="utf-8"
+            )
+
+        codex.launch({"workspace": WS}, [], options=LaunchOptions())
+
+        assert f"model_catalog_json={json.dumps(str(app_catalog))}" in launches[0]
+
+    @pytest.mark.parametrize("stale", [False, True], ids=["same-list", "stale-list"])
+    def test_machine_catalog_steps_aside_only_for_the_same_list(self, tmp_path, monkeypatch, stale):
+        """The system config.toml names ug's own machine catalog; the CLI's static `-c` steps
+        aside only while the machine catalog holds the same models, so a failed or stale
+        privileged write can't strand the launch on the old list."""
+        launches, app_catalog = self._launch_with_static_catalog(tmp_path, monkeypatch)
+        machine_catalog = tmp_path / "etc-codex" / "ug-model-catalog.json"
+        machine_catalog.parent.mkdir()
+        slugs = (
+            [{"slug": "gpt-4", "visibility": "list"}]
+            if stale
+            else [{"slug": "gpt-5", "visibility": "list"}]
+        )
+        machine_catalog.write_text(json.dumps({"models": slugs}), encoding="utf-8")
+        (tmp_path / "etc-codex" / "config.toml").write_text(
+            f"model_catalog_json = {json.dumps(str(machine_catalog))}\n", encoding="utf-8"
+        )
+
+        codex.launch({"workspace": WS}, [], options=LaunchOptions())
+
+        assert (f"model_catalog_json={json.dumps(str(app_catalog))}" in launches[0]) is stale
+
+    @pytest.mark.parametrize("reason", ["relay", "stale-machine", "spaced-key"])
+    def test_caller_flag_wins_over_relay_and_stale_machine_catalog(
+        self, tmp_path, monkeypatch, reason
+    ):
+        """An explicit `-c model_catalog_json=...` on the command line always wins, even when
+        `~/.codex/config.toml` names the Desktop relay catalog, the system config.toml names a
+        stale machine catalog, or the caller includes spaces around `=`."""
+        launches, app_catalog = self._launch_with_static_catalog(tmp_path, monkeypatch)
+        if reason == "relay":
+            relay_catalog = app_catalog.with_name("codex-model-catalog-desktop-relay.json")
+            codex.user_mcp_config_path().write_text(
+                f"model_catalog_json = {json.dumps(str(relay_catalog))}\n", encoding="utf-8"
+            )
+        elif reason == "stale-machine":
+            machine_catalog = tmp_path / "etc-codex" / "ug-model-catalog.json"
+            machine_catalog.parent.mkdir()
+            machine_catalog.write_text(
+                json.dumps({"models": [{"slug": "gpt-4", "visibility": "list"}]}),
+                encoding="utf-8",
+            )
+            (tmp_path / "etc-codex" / "config.toml").write_text(
+                f"model_catalog_json = {json.dumps(str(machine_catalog))}\n", encoding="utf-8"
+            )
+
+        flag = (
+            'model_catalog_json = "/tmp/caller.json"'
+            if reason == "spaced-key"
+            else 'model_catalog_json="/tmp/caller.json"'
+        )
+        codex.launch({"workspace": WS}, ["-c", flag], options=LaunchOptions())
+
+        assert f"model_catalog_json={json.dumps(str(app_catalog))}" not in launches[0]
+        assert flag in launches[0]
 
     def test_provider_discovery_uses_authoritative_catalog(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
@@ -1395,6 +1635,10 @@ class TestCodexLaunch:
         )
 
         assert 'model="gpt-primary"' in launches[0]
+        # The launch-only catalog pin picks the start model, never a reported default.
+        assert not any(
+            arg.startswith("responses_api_metadata.default_model=") for arg in launches[0]
+        )
 
     @pytest.mark.parametrize("model_args", [["--model", "gpt-chosen"], ["-m", "gpt-chosen"]])
     def test_provider_does_not_override_user_model(self, tmp_path, monkeypatch, model_args):
@@ -2314,14 +2558,16 @@ class TestCodexManagedConfig:
     def _patch(self, tmp_path, monkeypatch):
         config_path = tmp_path / ".codex" / "ucode.config.toml"
         managed_path = tmp_path / "etc-codex" / "managed_config.toml"
+        system_path = tmp_path / "etc-codex" / "config.toml"
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", config_path)
         monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "codex-ucode-config.backup.toml")
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.134.0")
         monkeypatch.setattr(codex, "save_state", lambda state: None)
         monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
-        # Deterministic managed path + a mocked sudo writer that writes straight to disk, so the test
-        # can read the TOML back and NO real sudo/`/etc` write ever happens.
+        # Deterministic managed + system paths + a mocked sudo writer that writes straight to
+        # disk, so the test can read the TOML back and NO real sudo/`/etc` write ever happens.
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        monkeypatch.setattr(codex, "codex_system_config_path", lambda: system_path)
 
         def fake_write_managed(path, text, **kwargs):
             Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -2336,6 +2582,10 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(managed_files, "managed_writes_allowed", lambda **kwargs: True)
         return config_path, managed_path
 
+    def _system_config_path(self, managed_path):
+        """The machine-wide config.toml this class's catalog tests reconcile."""
+        return managed_path.with_name("config.toml")
+
     def test_writes_managed_config_by_default(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         state = {"workspace": WS, "codex_models": ["gpt-5"]}
@@ -2347,12 +2597,13 @@ class TestCodexManagedConfig:
         assert "Databricks" in doc["model_providers"]
         assert read_toml_safe(config_path)["model_provider"] == "Databricks"
 
-    def test_global_flag_writes_only_managed_config(self, tmp_path, monkeypatch):
+    def test_global_flag_writes_only_machine_wide_files(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         desktop: list = []
         monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a: desktop.append(a))
         monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **k: desktop.append(a))
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
         managed_files.set_machine_wide_only(True)
         state = {"workspace": WS, "codex_models": ["gpt-5"], "codex_static_models": ["gpt-5"]}
 
@@ -2360,7 +2611,8 @@ class TestCodexManagedConfig:
 
         managed = read_toml_safe(managed_path)
         assert managed["model_provider"] == "Databricks"
-        assert managed["model_catalog_json"] == str(catalog_path)
+        assert "model_catalog_json" not in managed
+        assert read_toml_safe(system_path) == {"model_catalog_json": str(catalog_path)}
         assert json.loads(catalog_path.read_text()) == self.CATALOG
         assert not config_path.exists()
         assert not codex.CODEX_MODEL_CATALOG_PATH.exists()
@@ -2385,18 +2637,272 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(managed_files, "reconcile_privileged_files", fake_privileged)
         return managed_path.parent / codex.MANAGED_MODEL_CATALOG_NAME
 
-    def test_static_list_is_enforced_through_managed_catalog(self, tmp_path, monkeypatch):
+    def test_static_list_is_enforced_through_the_system_config(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        assert read_toml_safe(system_path)["model_catalog_json"] == str(catalog_path)
+        assert json.loads(catalog_path.read_text()) == self.CATALOG
+        # The managed lock file no longer carries the catalog reference.
+        assert "model_catalog_json" not in read_toml_safe(managed_path)
+        # The per-user reference stays as the fallback when the system file can't be written.
+        assert read_toml_safe(config_path)["model_catalog_json"] == str(
+            codex.CODEX_MODEL_CATALOG_PATH
+        )
+
+    def test_an_older_ugs_reference_is_removed_from_the_lock_file(self, tmp_path, monkeypatch):
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        catalog_path = self._managed_catalog(managed_path)
+        system_path = self._system_config_path(managed_path)
+        # An older ug named its catalog in the managed lock file, where nothing could override it.
+        managed_path.parent.mkdir(parents=True, exist_ok=True)
+        managed_path.write_text(f"model_catalog_json = {json.dumps(str(catalog_path))}\n")
+        catalog_path.write_text(json.dumps(self.CATALOG), encoding="utf-8")
+
+        # If system config.toml publication is denied during explicit configure, the legacy lock
+        # reference and original catalog must remain intact and usable.
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        with monkeypatch.context() as failing:
+            failing.setattr(
+                managed_files,
+                "_privileged_replace",
+                lambda path, text: (_ for _ in ()).throw(PermissionError("denied")),
+            )
+            with pytest.raises(managed_files.ManagedFileWriteUnavailable):
+                codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        assert read_toml_safe(managed_path)["model_catalog_json"] == str(catalog_path)
+        assert json.loads(catalog_path.read_text(encoding="utf-8")) == self.CATALOG
+        assert not system_path.exists()
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        assert "model_catalog_json" not in read_toml_safe(managed_path)
+        assert read_toml_safe(system_path)["model_catalog_json"] == str(catalog_path)
+
+    def _managed_catalog(self, managed_path):
+        """ug's machine-wide catalog beside the system config.toml this class reconciles."""
+        return self._system_config_path(managed_path).with_name(codex.MANAGED_MODEL_CATALOG_NAME)
+
+    def test_headless_launch_still_clears_a_legacy_catalog_reference(self, tmp_path, monkeypatch):
+        """Without a terminal, an upgraded launch reconfigure must still clear the legacy
+        reference from the lock file when the static list goes (dropped, or a provider or UC
+        location discovers its own), or provider and UC launches reject the file before model
+        discovery runs."""
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        catalog_path = self._managed_catalog(managed_path)
+        managed_path.parent.mkdir(parents=True, exist_ok=True)
+        managed_path.write_text(f"model_catalog_json = {json.dumps(str(catalog_path))}\n")
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda: False)
+
+        codex.write_tool_config({"workspace": WS})
+
+        assert "model_catalog_json" not in read_toml_safe(managed_path)
+
+    def test_headless_launch_keeps_the_legacy_lock_until_the_system_config_exists(
+        self, tmp_path, monkeypatch
+    ):
+        """A headless launch can't create the system config.toml, so it must leave the legacy
+        lock reference alone — clearing it would orphan the catalog and drop the Codex app from
+        the static list until an explicit configure migrates it."""
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        catalog_path = self._managed_catalog(managed_path)
+        system_path = self._system_config_path(managed_path)
+        managed_path.parent.mkdir(parents=True, exist_ok=True)
+        managed_path.write_text(f"model_catalog_json = {json.dumps(str(catalog_path))}\n")
+        catalog_path.write_text(json.dumps(self.CATALOG), encoding="utf-8")
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda: False)
+        assert not system_path.exists()
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        # The lock reference and its catalog stay; the system file stays uncreated.
+        assert read_toml_safe(managed_path)["model_catalog_json"] == str(catalog_path)
+        assert catalog_path.exists()
+        assert not system_path.exists()
+
+        # Even if system config.toml already exists with unrelated keys, an unchanged headless
+        # launch with denied privileged writes keeps the legacy lock instead of failing.
+        system_path.write_text('approval_policy = "on-request"\n', encoding="utf-8")
+        with monkeypatch.context() as denied:
+            denied.setattr(
+                managed_files,
+                "_privileged_replace",
+                lambda path, text: (_ for _ in ()).throw(PermissionError("sudo -n denied")),
+            )
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        assert read_toml_safe(managed_path)["model_catalog_json"] == str(catalog_path)
+        assert "model_catalog_json" not in read_toml_safe(system_path)
+
+        # An interactive configure migrates the reference into the system config.toml.
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        assert "model_catalog_json" not in read_toml_safe(managed_path)
+        assert read_toml_safe(system_path)["model_catalog_json"] == str(catalog_path)
+
+    def test_headless_launch_refreshes_legacy_catalog_when_list_changes(
+        self, tmp_path, monkeypatch
+    ):
+        """When a headless launch keeps the legacy lock because system config.toml does not exist
+        yet and the static model list changes, it still refreshes the legacy catalog companion so
+        users aren't stranded on stale models."""
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        catalog_path = self._managed_catalog(managed_path)
+        system_path = self._system_config_path(managed_path)
+        managed_path.parent.mkdir(parents=True, exist_ok=True)
+        managed_path.write_text(f"model_catalog_json = {json.dumps(str(catalog_path))}\n")
+        catalog_path.write_text(
+            json.dumps({"models": [{"slug": "gpt-4", "visibility": "list"}]}), encoding="utf-8"
+        )
+        monkeypatch.setattr(
+            codex,
+            "managed_writes_allowed",
+            lambda *, repair_existing=False: repair_existing,
+        )
+        monkeypatch.setattr(
+            managed_files,
+            "managed_writes_allowed",
+            lambda *, repair_existing=False: repair_existing,
+        )
+        assert not system_path.exists()
 
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
         assert read_toml_safe(managed_path)["model_catalog_json"] == str(catalog_path)
-        assert json.loads(catalog_path.read_text()) == self.CATALOG
-        # The per-user reference stays as the fallback when the managed file can't be written.
+        assert json.loads(catalog_path.read_text(encoding="utf-8")) == self.CATALOG
+        assert not system_path.exists()
+
+    @pytest.mark.parametrize("failure", ["unreadable", "non-utf8"])
+    def test_headless_launch_survives_unreadable_system_config(
+        self, tmp_path, monkeypatch, capsys, failure
+    ):
+        """A RuntimeError or UnicodeDecodeError reading system config.toml during headless launch
+        must not crash before `_reconcile_system_catalog` warns."""
+        config_path, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
+        system_path.parent.mkdir(parents=True, exist_ok=True)
+        if failure == "non-utf8":
+            system_path.write_bytes(b"\xff\xfe not utf-8")
+        else:
+            system_path.write_text('approval_policy = "on-request"\n', encoding="utf-8")
+            orig_read = codex.read_managed_file
+
+            def fail_system(path):
+                if path == system_path:
+                    raise RuntimeError("permission denied")
+                return orig_read(path)
+
+            monkeypatch.setattr(codex, "read_managed_file", fail_system)
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda: False)
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        assert "Cannot safely update Codex system settings" in capsys.readouterr().err
         assert read_toml_safe(config_path)["model_catalog_json"] == str(
             codex.CODEX_MODEL_CATALOG_PATH
         )
+
+    def test_an_admins_system_reference_is_kept(self, tmp_path, monkeypatch, capsys):
+        """The system config.toml is the admin's overridable default; ug must not clobber a
+        catalog the administrator picked."""
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
+        system_path.parent.mkdir(parents=True, exist_ok=True)
+        system_path.write_text('model_catalog_json = "/admin/catalog.json"\n')
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        assert read_toml_safe(system_path)["model_catalog_json"] == "/admin/catalog.json"
+        assert "Kept the administrator's model_catalog_json" in capsys.readouterr().err
+        assert not self._managed_catalog(managed_path).exists()
+
+    def test_unreadable_system_config_warns_only_outside_explicit_configure(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        config_path, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
+        system_path.parent.mkdir(parents=True, exist_ok=True)
+        system_path.write_text("not [ valid toml", encoding="utf-8")
+
+        # A launch-triggered reconfigure never blocks on a broken admin file.
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        assert "Cannot safely update Codex system settings" in capsys.readouterr().err
+        assert read_toml_safe(config_path)["model_catalog_json"] == str(
+            codex.CODEX_MODEL_CATALOG_PATH
+        )
+
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        # Without a static list to write, an explicit configure warns instead of failing on a
+        # broken admin file it doesn't need to touch.
+        codex.write_tool_config({"workspace": WS})
+        assert "Cannot safely update Codex system settings" in capsys.readouterr().err
+        with pytest.raises(RuntimeError, match="Cannot safely update Codex system settings"):
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+    def test_symlinked_system_config_warns_only_outside_explicit_configure(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        config_path, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
+        system_path.parent.mkdir(parents=True, exist_ok=True)
+        system_path.symlink_to(tmp_path / "elsewhere.toml")
+
+        # A launch-triggered reconfigure never blocks on a symlinked admin file.
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        assert "Cannot safely update Codex system settings" in capsys.readouterr().err
+        assert read_toml_safe(config_path)["model_catalog_json"] == str(
+            codex.CODEX_MODEL_CATALOG_PATH
+        )
+
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        # Without a static list to write, an explicit configure warns instead of failing on a
+        # broken admin file it doesn't need to touch.
+        codex.write_tool_config({"workspace": WS})
+        assert "Cannot safely update Codex system settings" in capsys.readouterr().err
+        with pytest.raises(RuntimeError, match="Cannot safely update Codex system settings"):
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+    def test_non_utf8_system_config_warns_only_outside_explicit_configure(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        config_path, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
+        system_path.parent.mkdir(parents=True, exist_ok=True)
+        system_path.write_bytes(b"\xff\xfe not utf-8")
+
+        # A launch-triggered reconfigure never blocks on a file it cannot decode.
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        assert "Cannot safely update Codex system settings" in capsys.readouterr().err
+        assert read_toml_safe(config_path)["model_catalog_json"] == str(
+            codex.CODEX_MODEL_CATALOG_PATH
+        )
+        assert read_toml_safe(system_path) == {}
+
+        # Reverting with a non-UTF-8 system config does not crash in _remove_managed_catalog.
+        catalog_path = self._managed_catalog(managed_path)
+        catalog_path.write_text(json.dumps(self.CATALOG), encoding="utf-8")
+        codex._remove_managed_catalog()
+        assert catalog_path.exists()
+
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        # Without a static list to write, an explicit configure warns instead of failing on a
+        # broken admin file it doesn't need to touch.
+        codex.write_tool_config({"workspace": WS})
+        assert "Cannot safely update Codex system settings" in capsys.readouterr().err
+        with pytest.raises(RuntimeError, match="Cannot safely update Codex system settings"):
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
     def test_static_catalog_uses_workspace_launch_credentials(self, tmp_path, monkeypatch):
         _, managed_path = self._patch(tmp_path, monkeypatch)
@@ -2427,6 +2933,7 @@ class TestCodexManagedConfig:
     def test_dropping_static_list_removes_managed_catalog(self, tmp_path, monkeypatch, kwargs):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
         # A provider or UC location discovers its own catalog at launch, which ug's would override.
@@ -2435,12 +2942,15 @@ class TestCodexManagedConfig:
             state["codex_static_models"] = ["gpt-5"]
         codex.write_tool_config(state, **kwargs)
 
-        assert "model_catalog_json" not in read_toml_safe(managed_path)
+        assert "model_catalog_json" not in read_toml_safe(system_path)
         assert not catalog_path.exists()
 
-    def test_failed_catalog_write_leaves_managed_file_unreferenced(self, tmp_path, monkeypatch):
+    def test_failed_catalog_write_leaves_the_system_config_unreferenced(
+        self, tmp_path, monkeypatch
+    ):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
         codex.write_tool_config({"workspace": WS})
         managed_text = managed_path.read_text()
 
@@ -2451,20 +2961,34 @@ class TestCodexManagedConfig:
 
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
+        assert not system_path.exists()
         assert managed_path.read_text() == managed_text
         assert not catalog_path.exists()
         assert read_toml_safe(config_path)["model_catalog_json"] == str(
             codex.CODEX_MODEL_CATALOG_PATH
         )
 
+    @pytest.mark.parametrize("starting_state", ["system-config", "legacy-lock"])
     @pytest.mark.parametrize("replacement", [None, {"models": [{"slug": "gpt-6"}]}])
     def test_second_user_revert_restores_catalog_before_reference(
-        self, tmp_path, monkeypatch, replacement
+        self, tmp_path, monkeypatch, starting_state, replacement
     ):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
-        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
-        original_toml = managed_path.read_text()
+        system_path = self._system_config_path(managed_path)
+        if starting_state == "legacy-lock":
+            # Seed a legacy ug deployment where managed_config.toml names the catalog directly.
+            codex.write_tool_config({"workspace": WS})
+            managed_doc = read_toml_safe(managed_path)
+            managed_doc["model_catalog_json"] = str(catalog_path)
+            managed_path.write_text(tomlkit.dumps(managed_doc), encoding="utf-8")
+            catalog_path.write_text(json.dumps(self.CATALOG, indent=2) + "\n", encoding="utf-8")
+            original_managed = managed_path.read_text()
+            original_toml = None
+        else:
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+            original_managed = managed_path.read_text()
+            original_toml = system_path.read_text()
         original_catalog = catalog_path.read_text()
         # A second user starts with their own empty backup history.
         backups = tmp_path / "second-user" / "managed-backups"
@@ -2487,9 +3011,94 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(managed_files, "_privileged_replace", restore_toml)
         codex.revert_managed_config()
 
-        assert managed_path.read_text() == original_toml
+        assert managed_path.read_text() == original_managed
+        if original_toml is None:
+            assert not system_path.exists()
+        else:
+            assert system_path.read_text() == original_toml
         assert catalog_path.read_text() == original_catalog
         assert json.loads((backups / "manifest.json").read_text())["files"] == {}
+
+    def test_windows_unelevated_compatible_configure_and_stale_launch_withdrawal(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """On Windows without elevation: (a) a compatible `ug configure` rerun whose requirements
+        file already matches degrades catalog publication to a warning instead of failing, while
+        first-time setup still requires elevation; (b) an unelevated launch withdrawing a stale
+        system catalog reference warns instead of raising RuntimeError."""
+        from ucode.os_compatibility import system_cross_os
+
+        config_path, managed_dir = self._patch(tmp_path, monkeypatch)
+        req_path = managed_dir.with_name("requirements.toml")
+        system_path = managed_dir.with_name("config.toml")
+        catalog_path = managed_dir.with_name(codex.MANAGED_MODEL_CATALOG_NAME)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: req_path)
+        monkeypatch.setattr(codex, "codex_system_config_path", lambda: system_path)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.WINDOWS)
+        monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.WINDOWS)
+        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **kw: self.CATALOG)
+
+        def write_file(path, text):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+        monkeypatch.setattr(managed_files, "_windows_replace", write_file)
+        monkeypatch.setattr(managed_files, "_privileged_replace", write_file)
+        monkeypatch.setattr(
+            managed_files, "_privileged_remove", lambda path: path.unlink(missing_ok=True)
+        )
+
+        # Seed a compatible requirements.toml as an elevated first-time configure would.
+        monkeypatch.setattr(system_cross_os, "is_admin", lambda: True)
+        codex.write_tool_config({"workspace": WS})
+        assert req_path.exists()
+        assert not system_path.exists()
+
+        # Now run unelevated: denied ProgramData writes raise PermissionError as _windows_replace does.
+        def deny_windows(path, text):
+            raise PermissionError("administrator rights are required")
+
+        monkeypatch.setattr(system_cross_os, "is_admin", lambda: False)
+        monkeypatch.setattr(managed_files, "_windows_replace", deny_windows)
+        monkeypatch.setattr(managed_files, "_privileged_replace", deny_windows)
+        monkeypatch.setattr(
+            managed_files, "managed_writes_allowed", managed_files.managed_writes_allowed
+        )
+        monkeypatch.setattr(codex, "managed_writes_allowed", managed_files.managed_writes_allowed)
+
+        # (a) Compatible unelevated explicit configure rerun succeeds with a warning.
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        managed_files.request_explicit_managed_writes("ug configure")
+        try:
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+            err = capsys.readouterr().err
+            assert "could not be updated" in err
+            assert read_toml_safe(config_path)["model_catalog_json"] == str(
+                codex.CODEX_MODEL_CATALOG_PATH
+            )
+
+            # First-time setup (missing requirements.toml) still requires elevation.
+            req_path.unlink()
+            with pytest.raises(managed_files.ManagedFileWriteUnavailable):
+                codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        finally:
+            managed_files.request_explicit_managed_writes(None)
+
+        # (b) Unelevated launch with compatible requirements and a stale system catalog reference
+        # warns instead of raising plain RuntimeError.
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        monkeypatch.setattr(system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(
+            managed_files, "_privileged_replace", lambda path, text: path.write_text(text)
+        )
+        codex.write_tool_config({"workspace": WS})
+        system_path.write_text(f"model_catalog_json = {json.dumps(str(catalog_path))}\n")
+        catalog_path.write_text(json.dumps(self.CATALOG), encoding="utf-8")
+
+        monkeypatch.setattr(system_cross_os, "is_admin", lambda: False)
+        monkeypatch.setattr(managed_files, "_privileged_replace", deny_windows)
+        codex.write_tool_config({"workspace": WS})
+        assert "could not be updated" in capsys.readouterr().err
 
     @pytest.mark.parametrize(
         "error", [PermissionError("denied"), RuntimeError("verification failed")]
@@ -2497,13 +3106,21 @@ class TestCodexManagedConfig:
     def test_failed_toml_update_rolls_back_catalog(self, tmp_path, monkeypatch, error):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
-        original_toml = managed_path.read_text()
+        # Drift the file away so the next configure must recreate it through the privileged
+        # write; a foreign reference there would be the administrator's to keep.
+        system_path.unlink()
         original_catalog = catalog_path.read_text()
         replacement = {"models": [{"slug": "gpt-6"}]}
         monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **kw: replacement)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
 
-        def fail_toml(*args, **kwargs):
+        def fail_toml(path, text):
+            if path != system_path:
+                Path(path).write_text(text, encoding="utf-8")
+                return
+            # The catalog was written before the reference that names it.
             assert json.loads(catalog_path.read_text()) == replacement
             raise error
 
@@ -2513,20 +3130,27 @@ class TestCodexManagedConfig:
                 {"workspace": WS, "codex_static_models": ["gpt-6"], "codex_default_model": "gpt-6"}
             )
 
-        assert managed_path.read_text() == original_toml
+        assert not system_path.exists()
         assert catalog_path.read_text() == original_catalog
 
     @pytest.mark.parametrize("concurrent_edit", [False, True])
     def test_catalog_rollback_failure_is_reported(self, tmp_path, monkeypatch, concurrent_edit):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
-        original_toml = managed_path.read_text()
+        # Drift the file away so the next configure must recreate it through the privileged
+        # write; a foreign reference there would be the administrator's to keep.
+        system_path.unlink()
         replacement = {"models": [{"slug": "gpt-6"}]}
         external = {"models": [{"slug": "admin-model"}]}
         monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **kw: replacement)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
 
-        def fail_toml(*args):
+        def fail_toml(path, text):
+            if path != system_path:
+                Path(path).write_text(text, encoding="utf-8")
+                return
             if concurrent_edit:
                 catalog_path.write_text(json.dumps(external))
             else:
@@ -2543,7 +3167,7 @@ class TestCodexManagedConfig:
                 {"workspace": WS, "codex_static_models": ["gpt-6"], "codex_default_model": "gpt-6"}
             )
 
-        assert managed_path.read_text() == original_toml
+        assert not system_path.exists()
         assert json.loads(catalog_path.read_text()) == (
             external if concurrent_edit else replacement
         )
@@ -2552,52 +3176,111 @@ class TestCodexManagedConfig:
     def test_failed_revert_retains_backup_and_can_retry(self, tmp_path, monkeypatch, failure):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
-        original_toml = managed_path.read_text()
+        original_toml = system_path.read_text()
         original_catalog = catalog_path.read_text()
+        # A second user starts with their own empty backup history.
         backups = tmp_path / "second-user" / "managed-backups"
         monkeypatch.setattr(managed_files, "MANAGED_BACKUP_DIR", backups)
         monkeypatch.setattr(
             managed_files, "MANAGED_BACKUP_MANIFEST_PATH", backups / "manifest.json"
         )
         codex.write_tool_config({"workspace": WS})
-        without_catalog = managed_path.read_text()
-        manifest = (backups / "manifest.json").read_text()
+        without_catalog = system_path.read_text()
 
         def denied(*args, **kwargs):
             raise PermissionError("revert denied")
 
         with monkeypatch.context() as failing:
-            failing.setattr(
-                managed_files,
-                "reconcile_privileged_files" if failure == "catalog" else "_privileged_replace",
-                denied,
-            )
+            if failure == "catalog":
+                failing.setattr(managed_files, "reconcile_privileged_files", denied)
+            else:
+                failing.setattr(managed_files, "_privileged_replace", denied)
             with pytest.raises(RuntimeError):
                 codex.revert_managed_config()
 
-        assert managed_path.read_text() == without_catalog
+        assert system_path.read_text() == without_catalog
         assert not catalog_path.exists()
-        assert (backups / "manifest.json").read_text() == manifest
+        assert "codex-native-config" in json.loads((backups / "manifest.json").read_text())["files"]
         codex.revert_managed_config()
-        assert managed_path.read_text() == original_toml
+        assert system_path.read_text() == original_toml
         assert catalog_path.read_text() == original_catalog
+        assert json.loads((backups / "manifest.json").read_text())["files"] == {}
+
+    def test_system_catalog_and_native_config_share_one_backup_and_revert_cleanly(
+        self, tmp_path, monkeypatch
+    ):
+        """Both `_reconcile_system_catalog` and `reconcile_codex_native_config` write the system
+        config.toml under `codex-native-config` so revert has one backup record and leaves no empty
+        file behind."""
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
+        monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.LINUX)
+        monkeypatch.setattr(managed_files, "CODEX_SYSTEM_CONFIG_PATH", system_path)
+        monkeypatch.setattr(
+            managed_files,
+            "CODEX_SYSTEM_REQUIREMENTS_PATH",
+            system_path.with_name("requirements.toml"),
+        )
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        from ucode.managed_config import normalize_managed_config
+
+        manifest_data = normalize_managed_config(
+            {
+                "spec_version": 1,
+                "enabled_agents": [
+                    {
+                        "agent": "CODING_AGENT_CODEX",
+                        "config": {
+                            "agent_native_config": {
+                                "codex": {"config": {"approval_policy": "on-request"}}
+                            }
+                        },
+                    }
+                ],
+            }
+        )
+        state = {
+            "workspace": WS,
+            "codex_static_models": ["gpt-5"],
+            "codex_native_config_manifest": manifest_data,
+        }
+
+        codex.write_tool_config(state)
+
+        doc = read_toml_safe(system_path)
+        assert doc["model_catalog_json"] == str(catalog_path)
+        assert doc["approval_policy"] == "on-request"
+        backup_files = json.loads(
+            managed_files.MANAGED_BACKUP_MANIFEST_PATH.read_text(encoding="utf-8")
+        )["files"]
+        assert "codex-native-config" in backup_files
+        assert "codex-system-catalog" not in backup_files
+
+        codex.revert_managed_config()
+        assert not system_path.exists()
+        assert not catalog_path.exists()
 
     def test_failed_first_catalog_install_removes_unreferenced_file(self, tmp_path, monkeypatch):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
         codex.write_tool_config({"workspace": WS})
-        original_toml = managed_path.read_text()
-        monkeypatch.setattr(codex, "explicit_managed_writes", lambda: True)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
 
-        def denied(*args):
+        def denied(path, text):
+            if path != system_path:
+                Path(path).write_text(text, encoding="utf-8")
+                return
             assert catalog_path.exists()
             raise PermissionError("TOML denied")
 
         monkeypatch.setattr(managed_files, "_privileged_replace", denied)
         with pytest.raises(RuntimeError):
             codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
-        assert managed_path.read_text() == original_toml
+        assert not system_path.exists()
         assert not catalog_path.exists()
 
     @pytest.mark.parametrize("existing_reference", [False, True])
@@ -2653,19 +3336,20 @@ class TestCodexManagedConfig:
     ):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
         new_catalog = {"models": [{"slug": "gpt-6", "visibility": "list"}]}
         monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **kw: new_catalog)
-        # No terminal: only a conflict makes the run write the machine-wide files.
+        # No terminal: only a changed model list makes the run write the machine-wide files.
         monkeypatch.setattr(codex, "managed_writes_allowed", lambda: False)
 
         codex.write_tool_config({"workspace": WS, **state}, **kwargs)
 
         if state:
-            assert read_toml_safe(managed_path)["model_catalog_json"] == str(catalog_path)
+            assert read_toml_safe(system_path)["model_catalog_json"] == str(catalog_path)
             assert json.loads(catalog_path.read_text()) == new_catalog
         else:
-            assert "model_catalog_json" not in read_toml_safe(managed_path)
+            assert "model_catalog_json" not in read_toml_safe(system_path)
             assert not catalog_path.exists()
 
     def test_headless_launch_leaves_catalog_with_only_new_metadata(self, tmp_path, monkeypatch):
@@ -2684,11 +3368,12 @@ class TestCodexManagedConfig:
 
         assert json.loads(catalog_path.read_text()) == self.CATALOG
 
-    def test_configure_refreshes_same_slug_managed_catalog_and_preserves_mcp(
+    def test_configure_refreshes_same_slug_catalog_and_preserves_other_keys(
         self, tmp_path, monkeypatch
     ):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
         monkeypatch.setattr(codex, "CODEX_MODEL_CATALOG_PATH", tmp_path / "app-catalog.json")
         previous = {
             "models": [
@@ -2704,7 +3389,7 @@ class TestCodexManagedConfig:
         )
         managed_path.parent.mkdir(parents=True, exist_ok=True)
         catalog_path.write_text(json.dumps(previous), encoding="utf-8")
-        managed_path.write_text(
+        system_path.write_text(
             f"model_catalog_json = {json.dumps(str(catalog_path))}\n"
             '\n[custom]\nkeep = "value"\n'
             '\n[mcp_servers.admin]\nurl = "https://admin.example/mcp"\n',
@@ -2718,10 +3403,10 @@ class TestCodexManagedConfig:
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
         assert json.loads(catalog_path.read_text()) == prepared
-        managed = read_toml_safe(managed_path)
-        assert managed["model_catalog_json"] == str(catalog_path)
-        assert managed["custom"] == {"keep": "value"}
-        assert managed["mcp_servers"]["admin"] == {"url": "https://admin.example/mcp"}
+        system = read_toml_safe(system_path)
+        assert system["model_catalog_json"] == str(catalog_path)
+        assert system["custom"] == {"keep": "value"}
+        assert system["mcp_servers"]["admin"] == {"url": "https://admin.example/mcp"}
 
     def test_global_flag_rejects_relay_legacy_and_missing_managed_file(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)

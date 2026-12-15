@@ -25,10 +25,10 @@ leaves a marker that makes subsequent runs without `--global` leave those files 
 | Claude Code | `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, `/etc/claude-code/managed-settings.json` on Linux, `C:\Program Files\ClaudeCode\managed-settings.json` on Windows | No |
 | Codex | `/etc/codex/requirements.toml` on Linux and macOS, `C:\ProgramData\OpenAI\Codex\requirements.toml` on Windows | No |
 | Codex | `/etc/codex/config.toml` on Linux and macOS, `C:\ProgramData\OpenAI\Codex\config.toml` on Windows | Yes |
-| Codex | `/etc/codex/ug-model-catalog.json` and `/etc/codex/managed_config.toml` (Linux and macOS, only for a static model list) | No |
+| Codex | `/etc/codex/ug-model-catalog.json` on Linux and macOS, `C:\ProgramData\OpenAI\Codex\ug-model-catalog.json` on Windows (only for a static model list, named by `config.toml`) | Yes |
 | Unity Gateway | `/etc/unitygateway/managed-settings.json` on Linux and macOS, `C:\ProgramData\UnityGateway\managed-settings.json` on Windows: the saved agent configuration | — |
 | Unity Gateway | `/etc/unitygateway/agents-state.json` on Linux and macOS, `C:\ProgramData\UnityGateway\agents-state.json` on Windows: the marker file | — |
-| Unity Gateway | The recipe mod's files, in the `ucode-plugins` folder beside the Claude Code managed file: the smart-router recipe rides `CLAUDE_CODE_EXTRA_BODY` from the policy tier | — |
+| Unity Gateway | The recipe mod's files, in the `ucode-plugins` folder beside the Claude Code managed file: it writes the smart-router recipe to `CLAUDE_CODE_EXTRA_BODY` and tags ug's `User-Agent` in `ANTHROPIC_CUSTOM_HEADERS` with Claude's entrypoint | — |
 
 The run builds each agent file from these layers. A later layer replaces an earlier one:
 
@@ -36,8 +36,7 @@ The run builds each agent file from these layers. A later layer replaces an earl
 | --- | --- |
 | `managed-settings.json` | Unity Gateway defaults, `agent_native_settings` and `claude_code.managed_settings`, feature settings, gateway settings |
 | `requirements.toml` | `codex.requirements`, the gateway provider |
-| `config.toml` | `codex.config`, `model` from `default_models.default_model`, `mcp_servers` |
-| `managed_config.toml` | Only `model_catalog_json`, naming `ug-model-catalog.json` |
+| `config.toml` | `codex.config`, `model` from `default_models.default_model`, `mcp_servers`, `model_catalog_json` naming `ug-model-catalog.json` |
 
 While the marker file exists, no other `ug` run writes these files, and other runs read the saved
 agent configuration instead of fetching it.
@@ -47,7 +46,7 @@ agent configuration instead of fetching it.
 | Field | Claude Code | Codex |
 | --- | --- | --- |
 | `default_models` | Each family pin becomes `env.ANTHROPIC_DEFAULT_<FAMILY>_MODEL` | `default_model` becomes `model` in `config.toml` |
-| `models.sources`, `models.model_services` | Becomes `availableModels`, `enforceAvailableModels`, and `modelPicker`. A family with no pin gets the newest model of that family in the list | Becomes `ug-model-catalog.json`, which `managed_config.toml` names, so every user and a bare `codex` get only these models |
+| `models.sources`, `models.model_services` | Becomes `modelPicker` (`availableModels` and `enforceAvailableModels` are not set by default and may be set via native settings). A family with no pin gets the newest model of that family in the list | Becomes `ug-model-catalog.json`, which `config.toml` names as the machine-wide default; developers can override it with `~/.codex/config.toml` or `-c model_catalog_json=...` |
 | `models.unity_catalog_location` | Adds the `Databricks-Model-Service-Parent-Schema` header. Models are resolved per developer by `ug claude` | Resolved per developer by `ug codex` |
 | `models.model_provider_service` | Adds the `Databricks-Model-Provider-Service` header. Family pins become `env.ANTHROPIC_DEFAULT_<FAMILY>_MODEL` | Resolved per developer by `ug codex` |
 | `http_headers` | Added to `env.ANTHROPIC_CUSTOM_HEADERS` | Added to the provider's `http_headers` |
@@ -210,8 +209,6 @@ Check the tables for the `ug` version that your fleet runs.
 | `env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` | Reserved |  | No |  | It would turn off 1-hour prompt caching. |
 | `env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY` | Reserved |  | No |  | `ug claude` sets it per launch when the developer opts in. |
 | `env.ANTHROPIC_MODEL` | Reserved while a feature is on | `smart_routing` | No |  | `ug claude` sets it per launch while smart routing is on. |
-| `availableModels` | Reserved while a feature is on | `models` | Yes |  | Use `models`. Unity Gateway writes it when `models.sources` or `models.model_services` lists the models. |
-| `enforceAvailableModels` | Reserved while a feature is on | `models` | Yes |  | Use `models`. Unity Gateway writes it when `models.sources` or `models.model_services` lists the models. |
 | `modelPicker` | Reserved while a feature is on | `models` | Yes |  | Use `models`. Unity Gateway writes it when `models.sources` or `models.model_services` lists the models. |
 | `env.CLAUDE_CODE_ENABLE_TELEMETRY` | Reserved while a feature is on | `tracing` | Yes |  | Unity Gateway tracing and your own OTEL export can't run together. |
 | `env.CLAUDE_CODE_ENHANCED_TELEMETRY_BETA` | Reserved while a feature is on | `tracing` | Yes |  | Unity Gateway tracing and your own OTEL export can't run together. |
@@ -236,7 +233,7 @@ Check the tables for the `ug` version that your fleet runs.
 | --- | --- | --- | --- | --- | --- |
 | `model_provider` | Reserved |  | Yes |  | Unity Gateway locks the provider to the gateway. |
 | `model_providers` | Reserved |  | Yes |  | Unity Gateway defines the gateway provider. |
-| `model_catalog_json` | Reserved |  | No |  | Use `models.sources`. Unity Gateway names its model catalog in managed_config.toml. |
+| `model_catalog_json` | Reserved |  | No |  | Use `models.sources`. Unity Gateway names its model catalog in config.toml. |
 | `models.new_thread` | Reserved |  | No |  | The default model comes from `default_models.default_model`. |
 | `config_server` | Reserved |  | No |  | It would let another server outrank Unity Gateway's requirements. |
 | `otel.trace_exporter` | Reserved while a feature is on | `tracing` | No |  | It would replace the exporter `ug codex` points at its tracing proxy. |
@@ -251,7 +248,7 @@ Check the tables for the `ug` version that your fleet runs.
 | `model_provider` | Reserved |  | No |  | Unity Gateway sets it in requirements.toml, so a value here has no effect. |
 | `model_providers.Databricks` | Reserved |  | No |  | Unity Gateway sets it in requirements.toml, so a value here has no effect. For a model list containing subscription relay destinations, configure can relax unchanged provider-selection locks ug introduced before the user signs in, retaining gateway authentication, unrelated settings and independently managed policy. |
 | `model` | Reserved |  | Yes |  | The default model comes from `default_models.default_model`. |
-| `model_catalog_json` | Reserved |  | No |  | Use `models.sources`. Unity Gateway names its model catalog in managed_config.toml. |
+| `model_catalog_json` | Reserved |  | Yes |  | Use `models.sources`. Unity Gateway names its model catalog here when the workspace curates models; a developer's own `model_catalog_json` overrides it. |
 | `mcp_servers` | Shared table |  | Yes |  | Unity Gateway writes the Databricks MCP servers from `mcp_servers` in the agent configuration. Your entries with the same names are dropped. |
 
 <!-- END GENERATED OWNERSHIP TABLES -->

@@ -78,6 +78,8 @@ def _spawn_path(controls: Path, thread: str, call: str) -> Path:
 
 def record_spawn(payload: dict, output: dict | None, environment: dict[str, str]) -> None:
     """Retain the hook's actual decision, including a routing bypass, by native call ID."""
+    if _object(_object(output).get("hookSpecificOutput")).get("permissionDecision") == "deny":
+        return
     marker = environment.get(SESSION_ENV_VAR)
     thread = payload.get("agent_id") or payload.get("session_id")
     call = payload.get("tool_use_id")

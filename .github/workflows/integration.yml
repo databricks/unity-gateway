@@ -2,6 +2,33 @@ name: Integration
 
 on:
   workflow_call:
+    secrets:
+      UCODE_TEST_WORKSPACE:
+        required: false
+      DATABRICKS_BEARER:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      CODEX_OAUTH_TOKEN:
+        required: false
+      COPILOT_SEAT_GITHUB_TOKEN:
+        required: false
+      UG_ANTHROPIC_MPS_CLIENT_SECRET:
+        required: false
+      E2E_ADMIN_WORKSPACE:
+        required: false
+      E2E_ADMIN_SP_CLIENT_ID:
+        required: false
+      E2E_ADMIN_SP_CLIENT_SECRET:
+        required: false
+      UG_CUJ_SP_CLIENT_ID:
+        required: false
+      UG_CUJ_SP_CLIENT_SECRET:
+        required: false
+      UG_BUDGET_CUJ_SP_CLIENT_ID:
+        required: false
+      UG_BUDGET_CUJ_SP_CLIENT_SECRET:
+        required: false
     inputs:
       ref:
         description: Commit to test; fork-integration.yml passes the PR head pinned by /integration-test
@@ -56,7 +83,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: integration-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}-${{ github.event_name }}
+  # github.workflow is the caller's name when called, so release runs don't cancel
+  # or get cancelled by direct dispatch runs.
+  group: integration-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}-${{ github.workflow }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 env:
@@ -265,14 +294,18 @@ jobs:
   # have one (docs/flaky-test-quarantine.md).
   cowork:
     name: Cowork
-    # The inner jobs carry their own guards too; this one keeps fork PRs from even
-    # reaching a workflow that inherits every secret.
+    # The inner jobs carry their own guards too; this one keeps fork PRs from
+    # reaching the credentialed workflow.
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     uses: ./.github/workflows/cowork.yml
     with:
       ref: ${{ inputs.ref }}
       claude_version: ${{ inputs.claude_version }}
-    secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow; every Cowork lane needs the workspace and MPS credentials
+    secrets:
+      UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+      DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      UG_ANTHROPIC_MPS_CLIENT_SECRET: ${{ secrets.UG_ANTHROPIC_MPS_CLIENT_SECRET }}
 
   workspace:
     name: Workspace validation
@@ -1125,7 +1158,6 @@ jobs:
       # Every CUJ runner installs from PyPI at once; ride out slow responses instead of failing a shard.
       UV_HTTP_TIMEOUT: "120"
       UV_HTTP_RETRIES: "6"
-      UG_CUJ1_WORKSPACE: ${{ secrets.UG_CUJ1_WORKSPACE }}
       UG_CUJ_SP_CLIENT_ID: ${{ secrets.UG_CUJ_SP_CLIENT_ID }}
       UG_CUJ_SP_CLIENT_SECRET: ${{ secrets.UG_CUJ_SP_CLIENT_SECRET }}
       UG_BUDGET_CUJ_SP_CLIENT_ID: ${{ secrets.UG_BUDGET_CUJ_SP_CLIENT_ID }}

@@ -17,13 +17,26 @@ package is still named `ucode` for compatibility.
 ## Install
 
 ```bash
-uv tool install git+https://github.com/databricks/unity-gateway
+uv tool install unity-gateway
 ug --version
 ug --help
 ```
 
-Behind a TLS-inspection proxy, add `--system-certs` (`--native-tls` on older uv) so uv trusts the
-operating system's certificates; see
+Upgrade later with `ug upgrade` or `uv tool install --reinstall unity-gateway`. If you
+installed from `main` and want to keep tracking it, use `ug upgrade --from-git`;
+plain `ug upgrade` switches the installation to the latest PyPI release — which can be older
+than a `main` build, and behind a cooldown proxy may lag the newest PyPI release.
+
+New releases can take some time to reach environments behind a PyPI proxy with a release
+cooldown (for example Databricks' internal PyPI proxy). To install the newest build from
+`main` instead:
+
+```bash
+uv tool install git+https://github.com/databricks/unity-gateway
+```
+
+Behind a TLS-inspection proxy, add `--system-certs` (`--native-tls` on older uv) to either
+command so uv trusts the operating system's certificates; see
 [TLS certificates behind an inspection proxy](#tls-certificates-behind-an-inspection-proxy).
 
 `--version` reports installed package metadata without loading the CLI. Use
@@ -37,7 +50,7 @@ Reinstall under the new distribution name:
 
 ```bash
 uv tool uninstall ucode
-uv tool install git+https://github.com/databricks/unity-gateway
+uv tool install unity-gateway
 ug --version
 ucode --version
 ug --help
@@ -331,6 +344,15 @@ omitting the flag keeps the saved choice). An explicit `ug configure` then also 
 restores it only if that deny list wasn't edited since. ug never writes the deny to the managed file.
 Relayed launches are unaffected.
 
+### Default-model reporting for Claude Code
+
+A `ug claude` launch sends `default_model` to the gateway, routed or not. It requires the managed
+recipe mod, which bare or `--global` `ug configure` (or a managed run) installs; `--user` and
+`UG_SKIP_OS_SETTINGS=1` runs install no machine-wide files. The field is the session's configured
+default model — the workspace's managed default, else what Claude's own settings files set — absent
+when none resolves, and a `--model` never feeds it. Relayed launches send it too. The resolution
+rules live in [docs/claude-mod.md](docs/claude-mod.md).
+
 ### TLS certificates behind an inspection proxy
 
 `ug`'s own HTTPS requests verify servers against the operating system's trust store (Keychain on
@@ -358,7 +380,7 @@ certificate to list the server-authentication usage); `python` is the way out.
 
 With `os` in effect, `ug upgrade` also has uv read the OS trust store (`UV_SYSTEM_CERTS=1`, and
 `UV_NATIVE_TLS=1` for older uv). The first install runs before `ug` exists, so behind an inspection
-proxy pass it yourself: `uv tool install --system-certs git+https://github.com/databricks/unity-gateway`
+proxy pass it yourself: `uv tool install --system-certs unity-gateway`
 (`--native-tls` on older uv).
 
 Agents and the Databricks CLI are separate programs with their own trust settings. An agent built
@@ -664,8 +686,8 @@ Managed smart routing and `--enable-smart-routing` select `subagent_orch_savings
 With the Auto version and managed Claude smart routing, configure keeps
 `replaceBuiltInOptions=true` on the UG-owned static catalog and serves Auto from
 one row inside it, listed first after Claude's native Default row. The row uses the
-default variant's alias, with its `modelOverrides` mapping and aliases and targets
-in `availableModels`. With the Auto version but no managed routing, configure exposes
+default variant's alias, with its `modelOverrides` mapping and (when an admin sets
+`availableModels`) aliases and targets in `availableModels`. With the Auto version but no managed routing, configure exposes
 Auto through the native custom-model slot. With an explicitly selected non-Auto version,
 configure keeps the ordinary replacement picker.
 
@@ -836,9 +858,16 @@ Existing subagents keep running with their original attribution; new children,
 including descendants spawned by an old child, get the latest state through the
 spawn hook. Repeating the current state leaves session controls unchanged.
 
-Backend attribution uses JSON in `x-codex-turn-metadata`. Every routed launch adds
-`smart_router_recipe_name`; main turns add `smart_router_state` (`on` or `off`),
-except under a routed `ug codex app-server`, which has no interposer.
+Backend attribution uses JSON in `x-codex-turn-metadata`. A `ug codex` launch adds
+`default_model` — the default model set in Codex's settings: the workspace's published
+default, or the `model` key in Codex's config files (managed config, then ug's profile
+file, then the user's `~/.codex/config.toml`). It is fixed at launch as a static `-c`
+entry (a native `/model` switch never rewrites it), and it is absent when no settings
+model exists — a caller's `-m`/`--model`, a `-c model=` override, a `-p` profile and ug's
+own pins never feed it.
+Every routed launch also adds `smart_router_recipe_name`.
+Main turns add `smart_router_state` (`on` or `off`), except under a routed
+`ug codex app-server`, which has no interposer.
 The hook stamps child task names with `__sr_on` or `__sr_off`, which Codex places in
 `agent_name`. Parse only the final path segment: `/root/old__sr_on/new__sr_off`
 means off for that grandchild. A child's marker takes precedence over main state.
@@ -938,20 +967,28 @@ that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 `subagent_orch_savings_v0_blind_subagent_model` preserves blinded subagent routing
 and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. Its revision
 `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` adds routed
-reasoning effort. Codex applies a supported level to its spawned agent. This preset
-hides subagent details, so it does not show the effort on a routing card. Claude
-records the routed level in the decision log but does not apply it.
-An effort set on the call or the spawn still wins over the router's.
+reasoning effort. Before a level is applied, it is checked against the selected model's
+levels and clamps to the nearest one listed; a custom endpoint gets none. Codex applies
+the result to its spawned agent. On the Claude route, levels clamp to `low`, `medium` or
+`high`, so a routed `max` arrives as `high`. This preset hides subagent details, so it
+does not show the effort on a routing card. Claude's legacy hook records the routed level
+without applying it. The native mod applies the routed level whenever the call sets
+no effort of its own and the spawn runs the selected model, replacing an inherited
+effort on any target, GPT included; an effort in the spawned agent's definition
+still wins, because Claude Code applies it. An effort explicitly set on the call
+wins over the router's; unlike the Claude mod, Codex preserves an effort already set on its
+spawn.
 Launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0 ug codex`
 or `ug claude`.
 
 Where a level applies:
 
-- The router can propose only `high` or `max`; any other value leaves the default effort.
+- The router currently proposes only `high` or `max`; other values leave native effort unchanged.
 - Codex spawns send the level only for hosted models listed in the catalog.
-- Claude records `high` as the routed decision. It drops `max` to the model default,
-  because the launch cannot verify Claude's supported levels.
+- Claude's legacy hook records `high` without applying it. The native mod applies
+  the routed level when the call sets no effort of its own and the spawn runs the
+  selected model; a routed `max` arrives as `high` on the Claude route.
 - Cowork never applies the routed effort.
 
 A preset owns the flag at launch, so opting back out means launching the preset
@@ -1101,7 +1138,7 @@ preferences are ignored and their files are left untouched. See the bundled
 
 | Tool | Managed files |
 |------|---------------|
-| Codex | `~/.codex/ucode.config.toml`, shared catalog reference in `~/.codex/config.toml`, `~/.ucode/codex-model-catalog.json`, `/etc/codex/managed_config.toml` and `/etc/codex/ug-model-catalog.json` (Linux and macOS), `C:\ProgramData\OpenAI\Codex\requirements.toml` (Windows, written only from an elevated terminal; enforced by Codex 0.156.0 and later) |
+| Codex | `~/.codex/ucode.config.toml`, shared catalog reference in `~/.codex/config.toml`, `~/.ucode/codex-model-catalog.json`, `/etc/codex/managed_config.toml`, `/etc/codex/config.toml`, and `/etc/codex/ug-model-catalog.json` (Linux and macOS), `C:\ProgramData\OpenAI\Codex\requirements.toml`, `C:\ProgramData\OpenAI\Codex\config.toml`, and `C:\ProgramData\OpenAI\Codex\ug-model-catalog.json` (Windows, written only from an elevated terminal; `requirements.toml` enforced by Codex 0.156.0 and later) |
 | Claude Code | `~/.claude/ucode-settings.json`, `~/.claude.json`, `/etc/claude-code/managed-settings.json` (Linux), `/Library/Application Support/ClaudeCode/managed-settings.json` (macOS), `C:\Program Files\ClaudeCode\managed-settings.json` (Windows, written only from an elevated terminal) |
 | Gemini CLI | `~/.gemini/ucode.env`, `~/.ucode/.gemini-home/.gemini/settings.json` |
 | OpenCode | `~/.ucode/opencode-xdg/opencode/opencode.json`, `~/.ucode/opencode-xdg/opencode/plugin/ucode-auth.js` |
@@ -1233,3 +1270,7 @@ authentication and UC permissions, add this step to your workflow:
 The [setup guide](actions/publish-skills/README.md) includes complete OIDC and OAuth
 workflows, custom folder mappings, sharing permissions, and verification steps.
 Use `@main` for automatic updates or pin a reviewed commit for reproducible runs.
+
+### Cloud Agents (preview)
+
+Run `ug cloud` (Claude by default), `ug cloud claude` or `ug cloud codex` to run the agent in a new Databricks Sandbox while you use your local terminal. Requires Databricks CLI 1.29.0 or newer and OpenSSH; Linux and macOS only. Use `ug cloud resume claude` or `ug cloud resume codex` to return to the last conversation without a picker. See [commands, lifecycle and limits](docs/cloud.md).

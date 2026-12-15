@@ -1362,7 +1362,6 @@ def test_dedicated_cuj_ci_runs_each_discovered_file_on_its_own_runner():
     assert "include: ${{ fromJSON(needs.dedicated-cuj-plan.outputs.cujs) }}" in job
     assert 'pytest --confcutdir=tests/e2e_cuj "tests/e2e_cuj/${{ matrix.test }}"' in job
     assert 'UV_HTTP_TIMEOUT: "120"' in job and 'UV_HTTP_RETRIES: "6"' in job
-    assert "UG_CUJ1_WORKSPACE: ${{ secrets.UG_CUJ1_WORKSPACE }}" in job
     assert '"@github/copilot@$COPILOT_VERSION"' in job
     assert (
         "CODEX_VERSION: ${{ (matrix.test == 'test_cuj4_smart_routing.py' || "
@@ -1641,6 +1640,7 @@ def test_fork_integration_runs_only_authorized_pr_heads():
     assert "CONTRIBUTOR" not in workflow
     assert "only Databricks org members can run integration tests" in reject
     assert "set -euo pipefail" in authorize
+    assert "COMMENT_CREATED_AT: ${{ github.event.comment.created_at }}" in authorize
     assert '[[ "$sha" =~ ^[0-9a-f]{40}$ ]]' in authorize
     assert "state=pending" in authorize
     assert "needs: authorize" in gate
@@ -1672,19 +1672,81 @@ PR_HEAD_JQ = '[.head.sha, (.head.repo.full_name // "")] | @tsv'
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the authorize step runs bash on Linux")
 @pytest.mark.parametrize(
-    ("comment", "head_repo", "accepted", "reason"),
+    ("comment", "head_repo", "pushed_at", "comment_created_at", "accepted", "reason"),
     [
-        ("/integration-test", "fork/unity-gateway", True, ""),
-        (f"/integration-test {HEAD[:7]}", "fork/unity-gateway", True, ""),
-        (f"/integration-test {HEAD}", "fork/unity-gateway", True, ""),
-        ("/integration-test", "databricks/unity-gateway", True, ""),
-        ("/integration-test 1234567", "fork/unity-gateway", False, "the PR head is now 0123456"),
-        ("/integration-test please", "fork/unity-gateway", False, "use `/integration-test`"),
-        ("/integration-test", None, False, "fork repository no longer exists"),
+        ("/integration-test", "fork/unity-gateway", "", "", False, "full 40-character"),
+        (f"/integration-test {HEAD[:7]}", "fork/unity-gateway", "", "", False, "full 40-character"),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "2026-12-05T12:00:00Z",
+            "2026-12-05T12:00:01Z",
+            True,
+            "",
+        ),
+        (f"/integration-test {HEAD}", "databricks/unity-gateway", "", "", True, ""),
+        (
+            f"/integration-test {'1' * 40}",
+            "fork/unity-gateway",
+            "",
+            "",
+            False,
+            "the PR head is now 0123456",
+        ),
+        ("/integration-test please", "fork/unity-gateway", "", "", False, "full 40-character"),
+        (f"/integration-test {HEAD}", None, "", "", False, "fork repository no longer exists"),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "2026-12-05T12:00:02Z",
+            "2026-12-05T12:00:01Z",
+            False,
+            "pushed at or after",
+        ),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "2026-12-05T12:00:01Z",
+            "2026-12-05T12:00:01Z",
+            False,
+            "pushed at or after",
+        ),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "",
+            "2026-12-05T12:00:01Z",
+            False,
+            "could not verify",
+        ),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "2026-12-05T12:00:00Z",
+            "",
+            False,
+            "could not verify",
+        ),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "not-a-timestamp",
+            "2026-12-05T12:00:01Z",
+            False,
+            "could not verify",
+        ),
+        (
+            f"/integration-test {HEAD}",
+            "fork/unity-gateway",
+            "api-error",
+            "2026-12-05T12:00:01Z",
+            False,
+            "could not read",
+        ),
     ],
 )
-def test_fork_integration_authorize_pins_the_pr_head_or_the_reviewed_commit(
-    tmp_path, comment, head_repo, accepted, reason
+def test_fork_integration_authorize_requires_the_full_reviewed_head(
+    tmp_path, comment, head_repo, pushed_at, comment_created_at, accepted, reason
 ):
     workflow = _workflow("fork-integration.yml")
     authorize = workflow.split("\n  authorize:\n", 1)[1].split("\n  reject:\n", 1)[0]
@@ -1693,12 +1755,16 @@ def test_fork_integration_authorize_pins_the_pr_head_or_the_reviewed_commit(
     bin_dir.mkdir()
     # What real gh prints for that query; any other --jq expression gets no output and is refused.
     (tmp_path / "pr.tsv").write_text(f"{HEAD}\t{head_repo or ''}\n")
+    (tmp_path / "pushed-at").write_text(pushed_at)
     fake_gh = bin_dir / "gh"
     fake_gh.write_text(
         "#!/bin/sh\n"
         f'echo "$*" >> "{tmp_path}/calls"\n'
         f"case \"$*\" in 'api repos/databricks/unity-gateway/pulls/7 --jq {PR_HEAD_JQ}')"
-        f' cat "{tmp_path}/pr.tsv";; esac\n'
+        f' cat "{tmp_path}/pr.tsv";;\n'
+        "'api repos/fork/unity-gateway --jq .pushed_at // \"\"')\n"
+        f' [ "$(cat "{tmp_path}/pushed-at")" != api-error ] || exit 1\n'
+        f' cat "{tmp_path}/pushed-at";; esac\n'
     )
     fake_gh.chmod(0o755)
     output = tmp_path / "github-output"
@@ -1711,6 +1777,7 @@ def test_fork_integration_authorize_pins_the_pr_head_or_the_reviewed_commit(
             "PR_NUMBER": "7",
             "COMMENT_ID": "99",
             "COMMENT_BODY": comment,
+            "COMMENT_CREATED_AT": comment_created_at,
             "RUN_URL": "https://example/run",
         },
         capture_output=True,
@@ -5311,3 +5378,125 @@ def test_staging_cowork_build_isolation_uses_transferred_windows_wheels():
     assert "'--no-deps', '--no-index', '--find-links'" in cached
     assert "(Join-Path $runtime 'build-wheels')" in cached
     assert "--no-build-isolation" not in installer
+
+
+def test_release_creates_the_tag_atomically_at_the_tested_commit():
+    # `gh release create` silently reuses an existing tag and ignores --target, so
+    # a tag pushed mid-CI would release a different commit. The tag must be looked
+    # up and created explicitly via the API (which fails on an existing ref) before
+    # the release, and gh must be told to verify it instead of creating it. Same-SHA
+    # skip paths make re-running failed jobs safe.
+    job = _workflow("release.yml").split("\n  github-release:\n", 1)[1]
+    lookup = job.index("git/ref/tags/")
+    creation = job.index("git/refs")
+    release_create = job.index("gh release create")
+    assert lookup < creation < release_create
+    assert '-f sha="$GITHUB_SHA"' in job
+    assert "--verify-tag" in job
+    assert "--target" not in job
+    assert "skipping creation" in job
+    assert "gh release view" in job
+    assert "not the tested commit" in job
+
+
+def test_integration_concurrency_group_separates_reusable_workflow_callers():
+    # github.workflow is the caller's workflow name when integration.yml is called
+    # as a reusable workflow (ci.yml, fork-integration.yml, release.yml), so called
+    # runs get their own group and can't cancel or be cancelled by a direct
+    # workflow_dispatch of integration.yml on the same ref.
+    concurrency = (
+        _workflow("integration.yml").split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]
+    )
+    assert (
+        "group: integration-${{ github.event.pull_request.number "
+        "|| github.event.issue.number || github.ref }}-${{ github.workflow }}"
+        "-${{ github.event_name }}" in concurrency
+    )
+    assert "cancel-in-progress: ${{ github.event_name != 'schedule' }}" in concurrency
+
+
+def test_pyproject_renders_prerelease_stages_in_built_versions():
+    # A pre-release tag (e.g. v0.2.2rc1) must not build as the final version: the
+    # format-jinja template renders the PEP 440 stage + revision in both the
+    # tagged (distance 0) and the off-tag local-segment branches.
+    pyproject = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text()
+    format_jinja = re.search(r'(?m)^format-jinja = "(.*)"$', pyproject).group(1)
+    stage_render = "{% if stage in ['a', 'b', 'rc'] %}{{ stage }}{{ revision }}{% endif %}"
+    assert format_jinja.count(stage_render) == 2
+    assert format_jinja.index(stage_render) < format_jinja.index("+{{ distance }}")
+
+
+def test_macos_cleanup_bounds_preserve_setup_allowance_and_quarantine_outcomes():
+    job = _cowork_jobs()["cowork-inference-macos"]
+    ceilings = {
+        "Verify and finish the shared Desktop session": 3,
+        "Stop desktop processes": 2,
+        "Restore Cowork MCP policy": 2,
+        "Revoke the Desktop PAT": 2,
+        "Upload Cowork inference evidence": 3,
+    }
+    for name, ceiling in ceilings.items():
+        step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
+        assert f"timeout-minutes: {ceiling}\n" in step
+        assert "if: always()" in step
+    finalizer = job.split("      - name: Verify and finish the shared Desktop session\n", 1)[
+        1
+    ].split("      - name: ", 1)[0]
+    assert "continue-on-error" not in finalizer
+    for capability in ("file", "skill", "routing-on", "routing-off", "mcp"):
+        assert (
+            f"inputs.strict != true && steps.quarantine.outputs.{capability} == 'true' && steps.cowork-{capability}.outcome == 'failure'"
+            in finalizer
+        )
+        assert f"id: cowork-{capability}\n" in job
+    assert "steps.cowork-stop.outcome" in job
+    previous = {
+        "databricks": 340,
+        "anthropic-relay": 230,
+        "databricks-gpt": 130,
+        "databricks-oss": 130,
+    }
+    for source in _cowork_input_default("macos_sources"):
+        assert source["timeout"] >= previous[source["id"]] + sum(ceilings.values())
+
+
+def test_release_api_jobs_run_on_the_protected_runner_group():
+    # The GitHub API is IP-allowlisted for the org, so the validate and
+    # github-release jobs must run on the protected runner pool; hosted runners
+    # get HTTP 403. The build job only builds and stays on hosted runners.
+    release = _workflow("release.yml")
+    validate = release.split("\n  validate:\n", 1)[1].split("\n  ci:\n", 1)[0]
+    release_job = release.split("\n  github-release:\n", 1)[1]
+    for job in (validate, release_job):
+        assert "group: databricks-protected-runner-group\n" in job
+        assert "labels: linux-ubuntu-latest\n" in job
+    build = release.split("\n  build:\n", 1)[1].split("\n  github-release:\n", 1)[0]
+    assert "runs-on: ubuntu-latest" in build
+    assert "databricks-protected-runner-group" not in build
+
+
+def test_release_schedule_auto_bumps_the_patch_version():
+    # The scheduled weekday run is the only auto-bump path: it bumps the patch of
+    # the newest stable tag and skips itself when ANY v* tag (stable or
+    # pre-release, annotated included) already points at the dispatched commit.
+    # Manual dispatch requires an explicit version. Downstream jobs read the
+    # resolved version from validate's outputs and all stay off when skipped.
+    release = _workflow("release.yml")
+    trigger = release.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+    assert "cron: '0 15 * * 1-5'" in trigger
+    assert "required: true" in trigger
+    assert "required: false" not in trigger
+    validate = release.split("\n  validate:\n", 1)[1].split("\n  ci:\n", 1)[0]
+    assert "version: ${{ steps.resolve.outputs.version }}" in validate
+    assert "skip: ${{ steps.resolve.outputs.skip }}" in validate
+    assert '[ "$EVENT_NAME" != schedule ] && [ -z "$VERSION_INPUT" ]' in validate
+    assert "the scheduled run bumps the patch automatically" in validate
+    assert "refs/tags/v*) ;; *) continue ;; esac" in validate  # skip scan: any v* tag
+    assert "set -euo pipefail" in validate
+    rest = release.split("\n  validate:\n", 1)[1]
+    for name, version_expected in (("ci:", False), ("build:", True), ("github-release:", True)):
+        job = re.split(r"\n  [a-z][a-z0-9-]*:\n", rest.split(f"\n  {name}", 1)[1], maxsplit=1)[0]
+        assert "if: needs.validate.outputs.skip != 'true'" in job
+        assert ("needs.validate.outputs.version" in job) is version_expected
+        assert "inputs.version" not in job
+    assert release.count("inputs.version") == 1  # only validate's VERSION_INPUT env

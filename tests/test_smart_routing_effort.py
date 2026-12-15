@@ -8,7 +8,14 @@ import json
 import pytest
 
 from ucode.constants import ENABLE_SMART_ROUTING_EFFORT_ENV_VAR
-from ucode.smart_routing import codex_interposer, codex_routing, routing, session_log, v2
+from ucode.smart_routing import (
+    codex_interposer,
+    codex_routing,
+    routing,
+    session_env,
+    session_log,
+    v2,
+)
 
 WS = "https://example.com"
 MODELS = [("system.ai.claude-opus-4-8", "claude")]
@@ -43,8 +50,10 @@ def _select(monkeypatch, params, *, gate_on=True):
 
 @pytest.fixture(autouse=True)
 def _isolate_effort_env(monkeypatch):
-    """Effort is opt-in; an inherited flag value must not skew these tests."""
+    """Effort is opt-in; level lookups read no session or host Codex catalog."""
     monkeypatch.delenv(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, raising=False)
+    monkeypatch.delenv(session_env.SESSION_ENV_VAR, raising=False)
+    monkeypatch.setattr("ucode.codex_config.custom_catalog_path", lambda: None)
 
 
 def _spawn_payload(tool_input):
@@ -126,14 +135,14 @@ class TestCodexSpawnToolEffort:
         assert output["hookSpecificOutput"]["updatedInput"]["reasoning_effort"] == "low"
         assert "Effort" not in output["systemMessage"]
 
-    def test_unlisted_gpt5_spawn_sends_no_effort(self, monkeypatch):
-        # The spawn hook cannot verify levels for a model the catalog does not list,
-        # so the child keeps the model's own default and the notice claims no effort.
+    def test_unlisted_gpt5_spawn_clamps_max_to_the_fallback_levels(self, monkeypatch):
+        # A gateway GPT model the catalog does not list takes Codex's fallback
+        # levels, so a routed `max` clamps to `high` and the notice claims it.
         output = self._route(
             monkeypatch, "max", {"task_name": "t", "message": "do it"}, show_notice=True
         )
-        assert "reasoning_effort" not in output["hookSpecificOutput"]["updatedInput"]
-        assert "Effort" not in output["systemMessage"]
+        assert output["hookSpecificOutput"]["updatedInput"]["reasoning_effort"] == "high"
+        assert "Effort : high" in output["systemMessage"]
 
     @pytest.mark.parametrize(
         ("model", "expected"),
@@ -141,13 +150,21 @@ class TestCodexSpawnToolEffort:
             # Hosted models keep the router's native level: GLM/Kimi take `max`
             # without `xhigh`, and DeepSeek takes both, so nothing maps to xhigh.
             ("system.ai.glm-5-2", "max"),
+            ("system.ai.glm-5-2-fast", "max"),
             ("system.ai.glm-5-3", "max"),
+            ("system.ai.glm-5-3-datadog", "max"),
             ("system.ai.glm-5-3-flash", "max"),
+            ("system.ai.glm-5-3-flash-fast", "max"),
             ("system.ai.kimi-k3", "max"),
+            ("system.ai.kimi-k3-1-pro", "max"),
+            ("system.ai.kimi-k3.1-pro", "max"),
+            ("system.ai.databricks-kimi-k3-1-pro-fast", "max"),
             ("system.ai.deepseek-v4-1-flash", "max"),
             ("system.ai.deepseek-v4-1-flash-1017", "max"),
-            # A GPT-5+ model the catalog does not list gets no effort on the spawn.
-            ("system.ai.gpt-5-6-luna", None),
+            ("system.ai.databricks-deepseek-v4-1-flash-1017-fast", "max"),
+            # A GPT-5+ model the catalog does not list takes the GPT fallback
+            # levels, so a routed `max` clamps to `high`.
+            ("system.ai.gpt-5-6-luna", "high"),
         ],
     )
     def test_max_keeps_native_hosted_levels(self, monkeypatch, model, expected):
@@ -163,10 +180,14 @@ class TestCodexSpawnToolEffort:
             ("system.ai.my-custom-model", "max"),
             ("system.ai.my-custom-model", "high"),
             ("system.ai.gpt-4o", "max"),
+            ("custom.schema.kimi-k3", "max"),
+            ("kimi-k3.prod.custom", "max"),
+            ("eu/kimi-k3", "max"),
+            ("system.ai.kimi-k30", "max"),
         ],
     )
     def test_codex_effort_skips_models_without_reasoning(self, model, effort):
-        assert routing.codex_effort_level(effort, model) is None
+        assert routing.routed_effort_level(effort, model) is None
 
     def test_no_effort_key_without_router_effort(self, monkeypatch):
         output = self._route(monkeypatch, None, {"task_name": "t", "message": "do it"})
@@ -190,11 +211,11 @@ class TestClaudeSubagentEffort:
         output = self._route(monkeypatch, "high", {"prompt": "task"}, hook_output=False)
         assert output["effort"] == "high"
 
-    def test_claude_max_falls_back_to_the_model_default(self, monkeypatch):
-        # Nothing at launch lists the routed Claude model's levels, so max cannot be
-        # verified: the child keeps the model's default and no effort is claimed.
+    def test_routed_max_clamps_to_high_on_claude(self, monkeypatch):
+        # Claude Code's routed spawns are only proven on low, medium and high, so
+        # the record carries the clamped level the mod forwards.
         output = self._route(monkeypatch, "max", {"prompt": "task"}, hook_output=False)
-        assert "effort" not in output
+        assert output["effort"] == "high"
 
     def test_plain_output_without_effort_is_unchanged(self, monkeypatch):
         output = self._route(monkeypatch, None, {"prompt": "task"}, hook_output=False)

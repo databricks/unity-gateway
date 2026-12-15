@@ -77,8 +77,22 @@ PREFIX=/usr/local/unity-gateway
 NODE_VERSION=22.23.5
 NODE_SHA256_X64=c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1
 NODE_SHA256_ARM64=8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdba3
+# ug release: latest PyPI release by default. Production fleets should pin a
+# version with UG_VERSION (e.g. 0.2.3): releases ship daily and this installs
+# as root. UG_REF installs a git ref (tag or commit) instead.
 UG_REPO=https://github.com/databricks/unity-gateway
-UG_REF="${UG_REF:-main}"
+UG_VERSION="${UG_VERSION:-}"
+UG_REF="${UG_REF:-}"
+if [ -n "$UG_VERSION" ] && [ -n "$UG_REF" ]; then
+  echo "Set either UG_VERSION or UG_REF, not both." >&2
+  exit 1
+fi
+if [ -n "$UG_VERSION" ] && \
+  ! [[ "$UG_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]; then
+  echo "UG_VERSION '$UG_VERSION' is not a release or pre-release version " >&2
+  echo "(e.g. 0.2.3, 0.2.3rc1)." >&2
+  exit 1
+fi
 UV_URL=https://astral.sh/uv/install.sh
 CLI_URL=https://raw.githubusercontent.com
 CLI_URL="$CLI_URL/databricks/setup-cli/main/install.sh"
@@ -93,11 +107,15 @@ export UV_PYTHON_PREFERENCE=only-managed
 export npm_config_prefix=/usr/local
 mkdir -p /usr/local/bin
 
-# Get ug from git; python3 reads the JSON responses below
+# python3 reads the JSON responses below; git is only needed for the git install
+# path (UG_REF).
 missing=()
-for cmd in curl git python3 tar unzip; do
+for cmd in curl python3 tar unzip; do
   command -v "$cmd" >/dev/null || missing+=("$cmd")
 done
+if [ -n "$UG_REF" ]; then
+  command -v git >/dev/null || missing+=("git")
+fi
 if [ "${#missing[@]}" -gt 0 ]; then
   if command -v apt-get >/dev/null; then
     apt-get update -qq
@@ -114,7 +132,18 @@ if ! command -v uv >/dev/null; then
   curl -LsSf "$UV_URL" \
     | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
 fi
-uv tool install --force "git+$UG_REPO@$UG_REF"
+if [ -n "$UG_REF" ]; then
+  uv tool install --force --reinstall "git+$UG_REPO@$UG_REF"
+elif [ -n "$UG_VERSION" ]; then
+  uv tool install --force --reinstall "unity-gateway==$UG_VERSION"
+else
+  uv tool install --force --reinstall unity-gateway
+fi
+
+# Log the resolved installed version so fleet logs show it on every OS. Never
+# fails provisioning over a parse problem.
+ug_version_output="$(ug --version 2>/dev/null || true)"
+echo "Installed Unity Gateway version: ${ug_version_output:-unknown}"
 
 if [ ! -x /usr/local/bin/databricks ]; then
   curl -fsSL "$CLI_URL" | sh

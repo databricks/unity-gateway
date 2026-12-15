@@ -30,26 +30,45 @@ def quarantine_path() -> str | None:
     return str(Path(temp) / "quarantine" / "quarantine.json") if temp else None
 
 
-def load_quarantine(path: str | None) -> dict[str, str]:
-    """Map test_id -> reason. Any problem with the file yields an empty mapping.
-
-    Deliberately a copy of the plugin's loader in tests/quarantine.py: importing that
-    module would pull pytest into the Cowork runners' bare setup-python environment.
-    """
+def load_quarantine_status(path: str | None) -> tuple[dict[str, str], str]:
     if not path:
-        return {}
+        return {}, "unavailable"
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-        return {
-            entry["test_id"]: str(entry.get("reason") or REASON_DEFAULT) for entry in data["tests"]
-        }
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
+    except OSError:
+        return {}, "unavailable"
+    except ValueError:
+        return {}, "invalid"
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("tests"), list)
+        or any(
+            not isinstance(entry, dict) or not isinstance(entry.get("test_id"), str)
+            for entry in data["tests"]
+        )
+    ):
+        return {}, "invalid"
+    reasons = {
+        entry["test_id"]: str(entry.get("reason") or REASON_DEFAULT) for entry in data["tests"]
+    }
+    return reasons, "loaded" if reasons else "loaded_empty"
+
+
+def load_quarantine(path: str | None) -> dict[str, str]:
+    return load_quarantine_status(path)[0]
 
 
 def main(argv: list[str]) -> int:
-    reasons = load_quarantine(quarantine_path())
-    lines = []
+    reasons, status = load_quarantine_status(quarantine_path())
+    if status in {"unavailable", "invalid"}:
+        print(
+            f"::warning::Cowork quarantine list {status}; checks run without quarantine softening"
+        )
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as stream:
+            stream.write(f"Cowork quarantine list: `{status}`\n")
+    lines = [f"list-status={status}"]
     for pair in argv:
         output, separator, ids = pair.partition("=")
         # A `+`-joined id list makes one any-of flag (the strict-mode routing bootstrap:
