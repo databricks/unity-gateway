@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 from unittest.mock import Mock
@@ -503,6 +504,30 @@ def test_expiring_token_falls_back_fast_when_auth_lock_is_held(cli, monkeypatch,
     assert token == "still-valid-token"
     assert elapsed < 2
     assert len(calls) == 1
+
+
+def test_expired_token_waits_for_auth_lock_held_by_another_helper(cli, monkeypatch, tmp_path):
+    lock_path = tmp_path / "auth.lock"
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", lock_path)
+    monkeypatch.setattr(desktop_auth, "_PROACTIVE_REFRESH_LOCK_WAIT_SECONDS", 0.1)
+
+    def run(argv, **kwargs):
+        if "--force-refresh" in argv:
+            return _result(token="refreshed-token", expiry=_iso_offset(3600))
+        return _result(token="expired-token", expiry=_iso_offset(-10))
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    with lock_path.open("a+b") as other_helper_lock:
+        desktop_auth.acquire_exclusive_file_lock(other_helper_lock, timeout=0)
+        releaser = threading.Timer(0.5, desktop_auth.release_file_lock, args=(other_helper_lock,))
+        releaser.start()
+        try:
+            token = desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE)
+        finally:
+            releaser.join()
+
+    assert token == "refreshed-token"
 
 
 def test_failed_force_refresh_raises_when_cached_token_expires_during_refresh(

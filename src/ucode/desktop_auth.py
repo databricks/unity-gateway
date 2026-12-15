@@ -370,8 +370,12 @@ def _refresh_expiring_token(
     assert fetched.expires_at is not None
     best_token, best_expires_at = fetched.token, fetched.expires_at
     try:
-        lock_wait = min(
-            _PROACTIVE_REFRESH_LOCK_WAIT_SECONDS, max(0.0, best_expires_at - time.time())
+        # An already-expired token leaves nothing to fall back to, so wait the full budget.
+        remaining = best_expires_at - time.time()
+        lock_wait = (
+            min(_PROACTIVE_REFRESH_LOCK_WAIT_SECONDS, remaining)
+            if remaining > 0
+            else _HELPER_BUDGET_SECONDS
         )
         with _auth_lock(deadline, max_wait=lock_wait):
             rechecked = _fetch_token(
