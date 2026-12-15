@@ -7576,7 +7576,10 @@ def _configure_tls_trust_store(requested: str) -> None:
 def main() -> None:
     # `python -m ucode.cli` wrappers (Desktop MDM, the smart-router skill) skip the entry point.
     tls.apply()
-    app()
+    if sys.argv[1:2] == ["codex-router-hook"]:
+        app(windows_expand_args=False)
+    else:
+        app()
 
 
 if __name__ == "__main__":
