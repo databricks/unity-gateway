@@ -1579,6 +1579,12 @@ class TestGlobalCli:
         self, monkeypatch, writes, global_cli, agent, dry_run, reason
     ):
         written, _ = writes
+        auto_path = claude.managed_settings_path()
+        assert auto_path is not None
+        auto_path.parent.mkdir(parents=True, exist_ok=True)
+        existing_auto = {"modelOverrides": {"ug-auto-old": "main", "admin": "keep"}, "other": True}
+        auto_path.write_text(json.dumps(existing_auto), encoding="utf-8")
+
         config = {"models": {"model_provider_service": "main.relay.sub"}}
         raw = _raw_config(**{f"{agent}_config": config})
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
@@ -1588,11 +1594,16 @@ class TestGlobalCli:
             lambda name, host, token: (None, reason),
         )
         result = _configure("--agents", agent, *(["--dry-run"] if dry_run else []))
-        assert result.exit_code == machine.EXIT_FETCH, result.output
         output = " ".join(result.output.split())
-        assert "Could not check whether" in output
         assert reason in output
         assert written == {}
+        assert json.loads(auto_path.read_text(encoding="utf-8")) == existing_auto
+        if dry_run:
+            assert result.exit_code == 0, result.output
+            assert "A real `ug configure --global` would stop here" in output
+        else:
+            assert result.exit_code == machine.EXIT_FETCH, result.output
+            assert "Could not check whether" in output
 
     @pytest.mark.parametrize("agent", ["claude", "codex"])
     def test_a_non_relayed_provider_service_still_writes(
@@ -1752,20 +1763,37 @@ class TestGlobalCli:
         assert "main.relay.sub" in output
         assert written == {} and global_cli == []
 
-    def test_run_without_token_refuses_real_write_for_provider_service(self, monkeypatch, writes):
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            (None, "no Databricks token is available"),
+            ("/tmp/draft.json", "without `--from-file`"),
+        ],
+        ids=["no-token", "from-file"],
+    )
+    def test_run_without_token_refuses_real_write_for_provider_service(
+        self, monkeypatch, writes, source, expected
+    ):
         written, _ = writes
-        raw = _raw_config(claude_config={"models": {"model_provider_service": "main.relay.sub"}})
+        raw = _raw_config(
+            claude_config={
+                "models": {"model_provider_service": "main.relay.sub"},
+                "default_models": {"default_model": "claude-sonnet-4-5"},
+            }
+        )
         with pytest.raises(machine.ManagedRunError) as exc_info:
             machine.run(
                 key=WS,
                 raw=raw,
                 agents=["claude"],
                 dry_run=False,
+                source=source,
                 token=None,
                 profile=None,
             )
         assert exc_info.value.code == machine.EXIT_FETCH
         assert "main.relay.sub" in str(exc_info.value)
+        assert expected in str(exc_info.value)
         assert written == {}
 
     def test_preview_custom_codex_service_needs_no_credentials(

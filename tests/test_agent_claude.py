@@ -1092,6 +1092,29 @@ class TestRelayBlockingManagedSettings:
         assert claude._reconcile_managed_settings({}, lambda base: base, [], True, []) is False
         assert verified == []
 
+    def test_reconcile_skipped_follows_symlink_and_ignores_unreadable_file(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+        target = tmp_path / "mdm-target.json"
+        target.write_text(json.dumps({"apiKeyHelper": "mdm-helper"}), encoding="utf-8")
+        link = tmp_path / "managed-settings.json"
+        link.symlink_to(target)
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: link)
+        with pytest.raises(RuntimeError, match="Claude subscription relay cannot start"):
+            claude._reconcile_managed_settings({}, lambda base: base, [], True, [])
+
+        # Unreadable / malformed file or broken symlink must not hard-block an opted-out user.
+        bad = tmp_path / "corrupt.json"
+        bad.write_text("{not-json", encoding="utf-8")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: bad)
+        assert claude._reconcile_managed_settings({}, lambda base: base, [], True, []) is False
+
+        broken = tmp_path / "broken-link.json"
+        broken.symlink_to(tmp_path / "does-not-exist.json")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: broken)
+        assert claude._reconcile_managed_settings({}, lambda base: base, [], True, []) is False
+
 
 class TestRenderOverlayOtelTracing:
     def test_otel_tracing_off_by_default(self):

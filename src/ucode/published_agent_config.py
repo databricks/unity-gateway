@@ -1227,7 +1227,7 @@ def run(
     enabled = manifest.get("enabled_agents") or {}
     enabled_agents = [a for a in agents if a in enabled]
     if token is not None:
-        _reject_relayed_services(manifest, enabled_agents, host, token)
+        _reject_relayed_services(manifest, enabled_agents, host, token, dry_run=dry_run)
     else:
         _check_unverified_provider_services(
             manifest, enabled_agents, dry_run=dry_run, source=source
@@ -1253,6 +1253,12 @@ def run(
                 )
             except RuntimeError as exc:
                 raise ManagedRunError(EXIT_FETCH, str(exc)) from exc
+
+    if not dry_run and not claude_agent.auto_configuration_enabled():
+        try:
+            claude_agent.cleanup_auto_configuration()
+        except RuntimeError as exc:
+            raise ManagedRunError(EXIT_WRITE, str(exc)) from exc
 
     try:
         plans = plan_agents(
@@ -1320,7 +1326,9 @@ def run(
     print_report(plans, dry_run=False)
 
 
-def _reject_relayed_services(manifest: dict, agents: list[str], host: str, token: str) -> None:
+def _reject_relayed_services(
+    manifest: dict, agents: list[str], host: str, token: str, *, dry_run: bool = False
+) -> None:
     """Refuse a model provider service that relays a subscription: each developer signs in to it
     through a local proxy, which machine-wide files can't express."""
     seen: set[str] = set()
@@ -1331,6 +1339,12 @@ def _reject_relayed_services(manifest: dict, agents: list[str], host: str, token
         seen.add(service_name)
         service, reason = get_model_provider_service(service_name, host, token)
         if service is None:
+            if dry_run:
+                print_warning(
+                    f"A real `ug configure --global` would stop here: could not check whether "
+                    f"model provider service '{service_name}' relays a subscription: {reason}."
+                )
+                continue
             # A failed read can't prove the service isn't relayed, so fail closed before writing.
             raise ManagedRunError(
                 EXIT_FETCH,
@@ -1363,6 +1377,13 @@ def _check_unverified_provider_services(
             continue
         seen.add(service_name)
         if not dry_run:
+            if source:
+                raise ManagedRunError(
+                    EXIT_FETCH,
+                    f"`--from-file` doesn't sign in, so it can't verify whether model provider "
+                    f"service '{service_name}' relays a subscription. Publish the configuration "
+                    "and run `ug configure --global` without `--from-file`.",
+                )
             raise ManagedRunError(
                 EXIT_FETCH,
                 f"Could not check whether model provider service '{service_name}' relays a "
