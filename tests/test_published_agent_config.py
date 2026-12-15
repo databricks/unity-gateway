@@ -2266,6 +2266,115 @@ def test_published_claude_auto_aliases_follow_exact_version(monkeypatch, enabled
     )
 
 
+def _kilo_manifest(managed_config: dict) -> dict:
+    return _manifest(
+        {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_KILO",
+                    "config": {
+                        "default_models": {"default_model": "system.ai.claude-sonnet-5"},
+                        "agent_native_config": {"kilo": {"managed_config": managed_config}},
+                    },
+                }
+            ]
+        }
+    )
+
+
+class TestOrdinaryKiloNativeConfig:
+    @pytest.fixture(autouse=True)
+    def native_writes(self, monkeypatch):
+        # Keep composition, backup and withdrawal real; replace only the privileged OS write.
+        def replace(path, text):
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+        monkeypatch.setattr(managed_files_mod, "_privileged_replace", replace)
+        monkeypatch.setattr(
+            managed_files_mod, "_privileged_remove", lambda path: path.unlink(missing_ok=True)
+        )
+        monkeypatch.setattr(managed_files_mod, "managed_writes_allowed", lambda **kwargs: True)
+        monkeypatch.setattr(managed_files_mod, "_sudo_may_prompt", lambda: False)
+
+    @staticmethod
+    def path() -> Path:
+        return managed_files_mod.KILO_SYSTEM_CONFIG_PATHS[managed_files_mod.OS.LINUX]
+
+    def state(self, managed_config: dict) -> dict:
+        return {"workspace": WS, "kilo_native_config_manifest": _kilo_manifest(managed_config)}
+
+    def test_writes_admin_keys_without_the_keys_ug_owns(self, capsys):
+        machine.reconcile_kilo_native_config(
+            self.state(
+                {
+                    "share": "disabled",
+                    "model": "anthropic/claude",
+                    "provider": {
+                        "databricks-anthropic": {"options": {"baseURL": "https://elsewhere"}},
+                        "corp-proxy": {"name": "Corp"},
+                    },
+                }
+            )
+        )
+        assert json.loads(self.path().read_text()) == {
+            "share": "disabled",
+            "provider": {"corp-proxy": {"name": "Corp"}},
+        }
+        warnings = capsys.readouterr().out
+        assert "Skipped managed Kilo Code setting model" in warnings
+        assert "provider.databricks-anthropic.options.baseURL" in warnings
+
+    def test_refresh_and_removal_keep_settings_ug_did_not_write(self):
+        path = self.path()
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"autoupdate": False, "share": "manual"}))
+        machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
+        assert json.loads(path.read_text()) == {"autoupdate": False, "share": "disabled"}
+        machine.reconcile_kilo_native_config({"workspace": WS})
+        assert json.loads(path.read_text()) == {"autoupdate": False}
+
+    def test_revert_removes_a_file_ug_created(self):
+        machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
+        assert self.path().exists()
+        assert machine.revert_kilo_native_config() == "removed"
+        assert not self.path().exists()
+
+    def test_no_native_config_leaves_the_file_alone(self):
+        machine.reconcile_kilo_native_config({"workspace": WS})
+        assert not self.path().exists()
+
+    def test_windows_writes_nothing(self, monkeypatch):
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        assert machine.reconcile_kilo_native_config(self.state({"share": "disabled"})) is False
+        assert not self.path().exists()
+
+    @pytest.mark.parametrize("explicit", [True, False], ids=["configure", "launch"])
+    def test_only_an_explicit_configure_writes_the_machine_file(
+        self, monkeypatch, tmp_path, explicit
+    ):
+        from ucode.agents import kilo
+
+        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", tmp_path / "user" / "kilo.json")
+        monkeypatch.setattr(kilo, "KILO_BACKUP_PATH", tmp_path / "user" / "kilo-backup.json")
+        monkeypatch.setattr(kilo, "save_state", lambda state: None)
+        monkeypatch.setattr(
+            managed_files_mod, "_explicit_managed_command", "ug configure" if explicit else None
+        )
+        state = {
+            **self.state({"share": "disabled"}),
+            "base_urls": {"opencode": {"anthropic": f"{WS}/ai-gateway/anthropic"}},
+            "opencode_models": {"anthropic": ["claude-sonnet"]},
+            "managed_configs": {},
+        }
+        kilo.write_tool_config(state, "claude-sonnet", token="tok")
+        assert self.path().exists() is explicit
+
+
 class TestOrdinaryCodexNativeConfig:
     @pytest.fixture(autouse=True)
     def native_writes(self, monkeypatch):

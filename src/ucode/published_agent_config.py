@@ -678,6 +678,114 @@ def reconcile_codex_native_config(
     return wrote
 
 
+KILO_NATIVE_CONFIG_TOOL = "kilo-native-config"
+
+
+def _parse_kilo_managed_config(text: str) -> dict:
+    try:
+        config = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}"
+        ) from exc
+    if not isinstance(config, dict):
+        raise RuntimeError("the top-level JSON value must be an object")
+    return config
+
+
+def _dump_kilo_managed_config(config: dict) -> str:
+    return json.dumps(config, indent=2, sort_keys=True) + "\n"
+
+
+def compose_kilo_native(manifest: dict) -> ownership.Composed:
+    """The admin's ``agent_native_config.kilo.managed_config`` without the keys ug owns.
+
+    ug's providers and model live in its isolated Kilo config, so it adds none of its own values.
+    """
+    return ownership.compose(
+        ownership.load_table("kilo").section("managed_config"),
+        native=_native(_agent_entry(manifest, "kilo"), "kilo", "managed_config"),
+        ug_values={},
+        features=set(),
+    )
+
+
+def reconcile_kilo_native_config(state: dict, *, announce: bool = True) -> bool:
+    """Write the admin's Kilo managed config into Kilo's machine-wide ``kilo.json``.
+
+    Merges only the admin's keys into the file, so settings another tool put there stay, and
+    reverts them when the admin drops the config. Returns True when the file was created or updated.
+    """
+    path = managed_files.kilo_system_config_path()
+    if managed_files.managed_settings_skipped() or path is None:
+        return False
+    manifest = state.get("kilo_native_config_manifest")
+    composed = compose_kilo_native(manifest if isinstance(manifest, dict) else {})
+    for item in composed.items:
+        if item.outcome == ownership.SKIPPED:
+            print_warning(f"Skipped managed Kilo Code setting {item.path}: {item.note}")
+    native = composed.doc
+    _prune_empty_dicts(native)
+    wrote = False
+    with managed_files.managed_write_session():
+        snapshots = managed_files.managed_file_snapshots(
+            KILO_NATIVE_CONFIG_TOOL, _parse_kilo_managed_config
+        )
+        plan = managed_files.plan_settings_passthrough(native, reserved_paths=[])
+        if not plan.leaves and not snapshots.settings_passthrough:
+            return False
+        text = read_managed_file(path)
+        base = _parse_kilo_managed_config(text) if text is not None else {}
+        desired = managed_files.apply_settings_passthrough(
+            base,
+            plan,
+            previous_leaves=snapshots.settings_passthrough or [],
+            snapshots=snapshots,
+            restore_baseline=False,
+        )
+        if not desired and text is None:
+            return False
+        if (
+            not desired
+            and not is_dry_run()
+            and snapshots.original_before_ug is None
+            and snapshots.last_applied_by_ug is not None
+        ):
+            managed_files.revert_managed_file(
+                KILO_NATIVE_CONFIG_TOOL,
+                display="Kilo Code",
+                parser=_parse_kilo_managed_config,
+                dumper=_dump_kilo_managed_config,
+            )
+            return False
+        outcome = managed_files._reconcile_managed_file(
+            path,
+            _dump_kilo_managed_config(desired),
+            tool=KILO_NATIVE_CONFIG_TOOL,
+            display="Kilo Code",
+            owned_paths=plan.paths,
+            parser=_parse_kilo_managed_config,
+            dumper=_dump_kilo_managed_config,
+            expected_current_text=text,
+            quiet=True,
+        )
+        wrote = outcome in ("created", "written")
+        managed_files.record_settings_passthrough(KILO_NATIVE_CONFIG_TOOL, plan.record())
+    if wrote and announce and not managed_files._managed_write_batch:
+        print_success("Settings configured for Kilo Code")
+    return wrote
+
+
+def revert_kilo_native_config() -> str:
+    """Remove the admin keys ug merged into Kilo's machine-wide ``kilo.json``."""
+    return managed_files.revert_managed_file(
+        KILO_NATIVE_CONFIG_TOOL,
+        display="Kilo Code",
+        parser=_parse_kilo_managed_config,
+        dumper=_dump_kilo_managed_config,
+    )
+
+
 def _prune_empty_dicts(doc: dict) -> None:
     """Drop empty nested dicts so passthrough merges never overwrite existing tables with ``{}``."""
     for key in list(doc):

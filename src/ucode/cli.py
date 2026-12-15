@@ -2394,7 +2394,9 @@ def revert() -> int:
     ):
         # The managed run's files come and go together, so the ordinary restores must not run
         # while they remain.
-        claude_managed_result = codex_managed_result = workspace_policy_result = (
+        claude_managed_result = codex_managed_result = kilo_managed_result = (
+            workspace_policy_result
+        ) = (
             "managed, left as is"
             if published_agent_config_result == "managed, left as is"
             else "see published agent configuration"
@@ -2404,6 +2406,9 @@ def revert() -> int:
         # ordinary `ug configure --global` left, such as the header mod and its backups.
         claude_managed_result = claude_agent.revert_managed_settings()
         codex_managed_result = codex_agent.revert_managed_config()
+        from ucode.published_agent_config import revert_kilo_native_config
+
+        kilo_managed_result = revert_kilo_native_config()
         workspace_policy_result = revert_machine_policy()
     from ucode.agents import vscode
 
@@ -2449,6 +2454,8 @@ def revert() -> int:
     _print_managed_revert_result(
         "Codex", codex_managed_result, codex_agent.codex_managed_config_path()
     )
+    # No path: Kilo's managed kilo.json is often the administrator's own file, not ug's.
+    _print_managed_revert_result("Kilo Code", kilo_managed_result, None)
     print_kv("Unity Gateway workspace policy", workspace_policy_result)
     if published_agent_config_result is not None:
         print_kv("Published agent configuration settings", published_agent_config_result)

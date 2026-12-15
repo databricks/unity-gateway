@@ -123,6 +123,11 @@ def current_os() -> OS:
 
 
 _POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH = Path("/etc/unitygateway/managed-settings.json")
+# Kilo Code's machine-wide managed config, which Kilo applies over user and project config.
+KILO_SYSTEM_CONFIG_PATHS = {
+    OS.LINUX: Path("/etc/kilo/kilo.json"),
+    OS.MACOS: Path("/Library/Application Support/kilo/kilo.json"),
+}
 COPILOT_MANAGED_SETTINGS_PATHS = {
     OS.LINUX: Path("/etc/github-copilot/managed-settings.json"),
     OS.MACOS: Path("/Library/Application Support/GitHubCopilot/managed-settings.json"),
@@ -167,6 +172,7 @@ _SUDO_REPLACE_TARGETS = {
             _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH,
             CODEX_SYSTEM_REQUIREMENTS_PATH,
             CODEX_SYSTEM_CONFIG_PATH,
+            KILO_SYSTEM_CONFIG_PATHS[OS.LINUX],
             COPILOT_MANAGED_SETTINGS_PATHS[OS.LINUX],
             *(CLAUDE_HEADER_MOD_ROOTS[OS.LINUX] / name for name in CLAUDE_HEADER_MOD_FILES),
         }
@@ -183,6 +189,7 @@ _SUDO_REPLACE_TARGETS = {
             CLAUDE_DESKTOP_POLICY_PATH,
             CLAUDE_DESKTOP_MDM_ROOT / "ug",
             CLAUDE_DESKTOP_MDM_ROOT / "otel-headers.sh",
+            KILO_SYSTEM_CONFIG_PATHS[OS.MACOS],
             COPILOT_MANAGED_SETTINGS_PATHS[OS.MACOS],
             *(CLAUDE_HEADER_MOD_ROOTS[OS.MACOS] / name for name in CLAUDE_HEADER_MOD_FILES),
         }
@@ -502,6 +509,11 @@ def codex_system_config_path() -> Path | None:
     if os_kind is OS.WINDOWS:
         return windows_codex_system_config_path()
     return None
+
+
+def kilo_system_config_path() -> Path | None:
+    """Kilo Code's machine-wide managed ``kilo.json`` on the current OS, if ug writes one there."""
+    return KILO_SYSTEM_CONFIG_PATHS.get(current_os())
 
 
 def codex_model_catalog_path(system_config: Path | None = None) -> Path | None:
