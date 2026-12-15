@@ -573,8 +573,8 @@ _sudo_needs_password_cache: bool | None = None
 def _sudo_needs_password() -> bool:
     """False when sudo is passwordless, so the "Enter password" note would be misleading.
 
-    Only informs that note; whether and how writes happen is unchanged. Skips the probe (and
-    assumes a prompt) on Windows and in dry-run mode, where no sudo is run."""
+    Informs that note and interactive-wait metrics; whether and how writes happen is unchanged.
+    Skips the probe (and assumes a prompt) on Windows and in dry-run mode, where no sudo is run."""
     global _sudo_needs_password_cache
     if current_os() is OS.WINDOWS or is_dry_run():
         return True
@@ -2361,6 +2361,6 @@ def _sudo_command(*args: str) -> list[str]:
     when no terminal is available."""
     if _running_as_root():
         return list(args)
-    if _sudo_may_prompt() and not is_dry_run():
+    if _sudo_may_prompt() and not is_dry_run() and _sudo_needs_password():
         metrics.mark_interactive_wait()
     return [_SUDO, *([] if _sudo_may_prompt() else ["-n"]), *args]
