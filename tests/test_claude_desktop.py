@@ -386,7 +386,7 @@ def test_reconfigure_removes_legacy_comment_and_preserves_unrelated_profiles(tmp
 
 
 @pytest.mark.parametrize("contents", [b"{broken", b"[]", b"null", b"\\xff", b'{"unknown": true}'])
-def test_configure_replaces_entire_reserved_profile_without_records(tmp_path, directory, contents):
+def test_configure_rebuilds_owned_profile_fields_without_records(tmp_path, directory, contents):
     directory.mkdir()
     path = directory / f"{desktop.PROFILE_ID}.json"
     path.write_bytes(contents)
@@ -402,7 +402,10 @@ def test_configure_replaces_entire_reserved_profile_without_records(tmp_path, di
     result = _configure(state_path)
     assert result.profile_path == path
     assert _read(path)["inferenceProvider"] == "gateway"
-    assert "unknown" not in _read(path)
+    if contents == b'{"unknown": true}':
+        assert _read(path)["unknown"] is True
+    else:
+        assert "unknown" not in _read(path)
     assert _read(result.metadata_path) == {
         "entries": [{"id": desktop.PROFILE_ID, "name": "Unity Gateway"}],
         "appliedId": desktop.PROFILE_ID,
@@ -460,6 +463,67 @@ def test_reconfigure_preserves_cowork_egress_hosts_across_workspace_changes(
 
         assert refreshed.profile_path == first.profile_path
         assert _read(refreshed.profile_path)["coworkEgressAllowedHosts"] == allowed_hosts
+
+
+@pytest.mark.parametrize(
+    "allowed_hosts",
+    [pytest.param(["docs.example.com"], id="selected-hosts"), pytest.param([], id="deny-all")],
+)
+def test_reconfigure_preserves_user_preferences_and_refreshes_workspace_fields(
+    tmp_path, directory, allowed_hosts
+):
+    state_path = tmp_path / "state.json"
+    first = _configure(state_path, profile_key="first")
+    profile = _read(first.profile_path)
+    preferences = {
+        "coworkEgressAllowedHosts": allowed_hosts,
+        "allowedWorkspaceFolders": [
+            {"path": "~/Projects", "mode": "ro", "isDefaultSelected": True}
+        ],
+        "disabledBuiltinTools": [{"tool": "WebSearch", "surfaces": ["claude"]}],
+        "builtinBrowserAllowedDomains": ["docs.example.com"],
+        "futureCapabilityPreference": {"enabled": False},
+        "egressProxyUrl": "https://proxy.example.com",
+    }
+    profile.update(
+        preferences,
+        inferenceGatewayApiKey="stale-secret",
+        gatewayUrl="https://old-workspace.example/gateway",
+        workspaceUrl="https://old-workspace.example",
+        defaultModel="old-model",
+        alwaysStartWithDefaultModel=True,
+        autoModeClassifierModel="old-model",
+        organizationInstructions="stale policy",
+        orgPluginSettings={"stale": True},
+        otlpEndpoint="https://old-workspace.example/otel",
+        managedMcpServers=[{"name": "old-server", "command": "/old/ug", "args": []}],
+        mcpServers={"old-server": {"command": "/old/ug"}},
+    )
+    _write_json(first.profile_path, profile)
+
+    refreshed = _configure(
+        state_path,
+        workspace="https://new-workspace.example",
+        models=("new-model",),
+        profile_key="second",
+    )
+
+    updated = _read(refreshed.profile_path)
+    assert {key: updated[key] for key in preferences} == preferences
+    assert updated["inferenceGatewayBaseUrl"].startswith("https://new-workspace.example/")
+    assert updated["inferenceModels"] == [{"name": "new-model"}]
+    assert updated["inferenceCredentialHelperArgs"][-1] == "second"
+    assert "inferenceGatewayApiKey" not in updated
+    assert "gatewayUrl" not in updated
+    assert "workspaceUrl" not in updated
+    assert "defaultModel" not in updated
+    assert "alwaysStartWithDefaultModel" not in updated
+    assert "autoModeClassifierModel" not in updated
+    assert "organizationInstructions" not in updated
+    assert "orgPluginSettings" not in updated
+    assert "otlpEndpoint" not in updated
+    assert "managedMcpServers" not in updated
+    assert "mcpServers" not in updated
 
 
 @pytest.mark.parametrize("allowed_hosts", ["docs.example.com", ["docs.example.com", None]])
@@ -563,7 +627,7 @@ def test_configure_drops_stale_fields_and_omitted_headers(tmp_path, directory):
     assert _configure(state_path).changed
     refreshed = _read(result.profile_path)
     assert refreshed["inferenceProvider"] == "gateway"
-    assert "unknown" not in refreshed
+    assert refreshed["unknown"] == {"remove": True}
     assert "inferenceCustomHeaders" not in refreshed
 
 

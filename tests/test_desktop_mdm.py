@@ -27,6 +27,7 @@ from ucode import (
     skills_download,
     workspace,
 )
+from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork, mdm, setup
 from ucode.databricks import AnthropicModelCatalog
 from ucode.skills_api import SkillRef
@@ -221,6 +222,94 @@ def test_provision_update_and_remove_root_files(device):
     assert not mdm.MDM_ROOT.exists()
     mdm.remove()
     device.auth.assert_not_called()
+
+
+def test_repeated_global_mdm_command_refreshes_policy_without_changing_user_profile(
+    device, monkeypatch
+):
+    profile_directory = (
+        device.home / "Library" / "Application Support" / "Claude-3p" / "configLibrary"
+    )
+    profile_directory.mkdir(parents=True)
+    profile_path = profile_directory / f"{desktop.PROFILE_ID}.json"
+    user_profile = {
+        "coworkEgressAllowedHosts": [],
+        "allowedWorkspaceFolders": [{"path": "~/Projects", "mode": "ro"}],
+        "disabledBuiltinTools": [{"tool": "WebSearch", "surfaces": ["claude"]}],
+    }
+    profile_path.write_text(json.dumps(user_profile), encoding="utf-8")
+    profile_before = profile_path.read_bytes()
+
+    monkeypatch.setattr(cli, "current_os", lambda: managed_files.OS.MACOS)
+    monkeypatch.setattr(cli, "_require_shared_installation", lambda: None)
+    monkeypatch.setattr(cli, "install_databricks_cli", lambda **_kwargs: None)
+    monkeypatch.setattr(cli, "install_tool_binary", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(cli.claude_agent, "auto_configuration_enabled", lambda: True)
+    monkeypatch.setattr(
+        published_agent_config, "sign_in", lambda *_args, **_kwargs: "provisioning-secret"
+    )
+    monkeypatch.setattr(
+        published_agent_config, "fetch_published", lambda *_args, **_kwargs: device.manifest
+    )
+    monkeypatch.setattr(published_agent_config, "check_privileges", lambda: None)
+    monkeypatch.setattr(published_agent_config, "run", lambda **_kwargs: None)
+    monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="darwin"))
+
+    runner = CliRunner()
+    first = runner.invoke(
+        cli.app,
+        [
+            "configure",
+            "--global",
+            "--mdm",
+            "--agent",
+            "claude",
+            "--workspace",
+            WORKSPACE,
+        ],
+    )
+    assert first.exit_code == 0, first.output
+    first_policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
+
+    device.manifest["mcp_servers"]["names"].append("system.ai.github")
+    device.manifest["enabled_agents"][0]["config"]["http_headers"] = {"x-org": "refreshed"}
+    monkeypatch.setattr(
+        setup,
+        "list_anthropic_model_catalog",
+        lambda *_args, **_kwargs: AnthropicModelCatalog(["system.ai.gpt-5"], {}),
+    )
+    second = runner.invoke(
+        cli.app,
+        [
+            "configure",
+            "--global",
+            "--mdm",
+            "--agent",
+            "claude",
+            "--workspace",
+            "https://next-workspace.example",
+        ],
+    )
+
+    assert second.exit_code == 0, second.output
+    policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
+    assert policy["inferenceGatewayBaseUrl"] == (
+        "https://next-workspace.example/ai-gateway/anthropic"
+    )
+    assert json.loads(policy["inferenceModels"]) == [
+        {
+            "name": claude_desktop_model_id("system.ai.gpt-5"),
+            "labelOverride": "GPT 5",
+            "prefer1m": True,
+        }
+    ]
+    assert json.loads(policy["inferenceCustomHeaders"])["x-org"] == "refreshed"
+    assert {entry["name"] for entry in json.loads(policy["managedMcpServers"])} == {
+        "slack",
+        "github",
+    }
+    assert first_policy["inferenceGatewayBaseUrl"] == f"{WORKSPACE}/ai-gateway/anthropic"
+    assert profile_path.read_bytes() == profile_before
 
 
 def test_provision_accepts_agent_name_from_api(device):

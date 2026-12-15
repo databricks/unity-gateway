@@ -1521,6 +1521,11 @@ Runtime checks retain isolated Python import probing, shared virtualenv paths, e
 Databricks/Claude CLI trust validation within MDM, and provisioning-credential scrubbing. Global
 Desktop skips unsupported PAT/custom OAuth and shared-host selections with warnings,
 while CLI configuration continues.
+Claude profile refresh tests retain local egress hosts (including an empty deny-all list),
+allowed folders, disabled tools, browser domains, proxy preferences, and non-UG fields while
+refreshing workspace-bound connection/model/auth values. A repeated `ug configure --global
+--mdm` CLI test verifies the Desktop machine policy refreshes its workspace, models, headers,
+and MCP list while the user's `configLibrary` profile remains byte-for-byte unchanged.
 Existing auth/MCP/tracing command behavior is unchanged. Global configure authentication
 routing matches Claude and Codex for external bearers, bearer commands, and the normal
 login path. MDM calls the common token helper and preserves its errors. These checks

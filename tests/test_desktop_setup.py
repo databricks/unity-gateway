@@ -834,7 +834,7 @@ def test_reconfigure_refreshes_existing_profile_without_deletion(desktop, capsys
         "x-databricks-use-coding-agent-mode": "true",
         "X-Admin": "updated",
     }
-    assert "userOwned" not in refreshed
+    assert refreshed["userOwned"] == {"keep": True}
     assert {path.name for path in desktop.glob("*.json")} == {
         "_meta.json",
         f"{profile_id}.json",
@@ -863,7 +863,7 @@ def test_configure_overwrites_reserved_uuid_without_ownership_record(desktop, ca
     assert metadata["entries"] == [{"id": profile_id, "name": "Unity Gateway - chosen-profile"}]
     assert metadata["userMetadata"] == "keep"
     assert configured_profile(desktop)["inferenceProvider"] == "gateway"
-    assert "userOwned" not in configured_profile(desktop)
+    assert configured_profile(desktop)["userOwned"] == {"keep": True}
     assert "Could not configure Claude Desktop" not in capsys.readouterr().out
 
     assert desktop_setup.revert_desktop() == "removed"

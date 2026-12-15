@@ -50,6 +50,18 @@ __all__ = [
     "revert_claude_desktop",
 ]
 
+_UG_OWNED_PROFILE_PREFIXES = (
+    "inference",
+    "model",
+    "defaultmodel",
+    "managed",
+    "otlp",
+    "bootstrap",
+    "organization",
+    "deployment",
+)
+_UG_OWNED_PROFILE_FIELDS = frozenset({"comment", "orgpluginsettings"})
+
 
 @dataclass(frozen=True)
 class ConfigureResult:
@@ -120,7 +132,7 @@ def configure_claude_desktop(
     state_path: Path | str | None = None,
     profile_key: str | None = None,
 ) -> ConfigureResult:
-    """Replace UG's reserved profile, register it, and select it."""
+    """Refresh UG-owned profile values while retaining local Desktop preferences."""
 
     paths = _resolve_paths(state_path=state_path)
     rendered = render_profile(
@@ -151,6 +163,9 @@ def configure_claude_desktop(
                 )
             except ClaudeDesktopConflictError:
                 previous = {}
+            for key, value in previous.items():
+                if not _is_ug_owned_profile_field(key, rendered):
+                    rendered[key] = value
             if (
                 previous.get("inferenceGatewayBaseUrl") == rendered["inferenceGatewayBaseUrl"]
                 and _workspace_selectors(previous) == _workspace_selectors(rendered)
@@ -212,6 +227,37 @@ def configure_claude_desktop(
             metadata_path=paths.metadata,
             changed=changed,
         )
+
+
+def _is_ug_owned_profile_field(key: str, rendered: Mapping[str, object]) -> bool:
+    normalized_key = key.casefold().replace("_", "").replace("-", "")
+    if (
+        key in rendered
+        or normalized_key in _UG_OWNED_PROFILE_FIELDS
+        or normalized_key == "managedmcpservers"
+    ):
+        return True
+    if normalized_key == "allowedworkspacefolders":
+        return False
+    if normalized_key == "egressproxyurl":
+        return False
+    if normalized_key.startswith(_UG_OWNED_PROFILE_PREFIXES):
+        return True
+    return any(
+        marker in normalized_key
+        for marker in (
+            "workspace",
+            "model",
+            "mcpserver",
+            "credential",
+            "apikey",
+            "token",
+            "secret",
+            "auth",
+            "url",
+            "endpoint",
+        )
+    )
 
 
 def revert_claude_desktop(*, state_path: Path | str | None = None) -> RevertResult:
