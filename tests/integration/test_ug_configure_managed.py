@@ -40,7 +40,8 @@ def test_ug_configure_managed_claude(live_session, workspace):
     assert "Select coding agents to configure:" not in result.stdout, result.stdout
 
     settings = json.loads((session.home / ".claude" / "ucode-settings.json").read_text())
-    assert settings.get("availableModels") == MANAGED_CLAUDE_MODELS, settings
+    assert "availableModels" not in settings, settings
+    assert "enforceAvailableModels" not in settings, settings
     options = (settings.get("modelPicker") or {}).get("options", [])
     assert [option.get("model") for option in options] == MANAGED_CLAUDE_MODELS, settings
 
@@ -115,9 +116,9 @@ def test_ug_configure_managed_is_idempotent(live_session, workspace):
         catalog = json.loads((session.home / ".ucode" / "codex-model-catalog.json").read_text())
         picker = [o.get("model") for o in (settings.get("modelPicker") or {}).get("options", [])]
         listed = [m.get("slug") for m in catalog.get("models", []) if m.get("visibility") == "list"]
-        runs.append((settings.get("availableModels"), picker, listed))
+        runs.append((picker, listed))
 
-    expected = (MANAGED_CLAUDE_MODELS, MANAGED_CLAUDE_MODELS, [MANAGED_CODEX_MODEL])
+    expected = (MANAGED_CLAUDE_MODELS, [MANAGED_CODEX_MODEL])
     assert runs == [expected, expected], runs
 
 

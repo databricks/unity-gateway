@@ -12,7 +12,12 @@ from pathlib import Path
 from time import monotonic
 
 from ucode.codex_config import ModelVisibility
-from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS
+from ucode.constants import (
+    CODEX_HOSTED_MODEL_EFFORTS,
+    GPT_FALLBACK_EFFORTS,
+    PRE_REASONING_GPT_PREFIXES,
+    match_codex_hosted_model,
+)
 from ucode.databricks import (
     bare_model_name,
     custom_model_services,
@@ -26,8 +31,6 @@ from ucode.ui import print_warning
 
 _TIMEOUT_SECONDS = 30
 _SERVICE_LOOKUP_SECONDS = 5
-_GPT_FALLBACK_EFFORTS = ("low", "medium", "high")
-_PRE_REASONING_GPT_PREFIXES = ("gpt-3", "gpt-4")
 _DEFAULT_CONTEXT_WINDOW = 32768
 
 # Known hosted-model capabilities, following universe#2591694. These are not
@@ -39,9 +42,7 @@ _HOSTED_MODALITIES = {
     "glm-5-3": ["text"],
     "glm-5-3-flash": ["text", "image"],
     "kimi-k3": ["text", "image"],
-    "kimi-k3-1-pro": ["text", "image"],
     "deepseek-v4-1-flash": ["text", "image"],
-    "deepseek-v4-1-flash-1017": ["text", "image"],
 }
 _HOSTED_CAPABILITIES = {
     key: (modalities, list(CODEX_HOSTED_MODEL_EFFORTS[key]))
@@ -139,12 +140,12 @@ def _fallback_metadata(
     model = copy.deepcopy(baseline)
     model.update(copy.deepcopy(_HOSTED_DEFAULTS))
     # Pre-GPT-5 models reject reasoning efforts, so they keep the none-only default.
-    if missing_gpt and not key.startswith(_PRE_REASONING_GPT_PREFIXES):
+    if missing_gpt and not key.startswith(PRE_REASONING_GPT_PREFIXES):
         model.update(
             default_reasoning_level="medium",
-            supported_reasoning_levels=_reasoning_levels(_GPT_FALLBACK_EFFORTS),
+            supported_reasoning_levels=_reasoning_levels(GPT_FALLBACK_EFFORTS),
         )
-    capabilities = _HOSTED_CAPABILITIES.get(key)
+    capabilities = match_codex_hosted_model(model_id, _HOSTED_CAPABILITIES)
     if capabilities:
         modalities, efforts = capabilities
         model.update(

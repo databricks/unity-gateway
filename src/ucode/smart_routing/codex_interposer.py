@@ -16,7 +16,7 @@ from typing import Any
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
-from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS
+from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
 from ucode.smart_routing import codex_routing, codex_savings, routing, session_env
 from ucode.smart_routing.codex_auto import CodexAutoPicker
 from ucode.smart_routing.codex_feedback import (
@@ -194,6 +194,11 @@ class _Session:
                 no_prompt = True
             else:
                 route = self.route_decision(prompt)
+                from ucode.smart_routing import orchestrator
+
+                orchestrator.record_codex_first_prompt_decision(
+                    params.get("threadId"), prompt, route[0]
+                )
         with self._lock:
             return self._on_tui_frame_locked(msg, params, method, route, no_prompt, raw)
 
@@ -313,7 +318,7 @@ class _Session:
         if not routed_effort or explicit:
             return
         supported = self._supported_efforts(self.target) or ()
-        routed_effort = _nearest_effort(routed_effort, supported)
+        routed_effort = routing.nearest_effort(routed_effort, supported)
         if routed_effort is None:
             self.log(f"[ROUTE] routed effort not applied: {self.target!r} reports no level")
             return
@@ -548,7 +553,7 @@ class _Session:
         listed = self.model_efforts.get(model)
         if listed is not None:
             return listed
-        return CODEX_HOSTED_MODEL_EFFORTS.get(routing.codex_model_key(model))
+        return match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS)
 
     def turn_frame_after_apply(self, frame: str) -> str:
         """The turn frame to forward once its apply has settled. A rejected apply left
@@ -642,22 +647,6 @@ class _Session:
                 "params": {"threadId": plan.thread_id, "threadSettings": settings},
             }
         ]
-
-
-_EFFORT_RANK = {"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4}
-
-
-def _nearest_effort(effort: str, supported: tuple[str, ...]) -> str | None:
-    """The reported level closest to the router's: the highest at or below it, else
-    the lowest above it. None when the model reports no level this mapping knows."""
-    if effort in supported:
-        return effort
-    rank = _EFFORT_RANK.get(effort)
-    ranked = sorted((_EFFORT_RANK[level], level) for level in supported if level in _EFFORT_RANK)
-    if rank is None or not ranked:
-        return None
-    at_or_below = [level for level_rank, level in ranked if level_rank <= rank]
-    return at_or_below[-1] if at_or_below else ranked[0][1]
 
 
 def _reported_efforts(entry: dict) -> tuple[str, ...] | None:

@@ -125,6 +125,16 @@ class TestExtensionConfig:
         assert entry["capabilities"] == {"supports": {"reasoningEffort": False}}
         assert "capabilities" not in plugin.extension_config(_config())["models"][1]
 
+    def test_reasoning_efforts_are_offered_in_the_picker(self):
+        model = plugin.PluginModel(
+            "gpt", "system.ai.gpt-5-5", "GPT 5.5", reasoning_efforts=("low", "high")
+        )
+        provider = plugin.PluginProvider("p", "responses", "/ai-gateway/mlflow/v1", (model,))
+        (entry,) = plugin.extension_config(_config(providers=(provider,)))["models"]
+        assert entry["capabilities"] == {
+            "supports": {"reasoningEffort": True, "reasoning_effort": ["low", "high"]}
+        }
+
     def test_app_rows_and_databricks_path(self):
         rows = plugin.AppProviderRows(
             provider={"id": "p", "name": "Databricks GPT", "kind": "custom", "settings": {}},

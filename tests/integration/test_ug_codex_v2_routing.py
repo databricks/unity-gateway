@@ -95,7 +95,9 @@ def test_ug_codex_native_v2_plain_assignment_routing(
     """Scenario: configure ug with a user-owned native v2 catalog that disables tools
     in code mode and an observer hook, then delegate one multiline file task with
     subagent-only routing and orchestration enabled. The managed variant configures UG's
-    static catalog through the normal managed-fixture input. UG must expose the plaintext
+    static catalog through the normal managed-fixture input, which ships as the
+    overridable machine default in the system config.toml while the user-owned catalog
+    keeps driving the launch. UG must expose the plaintext
     tool path. Launch with the saved model, split `--model VALUE`, or managed equals-form
     `--model=VALUE`.
 
@@ -110,12 +112,12 @@ def test_ug_codex_native_v2_plain_assignment_routing(
     """
     session = live_session
     task = FileTask(session)
-    requested_assignment = (
-        task.prompt + '\nKeep this literal: café λ; "quotes", \\slashes, {braces}.'
-    )
+    # Backslash copying and contract separator whitespace vary with the model.
+    requested_assignment = task.prompt + '\nKeep this literal: café λ; "quotes", {braces}.'
     task_name = "ug_native_file"
     prompt = (
         f'Delegate to one native child with task_name "{task_name}". '
+        "Omit the model argument from spawn_agent so Smart Router selects the model. "
         "Set message to exactly the assignment between BEGIN and END, preserving the newline.\n"
         f"BEGIN\n{requested_assignment}\nEND\n"
         "If required, append orchestration instructions after the assignment, starting with "
@@ -147,9 +149,19 @@ def test_ug_codex_native_v2_plain_assignment_routing(
             if os.name == "nt"
             else Path("/etc/codex/managed_config.toml")
         )
+        # The managed static list ships as the overridable machine default: the system
+        # config.toml names it, and the developer's own config.toml catalog still wins.
+        system_config = (
+            Path(os.environ.get("ProgramData") or r"C:\ProgramData")
+            / "OpenAI"
+            / "Codex"
+            / "config.toml"
+            if os.name == "nt"
+            else Path("/etc/codex/config.toml")
+        )
         configured_catalog = None
         if managed_catalog:
-            settings = tomllib.loads(provider_config.read_text())
+            settings = tomllib.loads(system_config.read_text())
             configured_catalog = Path(settings["model_catalog_json"])
             managed_before = configured_catalog.read_bytes()
             models = json.loads(managed_before)["models"]
@@ -218,9 +230,9 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         if has_delimiters:
             assert remainder == "\nEND" or remainder.startswith("\nEND\n"), native_assignment
             remainder = remainder[len("\nEND") :]
-        if remainder.strip("\n"):
+        if remainder.strip():
             assert remainder.startswith("\n"), native_assignment
-            contract = remainder.lstrip("\n")
+            contract = remainder.lstrip()
             assert contract.startswith(("Execution contract:", "Delegated owner contract:")), (
                 native_assignment
             )

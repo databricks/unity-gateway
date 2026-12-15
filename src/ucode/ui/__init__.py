@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import os
 import sys
 import textwrap
 import threading
@@ -31,8 +32,36 @@ from ucode.ui.interactive_picker import merge_new_choices as merge_new_choices
 from ucode.ui.interactive_picker import picker_style as picker_style
 from ucode.ui.interactive_picker import scrolling_checkbox as scrolling_checkbox
 
-console = Console(highlight=False)
-err_console = Console(stderr=True, highlight=False)
+# Set by a Sandbox launcher to its local terminal's width, so a headless run's output wraps as it
+# would there. Read and removed here, like QUIET_STARTUP_ENV, so the agent never inherits it.
+COLUMNS_ENV = "UCODE_COLUMNS"
+_MIN_COLUMNS = 20
+_MAX_COLUMNS = 1000
+
+
+def _requested_columns(raw: str | None) -> int | None:
+    try:
+        columns = int(raw) if raw else None
+    except ValueError:
+        return None
+    return columns if columns is not None and _MIN_COLUMNS <= columns <= _MAX_COLUMNS else None
+
+
+_columns_requested = _requested_columns(os.environ.pop(COLUMNS_ENV, None))
+console = Console(highlight=False, width=_columns_requested)
+err_console = Console(stderr=True, highlight=False, width=_columns_requested)
+
+# Set to "1" by a Sandbox launcher for the remote ug it starts. Routine status is hidden; warnings,
+# errors and prompts still print, and the agent's own terminal output is untouched.
+QUIET_STARTUP_ENV = "UCODE_QUIET_STARTUP"
+
+# Read once and removed, so the agent this ug hands off to, and any ug run in the agent's shell,
+# print normally.
+_quiet_startup_requested = os.environ.pop(QUIET_STARTUP_ENV, None) == "1"
+
+
+def is_quiet_startup() -> bool:
+    return _quiet_startup_requested or os.environ.get(QUIET_STARTUP_ENV) == "1"
 
 
 def redirect_output_to_stderr() -> None:
@@ -115,16 +144,22 @@ def is_low_verbosity() -> bool:
 
 
 def print_section(title: str) -> None:
+    if is_quiet_startup():
+        return
     console.print()
     console.print(Panel(title, style="bold blue", expand=False))
 
 
 def print_heading(text: str) -> None:
+    if is_quiet_startup():
+        return
     console.print()
     console.print(f"[bold]{text}[/bold]")
 
 
 def print_kv(key: str, val: str) -> None:
+    if is_quiet_startup():
+        return
     console.print(f"  [bold]{key}:[/bold] [cyan]{val}[/cyan]")
 
 
@@ -146,6 +181,8 @@ def print_panel(title: str, lines: list[str]) -> None:
     should be read as one unit (a config summary an admin is about to publish) reads as one, rather
     than as loose lines that blend into whatever the flow printed before it.
     """
+    if is_quiet_startup():
+        return
     console.print()
     console.print(Panel("\n".join(lines), title=title, style="blue", expand=False))
 
@@ -164,7 +201,16 @@ def print_warning_panel(message: str, *, title: str = "Warning") -> None:
 
 
 def print_note(text: str) -> None:
+    if is_quiet_startup():
+        return
     console.print(f"[dim]•[/dim] {text}")
+
+
+def print_important(text: str, *, stderr: bool = False) -> None:
+    """A note quiet startup keeps: fail-open fallbacks must stay visible in Sandboxes too.
+    ``stderr`` keeps it off a stdout that a headless launch hands to its agent; otherwise it follows
+    the status stream, which a child that owns stdout redirects."""
+    (err_console if stderr else console).print(f"[dim]•[/dim] {escape(text)}")
 
 
 def encodable_glyph(glyph: str, fallback: str) -> str:
@@ -177,6 +223,8 @@ def encodable_glyph(glyph: str, fallback: str) -> str:
 
 
 def print_success(message: str) -> None:
+    if is_quiet_startup():
+        return
     console.print(f"[bold green]{encodable_glyph('✔', '+')}[/bold green] {message}")
 
 

@@ -196,9 +196,9 @@ def _assert_published_config(raw: dict, entries: dict[str, dict]) -> dict[str, s
 def _assert_generated_configs(session, claude_headers: dict[str, str], workspace: str) -> None:
     claude_settings_path = session.home / ".claude" / "ucode-settings.json"
     claude_settings = json.loads(claude_settings_path.read_text())
-    # AIGTWY-4876: Pickers expose exactly the configured model list.
-    assert claude_settings["availableModels"] == CLAUDE_MODELS, claude_settings
-    assert claude_settings["enforceAvailableModels"] is True, claude_settings
+    # AIGTWY-4876: Pickers expose the configured model list without locking out custom --model.
+    assert "availableModels" not in claude_settings, claude_settings
+    assert "enforceAvailableModels" not in claude_settings, claude_settings
     claude_picker = claude_settings["modelPicker"]
     assert claude_picker["replaceBuiltInOptions"] is True, claude_settings
     assert claude_picker["options"] == CLAUDE_PICKER_OPTIONS, claude_settings

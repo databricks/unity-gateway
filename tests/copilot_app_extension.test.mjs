@@ -93,38 +93,38 @@ export async function joinSession(options = {}) {
   };
 }
 `;
-// Slow host and proxy checks stand in for a Windows machine whose PowerShell takes seconds.
+// Hold the checks until released so overlap doesn't depend on timers or runner load.
 const REGISTER = `
 import { registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
 const fake = pathToFileURL(process.env.UG_FAKE_SDK).href;
-const slow = { "./app-host.mjs": process.env.UG_FAKE_HOST, "./app-proxy.mjs": process.env.UG_FAKE_PROXY };
+const checks = { "./app-host.mjs": process.env.UG_FAKE_HOST, "./app-proxy.mjs": process.env.UG_FAKE_PROXY };
 registerHooks({
   resolve: (specifier, context, next) => {
     if (specifier === "@github/copilot-sdk/extension") return { url: fake, shortCircuit: true };
-    if (slow[specifier]) return { url: pathToFileURL(slow[specifier]).href, shortCircuit: true };
+    if (checks[specifier]) return { url: pathToFileURL(checks[specifier]).href, shortCircuit: true };
     return next(specifier, context);
   },
 });
 `;
-const SLOW_HOST = `
-import { appendFileSync } from "node:fs";
+const HELD_HOST = `
+import { appendFileSync, existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 const record = (entry) => appendFileSync(process.env.UG_FAKE_LOG, JSON.stringify({ ...entry, at: Date.now() }) + "\\n");
 export async function runningUnderApp() {
   record({ kind: "host-start" });
-  await delay(Number(process.env.UG_FAKE_HOST_MS));
+  while (!existsSync(process.env.UG_FAKE_HOST_RELEASE)) await delay(10);
   record({ kind: "host-done" });
   return { app: true, via: "ancestry" };
 }
 `;
-const SLOW_PROXY = `
-import { appendFileSync } from "node:fs";
+const HELD_PROXY = `
+import { appendFileSync, existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 const record = (entry) => appendFileSync(process.env.UG_FAKE_LOG, JSON.stringify({ ...entry, at: Date.now() }) + "\\n");
 export async function detectLoopbackProxy() {
   record({ kind: "proxy-start" });
-  await delay(Number(process.env.UG_FAKE_PROXY_MS));
+  while (!existsSync(process.env.UG_FAKE_PROXY_RELEASE)) await delay(10);
   record({ kind: "proxy-done" });
   return { captured: false, reason: null };
 }
@@ -158,7 +158,7 @@ function startGateway(t) {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ ...gateway, base: `http://127.0.0.1:${server.address().port}` })));
 }
 
-async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = false, appPid, slowHostMs, slowProxyMs } = {}) {
+async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = false, appPid, holdChecks = false } = {}) {
   const app = new FakeApp();
   await app.listen();
   t.after(() => app.close());
@@ -170,8 +170,8 @@ async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = 
   writeFileSync(join(dir, "fake-sdk.mjs"), FAKE_SDK);
   writeFileSync(join(dir, "register.mjs"), REGISTER);
   writeFileSync(join(dir, "token.mjs"), TOKEN_COMMAND);
-  writeFileSync(join(dir, "slow-host.mjs"), SLOW_HOST);
-  writeFileSync(join(dir, "slow-proxy.mjs"), SLOW_PROXY);
+  writeFileSync(join(dir, "held-host.mjs"), HELD_HOST);
+  writeFileSync(join(dir, "held-proxy.mjs"), HELD_PROXY);
   const gateway = await startGateway(t);
   writeFileSync(
     join(dir, "config.json"),
@@ -202,8 +202,12 @@ async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = 
       UG_FAKE_SDK: join(dir, "fake-sdk.mjs"),
       UG_FAKE_EVENTS: JSON.stringify(events),
       ...(mint ? { UG_FAKE_MINT: "1" } : {}),
-      ...(slowHostMs ? { UG_FAKE_HOST: join(dir, "slow-host.mjs"), UG_FAKE_HOST_MS: String(slowHostMs) } : {}),
-      ...(slowProxyMs ? { UG_FAKE_PROXY: join(dir, "slow-proxy.mjs"), UG_FAKE_PROXY_MS: String(slowProxyMs) } : {}),
+      ...(holdChecks ? {
+        UG_FAKE_HOST: join(dir, "held-host.mjs"),
+        UG_FAKE_HOST_RELEASE: join(dir, "host-release"),
+        UG_FAKE_PROXY: join(dir, "held-proxy.mjs"),
+        UG_FAKE_PROXY_RELEASE: join(dir, "proxy-release"),
+      } : {}),
       ...env,
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -403,26 +407,30 @@ test("an unreadable config ends the extension once, as an uncaught error would",
   assert.equal(events.at(-1).event, "exit");
 });
 
-test("slow host and proxy checks overlap with the relay's start, and the applied entry records their timing", async (t) => {
+test("host and proxy checks overlap with the relay's start, and the applied entry records their timing", async (t) => {
   const run = await setup(t, {
-    slowHostMs: 4_000,
-    slowProxyMs: 1_500,
+    holdChecks: true,
     events: [{ type: "model.call_start", data: { model: "gpt-5" } }, { type: "session.idle" }],
   });
-  await run.waitFor((entries) => run.sessions().length > 0, 15_000);
+  assert.ok(await run.waitFor((entries) => kinds(entries, "host-start").length && kinds(entries, "proxy-start").length), run.stderr());
+  assert.deepEqual(kinds(run.entries(), "join"), []);
+  writeFileSync(join(run.dir, "proxy-release"), "");
+  assert.ok(await run.waitFor((entries) => kinds(entries, "proxy-done").length), run.stderr());
+  assert.deepEqual(kinds(run.entries(), "join"), []);
+  writeFileSync(join(run.dir, "host-release"), "");
+  assert.ok(await run.waitFor(() => run.sessions().length > 0, 15_000), run.stderr());
   await run.terminate();
 
   const entries = run.timed();
   const at = (kind) => kinds(entries, kind)[0].at;
-  // The relay (and with it the proxy check) started before the host decision came back.
-  assert.ok(at("proxy-start") < at("host-done"), JSON.stringify(entries));
-  // The session is joined only once the host is known, and without the checks adding up.
-  assert.ok(at("join") >= at("host-done"));
-  assert.ok(at("join") - at("host-start") < 4_000 + 1_000, `join took ${at("join") - at("host-start")} ms`);
+  const index = (kind) => entries.findIndex((entry) => entry.kind === kind);
+  assert.ok(index("proxy-start") < index("host-done"), JSON.stringify(entries));
+  assert.ok(index("proxy-done") < index("host-done"));
+  assert.ok(index("host-done") < index("join"));
   const [entry] = run.sessions();
   assert.equal(entry.redirect, "applied");
-  assert.ok(entry.hostMs >= 4_000, `hostMs ${entry.hostMs}`);
-  assert.ok(entry.proxyMs >= 1_500 && entry.proxyMs < 4_000, `proxyMs ${entry.proxyMs}`);
+  assert.ok(entry.hostMs >= at("host-done") - at("host-start"), `hostMs ${entry.hostMs}`);
+  assert.ok(entry.proxyMs >= at("proxy-done") - at("proxy-start"), `proxyMs ${entry.proxyMs}`);
   assert.equal(entry.builtInCalls, 1);
 });
 

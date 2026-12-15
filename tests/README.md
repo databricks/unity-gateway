@@ -562,6 +562,13 @@ Native Claude registration component checks distinguish the Agent model enum fro
 Smart Router catalog, preserve the host description in routing-only mode, append the same
 receipt-based guidance after orchestrator instructions and Usage notes, and leave the
 description unchanged when routing is off.
+Python component tests gate the routed level against the selected model's levels
+and cover both router opt-in states. Native component tests cover the routed level
+the mod applies: the proven levels only, inherited-effort replacement including an
+omitted subagent_type and GPT targets, an explicit call effort winning, a record
+without effort leaving the spawn untouched, and a fallback launch model or missing
+parent keeping the spawn's own effort.
+These tests use controlled router responses, not live model requests.
 Native routing components check the streamed parent reply on both sides of the fallback
 gate: with Claude's local auto-mode fallback check on, parallel Agent calls are routed once
 and only their `description` becomes `<animal> · <model> · <task>` while other arguments,
@@ -590,7 +597,7 @@ an app that is already installed. Native Cowork CI still requires completed infe
 
 Native macOS Cowork inference is covered by `cowork-inference-macos` in
 `.github/workflows/integration.yml`, alongside the Windows job. On a disposable
-`macos-15-intel` runner it installs signed Claude Desktop 4.23118.0, configures
+`macos-15-large` runner it installs signed Claude Desktop 4.23118.0, configures
 installed UG through its CLI, and asserts a completed exact-answer task through macOS
 Accessibility for the Claude Databricks Hosted and Anthropic relay MPS sources
 (see `scripts/cowork-inference/README.md`). Both jobs block the
@@ -1779,11 +1786,11 @@ external discovery and the Claude CLI; they do not establish live search coverag
 including blank/non-string names, whitespace normalization, and an entirely invalid list.
 
 `test_metrics.py` covers interactive prompt labels on nested configuration/dependency timings
-and startup handoff/finish, non-interactive input, terminal/nonterminal sudo, and unmarked
-root/dry-run sudo paths. `test_interactive_picker.py` drives the real Questionary checkbox
-with space/Enter input and checks startup/configuration wait labels, nonterminal input,
-and unmarked construction/skipped questions. These component checks do not verify live
-telemetry uploads.
+and startup handoff/finish, non-interactive input, terminal sudo with and without a password,
+and unmarked nonterminal, root, and dry-run sudo paths. `test_interactive_picker.py` drives the
+real Questionary checkbox with space/Enter input and checks startup/configuration wait labels,
+nonterminal input, and unmarked construction/skipped questions. These component checks do not
+verify live telemetry uploads.
 
 `test_agent_claude.py`, `test_agent_codex.py`, and `test_managed_files.py` cover headless repair of
 conflicting managed settings, compatible/absent no-ops, policy and backup preservation, denied
@@ -3290,3 +3297,22 @@ failures remain fatal. PAT tests cover safe phase diagnostics, the parent timeou
 DNS-only creation retries; quarantine/workflow contracts distinguish unavailable lists from
 valid empty lists and bound independent cleanup steps. These Linux component checks do not
 establish native macOS recovery or identify the observed PAT timeout's network cause.
+
+## Cloud Sandbox launcher
+
+`tests/test_cloud.py` is component coverage for `ug cloud` and does not establish live inference.
+It drives a fake Databricks CLI, OpenSSH argv and remote ug in-process. The transport test
+simulates OpenSSH joining argv with spaces and runs the remote command through a shell, so quoting
+of prompts with spaces, quotes, `$` and newlines is checked by behavior. Covered: lifecycle (headless
+Sandboxes created by a run are deleted on success, failure, Ctrl-C and SIGTERM/SIGHUP; reused
+Sandboxes are never deleted; interactive setup failures before handoff delete only what the run
+created); create timeouts reconciled by unique name; quota and redacted create errors; the Databricks
+CLI version gate; SSH settings from `ssh -G` (ProxyCommand, host-key alias and strict checking kept,
+host-key changes explained); remote auth repair limited to unconfigured Sandboxes; quiet remote
+startup and the compatibility path for older images; resume scope and pointers (forks do not
+overwrite them); normalized workspace comparisons in saved state and hints; and the option boundary
+around `--` and nested-launch flags. Regressions cover a single complete timing summary for bare
+`ug cloud` and shell tunnel failures remaining on stderr. `test_claude_launch_settings.py` covers
+headless auto defaults with the bypass-availability flag, BOM-prefixed permission settings, and
+unreadable native settings. `tests/cloud_live.py` is the opt-in live driver. It is not run by the
+unit suite; these cases do not establish live Sandbox or native Claude behavior.

@@ -1,5 +1,7 @@
 [build-system]
-requires = ["hatchling", "uv-dynamic-versioning>=0.7.0"]
+# hatchling >= 1.27 is required for PEP 639: `license` (SPDX expression) and
+# `license-files` (older releases silently drop them from the metadata).
+requires = ["hatchling>=1.27", "uv-dynamic-versioning>=0.7.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -9,8 +11,20 @@ name = "unity-gateway"
 # count and short hash (e.g. `0.1.0+14.g93986a8`) so a reported version maps back
 # to an exact commit.
 dynamic = ["version"]
-description = "Bootstrap Codex against a Databricks workspace with minimal setup."
-readme = "README.md"
+description = "Unity Gateway CLI for managing and distributing governed coding agents across an enterprise."
+readme = { file = "PYPI.md", content-type = "text/markdown" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Databricks" }]
+keywords = ["databricks", "unity-gateway", "coding-agents", "ai-gateway", "mcp", "cli"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.12",
+]
 requires-python = ">=3.12"
 dependencies = [
   "databricks-sdk>=0.135.0",
@@ -36,6 +50,13 @@ dependencies = [
 [project.scripts]
 ug = "ucode.entrypoint:main"
 ucode = "ucode.entrypoint:main"
+
+[project.urls]
+Homepage = "https://github.com/databricks/unity-gateway"
+Source = "https://github.com/databricks/unity-gateway"
+Documentation = "https://docs.databricks.com/aws/en/ai-gateway/coding-agent-ug-cli"
+Issues = "https://github.com/databricks/unity-gateway/issues"
+Releases = "https://github.com/databricks/unity-gateway/releases"
 
 [tool.hatch.build.targets.wheel]
 # Keep the Python module and existing ~/.ucode configuration paths compatible.
@@ -76,6 +97,9 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
+markers = [
+    "real_validation_transport: route validation runs over the real HTTP transport (tests bring their own loopback router).",
+]
 testpaths = ["tests"]
 # One worker per CPU; tests/conftest.py keeps the live E2E suite serial.
 addopts = ["-n", "auto", "--reruns", "1"]

@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
+from ucode.agents import claude
+from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_CONFIG_KEYS
 from ucode.smart_routing import config, route_validation, routing, v2
 
 
@@ -36,7 +37,8 @@ def test_plugin_contains_mod_entry_point(tmp_path):
     for name in filenames:
         assert (tmp_path / "hooks" / name).read_bytes() == (mods / name).read_bytes()
     setters = set(re.findall(r"\$\.env\.set\('([^']+)'", (mods / "register.ts").read_text()))
-    assert set(SMART_ROUTING_ENV_KEYS) <= setters
+    # The revision flag must reach the mod, so its setter set is the config-key set.
+    assert set(SMART_ROUTING_CONFIG_KEYS) <= setters
     assert {path.name for path in (tmp_path / "hooks").iterdir()} == {*filenames, "hooks.json"}
     settings = json.loads((tmp_path / "settings.json").read_text())
     assert settings == {
@@ -66,6 +68,15 @@ def test_the_mods_timeout_reason_matches_route_validation():
     ).read_text(encoding="utf-8")
     match = re.search(r'export const VALIDATION_TIMED_OUT_REASON = "([^"]+)"', constants)
     assert match and match.group(1) == route_validation.TIMED_OUT_FAILURE_REASON
+
+
+def test_the_mods_marker_matches_the_launch_constant():
+    """The recipe mod reads the marker as a literal, so a rename or edit on either side must
+    fail here rather than silently stop reporting the default model."""
+    register = (
+        Path(v2.__file__).parents[1] / "agents" / "claude_recipe_mod" / "register.ts"
+    ).read_text(encoding="utf-8")
+    assert re.search(rf"env\.get\('{claude.CLAUDE_DEFAULT_MODEL_ENV_VAR}'\)", register)
 
 
 def test_native_subagent_statusline_command(tmp_path):
@@ -168,8 +179,8 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
     preset = config._VERSIONS.get(version, {}).get(AGENT_CLAUDE)
     if preset is None:
         # Unknown selectors leave inherited values in place and preserve absent flags.
-        expected = {key: env.get(key, "") for key in SMART_ROUTING_ENV_KEYS}
-        unset = [key for key in SMART_ROUTING_ENV_KEYS if key not in env]
+        expected = {key: env.get(key, "") for key in SMART_ROUTING_CONFIG_KEYS}
+        unset = [key for key in SMART_ROUTING_CONFIG_KEYS if key not in env]
     else:
         expected = preset
         unset = []
@@ -199,10 +210,11 @@ def test_launch_options_preserve_empty_and_absent_values():
         "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "",
         "ENABLE_SMART_ROUTING_EFFORT": "",
+        "ENABLE_SMART_ROUTER_PROMPT_ROUTE": "",
         "ROUTER_POLICIES_VERSION": "",
         "unset": [
             key
-            for key in SMART_ROUTING_ENV_KEYS
+            for key in SMART_ROUTING_CONFIG_KEYS
             if key not in ("ENABLE_SMART_ROUTING_V2", "ENABLE_SMART_ROUTER_AUTO_MODE")
         ],
         "routeCommand": [],

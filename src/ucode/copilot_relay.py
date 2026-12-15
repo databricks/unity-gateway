@@ -1,22 +1,25 @@
 """Loopback relay for GitHub Copilot signed in with the developer's own Copilot seat.
 
-Copilot sends every Copilot API call to ``COPILOT_API_URL``, which ug sets to
-``http://127.0.0.1:<port>/<session secret>``. Inference, the model catalog and Fusion's model
+ug's background service runs one of these for every Copilot client on the machine
+(:mod:`ucode.copilot_seat_relay`), at ``http://127.0.0.1:<port>/copilot-seat-relay``: Copilot CLI
+and VS Code send every Copilot API call there (``COPILOT_API_URL``), and the GitHub Copilot app its
+inference (the managed ``copilotInferenceUrl``). Inference, the model catalog and Fusion's model
 choice go to the workspace's AI Gateway: the caller's GitHub token stays in ``Authorization`` and a
 Databricks token rides the swap header, with the Model Provider Service and the caller's Copilot
 API host. Every other Copilot API call goes straight to that Copilot API host with the caller's
-own headers. Copilot's OTLP export posts below the same secret: traces go to the gateway's OTel
+own headers. Copilot's OTLP export posts below the same base path: traces go to the gateway's OTel
 route with a Databricks token in ``Authorization``, and metrics, which the gateway doesn't take,
 get an empty success. Responses are relayed as they arrive, except that a gateway 403 becomes a 400
 carrying the gateway's message, because Copilot hides 401 and 403 bodies but shows 400 bodies.
 
 Security invariants:
-  - Binds 127.0.0.1 and serves only requests addressed to it, from no browser origin, whose first
-    path segment is the session secret. GitHub MCP, which Copilot sends without the base path, is
-    the one exception and only ever goes direct.
+  - The background service passes it only connections addressed to ``127.0.0.1:<port>``, from no
+    browser origin, by processes of the user it runs as. The relay checks the address and origin
+    again, and serves only paths below its base path segment (``session_secret``, a fixed name,
+    not a secret: the managed settings file that names it is readable by every local user).
   - A Databricks token is added only on the exact gateway routes and the OTel trace route. A
-    direct call carries no Databricks header and goes only to a GitHub Copilot API host, without
-    following redirects.
+    direct call, GitHub MCP below ``/github-mcp/`` included, carries no Databricks header and goes
+    only to a GitHub Copilot API host, without following redirects.
   - Never logs header values or bodies.
 """
 
@@ -85,8 +88,9 @@ _RESERVED_ADDED_HEADERS = frozenset(
         GITHUB_COPILOT_API_HOST_HEADER,
     )
 )
-# Copilot joins GitHub MCP to the bare host and port, dropping the session secret.
-_SECRETLESS_DIRECT_CALLS = frozenset({("POST", "/mcp/readonly")})
+# Below the base path: GitHub MCP, which Copilot reaches here through GITHUB_MCP_URL_OVERRIDE and
+# the relay sends straight to the caller's Copilot API host below `/mcp/`.
+GITHUB_MCP_PATH = "/github-mcp/"
 
 _GITHUB_TOKEN_PREFIXES = ("gho_", "ghu_", "github_pat_", "tid=")
 _COPILOT_API_HOST = re.compile(
@@ -472,11 +476,10 @@ class _CopilotRelayHandler(_ProxyHandler):
         if host is None:
             self._reject(400, _NO_COPILOT_HOST_MESSAGE)
             return
-        gateway_path = (
-            None
-            if (self.command, call) in _SECRETLESS_DIRECT_CALLS
-            else GATEWAY_ROUTES.get((self.command, call))
-        )
+        if call.startswith(GITHUB_MCP_PATH):
+            self._forward_direct(host, "/mcp/" + call.removeprefix(GITHUB_MCP_PATH) + suffix)
+            return
+        gateway_path = GATEWAY_ROUTES.get((self.command, call))
         if gateway_path is None:
             self._forward_direct(host, call + suffix)
             return
@@ -505,8 +508,6 @@ class _CopilotRelayHandler(_ProxyHandler):
 
     def _relay_path(self, path: str) -> str | None:
         """The Copilot API path below the session secret, or None when the secret is missing."""
-        if (self.command, path) in _SECRETLESS_DIRECT_CALLS:
-            return path
         secret, sep, rest = path[1:].partition("/")
         if not sep or not hmac.compare_digest(secret.encode(), self.session_secret.encode()):
             return None
@@ -737,6 +738,9 @@ def start_copilot_relay_proxy(
     direct_base_url: Callable[[str], str] = _https_base_url,
     on_direct_request: Callable[[str, str], None] = _log_direct_request,
     on_refresh_failure: Callable[[BaseException], None] = log_token_refresh_failure,
+    port: int = 0,
+    handler_type: type[_CopilotRelayHandler] | None = None,
+    bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start the seat relay for one Copilot session; Copilot's ``COPILOT_API_URL`` is
     ``http://127.0.0.1:<server.server_address[1]>/<session_secret>``, and its OTLP endpoint is that
@@ -748,14 +752,15 @@ def start_copilot_relay_proxy(
     Copilot API host that ``copilot_host(authorization)`` finds for the caller (a
     :class:`CopilotHostResolver` by default), at ``direct_base_url(host)``.
     ``on_direct_request(method, path)`` sees each direct call's method and path, never its headers
-    or body."""
+    or body. ``port`` 0 binds an OS-assigned port; any other port fails when it is taken. Without
+    ``bind``, ug's background service serves it on its shared ``port``."""
     return _start_proxy(
         workspace,
         token_provider,
-        0,
+        port,
         upstream_path="",
         token_header=AI_GATEWAY_TOKEN_HEADER,
-        handler_type=_CopilotRelayHandler,
+        handler_type=handler_type or _CopilotRelayHandler,
         force_refresh_near_expiry=True,
         fallback_on_bind_error=False,
         handler_attrs={
@@ -772,4 +777,5 @@ def start_copilot_relay_proxy(
             "on_direct_request": staticmethod(on_direct_request),
         },
         on_refresh_failure=on_refresh_failure,
+        bind=bind,
     )

@@ -17,7 +17,7 @@ import sys
 from collections import Counter
 from collections.abc import Iterable
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ucode.agents.copilot import (
@@ -27,7 +27,12 @@ from ucode.agents.copilot import (
     external_claude_model,
     system_ai_claude_model,
 )
-from ucode.agents.desktop import copilot_app, copilot_app_plugin, copilot_app_tracing
+from ucode.agents.desktop import (
+    copilot_app,
+    copilot_app_plugin,
+    copilot_app_tracing,
+    copilot_inference_url,
+)
 from ucode.agents.desktop.claude import (
     can_initialize_claude_desktop_directory,
     claude_desktop_directory,
@@ -43,7 +48,13 @@ from ucode.constants import (
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
 )
 from ucode.databricks import build_tool_base_url, get_databricks_token, list_anthropic_model_catalog
-from ucode.managed_files import OS, ManagedFileWriteUnavailable, current_os, machine_wide_only
+from ucode.managed_files import (
+    OS,
+    ManagedFileWriteUnavailable,
+    copilot_managed_settings_path,
+    current_os,
+    machine_wide_only,
+)
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing.routing import (
     claude_desktop_model_id,
@@ -570,16 +581,10 @@ def copilot_app_runtime_version() -> str | None:
     return None
 
 
-_COPILOT_MANAGED_SETTINGS = {
-    OS.MACOS: Path("/Library/Application Support/GitHubCopilot/managed-settings.json"),
-    OS.LINUX: Path("/etc/github-copilot/managed-settings.json"),
-}
-
-
 def copilot_app_managed_blocks() -> list[str]:
     """The keys in this device's Copilot managed settings that can keep the app from loading or
     running ug's plugin, or its BYOK models."""
-    path = _COPILOT_MANAGED_SETTINGS.get(current_os())
+    path = copilot_managed_settings_path()
     try:
         settings = json.loads(path.read_text(encoding="utf-8")) if path else None
     except (OSError, UnicodeError, ValueError):
@@ -782,6 +787,19 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
     except RuntimeError as exc:
         print_warning(f"Skipped the GitHub Copilot app: {exc}")
         return
+    runtime = copilot_app_plugin.runtime_state()
+    # The managed copilotInferenceUrl replaces the plugin's redirect, which these runtimes refuse.
+    inference = relayed and _copilot_app_uses_inference_url(runtime, provider)
+    inference_problem = None
+    if inference:
+        assert provider is not None
+        inference_problem = (
+            _copilot_seat_relay_problem(provider) or copilot_inference_url.configure()
+        )
+        if inference_problem is None:
+            plugin_config = replace(plugin_config, seat_relay=None)
+    else:
+        _remove_copilot_app_inference()
     try:
         copilot_app_plugin.install(plugin_config)
     except copilot_app_plugin.SettingsError as exc:
@@ -789,11 +807,13 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
             f"Skipped the GitHub Copilot app: {exc}, and ug doesn't rewrite a settings file it "
             "can't read. Fix it, then run `ug configure --agents copilot` again."
         )
-        return
+        if not inference:
+            return
     # ug's file writers raise RuntimeError for a failed write.
     except (OSError, RuntimeError) as exc:
         print_warning(f"Could not install ug's plugin in the GitHub Copilot app: {exc}")
-        return
+        if not inference:
+            return
     from ucode.databricks import databricks_cli_path
     from ucode.state import record_databricks_cli
 
@@ -807,11 +827,16 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
             f"The GitHub Copilot app ignores its whole settings file while {reason}, so it won't "
             "load ug's plugin. Remove those keys."
         )
-    runtime = copilot_app_plugin.runtime_state()
     version = copilot_app_version()
-    if relayed and (refusal := _copilot_app_refusal(runtime, version, seat_relay=provider)):
+    if inference:
+        if inference_problem is None:
+            print_success(f"GitHub Copilot seat relay: on, through {provider}")
+            return
         print_kv("GitHub Copilot app", "installed ug's plugin, but the app can't use it yet")
-        print_warning(refusal)
+        print_warning(
+            f"The GitHub Copilot app's GitHub Copilot models aren't routed through {provider}: "
+            f"{inference_problem}."
+        )
         return
     if relayed:
         print_kv("GitHub Copilot app", f"installed ug's plugin, routing Copilot through {provider}")
@@ -846,6 +871,50 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
         )
 
 
+def _copilot_app_uses_inference_url(
+    runtime: copilot_app_plugin.RuntimeState | None, provider: str | None
+) -> bool:
+    """Whether the app's GitHub Copilot models go through ``provider`` by the managed
+    ``copilotInferenceUrl``. Once set up, it stays: with no redirect to refuse, the runtime's record
+    no longer says it refuses one."""
+    return _copilot_app_refuses_redirect(runtime) or bool(provider and _seat_relay_serves(provider))
+
+
+def _seat_relay_serves(provider: str) -> bool:
+    from ucode import copilot_seat_relay
+
+    config = copilot_seat_relay.load_config()
+    return config is not None and config.provider_service == provider
+
+
+def _copilot_seat_relay_problem(provider: str) -> str | None:
+    """Why ug's seat relay doesn't serve ``provider``; `ug configure` set it up just before."""
+    if _seat_relay_serves(provider):
+        return None
+    return "ug's GitHub Copilot seat relay isn't set up for it"
+
+
+def _copilot_app_refuses_redirect(runtime: copilot_app_plugin.RuntimeState | None) -> bool:
+    """Whether the installed app's Copilot runtime refuses the plugin's redirect of its GitHub
+    Copilot calls, so they need the managed ``copilotInferenceUrl`` instead."""
+    bundled = copilot_app_runtime_version()
+    runtime = _current_runtime_state(runtime, bundled)
+    return copilot_app_plugin.runtime_refuses_seat_relay(bundled) or bool(
+        runtime and runtime.seat_relay_refused
+    )
+
+
+def _remove_copilot_app_inference() -> None:
+    if copilot_inference_url.managed_url() is None:
+        return
+    result = copilot_inference_url.remove()
+    if result.startswith("failed"):
+        print_warning(
+            "Could not remove GitHub Copilot's managed copilotInferenceUrl: "
+            f"{result.removeprefix('failed: ')}"
+        )
+
+
 # Saved by earlier builds' `--copilot-app-windows-tracing`.
 _LEGACY_WINDOWS_TRACING_KEY = "copilot_app_windows_tracing"
 
@@ -874,8 +943,24 @@ def revert_copilot_app() -> str:
         return COPILOT_APP_DRY_RUN
     # First, so a settings file ug created is empty once the plugin's keys go too.
     legacy_removed = remove_legacy_copilot_app_tracing()
+    from ucode import copilot_seat_relay
+
+    # The URL before the relay, so no Copilot client ever points at a relay that's gone.
+    relay = copilot_inference_url.remove()
+    if relay.startswith("failed"):
+        return relay
+    if relay == "removed":
+        print_note(
+            "Removed GitHub Copilot's managed copilotInferenceUrl: the GitHub Copilot app, Copilot "
+            "CLI and VS Code on this machine send their built-in model turns to GitHub again."
+        )
+    try:
+        relay_removed = copilot_seat_relay.remove()
+    except (OSError, RuntimeError) as exc:
+        return f"failed: ug couldn't stop its GitHub Copilot seat relay: {exc}"
     result = _revert_copilot_app_plugin()
-    return "removed" if legacy_removed and result == "not set up" else result
+    removed = legacy_removed or relay == "removed" or relay_removed
+    return "removed" if removed and result == "not set up" else result
 
 
 def _revert_copilot_app_plugin() -> str:
@@ -1052,7 +1137,16 @@ def copilot_app_status(
     version = copilot_app_version()
     try:
         if provider and _uses_seat_relay(state, provider):
-            if refusal := _copilot_app_refusal(runtime, version, seat_relay=provider):
+            if _copilot_app_uses_inference_url(runtime, provider):
+                inference = copilot_inference_url.status()
+                registration = (
+                    f"through {provider} (copilotInferenceUrl)"
+                    if inference.active
+                    else "not through the seat relay"
+                )
+                warnings.extend(inference.warnings)
+                notes.extend(inference.notes)
+            elif refusal := _copilot_app_refusal(runtime, version, seat_relay=provider):
                 registration = "not through the seat relay (the app refuses it)"
                 warnings.append(refusal)
             elif copilot_app_plugin.seat_relay_provider() == provider:

@@ -64,6 +64,8 @@ from ucode.agents import (
 from ucode.agents.args import has_explicit_model_arg
 from ucode.agents.codex import revert_legacy_shared_config
 from ucode.agents.pi import PI_SETTINGS_BACKUP_PATH, PI_SETTINGS_PATH
+from ucode.cloud import app as cloud_app
+from ucode.cloud_probe import probe_json as cloud_probe_json
 from ucode.codex_config import is_codex_app_server_launch, is_codex_interactive_launch
 from ucode.config_io import is_dry_run, restore_file, set_dry_run
 from ucode.constants import (
@@ -141,12 +143,16 @@ from ucode.managed_config import (
     managed_state_workspace,
     mdm_os_requested,
     normalize_managed_config,
+    policy_receipt,
+    receipt_revision,
     refresh_managed_config,
     request_managed_config_target,
     request_mdm_os,
     requested_managed_config_target,
     revert_machine_policy,
     save_requested_mdm_os,
+    stale_saved_workspace,
+    stale_selection_note,
 )
 from ucode.managed_files import (
     MANAGED_FILES_SUPPORTED_OSES,
@@ -181,6 +187,9 @@ from ucode.managed_resolve import (
     managed_unservable_models,
     recommended_agent,
     resolve_state,
+)
+from ucode.managed_resolve import (
+    reject_disabled_agent as _reject_disabled_agent,
 )
 from ucode.mcp import (
     CONFIG_WRITABLE_MCP_CLIENTS,
@@ -269,8 +278,10 @@ from ucode.ug_headers import CODING_AGENT_HEADER, parse_header_line, without_hea
 from ucode.ui import (
     console,
     heading,
+    is_quiet_startup,
     print_err,
     print_heading,
+    print_important,
     print_kv,
     print_note,
     print_section,
@@ -1282,18 +1293,11 @@ def _launch_workspace_state(workspace: str | None) -> dict:
     if requested and requested == state.get("workspace"):
         # The bare host of a multi-workspace host keeps its saved workspace.
         requested = saved
-    installed = managed_state_workspace()
-    stale = bool(
-        not requested
-        and saved
-        and installed
-        and normalize_workspace_url(saved) != normalize_workspace_url(installed)
-    )
+    switched = stale_saved_workspace(requested, saved)
+    stale = switched is not None
+    if switched and saved:
+        print_note(stale_selection_note(switched, saved))
     if stale:
-        print_note(
-            f"This machine is managed for {normalize_workspace_url(installed)}; switching your "
-            f"workspace from {saved}."
-        )
         saved = None
     # The flag wins over the saved selection; it is refused if it isn't the installed one.
     target = managed_launch_workspace(requested or saved)
@@ -2266,6 +2270,10 @@ def status() -> int:
 
         if pending := copilot_app_unconfigured_status():
             _print_status_panel("GitHub Copilot app", [("Status", pending)])
+    from ucode import background_service
+
+    if service_rows := background_service.describe():
+        _print_status_panel("Background service", service_rows)
     if not configured_tools:
         print_note("No coding agents are configured.")
     return 0
@@ -2526,6 +2534,20 @@ app = typer.Typer(
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
     cls=_HelpOrderedGroup,
 )
+app.add_typer(
+    cloud_app,
+    name="cloud",
+    rich_help_panel="Launch",
+    help="Cloud Agents: run coding agents in a Databricks Sandbox (preview).",
+)
+
+
+@app.command("cloud-probe", hidden=True)
+def cloud_probe_command(host: str = typer.Argument(..., help="Workspace host.")) -> None:
+    """Print this ug's cloud startup status as JSON. Used by ug cloud on a Sandbox."""
+    typer.echo(cloud_probe_json(host))
+
+
 configure_app = typer.Typer(add_completion=False, no_args_is_help=False)
 app.add_typer(
     configure_app,
@@ -3704,19 +3726,14 @@ def otel_proxy_cmd(
         int | None, typer.Option("--model-service-relay-port", min=1, max=65535)
     ] = None,
 ) -> None:
-    """Run the Codex Desktop trace exporter and optional ChatGPT relay."""
-    from ucode import databricks, gateway_proxy
+    """Run the Codex Desktop trace exporter and optional ChatGPT relay for a service an earlier
+    ug installed; the next configure or launch moves them to ug's background service."""
+    from ucode import gateway_proxy
 
     try:
         if relay_port and model_service_relay_port:
             raise RuntimeError("Select one Codex Desktop relay mode.")
-        key = workspace_key(host, workspace_id)
-        state = load_full_state().get("workspaces", {}).get(key)
-        if workspace_id:
-            pin(host, workspace_id)
-        if not state:
-            raise RuntimeError(f"No saved configuration for {host}. Run `ug configure` first.")
-        apply_pat_environment(state)
+        state = codex_agent._saved_service_state(host, workspace_id)
         token_provider = codex_agent._otel_token_provider(state, host)
         server, _cache, _client = gateway_proxy.start_otel_proxy(host, token_provider, port=port)
         selected_relay_port = relay_port or model_service_relay_port
@@ -3728,19 +3745,27 @@ def otel_proxy_cmd(
                 agent=AGENT_CODEX,
                 fallback_on_bind_error=False,
                 routes_to_subscription_relay=(
-                    None
-                    if relay_port
-                    else lambda model, token: (
-                        databricks.codex_model_service_relay_lookup(
-                            host, token, model, use_cache=True
-                        )
-                        is databricks.RelayLookup.RELAYED
-                    )
+                    None if relay_port else codex_agent._model_service_relay_routes(host)
                 ),
             )
             threading.Thread(target=relay.serve_forever, daemon=True).start()
         # systemd stops this with SIGTERM, which exits without cleanup, and nothing needs it.
         server.serve_forever()
+    except (OSError, RuntimeError) as exc:
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+
+
+# `login-service` is what a service installed by an earlier ug runs until it is moved.
+@app.command("login-service", hidden=True)
+@app.command("background-service", hidden=True)
+def background_service_cmd() -> None:
+    """Run ug's always-on loopback listeners. The OS starts this at login; `ug configure` sets up
+    what it runs."""
+    from ucode import background_service
+
+    try:
+        background_service.serve()
     except (OSError, RuntimeError) as exc:
         print_err(str(exc))
         raise typer.Exit(1) from None
@@ -4136,6 +4161,7 @@ def claude_router_hook_cmd(
         output = first_prompt_hook_output(response)
         if output is not None:
             sys.stdout.write(json.dumps(output))
+        # An unanswered hold emits nothing; the orchestrator's own hook covers this event.
         return
     if event == "session-start":
         record_session_start(payload)
@@ -4570,23 +4596,6 @@ def _launches_self_managed(managed: dict | None, state: dict, tool: str) -> bool
     return managed is not None and _agent_management(managed, state, tool) is AgentManagement.SELF
 
 
-def _reject_disabled_agent(managed: dict | None, tool: str) -> None:
-    """Refuse to launch ``tool`` when the managed config enables other agents but not this one.
-
-    A soft default, not a restriction: the developer can opt out per agent with ``ug agents add``
-    (see :func:`_launches_self_managed`). Stopping by default keeps an unlisted agent from silently
-    running without the admin's models or provider. A config that names no agents blocks nothing.
-    """
-    enabled = managed_enabled_tools(managed or {})
-    if enabled and tool not in enabled:
-        names = ", ".join(TOOL_SPECS[name]["display"] for name in enabled)
-        raise RuntimeError(
-            f"Your workspace's managed config doesn't enable {TOOL_SPECS[tool]['display']}. "
-            f"Enabled: {names}. "
-            f"Run `ug agents add {tool}` to use it self-managed."
-        )
-
-
 def _reject_managed_launch_source_options(
     managed: dict | None,
     *,
@@ -4680,8 +4689,13 @@ def _print_budget_panel(recommendation: dict, tool: str, managed: dict | None = 
         extra_lines=[line] if line else None,
         managed=managed,
     )
-    if panel is not None:
+    if panel is None:
+        return
+    if not is_quiet_startup():
         console.print(panel)
+    elif line:
+        # Quiet startup still explains why the launch picked a model other than the usual one.
+        console.print(line)
 
 
 def _configure_managed_mcp_servers(managed: dict | None) -> list[dict] | None:
@@ -5117,6 +5131,11 @@ def _launch_tool(
             raise RuntimeError("--model-location must be `<catalog>.<schema>`.")
         # Checked before discovery, which can take tens of seconds, so a blocked launch fails fast.
         _reject_disabled_agent(managed, tool)
+        # Taken before expansion, which adds per-run model lists that the Sandbox never sees.
+        # Without a workspace there is nothing to name in a receipt, and reading the key the
+        # fallback used would raise instead.
+        workspace_key_ = state_workspace_key(state)
+        applied_receipt = policy_receipt(workspace_key_, managed) if workspace_key_ else None
         if managed is not None:
             managed, _ = _expand_managed_model_sources(
                 managed, state, tool, fallbacks=get_managed_model_source_expansions(state, tool)
@@ -5281,12 +5300,19 @@ def _launch_tool(
                     f"models ({', '.join(unservable)}); using your discovered models instead."
                 )
         elif self_managed_launch:
-            print_note(
+            print_important(
                 f"{TOOL_SPECS[tool]['display']} is self-managed on this machine; "
                 "your workspace's managed config isn't applied to it."
             )
         elif not coding_agent_config_feature_disabled:
-            print_note("No managed coding agent config found; using your own settings")
+            print_important("No managed coding agent config found; using your own settings")
+        if applied_receipt is not None:
+            # A Sandbox launcher reads the receipt from the probe and prints its own match line,
+            # so quiet startup hides this one.
+            print_note(
+                f"Coding agent config: {applied_receipt['workspace']} "
+                f"{receipt_revision(applied_receipt)}"
+            )
         if family_defaults is not None:
             # Launch on the picker owner's models; the overlay keeps the cached ones in state.json.
             state.setdefault(MANAGED_OVERLAY_KEY, {}).setdefault(
@@ -7148,7 +7174,7 @@ def _require_shared_installation() -> None:
         if sys.platform == "win32"
         else " For example, as root: `UV_TOOL_DIR=/usr/local/unity-gateway/tools "
         "UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR=/usr/local/unity-gateway/python "
-        "uv tool install git+https://github.com/databricks/unity-gateway` (see scripts/mdm)."
+        "uv tool install unity-gateway` (see scripts/mdm)."
     )
     raise RuntimeError(
         "`ug configure --global` writes settings every user's agents run, but this ug "
@@ -7302,49 +7328,140 @@ def web_cmd() -> None:
     url = f"{normalize_workspace_url(workspace)}/ml/ai-gateway"
     print_kv("Unity Gateway", url)
     if not open_in_browser(url):
-        print_note("Could not open a browser. Open the URL above manually.")
+        print_important("Could not open a browser. Open the URL above manually.")
+
+
+def _prefetch_tool(requirement: str) -> subprocess.CompletedProcess[str]:
+    """Resolve, fetch and cache a requirement without touching the installed tools.
+
+    ``uv tool run`` fetches and builds the requirement into uv's cache through the
+    same index and certificate settings as the install, so a network, proxy, TLS or
+    missing-release failure is caught before the legacy tool is removed.
+    """
+    return subprocess_cross_os.run(
+        ["uv", "tool", "run", "--from", requirement, "ug", "--version"],
+        env=tls.uv_environment(),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _install_tool(requirement: str, *, force: bool) -> subprocess.CompletedProcess[str]:
+    """Install a tool distribution, re-resolving even when it is already installed.
+
+    ``--reinstall`` guarantees re-provisioning moves to the latest (or pinned)
+    release; ``--force`` takes over the entry-point shims when the tool that owns
+    them is being replaced.
+    """
+    command = ["uv", "tool", "install", *(["--force"] if force else []), "--reinstall", requirement]
+    return subprocess_cross_os.run(
+        command,
+        env=tls.uv_environment(),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _uninstall_tool(distribution: str) -> subprocess.CompletedProcess[str]:
+    return subprocess_cross_os.run(
+        ["uv", "tool", "uninstall", distribution],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _migrate_legacy_tool(legacy_distribution: str, requirement: str) -> bool:
+    """Replace a legacy-named install with the current distribution.
+
+    The requirement is fetched into uv's cache first (without touching the installed
+    tools), so a network, proxy, TLS or missing-release failure aborts before
+    anything changes. The legacy tool owns the ``ug``/``ucode`` shims, so it is then
+    uninstalled before the new install takes them over; the install runs with
+    ``--force --reinstall`` for the same reason. Returns True when the legacy tool
+    was removed -- a clean migration. False means the uninstall failed, in which
+    case the guidance is printed immediately (before the install and verification,
+    so it shows even when a later step fails) and the caller must not suggest
+    ``uv tool uninstall`` for the legacy name: that would remove the shims the new
+    install owns. Re-running the same ``--force --reinstall`` install is always safe.
+    """
+    prefetch = _prefetch_tool(requirement)
+    if prefetch.returncode != 0:
+        detail = _upgrade_failure_detail(prefetch)
+        print_err(
+            f"Upgrade failed: could not fetch {requirement}{f': {detail}' if detail else '.'}"
+        )
+        print_note("The existing installation was left unchanged.")
+        raise typer.Exit(1)
+    removal = _uninstall_tool(legacy_distribution)
+    removed = removal.returncode == 0
+    if not removed:
+        detail = _upgrade_failure_detail(removal)
+        # Printed before the install and verification so the guidance shows even
+        # when a later step fails; each line short (print_note crops to width).
+        print_note(
+            f"Removing the legacy `{legacy_distribution}` tool failed"
+            f"{f': {detail}' if detail else '.'}"
+        )
+        print_note("The legacy tool record remains installed alongside the new release.")
+        print_note(f"Do not run `uv tool uninstall {legacy_distribution}` now: that would remove")
+        print_note("the shims the new install owns. Re-running")
+        print_note(f"`uv tool install --force --reinstall {requirement}` is always safe.")
+    # --force takes over the shims even when the uninstall failed; the notes above
+    # tell the caller the legacy entry is still installed.
+    result = _install_tool(requirement, force=True)
+    if result.returncode != 0:
+        detail = _upgrade_failure_detail(result)
+        print_err(
+            f"Upgrade failed (exit code {result.returncode}){f': {detail}' if detail else '.'}"
+        )
+        if removed:
+            print_err(f"The legacy `{legacy_distribution}` tool was removed.")
+            print_note(f"Recover by running `uv tool install --force --reinstall {requirement}`.")
+        else:
+            print_note("The existing installation was left unchanged.")
+        raise typer.Exit(1)
+    return removed
 
 
 @app.command("upgrade", rich_help_panel="Manage")
-def upgrade_cmd() -> None:
-    """Upgrade ug to the latest version from GitHub."""
+def upgrade_cmd(
+    from_git: bool = typer.Option(
+        False,
+        "--from-git",
+        help="Upgrade to the latest build on GitHub main instead of the latest PyPI release.",
+    ),
+) -> None:
+    """Upgrade ug to the latest release from PyPI."""
     legacy_distribution = "ucode"
     current_distribution = "unity-gateway"
     git_url = "git+https://github.com/databricks/unity-gateway"
     installed_distribution = _installed_cli_distribution()
-    upgrade_requirement = f"{installed_distribution} @ {git_url}"
-    migrated = False
+    # Installing the PyPI distribution replaces an existing install from any source
+    # (uv keys tools by package name), so a git-based install migrates in place;
+    # `uv tool upgrade` would re-resolve from the install's original git source.
+    source = f"{current_distribution} @ {git_url}" if from_git else current_distribution
+    legacy = installed_distribution == legacy_distribution
+    # Verification runs only when the migration replaced the tool that owns the
+    # ug/ucode shims; a plain upgrade of an already-current install can't break them.
     legacy_removed = False
 
     print_section("Upgrade")
-    print_kv("Source", git_url)
+    print_kv("Source", git_url if from_git else "PyPI (latest release)")
     print_kv("Installed distribution", installed_distribution)
     try:
-        result = subprocess_cross_os.run(
-            ["uv", "tool", "install", "--reinstall", upgrade_requirement],
-            env=tls.uv_environment(),
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            if installed_distribution == legacy_distribution and _is_distribution_cutover(result):
-                print_note(
-                    "The package is now distributed as `unity-gateway`; migrating this installation."
-                )
-                subprocess_cross_os.run(
-                    ["uv", "tool", "uninstall", legacy_distribution],
-                    check=True,
-                )
-                legacy_removed = True
-                subprocess_cross_os.run(
-                    ["uv", "tool", "install", "--force", git_url],
-                    env=tls.uv_environment(),
-                    check=True,
-                )
-                migrated = True
-                installed_distribution = current_distribution
-            else:
+        if legacy:
+            # Shared by both sources: the legacy tool owns the shims, so it is
+            # uninstalled first and the new install runs with --force --reinstall.
+            legacy_removed = _migrate_legacy_tool(legacy_distribution, source)
+            # The shims were replaced whether or not the uninstall succeeded; only
+            # claim success once ug and ucode are verified on PATH.
+            _verify_upgraded_commands()
+        else:
+            result = _install_tool(source, force=False)
+            if result.returncode != 0:
                 detail = _upgrade_failure_detail(result)
                 print_err(
                     f"Upgrade failed (exit code {result.returncode})"
@@ -7352,33 +7469,23 @@ def upgrade_cmd() -> None:
                 )
                 print_note("The existing installation was left unchanged.")
                 raise typer.Exit(1)
-
-        if migrated:
-            _verify_upgraded_commands()
     except typer.Exit:
         raise
     except FileNotFoundError:
         print_err("`uv` was not found on PATH. Install uv to upgrade ug.")
-        raise typer.Exit(1) from None
-    except subprocess.CalledProcessError as exc:
-        if legacy_removed:
-            print_err(
-                "The legacy `ucode` tool was removed, but installing `unity-gateway` failed "
-                f"(exit code {exc.returncode})."
-            )
-            print_note(f"Recover by running `uv tool install --force {git_url}`.")
-        else:
-            print_err(f"Upgrade failed (exit code {exc.returncode}); `ucode` was not removed.")
         raise typer.Exit(1) from None
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
         raise typer.Exit(1) from None
 
-    if migrated:
+    if legacy and legacy_removed:
         print_success("Migrated to `unity-gateway`; both `ug` and `ucode` are working")
     else:
-        print_success(f"{installed_distribution} upgraded; both `ug` and `ucode` are working")
+        print_success(
+            f"{current_distribution if legacy else installed_distribution} upgraded; "
+            "both `ug` and `ucode` are working"
+        )
 
 
 def _installed_cli_distribution() -> str:
@@ -7392,20 +7499,6 @@ def _installed_cli_distribution() -> str:
     # Source checkouts and unusual installers may expose neither distribution.
     # Use the current distribution name and let uv report an actionable error.
     return "unity-gateway"
-
-
-def _is_distribution_cutover(result: subprocess.CompletedProcess[str]) -> bool:
-    """Recognize uv's specific error when source metadata changes distribution name."""
-    output = f"{result.stdout or ''}\n{result.stderr or ''}".lower()
-    return all(
-        marker in output
-        for marker in (
-            "metadata name",
-            "unity-gateway",
-            "does not match given name",
-            "ucode",
-        )
-    )
 
 
 def _upgrade_failure_detail(result: subprocess.CompletedProcess[str]) -> str:
