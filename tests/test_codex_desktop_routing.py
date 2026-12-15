@@ -2130,7 +2130,7 @@ def test_native_protocol_fallback_preserves_spawn(device, routed, monkeypatch, v
     assert not routed
 
 
-def test_routed_desktop_spawn_exposes_selected_model_and_reason(device, routed):
+def test_routed_desktop_notice_is_compact_and_reason_stays_logged(device, routed):
     payload = transcript(device)
     payload["tool_input"]["message"] = "Read /tmp/日本語.txt.\nReturn only its contents: café.\n"
     original = copy.deepcopy(payload["tool_input"])
@@ -2138,13 +2138,14 @@ def test_routed_desktop_spawn_exposes_selected_model_and_reason(device, routed):
     assert result.exit_code == 0, result.output
     output = json.loads(result.stdout)
     notice = output["systemMessage"]
-    assert "Unity Gateway Smart Router" in notice
-    assert CHILD in notice
-    assert "selected" in notice
+    assert notice == f"Smart Router · Selected: {CHILD}"
+    assert "\n" not in notice
+    assert all(border not in notice for border in "┌┐└┘│─")
     assert output["hookSpecificOutput"]["permissionDecisionReason"] == notice
     assert_visible_spawn(output["hookSpecificOutput"]["updatedInput"], original, CHILD)
     assert payload["tool_input"] == original
     decision = json.loads(routing.DECISIONS_PATH.read_text())
+    assert decision["rationale"] == "selected"
     assert decision["task_sha256"] == hashlib.sha256(original["message"].encode()).hexdigest()
     assert decision["task_length"] == len(original["message"])
 

@@ -3303,9 +3303,10 @@ Component cases additionally verify explicit routing opt-in selecting only effec
 candidates over a foreign user reference, source preservation/reference restoration, unchanged
 ordinary configure preservation, unrelated-file isolation and generated-catalog GPT/v2 requests.
 They do not establish the user's current Mac source selection or native code-mode execution.
-Routing-visibility component checks require native notice fields and a selected-model prefix in
-the child assignment, preserving the original task and its audit identity. Native v1 nicknames
-remain unchanged. This does not establish the prefix or notice rendering on macOS Desktop.
+Routing-visibility component checks require a plain single-line native notice with the selected
+model and a selected-model prefix in the child assignment; the detailed reason stays in the
+routing decision log. Native v1 nicknames remain unchanged. This does not establish notice
+rendering on macOS Desktop.
 Malformed-OAuth fallback and changed-refresh guidance have component coverage only; unchanged
 refresh keeps open conversations eligible without an extra restart notice.
 Catalog restoration is also component-only: unchanged opt-in edits are restored on off, later

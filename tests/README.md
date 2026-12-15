@@ -2802,10 +2802,11 @@ default `cmd.exe /C` convention, using a real Python venv path containing spaces
 real CLI setup/help/dispatch plus disabled, malformed-input, and malformed-auth fallbacks in
 isolated child environments. These cases run only on Windows; Linux collection does not validate
 Windows execution. No native approval, custom-shell, or live routing-success claim is made.
-Routing visibility cases require a native notice containing the selected model and reason, plus
-a compact selection label at the start of child instructions. The entire original Unicode task
-follows unchanged and retains its original audit digest/length. Native names remain harness-owned;
-component checks do not establish Desktop notice placement or card rendering.
+Routing visibility cases require a plain single-line native notice with the selected model, plus
+the same compact selection label at the start of child instructions. The detailed reason remains
+in the routing decision log. The entire original Unicode task follows unchanged and retains its
+original audit digest/length. Native names remain harness-owned; component checks do not establish
+Desktop notice placement or card rendering.
 Native-shaped v2 cases retain `task_name`, `fork_turns`, environment selectors, explicit models,
 and exact custom three-part parent IDs while exercising the shared route serializer, HTTP request
 boundary, response parser, and decision writer. Both protocols preserve ciphertext, off, explicit

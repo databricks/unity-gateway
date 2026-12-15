@@ -1,7 +1,7 @@
 - date: 2026-12-15
 - test: `tests/test_codex_desktop_routing.py::test_native_protocols_route_at_http_boundary`
 - kind: caught regression
-- PR: https://github.com/databricks/unity-gateway/pull/2231
+- PR: #2231
 
 Native 0.177.4 wraps v2 tools in its effective namespace (default `collaboration`),
 preserves that identity through code-mode dispatch, and concatenates the namespace

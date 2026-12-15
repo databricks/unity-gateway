@@ -1129,7 +1129,7 @@ def route_hook(
             token=token,
             available_models=available,
             audit_decision=True,
-            show_notice=True,
+            show_notice=False,
             native_models=native_models,
             subagent_only=True,
             route_is_current=lambda: current_native_models() == native_models,
@@ -1137,9 +1137,10 @@ def route_hook(
         if output is not None:
             # Native task paths and nicknames must remain valid and user-controlled.
             updated = output["hookSpecificOutput"]["updatedInput"]
-            updated["message"] = (
-                f"Smart Router · Selected: {updated['model']}\n\n{tool_input['message']}"
-            )
+            notice = f"Smart Router · Selected: {updated['model']}"
+            output["systemMessage"] = notice
+            output["hookSpecificOutput"]["permissionDecisionReason"] = notice
+            updated["message"] = f"{notice}\n\n{tool_input['message']}"
             diagnostic["outcome"] = "routed"
             diagnostic["reason"] = "decision_applied"
         else:
