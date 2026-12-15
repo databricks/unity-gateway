@@ -251,12 +251,12 @@ SELECTIVE_DECLINE_REASON = (
     "this task yourself: do the whole task directly here and do not delegate it again."
 )
 REVIEW_ROUTER_FAILURE_REASON = (
-    "Smart Router could not select a reviewer; the fallback would use this session's root model. "
-    "Review the task in this session."
+    "Smart Router could not select a model; the fallback would use this session's root model. "
+    "Handle the task in this session."
 )
 REVIEW_NO_ROUTE_DECLINE_REASON = (
-    "The requested reviewer would not be cheaper than this session's root model. "
-    "Review the task in this session."
+    "The fallback would not be cheaper than this session's root model. "
+    "Handle the task in this session."
 )
 
 
@@ -2556,12 +2556,28 @@ def _blended(prices: dict, model: str):
 
 
 def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
-    """A reviewer pick at or above the root's rate is the root's own model, so the
-    root reviews natively instead of paying for a second copy. Other spawns are never declined.
+    """Decline a routed UG role when its price is at least the root's rate.
+
+    Explicit model choices, caller agents, skills, and native turns keep their spawns.
     """
-    if "reviewer" not in spawn_roles(payload) or installed_skill_active(payload):
-        # A skill invoked mid-turn owns the session's spawns; its reviewer is never
-        # declined for price while the skill's delegation rules supersede orchestration.
+    from ucode.smart_routing import routing
+
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict) or routing.explicit_spawn_model(tool_input.get("model")):
+        return None
+    roles = [tool_input.get(field) for field in ("subagent_type", "agent_type")]
+    roles = [role.strip() for role in roles if isinstance(role, str) and role.strip()]
+    owned = {"worker", "explorer", "researcher", "tester", "reviewer"}
+    cwd = payload.get("cwd") or os.getcwd()
+    if (
+        not roles
+        or any(
+            role.removeprefix(_OWN_PLUGIN_PREFIX) not in owned
+            or (not role.startswith(_OWN_PLUGIN_PREFIX) and _caller_agent(role, cwd))
+            for role in roles
+        )
+        or installed_skill_active(payload)
+    ):
         return None
     if not _delegating_turn(payload, agent):
         return None

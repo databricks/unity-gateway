@@ -1479,7 +1479,7 @@ def _route_claude_subagent(
                 else None
             )
             fallback = named_model or orchestrator._session_root_model(payload, AGENT_CLAUDE)
-            # selective_decline itself checks the reviewer role, an installed skill and a
+            # selective_decline itself checks the owned role, an installed skill and a
             # delegating turn, so its verdict on the fallback prices decides both branches.
             fallback_decline = orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
             if routing_attempted and fallback_decline:

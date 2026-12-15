@@ -188,7 +188,7 @@ def route_pre_tool_use(
                 else None,
             )
             # The decisions file is the pending store subagent starts reconcile
-            # against, and a declined reviewer never starts: writing its pick
+            # against, and a declined agent never starts: writing its pick
             # would leave a decision pending that a later spawn in the session
             # gets attributed to. The declined pick and the router call it cost
             # stay visible in the session log, marked "(declined)".
