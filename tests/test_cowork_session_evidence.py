@@ -528,6 +528,8 @@ def test_session_selection_rejects_a_recently_rewritten_task_with_a_different_no
                 "\n".join(json.dumps({**row, "agentId": "child"}) for row in children["child"])
             )
         current.write_text("\n".join(map(json.dumps, records)))
+        earlier = datetime.fromisoformat(task["startedAfter"]).timestamp() - 0.5
+        os.utime(current, (earlier, earlier))
     # A native metadata append can make the previous task the newest candidate.
     recent = time.time() + 60
     os.utime(stale, (recent, recent))

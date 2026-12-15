@@ -572,6 +572,9 @@ def transcript_checkpoint(path):
     raise RuntimeError("Native transcript has no valid UUID checkpoint")
 
 
+MTIME_SLACK_S = 2.0
+
+
 def inspect_sessions(root, task):
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
     if task.get("expectedModel") and not task.get("candidates"):
@@ -593,7 +596,8 @@ def inspect_sessions(root, task):
             modified = path.stat().st_mtime
         except FileNotFoundError:
             continue
-        if modified >= started:
+        # Filesystem mtimes can trail the wall clock by a few ms; the prompt nonce rejects stale files.
+        if modified >= started - MTIME_SLACK_S:
             paths.append((modified, path))
     pending = {"status": "pending"}
     for _, path in sorted(paths, reverse=True):
