@@ -61,7 +61,7 @@ from ucode.agents import copilot as copilot_agent
 from ucode.agents import (
     launch as launch_agent,
 )
-from ucode.agents.args import has_explicit_model_arg
+from ucode.agents.args import codex_config_arg, has_explicit_model_arg
 from ucode.agents.codex import revert_legacy_shared_config
 from ucode.agents.pi import PI_SETTINGS_BACKUP_PATH, PI_SETTINGS_PATH
 from ucode.cloud import app as cloud_app
@@ -4179,7 +4179,9 @@ def claude_router_hook_cmd(
         sys.stdout.write(json.dumps(output))
 
 
-def _first_run_workspace(tool: str, custom_oauth: CustomOAuthConfig | None) -> dict:
+def _first_run_workspace(
+    tool: str, custom_oauth: CustomOAuthConfig | None, *, skip_model_discovery: bool = False
+) -> dict:
     existing = load_state()
     workspace = existing.get("workspace")
     profile = existing.get("profile")
@@ -4190,7 +4192,13 @@ def _first_run_workspace(tool: str, custom_oauth: CustomOAuthConfig | None) -> d
     if not workspace:
         workspace, profile = _prompt_for_configuration(tool)
     configure_kwargs = {"custom_oauth": custom_oauth} if custom_oauth is not None else {}
-    return configure_shared_state(workspace, profile=profile, tools=[tool], **configure_kwargs)
+    return configure_shared_state(
+        workspace,
+        profile=profile,
+        tools=[tool],
+        skip_model_discovery=skip_model_discovery,
+        **configure_kwargs,
+    )
 
 
 def _auto_configure_tool(
@@ -5029,10 +5037,17 @@ def _launch_tool(
             skip_cli_version_check=skip_preflight,
         )
         first_codex_launch = needs_auto_configure and tool == AGENT_CODEX
+        deferred_first_codex_discovery = False
         configure_kwargs = {"custom_oauth": custom_oauth} if custom_oauth is not None else {}
         if first_codex_launch:
             # Resolve the launch source and its authentication before writing Codex settings.
-            state = _first_run_workspace(tool, custom_oauth)
+            if codex_config_arg(ctx.args, "model_catalog_json")[1] and not (
+                provider or parent_schema or get_provider_service(existing, tool)
+            ):
+                deferred_first_codex_discovery = True
+                state = _first_run_workspace(tool, custom_oauth, skip_model_discovery=True)
+            else:
+                state = _first_run_workspace(tool, custom_oauth)
         else:
             if needs_auto_configure:
                 _auto_configure_tool(tool, provider=provider, **configure_kwargs)
@@ -5242,6 +5257,8 @@ def _launch_tool(
             family_defaults=family_defaults,
             caller_models=codex_catalog_models,
         )
+        if deferred_first_codex_discovery and not codex_catalog_models:
+            skip_model_discovery = False
         server_side_search = tool == AGENT_CLAUDE and claude_agent.use_server_side_web_search(
             state, warn=False
         )

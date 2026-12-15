@@ -10997,6 +10997,35 @@ class TestCodexCallerCatalog:
         db_mod.clear_model_services_cache()
         return launches
 
+    @pytest.mark.parametrize(("valid", "managed"), [(True, False), (False, False), (True, True)])
+    def test_first_launch_probes_gateway_and_discovers_only_without_valid_catalog(
+        self, gateways, monkeypatch, tmp_path, valid, managed
+    ):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        state = cli_mod.load_state()
+        state["available_tools"] = []
+        real_save_state(state)
+        if managed:
+            policy = {
+                "enabled_agents": {"codex": {"model_config": {"default_model": "admin-model"}}}
+            }
+            monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_a, **_k: (policy, False))
+        catalog = tmp_path / "catalog.json"
+        catalog.write_text(json.dumps({"models": [{"slug": "caller-model"}]} if valid else {}))
+        args = ["-c", f"model_catalog_json={catalog}"]
+
+        result = runner.invoke(app, ["codex", "--", *args])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.probes()
+        if valid and not managed:
+            assert gateway.requests == gateway.probes()
+            assert launches[0][-2:] == args
+        else:
+            assert len(gateway.requests) > len(gateway.probes())
+            assert not any("model_catalog_json=" in arg for arg in launches[0])
+
     @pytest.mark.parametrize("position", ["interactive", "app-server-before", "app-server-after"])
     def test_warm_launch_preserves_catalog_without_http(
         self, gateways, monkeypatch, tmp_path, position
