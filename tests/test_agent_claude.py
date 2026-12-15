@@ -5177,6 +5177,7 @@ class TestClaudeLaunch:
             return "synthetic-workspace-token"
 
         monkeypatch.setattr(claude, "get_databricks_token", get_token)
+        monkeypatch.setattr(claude, "model_services_need_subscription_relay", lambda *_args: True)
         port_sock = socket.socket()
         port_sock.bind(("127.0.0.1", 0))
         service_port = port_sock.getsockname()[1]
@@ -5197,9 +5198,9 @@ class TestClaudeLaunch:
         service_thread.start()
         route = service.routes.get(claude.CLAUDE_RELAY_LISTENER)
 
-        def request():
+        def request(model="main.relay.model"):
             connection = http.client.HTTPConnection("127.0.0.1", service_port, timeout=5)
-            body = json.dumps({"model": "claude-sonnet-4", "messages": []})
+            body = json.dumps({"model": model, "messages": []})
             connection.request(
                 "POST",
                 f"{claude.CLAUDE_RELAY_PATH}/v1/messages",

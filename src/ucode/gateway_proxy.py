@@ -382,6 +382,11 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         except OSError:
             pass
 
+    def _respond_token_unavailable(self, exc: _TokenUnavailableError) -> None:
+        self._metric_error = exc
+        self._metric_labels["http_status_code"] = 503
+        self._safe_send_error(503, str(exc))
+
     def _forward_target(self, body: bytes | None) -> tuple[str, frozenset[str], str]:
         return self.token_header, frozenset(), "forward"
 
@@ -549,7 +554,11 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0) or 0)
         body = self._request_body(self.rfile.read(length) if length else None)
         url = str(url)
-        token_header, extra_strip, route_label = self._forward_target(body)
+        try:
+            token_header, extra_strip, route_label = self._forward_target(body)
+        except _TokenUnavailableError as exc:
+            self._respond_token_unavailable(exc)
+            return
         added = self._added_headers(body)
         added_names = {name.lower() for name in added}
         log_proxy_diagnostic(
@@ -678,9 +687,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 )
                 self._relay_response(resp, diagnostic_id=diagnostic_id, started=started)
         except _TokenUnavailableError as exc:
-            self._metric_error = exc
-            self._metric_labels["http_status_code"] = 503
-            self._safe_send_error(503, str(exc))
+            self._respond_token_unavailable(exc)
         except (BrokenPipeError, ConnectionResetError):
             self._metric_disconnected = True
             # Client closed before/while we relayed headers — routine on cancel.
