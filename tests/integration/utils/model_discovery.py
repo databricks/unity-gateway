@@ -207,7 +207,7 @@ def assert_claude_system_models_in_picker(session, screen):
     ), screen
 
 
-def assert_codex_default_models(session, models):
+def assert_codex_default_models(session, models, *, configured: bool):
     """Require system.ai discovery while leaving Codex's native catalog and defaults intact."""
     discovered = session.workspace_state()["codex_models"]
     assert discovered and all(model.startswith("system.ai.") for model in discovered)
@@ -218,8 +218,13 @@ def assert_codex_default_models(session, models):
     assert models and len(models) == len(set(models)), models
     assert any(model.startswith("gpt-") for model in models), models
     desktop_path = session.home / ".ucode/codex-model-catalog-desktop.json"
-    assert list((session.home / ".ucode").glob("codex-model-catalog-*.json")) == [desktop_path]
-    shared = tomllib.loads((session.home / ".codex/config.toml").read_text())
+    catalogs = set((session.home / ".ucode").glob("codex-model-catalog-*.json"))
+    assert catalogs == ({desktop_path} if configured else set()), catalogs
+    shared_path = session.home / ".codex/config.toml"
+    shared = tomllib.loads(shared_path.read_text()) if shared_path.exists() else {}
+    if not configured:
+        assert "model_catalog_json" not in shared, shared
+        return
     assert shared["model_catalog_json"] == str(desktop_path)
     catalog = json.loads(desktop_path.read_text())
     slugs = {row["slug"] for row in catalog["models"]}

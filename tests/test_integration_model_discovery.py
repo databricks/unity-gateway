@@ -1,14 +1,37 @@
 """Offline regression checks for integration discovery evidence validation."""
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
 from tests.integration.utils.model_discovery import (
+    assert_codex_default_models,
     assert_picker_inventory,
     claude_discovery_model_id,
     claude_model_in_picker,
     claude_system_model_ids,
     codex_model_in_picker,
 )
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_codex_default_evidence_distinguishes_fresh_launch_from_configure(tmp_path, configured):
+    codex_home = tmp_path / ".codex"
+    codex_home.mkdir()
+    (codex_home / "ucode.config.toml").write_text("")
+    catalog = tmp_path / ".ucode/codex-model-catalog-desktop.json"
+    catalog.parent.mkdir(exist_ok=True)
+    if configured:
+        catalog.write_text(json.dumps({"models": [{"slug": "gpt-5"}, {"slug": "system.ai.gpt-5"}]}))
+        (codex_home / "config.toml").write_text("model_catalog_json = " + json.dumps(str(catalog)))
+    session = SimpleNamespace(
+        home=tmp_path, workspace_state=lambda: {"codex_models": ["system.ai.gpt-5"]}
+    )
+    assert_codex_default_models(session, ["gpt-5"], configured=configured)
+    with pytest.raises(AssertionError):
+        assert_codex_default_models(session, ["gpt-5"], configured=not configured)
+
 
 PICKER_MODELS = {
     "claude": frozenset(

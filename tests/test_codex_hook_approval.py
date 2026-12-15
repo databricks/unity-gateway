@@ -2,13 +2,13 @@
 
 import io
 import json
-from contextlib import contextmanager
+import subprocess
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
 
-from tests.test_codex_desktop_routing import device as device
 from ucode import cli
 from ucode.agents.desktop import codex_hook_approval as approval
 from ucode.agents.desktop import codex_routing as routing
@@ -35,7 +35,7 @@ def native(device, monkeypatch):
             "sourcePath": str(routing.hooks_path()),
             "eventName": "preToolUse",
             "handlerType": "command",
-            "command": group["hooks"][0]["command"],
+            "command": routing.hook_command(group),
             "matcher": group["matcher"],
             "enabled": True,
             "isManaged": False,
@@ -62,7 +62,7 @@ def test_prompt_defaults_no_and_approves_only_reviewed_native_identity(device, n
     assert result.exit_code == 0, result.output
     group = routing._hook_group(routing._installed_binding())
     assert group["matcher"] in result.output
-    assert group["hooks"][0]["command"] in result.output
+    assert routing.hook_command(group) in result.output
     writes = [params for method, params in calls if method == "config/value/write"]
     if answer == "y\n":
         assert writes == [
@@ -147,7 +147,10 @@ def test_native_does_not_confirm_approval_is_reported_honestly(device, native):
     assert "Approval remains manual" in result.output
 
 
-def test_native_protocol_initializes_and_closes_without_running_hooks(device, monkeypatch):
+@pytest.mark.parametrize("kill_timeout", [False, True])
+def test_native_protocol_initializes_and_closes_without_running_hooks(
+    device, monkeypatch, kill_timeout
+):
     incoming = io.StringIO(
         "\n".join(
             json.dumps(row)
@@ -161,12 +164,20 @@ def test_native_protocol_initializes_and_closes_without_running_hooks(device, mo
     )
     outgoing = io.StringIO()
     terminated = []
+    killed = []
+
+    def wait(**kwargs):
+        if kill_timeout:
+            raise subprocess.TimeoutExpired("codex", 5)
+        return 0
+
     process = SimpleNamespace(
         stdin=outgoing,
         stdout=incoming,
         poll=lambda: None,
         terminate=lambda: terminated.append(True),
-        wait=lambda **kwargs: 0,
+        wait=wait,
+        kill=lambda: killed.append(True),
     )
     launches = []
 
@@ -175,12 +186,41 @@ def test_native_protocol_initializes_and_closes_without_running_hooks(device, mo
         return process
 
     monkeypatch.setattr(approval.subprocess_cross_os, "popen", popen)
-    with approval._native_client() as request:
-        assert request("hooks/list", {"cwds": [str(device.home)]}) == {"data": []}
-        sent = [json.loads(line) for line in outgoing.getvalue().splitlines()]
-        assert [row["method"] for row in sent] == ["initialize", "initialized", "hooks/list"]
-        assert sent[0]["params"]["capabilities"] == {"experimentalApi": True}
+    with pytest.raises(subprocess.TimeoutExpired) if kill_timeout else nullcontext():
+        with approval._native_client() as request:
+            assert request("hooks/list", {"cwds": [str(device.home)]}) == {"data": []}
+            sent = [json.loads(line) for line in outgoing.getvalue().splitlines()]
+            assert [row["method"] for row in sent] == ["initialize", "initialized", "hooks/list"]
+            assert sent[0]["params"]["capabilities"] == {"experimentalApi": True}
     assert launches[0][0][-2:] == ["app-server", "--stdio"]
     assert launches[0][1]["cwd"] == device.home
     assert launches[0][1]["text"] is True
     assert terminated and incoming.closed and outgoing.closed
+    assert bool(killed) is kill_timeout
+
+
+def test_native_cleanup_timeout_preserves_installed_hook_and_manual_guidance(
+    device, native, monkeypatch
+):
+    client = approval._native_client
+
+    @contextmanager
+    def slow_cleanup():
+        with client() as request:
+            yield request
+        raise subprocess.TimeoutExpired("codex", 5)
+
+    monkeypatch.setattr(approval, "_native_client", slow_cleanup)
+    result = CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"], input="n\n")
+    assert result.exit_code == 0, result.output
+    assert routing.installed_group() is not None
+    assert "Approval remains manual" in result.output
+
+
+@pytest.mark.parametrize(
+    "platform,expected", [("posix", "posix-handler"), ("nt", "windows-handler")]
+)
+def test_native_approval_uses_the_platform_handler(monkeypatch, platform, expected):
+    monkeypatch.setattr(routing, "os", SimpleNamespace(name=platform))
+    group = {"hooks": [{"command": "posix-handler", "command_windows": "windows-handler"}]}
+    assert routing.hook_command(group) == expected

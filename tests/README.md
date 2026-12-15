@@ -2788,6 +2788,10 @@ handler/key/hash approval, verification, changed/foreign/disabled handlers, and
 noninteractive/unavailable fallbacks with controlled native API responses. It never
 changes real hook trust. Configure scope and discovery journeys distinguish the Desktop
 catalog from the CLI catalog and retain exact managed model restrictions and user settings.
+Both component modules use the shared temporary-home `device` fixture. Approval metadata
+matches the platform's command, and cleanup-timeout coverage retains manual fallback.
+Default-model evidence checks distinguish a fresh CLI launch (no Desktop catalog) from
+explicit configure (exact dedicated Desktop catalog), rejecting the opposite state.
 
 Smart-routing scenarios use checked-in model menus assigned to the explicit CI
 workspace. Codex uses one fixture (GPT-6 Sol / Luna) in both CI workspaces. Claude uses DeepSeek V4.1 Flash / Sonnet 5.5 / GLM 5.3 Flash / Sonnet 4.6.

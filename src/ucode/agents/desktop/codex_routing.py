@@ -143,8 +143,7 @@ def _catalog_candidates(state: dict) -> list[str]:
     return routing_models(state)
 
 
-def _provider_matches(home: Path, state: dict) -> bool:
-    settings = _native_config(home)
+def _provider_matches(settings: dict, state: dict) -> bool:
     providers = settings.get("model_providers")
     if settings.get("model_provider") != "Databricks" or not isinstance(providers, dict):
         return False
@@ -180,8 +179,7 @@ def _provider_matches(home: Path, state: dict) -> bool:
     return True
 
 
-def _spawn_tool_names(home: Path) -> tuple[str, ...]:
-    settings = _native_config(home)
+def _spawn_tool_names(settings: dict) -> tuple[str, ...]:
     features = settings.get("features")
     v2 = features.get("multi_agent_v2") if isinstance(features, dict) else None
     namespace = (
@@ -195,15 +193,12 @@ def _spawn_tool_names(home: Path) -> tuple[str, ...]:
 
 def _configuration(state: dict) -> dict:
     home = hooks_path().parent
-    if (
-        not state.get("workspace")
-        or not state_cli_profile(state)
-        or not _provider_matches(home, state)
-    ):
+    connected = bool(state.get("workspace") and state_cli_profile(state))
+    settings = _native_config(home) if connected else {}
+    if not _provider_matches(settings, state):
         raise RuntimeError(
             "Run ug configure --agents codex for the selected gateway workspace first."
         )
-    settings = _native_config(home)
     features = settings.get("features", {})
     if not isinstance(features, dict) or features.get("hooks") is False:
         raise RuntimeError("Native hooks are disabled. Enable hooks in Codex before routing.")
@@ -256,7 +251,7 @@ def _configuration(state: dict) -> dict:
         "use_pat": bool(state.get("use_pat")),
         "models": models,
         "native_models": native,
-        "tools": list(_spawn_tool_names(home)),
+        "tools": list(_spawn_tool_names(settings)),
         "digest": digest,
     }
 
@@ -330,6 +325,15 @@ def _installed_binding() -> dict | None:
     document, _ = _read_hooks()
     groups = [group for group in _groups(document) if _mentions_routing(group)]
     return _owned_binding(groups[0]) if len(groups) == 1 else None
+
+
+def installed_group() -> dict | None:
+    binding = _installed_binding()
+    return _hook_group(binding) if binding is not None else None
+
+
+def hook_command(group: dict) -> str:
+    return group["hooks"][0]["command_windows" if os.name == "nt" else "command"]
 
 
 def status(state: dict | None = None) -> RoutingStatus:
@@ -445,42 +449,42 @@ def _session_context(payload: dict, home: Path) -> tuple[dict, dict]:
     return metadata, {}
 
 
-def runtime_models(payload: dict, state: dict, binding: dict | None = None) -> list[str]:
+def runtime_configuration(payload: dict, state: dict, binding: dict | None = None) -> dict | None:
     installed = _installed_binding()
     binding = binding or installed
     if binding is None or installed != binding:
-        return []
+        return None
     metadata, context = _session_context(payload, hooks_path().parent)
     if metadata.get("originator") != "Codex Desktop":
-        return []
+        return None
     configuration = _configuration(state)
     if any(
         binding.get(key) != value for key, value in _binding_configuration(configuration).items()
     ):
-        return []
+        return None
     if payload.get("tool_name") not in binding["tools"]:
-        return []
+        return None
     if (
         metadata.get("model_provider") != "Databricks"
         or context.get("multi_agent_version") not in {"v1", "v2"}
         or context.get("model") != payload.get("model")
         or payload.get("model") not in configuration["native_models"]
     ):
-        return []
+        return None
     created = datetime.fromisoformat(metadata["timestamp"].replace("Z", "+00:00"))
     if created.tzinfo is None or created.timestamp() < binding["enabled_since"]:
-        return []
+        return None
     cwd = payload.get("cwd")
     if not isinstance(cwd, str) or not Path(cwd).is_absolute():
-        return []
+        return None
     directory = Path(cwd).resolve()
     if any(
         (ancestor / ".codex" / "config.toml").exists()
         for ancestor in (directory, *directory.parents)
         if ancestor / ".codex" != hooks_path().parent
     ):
-        return []
-    return configuration["native_models"]
+        return None
+    return configuration
 
 
 def route_hook(
@@ -507,12 +511,13 @@ def route_hook(
         ):
             return None
 
-        def current_models() -> list[str]:
-            return runtime_models(payload, state_loader(), configuration)
+        def current_configuration() -> dict | None:
+            return runtime_configuration(payload, state_loader(), configuration)
 
-        native = current_models()
-        if not native:
+        current = current_configuration()
+        if current is None:
             return None
+        native = current["native_models"]
         host = configuration["workspace"]
         if configuration.get("workspace_id"):
             workspace.pin(host, configuration["workspace_id"])
@@ -523,16 +528,12 @@ def route_hook(
             payload,
             workspace=host,
             token=token,
-            available_models=[
-                model
-                for model in _catalog_candidates(state_loader())
-                if codex_model_id(model) in native
-            ],
+            available_models=current["models"],
             native_models=native,
             audit_decision=True,
             show_notice=False,
             skip_orchestrator=True,
-            route_is_current=lambda: current_models() == native,
+            route_is_current=lambda: current_configuration() == current,
         )
     except Exception as exc:
         logging.getLogger(__name__).debug(

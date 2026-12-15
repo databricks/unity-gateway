@@ -79,7 +79,7 @@ def routing_catalog_entries(catalog: dict) -> list[dict]:
         or not entries
         or not all(isinstance(model, dict) for model in entries)
     ):
-        raise RuntimeError("Cannot load the Codex model catalog for subagent routing.")
+        raise RuntimeError("Cannot load the Codex model catalog for smart routing.")
     return entries
 
 

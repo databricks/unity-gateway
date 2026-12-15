@@ -33,6 +33,9 @@ Codex for that handler's command and trigger, displays both, and asks for approv
 (default **No**). Only an explicit **Yes** lets Codex save approval for that exact
 handler and native hash. UG then verifies that Codex reports it trusted. Other hooks
 and their approvals remain unchanged; an already trusted handler needs no new approval.
+Native approvals remain user choices after off/revert; UG removes its hook, and does
+not delete native trust entries that may have existed before UG's prompt. If desired,
+revoke approval through Codex's native hook controls before removing the hook.
 This uses the installed Codex app-server's hook API (verified with Codex 0.177.4).
 
 Declining, noninteractive setup, disabled hooks, or an unavailable API leaves approval

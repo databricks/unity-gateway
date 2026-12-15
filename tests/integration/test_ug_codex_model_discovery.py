@@ -41,7 +41,7 @@ def test_case_10_fresh_codex_uses_default_models(live_session, workspace):
         ["--workspace", workspace, "--", "app-server", "--listen", "stdio://"]
     )
 
-    _assert_default_models(session, models)
+    _assert_default_models(session, models, configured=False)
 
 
 @pytest.mark.live

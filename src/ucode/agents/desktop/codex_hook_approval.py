@@ -76,17 +76,20 @@ def _native_client():
         input_stream.flush()
         yield request
     finally:
-        if process.poll() is None:
-            process.terminate()
         try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
-        for reader in readers:
-            reader.join(timeout=1)
-        for stream in (input_stream, output_stream):
-            stream.close()
+            if process.poll() is None:
+                process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        finally:
+            input_stream.close()
+            for reader in readers:
+                reader.join(timeout=1)
+            if not any(reader.is_alive() for reader in readers):
+                output_stream.close()
 
 
 def _reviewable_hook(request, group):
@@ -105,8 +108,7 @@ def _reviewable_hook(request, group):
             and hook.get("eventName") == "preToolUse"
             and hook.get("handlerType") == "command"
             and hook.get("matcher") == group["matcher"]
-            and hook.get("command")
-            == group["hooks"][0]["command_windows" if routing.os.name == "nt" else "command"]
+            and hook.get("command") == routing.hook_command(group)
             and hook.get("enabled") is True
             and hook.get("isManaged") is False
             and hook.get("trustStatus") in {"trusted", "untrusted", "modified"}
@@ -124,10 +126,9 @@ def _reviewable_hook(request, group):
 def approve_hook() -> bool:
     """Return true only when native Codex confirms the exact installed handler is trusted."""
     try:
-        binding = routing._installed_binding()
-        if binding is None:
+        group = routing.installed_group()
+        if group is None:
             return False
-        group = routing._hook_group(binding)
         with _native_client() as request:
             hook = _reviewable_hook(request, group)
             if hook["trustStatus"] == "trusted":
@@ -140,7 +141,7 @@ def approve_hook() -> bool:
                 "Allow this exact handler to run for matching tool calls?", default=False
             ):
                 return False
-            if routing._installed_binding() != binding or _reviewable_hook(request, group) != hook:
+            if routing.installed_group() != group or _reviewable_hook(request, group) != hook:
                 raise RuntimeError("UG hook changed during review; run on again")
             result = request(
                 "config/value/write",
@@ -161,6 +162,13 @@ def approve_hook() -> bool:
                 raise RuntimeError("Native Codex could not confirm hook approval")
             print_note("UG handler approved by native Codex.")
             return True
-    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+        subprocess.TimeoutExpired,
+    ) as exc:
         print_warning(f"Could not approve the UG hook through native Codex: {exc}")
         return False

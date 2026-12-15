@@ -174,7 +174,7 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         "--skip-upgrade",
         timeout=240,
     )
-    session.run("codex-desktop-smart-routing", "on", "--user")
+    session.run("codex-desktop-smart-routing", "on")
     approve_only_desktop_routing_hook(session, CHATGPT_CODEX_CLI)
 
     with MacApp(session, CHATGPT_APP, "chatgpt") as app:
@@ -238,7 +238,7 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         assert_child_task_model(session, explicit_task, DESKTOP_V1_PARENT_MODEL)
         assert routing_decisions(session)[len(decisions_before) :] == []
 
-        session.run("codex-desktop-smart-routing", "off", "--user")
+        session.run("codex-desktop-smart-routing", "off")
         off_task = FileTask(session)
         decisions_before = routing_decisions(session)
         run_desktop_child_task(app, session, off_task, desktop_child_prompt(off_task))

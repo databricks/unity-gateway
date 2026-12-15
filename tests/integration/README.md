@@ -3290,5 +3290,7 @@ catalog. Interactive CLI approval has controlled API component coverage in
 The macOS journey approves only UG's handler through native controls, completes a child file
 read, and correlates its native transcript model with the routing decision while preserving
 the parent. Explicit-model and off scenarios retain native delegation without decisions.
+Its on/off commands are inherently user-only and do not take configure's `--user` flag.
+Fresh CLI discovery still requires no Desktop catalog; only explicit configure prepares it.
 Its native execution still needs verification. Child-header rendering is deferred.
 See `../docs/codex-desktop-smart-routing.md` for user controls and supported configuration.
