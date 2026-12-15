@@ -1,4 +1,4 @@
-"""Review one installed UG hook and let native Codex persist its approval."""
+"""Let native Codex trust only the exact installed UG hook."""
 
 from __future__ import annotations
 
@@ -7,8 +7,6 @@ import queue
 import subprocess
 import threading
 from contextlib import contextmanager
-
-import typer
 
 from ucode.agents import codex
 from ucode.agents.desktop import codex_routing as routing
@@ -131,18 +129,13 @@ def approve_hook() -> bool:
             return False
         with _native_client() as request:
             hook = _reviewable_hook(request, group)
+            if routing.installed_group() != group:
+                raise RuntimeError("UG hook changed during approval; run on again")
             if hook["trustStatus"] == "trusted":
                 print_note("Native Codex already trusts this UG handler.")
                 return True
-            typer.echo(
-                f"Approve UG's PreToolUse hook?\nSource: {hook['sourcePath']}\nTrigger: {hook['matcher']}\nCommand: {hook['command']}"
-            )
-            if not typer.confirm(
-                "Allow this exact handler to run for matching tool calls?", default=False
-            ):
-                return False
             if routing.installed_group() != group or _reviewable_hook(request, group) != hook:
-                raise RuntimeError("UG hook changed during review; run on again")
+                raise RuntimeError("UG hook changed during approval; run on again")
             result = request(
                 "config/value/write",
                 {
@@ -155,6 +148,7 @@ def approve_hook() -> bool:
             verified = _reviewable_hook(request, group)
             if (
                 result.get("status") != "ok"
+                or routing.installed_group() != group
                 or verified["currentHash"] != hook["currentHash"]
                 or verified["key"] != hook["key"]
                 or verified["trustStatus"] != "trusted"

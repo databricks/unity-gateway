@@ -888,8 +888,10 @@ def write_tool_config(
             detach_app_model_catalog(path=_desktop_catalog_path())
         from ucode.agents.desktop import codex_routing
 
-        if codex_routing.managed_binding() is not None:
-            codex_routing.migrate_user_hook()
+        try:
+            codex_routing.configure_from_policy(state)
+        except (OSError, RuntimeError, ValueError) as exc:
+            print_warning_err(f"Codex Desktop routing was not enabled: {exc}")
     _sync_desktop_tracing(workspace if tracing else None)
     return state
 

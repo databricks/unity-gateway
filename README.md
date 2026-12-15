@@ -299,14 +299,14 @@ unchanged. If Desktop has not initialized a Cowork account directory, ordinary c
 skips plugin setup until that directory exists. See
 [Desktop plugin installation](docs/claude-desktop.md#cowork-workspace-skills-and-mcp-servers).
 
-Codex Desktop has a separate, explicit opt-in for native v1 and v2 plaintext subagent routing. Run
-`ug codex-desktop-smart-routing on` after configuring Codex. Configure prepares the native
-catalog; on installs one owned user-level hook. Approve that handler in Desktop, restart,
+Codex Desktop supports native v1 and v2 plaintext subagent routing. Run
+`ug codex-desktop-smart-routing on` after configuring Codex, or enable it in workspace policy.
+Configure prepares the native catalog; UG installs and automatically trusts its own user hook. Restart
 and start a fresh conversation. Plaintext v1/v2 child assignments use the existing router;
 explicit models and failures preserve native behavior. Parent selection and task text stay
 unchanged. On/off never manage catalogs or replace foreign configuration. Other hooks and
 user edits are preserved. Reconfigure guidance covers incompatible catalogs; configuration
-changes require running on again. Native trust and inference are not implied by status.
+changes are refreshed on reconfigure. Native trust and inference are not implied by status.
 See [Codex Desktop subagent routing](docs/codex-desktop-smart-routing.md).
 
 For macOS and Windows MDM deployment, run `ug configure --agents claude --global --workspace <url>`
@@ -1028,6 +1028,17 @@ or `ug claude`.
 
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.
+
+`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=1` opts into the attachment-context resolver. Every
+version preset sets it to `0`, so with a version selected it is turned on through the session
+controls (session overrides apply after the version); with no version selector an inherited
+`1` turns it on. With the flag on and a resolver at `~/.local/share/attachment-context/resolver.py` (or in
+`ATTACHMENT_CONTEXT_DIR`), each first-prompt and subagent `routes:select` call carries the
+resolver's metadata for the prompt's links and files as
+`route_selector.config.smart_router.attachment_context`. The resolver runs inside ug's
+routing hooks and receives the prompt text, so only install one you trust. It gets at
+most 2.5 s per call, taken out of the routing request's own timeout; a slow, failing or
+silent resolver just leaves the field out. Without the flag, no resolver code runs.
 
 For Auto with savings
 on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use

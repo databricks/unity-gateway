@@ -264,7 +264,7 @@ def _retire_hold(path: Path) -> None:
 
 def serve_first_prompt_socket(
     path: Path,
-    route_prompt: Callable[[str], FirstPromptRoute],
+    route_prompt: Callable[[str, str | None], FirstPromptRoute],
     on_blocked_prompt: Callable[[str, str], None],
     stop: threading.Event,
     *,
@@ -339,7 +339,10 @@ def serve_first_prompt_socket(
                                     _publish_hold_record(path, digest)
                                 except OSError as exc:
                                     log(f"[ERR] first-prompt claim record: {exc!r}")
-                                routed = route_prompt(prompt)
+                                session_id = request.get("session_id")
+                                routed = route_prompt(
+                                    prompt, session_id if isinstance(session_id, str) else None
+                                )
                                 model = routed.model
                                 display_model = routed.display_model
                                 rationale = routed.rationale
@@ -428,7 +431,7 @@ def sync_winsize(master_fd: int, stdin_fd: int = 0) -> None:
 def run_claude_pty(
     argv: list[str],
     *,
-    route_prompt: Callable[[str], FirstPromptRoute],
+    route_prompt: Callable[[str, str | None], FirstPromptRoute],
     socket_path: Path,
     prepare_model_switch: Callable[[str], None] = lambda _model: None,
     model_switch_persisted: Callable[[], bool] = lambda: True,

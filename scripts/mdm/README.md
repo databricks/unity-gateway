@@ -4,7 +4,7 @@ When the published configuration enables Codex Smart Routing, shared installs wi
 Codex 0.177.4 or newer provision the Desktop routing hook through native managed
 requirements. Codex trusts this hook by policy, so it needs no user approval.
 Local administrator `ug configure --global` uses the same path. User-only installs
-retain the explicit approval prompt. See [Codex Desktop routing](../../docs/codex-desktop-smart-routing.md).
+automatically approve the exact UG hook through Codex. See [Codex Desktop routing](../../docs/codex-desktop-smart-routing.md).
 
 Use mobile device management (MDM) to install Unity Gateway on a pilot device, apply the
 workspace's coding-agent configuration, and let developers sign in with their own accounts.

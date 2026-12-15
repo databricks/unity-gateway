@@ -25,6 +25,15 @@ PARENT = "system.ai.gpt-6-1-sol"
 CHILD = "system.ai.kimi-k3-1-pro"
 
 
+@pytest.fixture(autouse=True)
+def native_approval(monkeypatch):
+    from ucode.agents.desktop import codex_hook_approval
+
+    calls = []
+    monkeypatch.setattr(codex_hook_approval, "approve_hook", lambda: calls.append(True) or True)
+    return calls
+
+
 @pytest.fixture
 def managed_device(device, monkeypatch):
     requirements = device.root / "requirements.toml"
@@ -301,15 +310,76 @@ def test_on_off_preserve_all_configuration_and_other_hooks(device):
     assert desktop.status() == (False, False)
 
 
-def test_on_and_status_offer_native_user_approval_without_changing_trust(device):
+def test_on_automatically_approves_and_status_does_not_request_approval(device, native_approval):
     path = device.home / "config.toml"
     before = path.read_bytes()
-    for result in (command("on"), command("status")):
-        output = " ".join(result.stdout.split())
-        assert result.exit_code == 0
-        assert "Review hooks" in output and "Settings > Hooks" in output
-        assert "UG's PreToolUse handler" in output and "codex://settings" not in output
+    assert command("on").exit_code == 0
+    assert command("status").exit_code == 0
+    assert native_approval == [True]
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("scope", ["default", "user", "global"])
+def test_policy_configure_enables_user_hook_unless_global_only(
+    device, monkeypatch, native_approval, scope
+):
+    monkeypatch.setattr(desktop, "machine_wide_only", lambda: scope == "global")
+    monkeypatch.setattr(
+        managed_config,
+        "load_managed_state",
+        lambda key: {"enabled_agents": {"codex": {"smart_routing_enabled": True}}},
+    )
+    desktop.configure_from_policy(device.state)
+    assert desktop.hooks_path().exists() is (scope != "global")
+    assert len(native_approval) == (0 if scope == "global" else 1)
+    if scope != "global":
+        assert command("off").exit_code == 0
+        desktop.configure_from_policy(device.state)
+        assert not desktop.hooks_path().read_text().count(desktop.HOOK_MARKER)
+        assert len(native_approval) == 1
+
+
+def test_reconfigure_refreshes_explicit_opt_in_and_default_stays_off(
+    device, monkeypatch, native_approval
+):
+    monkeypatch.setattr(managed_config, "load_managed_state", lambda key: {})
+    desktop.configure_from_policy(device.state)
+    assert not desktop.hooks_path().exists()
+    assert command("on").exit_code == 0
+    previous = desktop.installed_group()
+    settings = tomlkit.parse((device.home / "config.toml").read_text())
+    settings["features"] = {"multi_agent_v2": {"tool_namespace": "agents_"}}
+    (device.home / "config.toml").write_text(tomlkit.dumps(settings))
+    desktop.configure_from_policy(device.state)
+    assert desktop.installed_group() != previous
+    assert len(native_approval) == 2
+
+
+def test_codex_configure_applies_policy_then_respects_user_off(
+    device, monkeypatch, native_approval
+):
+    monkeypatch.setattr(
+        managed_config,
+        "load_managed_state",
+        lambda key: {"enabled_agents": {"codex": {"smart_routing_enabled": True}}},
+    )
+    codex.write_tool_config(copy.deepcopy(device.state))
+    assert desktop.status(device.state) == (True, True)
+    assert native_approval == [True]
+    assert command("off").exit_code == 0
+    codex.write_tool_config(copy.deepcopy(device.state))
+    assert desktop.status(device.state) == (False, False)
+    assert native_approval == [True]
+
+
+def test_removed_policy_does_not_turn_policy_opt_in_into_user_opt_in(device, monkeypatch):
+    policy = {"enabled_agents": {"codex": {"smart_routing_enabled": True}}}
+    monkeypatch.setattr(managed_config, "load_managed_state", lambda key: policy)
+    desktop.configure_from_policy(device.state)
+    assert desktop.status(device.state).enabled
+    policy.clear()
+    desktop.configure_from_policy(device.state)
+    assert not desktop.status(device.state).enabled
 
 
 @pytest.mark.parametrize(

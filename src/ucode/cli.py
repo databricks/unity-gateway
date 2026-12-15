@@ -3401,9 +3401,22 @@ def copilot_seat_runtime_cmd(
 
 @app.command("cowork-smart-routing")
 def cowork_smart_routing_cmd(
-    action: Annotated[str, typer.Argument(help="on, off, or status for the configured workspace.")],
+    ctx: typer.Context,
+    action: Annotated[
+        str | None, typer.Argument(help="on, off, or status for the configured workspace.")
+    ] = None,
 ) -> None:
-    """Enable or disable subagent Smart Routing in Claude Desktop Cowork."""
+    """Enable or disable subagent Smart Routing in Claude Desktop Cowork.
+
+    \b
+    Examples:
+      ug cowork-smart-routing on
+      ug cowork-smart-routing off
+      ug cowork-smart-routing status
+    """
+    if action is None:
+        typer.echo(ctx.get_help())
+        return
     from ucode.agents.desktop import cowork, cowork_routing
 
     if action not in {"on", "off", "status"}:
@@ -3454,7 +3467,7 @@ def codex_desktop_smart_routing_cmd(
         print_note("Codex Desktop routing unchanged: user hooks are not written in this scope.")
         return
     approval_guidance = (
-        "Approval remains manual: choose Review hooks or Settings > Hooks in Codex Desktop, "
+        "Automatic approval failed: choose Review hooks or Settings > Hooks in Codex Desktop, "
         "or /hooks in its bundled CLI, and allow only UG's PreToolUse handler."
     )
     try:
@@ -3469,8 +3482,6 @@ def codex_desktop_smart_routing_cmd(
                     else "Native approval is not checked."
                 )
             )
-            if status.enabled and codex_routing.managed_binding() is None:
-                print_note(approval_guidance)
         elif action == "on":
             codex_routing.configure(load_state())
             if codex_routing.managed_binding() is not None:
@@ -3478,12 +3489,13 @@ def codex_desktop_smart_routing_cmd(
             else:
                 from ucode.agents.desktop.codex_hook_approval import approve_hook
 
-                print_success("Codex Desktop routing hook installed.")
-                if not (_stdin_is_interactive() and approve_hook()):
+                if approve_hook():
+                    print_success("Codex Desktop routing hook installed and trusted.")
+                else:
                     print_note(approval_guidance)
             print_note("Restart Desktop and start a fresh conversation.")
         else:
-            if codex_routing.remove():
+            if codex_routing.remove(load_state()):
                 print_success("Codex Desktop routing disabled. Quit and reopen Desktop.")
             else:
                 print_note("Codex Desktop routing is already off.")
@@ -4029,9 +4041,15 @@ def smart_router_logs_cmd(
     as_markdown = output_format == "markdown"
     as_text = output_format in ("table", "markdown")
 
+    def write_output(text: str) -> None:
+        if harness == COWORK_HARNESS and as_markdown:
+            sys.stdout.buffer.write((text + "\n").encode("utf-8", errors="replace"))
+        else:
+            sys.stdout.write(text + "\n")
+
     def fail(message: str) -> typer.Exit:
         if as_text:
-            sys.stdout.write(f"error: {message}\n")
+            write_output(f"error: {message}")
         else:
             sys.stdout.write(json.dumps({"v": 1, "error": message}) + "\n")
         return typer.Exit(1)
@@ -4074,10 +4092,10 @@ def smart_router_logs_cmd(
             output = render(record, markdown=as_markdown)
         except (LookupError, ValueError) as exc:
             raise fail(str(exc)) from exc
-        sys.stdout.write(output + "\n")
+        write_output(output)
         return
     if as_text:
-        sys.stdout.write(session_log.render_table(records, markdown=as_markdown) + "\n")
+        write_output(session_log.render_table(records, markdown=as_markdown))
         return
     if decision is None:
         sys.stdout.write(

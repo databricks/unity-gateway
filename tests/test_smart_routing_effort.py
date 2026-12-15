@@ -312,7 +312,7 @@ class TestInterposerEffortState:
     )
 
     def _session(self):
-        def select(_prompt):
+        def select(_prompt, _session_id=None):
             decision = routing.RoutingDecision(
                 model="gpt-5.6-luna", rationale="trivial", reasoning_effort="high"
             )
@@ -426,7 +426,7 @@ class TestInterposerEffortState:
         sess = codex_interposer._Session(
             None,
             log=lambda _m: None,
-            route_decision=lambda _p: (
+            route_decision=lambda _p, _session_id=None: (
                 routing.RoutingDecision(
                     model="gpt-5.6-luna", rationale="trivial", reasoning_effort="high"
                 ),

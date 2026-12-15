@@ -400,15 +400,12 @@ def _managed_enabled(binding: dict) -> bool:
     preference = json.loads(raw) if raw is not None else {}
     if not isinstance(preference, dict):
         return False
-    return (
-        preference.get(
-            workspace.workspace_key(binding["workspace"], binding.get("workspace_id")), True
-        )
-        is True
-    )
+    return preference.get(
+        workspace.workspace_key(binding["workspace"], binding.get("workspace_id")), True
+    ) in (True, "policy")
 
 
-def _set_managed_enabled(binding: dict, enabled: bool) -> None:
+def _set_managed_enabled(binding: dict, enabled: bool | str) -> None:
     path = config_io.APP_DIR / "codex-desktop-routing.json"
     raw = _read_bytes(path)
     preference = json.loads(raw) if raw is not None else {}
@@ -457,7 +454,7 @@ def _binding_configuration(configuration: dict) -> dict:
     }
 
 
-def configure(state: dict) -> None:
+def configure(state: dict, *, preference: bool | str = True) -> None:
     if config_io.is_dry_run() or machine_wide_only():
         return
     managed = managed_binding()
@@ -481,6 +478,7 @@ def configure(state: dict) -> None:
             and previous.get("python") == os.path.abspath(sys.executable)
             and all(previous.get(key) == value for key, value in configuration.items())
         ):
+            _set_managed_enabled(configuration, preference)
             return
         binding = {
             **configuration,
@@ -492,9 +490,50 @@ def configure(state: dict) -> None:
             _hook_group(binding),
         ]
         _write_hooks(document, before)
+        _set_managed_enabled(configuration, preference)
 
 
-def remove() -> bool:
+def configure_from_policy(state: dict) -> None:
+    if config_io.is_dry_run() or machine_wide_only():
+        return
+    managed = managed_binding()
+    if managed is not None:
+        migrate_user_hook()
+        return
+    key = workspace.state_workspace_key(state)
+    if not key:
+        return
+    path = config_io.APP_DIR / "codex-desktop-routing.json"
+    raw = _read_bytes(path)
+    preferences = json.loads(raw) if raw is not None else {}
+    if not isinstance(preferences, dict):
+        raise RuntimeError("Cannot read Codex Desktop routing preferences.")
+    installed = _installed_binding()
+    previous = bool(
+        installed
+        and workspace.workspace_key(installed["workspace"], installed.get("workspace_id")) == key
+    )
+    policy = managed_config.load_managed_state(key) or {}
+    codex = (policy.get("enabled_agents") or {}).get("codex") or {}
+    policy_enabled = codex.get("smart_routing_enabled") is True
+    choice = preferences.get(key)
+    if choice == "policy" and not policy_enabled:
+        if previous:
+            migrate_user_hook()
+        return
+    if choice is False or (choice is None and not (previous or policy_enabled)):
+        return
+    if choice not in (None, True, "policy"):
+        return
+    preference = True if choice is True or (choice is None and previous) else "policy"
+    configure(state, preference=preference)
+    from ucode.agents.desktop.codex_hook_approval import approve_hook
+
+    if not approve_hook():
+        print_warning("Codex Desktop routing hook needs approval in Codex Settings > Hooks.")
+
+
+def remove(state: dict | None = None) -> bool:
     if config_io.is_dry_run() or machine_wide_only():
         return False
     managed = managed_binding()
@@ -503,6 +542,8 @@ def remove() -> bool:
         migrate_user_hook()
         _set_managed_enabled(managed, False)
         return enabled
+    if state and state.get("workspace"):
+        _set_managed_enabled(state, False)
     return migrate_user_hook()
 
 

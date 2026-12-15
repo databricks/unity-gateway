@@ -9,7 +9,7 @@ from utils.agents.codex import completed_task_models as completed_native_task_mo
 from utils.codex_desktop import (
     MCP_SERVICE,
     SKILL_NAME,
-    approve_only_desktop_routing_hook,
+    assert_desktop_routing_hook_trusted,
     assert_desktop_skill_mcp_session,
     configure_databricks_token_profile,
     wait_for_desktop_file_task,
@@ -149,12 +149,12 @@ def assert_desktop_v1_parent(session) -> None:
 def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace):
     """Scenario: configure managed Codex, then route and preserve native Desktop children.
 
-    Expected: the app completes a gateway turn, approves only UG's owned PreToolUse handler through
-    Codex's native hooks browser, routes one fresh child without an explicit model, and keeps the
+    Expected: the app completes a gateway turn, automatically trusts UG's owned PreToolUse handler,
+    routes one fresh child without an explicit model, and keeps the
     parent on the v1 GLM model. The routed child completes a real file read, and its native
     transcript model matches the recorded decision.
     An explicit child model bypasses routing, and turning Desktop routing off preserves another
-    native child without a new decision. Onboarding, prompts, Send, hook trust, and any read-only
+    native child without a new decision. Onboarding, prompts, Send, and any read-only
     file permission use visible native controls; nothing is seeded. GUI rendering of unrelated
     screens, MCP, tracing, and revert while the app runs are not covered. A subsequent click on an
     absent label fails with the native accessibility tree before the fatal error, captured in
@@ -175,7 +175,7 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         timeout=240,
     )
     session.run("codex-desktop-smart-routing", "on")
-    approve_only_desktop_routing_hook(session, CHATGPT_CODEX_CLI)
+    assert_desktop_routing_hook_trusted(session, CHATGPT_CODEX_CLI)
 
     with MacApp(session, CHATGPT_APP, "chatgpt") as app:
         assert not PINNED_APP_VERSION or app.version == PINNED_APP_VERSION, app.version

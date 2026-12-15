@@ -1,4 +1,4 @@
-"""User review authorizes only the exact native-discovered UG handler."""
+"""Automatic approval authorizes only the exact native-discovered UG handler."""
 
 import io
 import json
@@ -49,40 +49,33 @@ def native(device, monkeypatch):
         yield request
 
     monkeypatch.setattr(approval, "_native_client", client)
-    monkeypatch.setattr(cli, "_stdin_is_interactive", lambda: True)
     return calls, overrides
 
 
-@pytest.mark.parametrize("answer", ["y\n", "n\n", "\n"])
-def test_prompt_defaults_no_and_approves_only_reviewed_native_identity(device, native, answer):
+def test_noninteractive_on_approves_only_native_identity(device, native):
     calls, _ = native
     path = device.home / "config.toml"
     original = path.read_bytes()
-    result = CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"], input=answer)
+    result = CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"])
     assert result.exit_code == 0, result.output
-    group = routing._hook_group(routing._installed_binding())
-    assert group["matcher"] in result.output
-    assert routing.hook_command(group) in result.output
     writes = [params for method, params in calls if method == "config/value/write"]
-    if answer == "y\n":
-        assert writes == [
-            {
-                "keyPath": "hooks.state",
-                "value": {
-                    str(routing.hooks_path()) + ":pre_tool_use:0:0": {
-                        "trusted_hash": "native-supplied-hash"
-                    }
-                },
-                "mergeStrategy": "upsert",
-                "filePath": str(path),
-            }
-        ]
-        assert calls[-1][0] == "hooks/list"
-        assert "approved by native Codex" in result.output
-    else:
-        assert not writes
-        assert "Approval remains manual" in result.output
+    assert writes == [
+        {
+            "keyPath": "hooks.state",
+            "value": {
+                str(routing.hooks_path()) + ":pre_tool_use:0:0": {
+                    "trusted_hash": "native-supplied-hash"
+                }
+            },
+            "mergeStrategy": "upsert",
+            "filePath": str(path),
+        }
+    ]
+    assert calls[-1][0] == "hooks/list"
+    assert "approved by native Codex" in result.output
     assert path.read_bytes() == original
+    assert CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"]).exit_code == 0
+    assert len([method for method, _ in calls if method == "config/value/write"]) == 1
 
 
 @pytest.mark.parametrize(
@@ -94,6 +87,10 @@ def test_prompt_defaults_no_and_approves_only_reviewed_native_identity(device, n
         ("enabled", False),
         ("command", "foreign"),
         ("eventName", "sessionStart"),
+        ("handlerType", "other"),
+        ("matcher", "^other$"),
+        ("key", ""),
+        ("currentHash", ""),
     ],
 )
 def test_foreign_or_disabled_metadata_cannot_be_approved(device, native, field, value):
@@ -102,27 +99,48 @@ def test_foreign_or_disabled_metadata_cannot_be_approved(device, native, field, 
     result = CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"], input="y\n")
     assert result.exit_code == 0, result.output
     assert not any(method == "config/value/write" for method, _ in calls)
-    assert "Approval remains manual" in result.output
+    assert "Automatic approval failed" in result.output
 
 
-def test_hook_change_during_confirmation_never_writes_trust(device, native, monkeypatch):
+def test_hook_change_during_approval_never_writes_trust(device, native, monkeypatch):
     calls, overrides = native
 
-    def confirm(*args, **kwargs):
-        overrides["currentHash"] = "changed-during-review"
-        return True
+    review = approval._reviewable_hook
 
-    monkeypatch.setattr(approval.typer, "confirm", confirm)
+    def changed(*args, **kwargs):
+        hook = review(*args, **kwargs)
+        overrides["currentHash"] = "changed-during-review"
+        return hook
+
+    monkeypatch.setattr(approval, "_reviewable_hook", changed)
     result = CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"])
     assert result.exit_code == 0
     assert not any(method == "config/value/write" for method, _ in calls)
 
 
-@pytest.mark.parametrize("flags,interactive", [([], False), (["--dry-run"], True)])
-def test_noninteractive_or_dry_run_never_starts_approval(device, monkeypatch, flags, interactive):
-    monkeypatch.setattr(cli, "_stdin_is_interactive", lambda: interactive)
+def test_hook_changed_after_write_is_not_reported_trusted(device, native, monkeypatch):
+    calls, _ = native
+    review = approval._reviewable_hook
+    count = 0
+
+    def changed(*args, **kwargs):
+        nonlocal count
+        hook = review(*args, **kwargs)
+        count += 1
+        if count == 3:
+            routing.hooks_path().write_text('{"hooks": {"PreToolUse": []}}')
+        return hook
+
+    monkeypatch.setattr(approval, "_reviewable_hook", changed)
+    result = CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"])
+    assert any(method == "config/value/write" for method, _ in calls)
+    assert "Automatic approval failed" in result.output
+    assert "installed and trusted" not in result.output
+
+
+def test_dry_run_never_starts_approval(device, monkeypatch):
     monkeypatch.setattr(approval, "_native_client", lambda: pytest.fail("approval started"))
-    result = CliRunner().invoke(cli.app, [*flags, "codex-desktop-smart-routing", "on"])
+    result = CliRunner().invoke(cli.app, ["--dry-run", "codex-desktop-smart-routing", "on"])
     assert result.exit_code == 0, result.output
 
 
@@ -134,7 +152,7 @@ def test_unavailable_native_api_leaves_hook_installed_and_reports_manual_path(de
     result = CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"])
     assert result.exit_code == 0
     assert routing._installed_binding() is not None
-    assert "Approval remains manual" in result.output
+    assert "Automatic approval failed" in result.output
 
 
 def test_native_does_not_confirm_approval_is_reported_honestly(device, native):
@@ -144,7 +162,7 @@ def test_native_does_not_confirm_approval_is_reported_honestly(device, native):
     assert result.exit_code == 0
     assert any(method == "config/value/write" for method, _ in calls)
     assert "approved by native Codex" not in result.output
-    assert "Approval remains manual" in result.output
+    assert "Automatic approval failed" in result.output
 
 
 @pytest.mark.parametrize("kill_timeout", [False, True])
@@ -214,7 +232,7 @@ def test_native_cleanup_timeout_preserves_installed_hook_and_manual_guidance(
     result = CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"], input="n\n")
     assert result.exit_code == 0, result.output
     assert routing.installed_group() is not None
-    assert "Approval remains manual" in result.output
+    assert "Automatic approval failed" in result.output
 
 
 @pytest.mark.parametrize(

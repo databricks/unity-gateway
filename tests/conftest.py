@@ -35,7 +35,7 @@ def device(tmp_path, monkeypatch):
 
     import tomlkit
 
-    from ucode import cli
+    from ucode import cli, config_io
     from ucode.agents import codex, codex_catalog
     from ucode.agents.desktop import codex_routing as desktop
     from ucode.smart_routing import codex_routing as routing
@@ -66,6 +66,7 @@ def device(tmp_path, monkeypatch):
     }
     (home / "config.toml").write_text(tomlkit.dumps(settings))
     monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr(config_io, "APP_DIR", tmp_path / "ug-user")
     monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", home / "ucode.config.toml")
     monkeypatch.setattr(codex, "_explicit_configure", True)
     monkeypatch.setattr(codex, "agent_version", lambda *args, **kwargs: "0.177.4")
@@ -290,6 +291,23 @@ def _isolate_route_validation(request, monkeypatch):
         "_http_post_json",
         lambda *args, **kwargs: ({"is_supported": True}, None),
     )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_attachment_resolver(monkeypatch, tmp_path):
+    """Keep a machine's attachment resolver out of every routing request body."""
+    from ucode.constants import ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR
+    from ucode.smart_routing import attachment_context
+
+    # The resolver wraps the standard streams; restore them so no test inherits the wrapper.
+    monkeypatch.setattr(sys, "stdout", sys.stdout)
+    monkeypatch.setattr(sys, "stderr", sys.stderr)
+
+    monkeypatch.setattr(attachment_context, "_loaded", None)
+    monkeypatch.setattr(attachment_context, "_active", None)
+    monkeypatch.delitem(sys.modules, attachment_context.RESOLVER_MODULE, raising=False)
+    monkeypatch.delenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, raising=False)
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(tmp_path / "resolver-absent"))
 
 
 @pytest.fixture(autouse=True)

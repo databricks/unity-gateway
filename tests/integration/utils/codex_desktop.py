@@ -1,12 +1,15 @@
 """User-authored skill input and native rollout evidence for the desktop journeys."""
 
+import json
+import queue
+import subprocess
+import threading
 import time
 import tomllib
 from pathlib import Path
 
 from .agents.codex import completed_task_models
 from .evidence import agent_sessions, is_child_session
-from .terminal import AgentTerminal, codex_session_footer_shown, codex_trust_dialog_shown
 
 MCP_SERVICE = "system.ai.web_search"
 MCP_SERVER = "system-ai-web_search"
@@ -16,10 +19,6 @@ SEARCH_APPROVAL = f'Allow the {MCP_SERVER} MCP server to run tool "web_search"?'
 
 def _desktop_row_text(row: list[str]) -> str:
     return "\n".join(str(value) for value in row[1:] if value is not None)
-
-
-def _wrapped_terminal_text(text: str) -> str:
-    return "".join(text.split())
 
 
 def wait_for_desktop_file_task(app, session, task, timeout: float = 300) -> None:
@@ -56,45 +55,86 @@ def wait_for_desktop_file_task(app, session, task, timeout: float = 300) -> None
         time.sleep(2)
 
 
-def approve_only_desktop_routing_hook(session, codex_binary: Path) -> None:
-    """Trust only UG's Desktop routing hook through Codex's native hooks browser."""
-    with AgentTerminal(session, "codex", [str(codex_binary)], "codex-desktop-hook-approval") as tui:
-        tui.wait_for(
-            lambda text: codex_trust_dialog_shown(text, session.cwd) or "Hooks need review" in text,
-            "the native hook review",
-            timeout=180,
+def assert_desktop_routing_hook_trusted(session, codex_binary: Path) -> None:
+    """Verify the installed user handler through the real native app-server."""
+    process = subprocess.Popen(
+        [str(codex_binary), "app-server", "--stdio"],
+        cwd=session.cwd,
+        env=session.env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    assert process.stdin is not None and process.stdout is not None
+    responses = queue.Queue()
+
+    def read_responses():
+        for line in process.stdout:
+            responses.put(json.loads(line))
+
+    reader = threading.Thread(target=read_responses, daemon=True)
+    reader.start()
+
+    def request(identifier, method, params):
+        process.stdin.write(
+            json.dumps({"id": identifier, "method": method, "params": params}) + "\n"
         )
-        if codex_trust_dialog_shown(tui.visible, session.cwd):
-            tui.send("\r", "trust the disposable project")
-            tui.wait_for(lambda text: "Hooks need review" in text, "the native hook review")
-        tui.choose("Hooks need review", "Review hooks")
-        tui.wait_for(
-            lambda text: "Lifecycle hooks" in text and "PreToolUse" in text,
-            "the native hooks browser",
-            timeout=120,
+        process.stdin.flush()
+        deadline = time.monotonic() + 30
+        while True:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, f"Native {method} timed out"
+            try:
+                response = responses.get(timeout=remaining)
+            except queue.Empty:
+                raise AssertionError(f"Native {method} timed out") from None
+            if response.get("id") == identifier:
+                assert "error" not in response, response
+                return response["result"]
+
+    try:
+        request(
+            1,
+            "initialize",
+            {
+                "clientInfo": {"name": "ug_test", "version": "1"},
+                "capabilities": {"experimentalApi": True},
+            },
         )
-        tui.choose("Lifecycle hooks", "PreToolUse")
-        tui.wait_for(
-            lambda text: "--desktop-routing-v1" in _wrapped_terminal_text(text),
-            "the UG Desktop routing handler",
-            timeout=120,
+        process.stdin.write('{"method":"initialized","params":{}}\n')
+        process.stdin.flush()
+        inventory = request(2, "hooks/list", {"cwds": [str(session.cwd)]})
+        hooks = [
+            hook
+            for entry in inventory["data"]
+            for hook in entry.get("hooks", [])
+            if "--desktop-routing-v1" in hook.get("command", "")
+        ]
+        assert len(hooks) == 1, hooks
+        hook = hooks[0]
+        assert hook["source"] == "user" and hook["isManaged"] is False, hook
+        assert hook["sourcePath"] == str(Path(session.env["CODEX_HOME"]) / "hooks.json"), hook
+        assert hook["eventName"] == "preToolUse", hook
+        assert hook["enabled"] is True and hook["trustStatus"] == "trusted", hook
+        session.record(
+            "codex-desktop-hook-trust.json",
+            {
+                "source": hook["source"],
+                "enabled": hook["enabled"],
+                "trustStatus": hook["trustStatus"],
+            },
         )
-        tui.send("t", "trust only the UG Desktop routing handler")
-        tui.wait_for(
-            lambda text: (
-                "Trusted" in text and "--desktop-routing-v1" in _wrapped_terminal_text(text)
-            ),
-            "per-handler trust confirmation",
-            timeout=30,
-        )
-        tui.send("\x1b", "return to the hook events")
-        tui.send("\x1b", "close the hooks browser")
-        tui.wait_for(
-            lambda text: codex_session_footer_shown(text, session.cwd),
-            "the Codex prompt after per-handler approval",
-            timeout=120,
-        )
-        tui.exit_normally()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+        reader.join(timeout=5)
+        process.stdin.close()
+        process.stdout.close()
 
 
 def configure_databricks_token_profile(session, workspace: str) -> str:
