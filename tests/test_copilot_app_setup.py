@@ -17,7 +17,7 @@ import pytest
 
 from tests.test_copilot_app import CATALOG, FakeApp, seed
 from ucode import agents as agents_mod
-from ucode import databricks, state
+from ucode import background_service, databricks, state
 from ucode.agents.desktop import copilot_app, copilot_inference_url
 from ucode.agents.desktop import copilot_app_plugin as plugin
 from ucode.agents.desktop import setup as desktop_setup
@@ -1136,6 +1136,9 @@ class TestEarlierBuildsTracing:
             }
         )
         broadcasts = []
+        # This test emulates Windows on Linux; file-lock behavior is covered separately.
+        monkeypatch.setattr(background_service, "acquire_exclusive_file_lock", lambda _lock: None)
+        monkeypatch.setattr(background_service, "release_file_lock", lambda _lock: None)
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setitem(sys.modules, "winreg", _FakeWinreg(values))
         monkeypatch.setattr(

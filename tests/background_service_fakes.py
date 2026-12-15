@@ -26,7 +26,7 @@ def fake_background_service(monkeypatch: pytest.MonkeyPatch) -> FakeBackgroundSe
         fake.calls.append(("ensure", argv[1], restart))
         fake.up = True
 
-    def remove(service):
+    def remove(service, **_kwargs):
         if service is background_service.SERVICE:
             fake.calls.append(("remove",))
             fake.up = False
