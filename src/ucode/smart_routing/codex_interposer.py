@@ -26,7 +26,6 @@ from ucode.smart_routing.codex_feedback import (
     ValidateModelList,
 )
 from ucode.smart_routing.codex_metadata import RoutingMetadata
-from ucode.smart_routing.feedback import FeedbackUpload
 
 SETTINGS_UPDATED = "thread/settings/updated"
 SETTINGS_UPDATE = "thread/settings/update"
@@ -783,7 +782,6 @@ async def _handle_tui(
             else None
         )
         tool_tasks: set[asyncio.Task] = set()
-        tool_turns: dict[tuple[str, str], asyncio.Event] = {}
         queued_frames: asyncio.Queue = asyncio.Queue()
 
         def parse(frame) -> dict | None:
@@ -915,59 +913,10 @@ async def _handle_tui(
                 else:
                     await upstream.send(frame)
 
-        async def run_router_tool(message: dict, turn_done: asyncio.Event):
+        async def run_router_tool(message: dict):
             assert smart_router is not None
-            params = message["params"]
-
-            async def ask(question: dict):
-                return await feedback_input.ask(params["threadId"], params["turnId"], question)
-
-            response = await smart_router.call(params, ask)
-            result = json.loads(response["contentItems"][0]["text"]) if response["success"] else {}
-            report_id = result.get("feedback_id", "")
-            process = (
-                smart_router.uploads.pop(report_id) if result.get("delivery") == "pending" else None
-            )
+            response = await smart_router.call(message["params"])
             await upstream.send(json.dumps({"id": message["id"], "result": response}))
-            if process is not None:
-                await monitor_delivery(message, report_id, process, turn_done)
-
-        async def monitor_delivery(
-            message: dict, report_id: str, process: FeedbackUpload, turn_done: asyncio.Event
-        ):
-            assert smart_router is not None
-            try:
-                status = await smart_router.delivery(report_id, process)
-            except (OSError, ValueError):
-                status = {
-                    "message": f"Feedback delivery is unconfirmed. Feedback ID: {report_id}.",
-                }
-            await delivery_notice(message, status["message"], turn_done)
-
-        async def delivery_notice(message: dict, text: str, turn_done: asyncio.Event):
-            await turn_done.wait()
-            item = {
-                "type": "agentMessage",
-                "id": f"ug-feedback-{uuid.uuid4().hex}",
-                "text": text,
-                "phase": None,
-                "memoryCitation": None,
-            }
-            for method in (ITEM_STARTED, ITEM_COMPLETED):
-                timestamp_key = "startedAtMs" if method == ITEM_STARTED else "completedAtMs"
-                await tui.send(
-                    json.dumps(
-                        {
-                            "method": method,
-                            "params": {
-                                "item": item,
-                                "threadId": message["params"]["threadId"],
-                                "turnId": message["params"]["turnId"],
-                                timestamp_key: int(time.time() * 1000),
-                            },
-                        }
-                    )
-                )
 
         def tool_done(task: asyncio.Task):
             tool_tasks.discard(task)
@@ -1007,9 +956,7 @@ async def _handle_tui(
                 if smart_router is not None and message is not None:
                     smart_router.observe(message)
                     if smart_router.handles(message):
-                        key = (message["params"]["threadId"], message["params"]["turnId"])
-                        turn_done = tool_turns.setdefault(key, asyncio.Event())
-                        task = asyncio.create_task(run_router_tool(message, turn_done))
+                        task = asyncio.create_task(run_router_tool(message))
                         tool_tasks.add(task)
                         task.add_done_callback(tool_done)
                         continue
@@ -1047,10 +994,6 @@ async def _handle_tui(
                         and isinstance(turn.get("id"), str)
                     ):
                         key = (params["threadId"], turn["id"])
-                        turn_done = tool_turns.pop(key, None)
-                        if turn_done is not None:
-                            feedback_input.cancel(*key)
-                            turn_done.set()
                         feedback_input.canceled_turns.discard(key)
                 for inj in engine_injections:
                     await tui.send(json.dumps(inj))
