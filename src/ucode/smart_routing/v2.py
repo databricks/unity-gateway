@@ -95,7 +95,7 @@ from ucode.smart_routing import (
     routing,
     session_log,
 )
-from ucode.smart_routing.attachment_context import routing_payload, routing_payload_within
+from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
     ROUTE_SUBAGENT_MOD_EVENT,
@@ -1096,6 +1096,11 @@ def _route_claude_prompt(
             raise RuntimeError(
                 discovery_error or "Anthropic models endpoint returned no Claude models"
             )
+    # The PTY launch passes the held prompt's session id; a headless first prompt
+    # runs before a Claude session exists and passes None.
+    attachments, selection_timeout = routing_payload_within(
+        CLAUDE_ROUTE_SELECTION_TIMEOUT_S, prompt, session_id
+    )
     decision, error = request_claude_routing_decision(
         workspace,
         token,
@@ -1105,9 +1110,8 @@ def _route_claude_prompt(
         # The first prompt is the human's latest message; subagent spawns read the transcript.
         policy_version=routing.configured_policy_version(),
         latest_user_instruction=prompt,
-        # The PTY launch passes the held prompt's session id; a headless first
-        # prompt runs before a Claude session exists and passes None.
-        attachment_context=routing_payload(prompt, session_id),
+        attachment_context=attachments,
+        timeout=selection_timeout,
     )
     if decision is None:
         raise RuntimeError(error or "router returned no Claude model selection")

@@ -371,6 +371,17 @@ class TestPayloadDegradation:
             time.sleep(0.01)
         assert len(alive()) == 1
 
+    def test_hung_call_does_not_stack_resolver_threads(self, monkeypatch, tmp_path):
+        install_resolver(monkeypatch, tmp_path, SLEEPING_RESOLVER)
+        monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.1)
+
+        assert attachment_context.routing_payload("first") is None
+        assert attachment_context.routing_payload("second") is None
+        assert attachment_context.routing_payload("third") is None
+
+        alive = [t for t in threading.enumerate() if t.name == "attachment-context-resolver"]
+        assert len(alive) == 1
+
     @pytest.mark.parametrize(
         "result",
         [
@@ -491,6 +502,45 @@ class TestSpawnTimeouts:
         monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.2)
 
         captured, base = self.route_spawn(path, monkeypatch)
+
+        assert len(captured) == 1
+        assert "attachment_context" not in smart_router_config(captured[0])
+        assert captured.timeouts[0] <= base - 0.2
+
+
+class TestFirstPromptTimeouts:
+    @pytest.mark.parametrize("path", ["claude-pty", "codex-interposer", "codex-app-server"])
+    def test_slow_resolver_time_comes_out_of_the_request_timeout(self, monkeypatch, tmp_path, path):
+        from ucode.smart_routing import codex_first_prompt_util, codex_interposer
+
+        install_resolver(monkeypatch, tmp_path, SLEEPING_RESOLVER)
+        monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.2)
+        monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
+        monkeypatch.delenv("ROUTER_POLICIES_VERSION", raising=False)
+        prompt = "review https://example.com/pr/1"
+        if path == "claude-pty":
+            captured = capture_select(monkeypatch, "claude")
+            v2._route_claude_prompt(
+                {"workspace": WS}, "token", prompt, CLAUDE_MODELS, session_id="sess-9"
+            )
+            base = v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S
+        elif path == "codex-interposer":
+            captured = capture_select(monkeypatch, "codex")
+            route = codex_interposer._first_turn_route_decision(
+                WS, lambda: "token", CODEX_MODELS, log=lambda _line: None
+            )
+            route(prompt, "thread-1")
+            base = codex_routing.REQUEST_TIMEOUT_S
+        else:
+            captured = capture_select(monkeypatch, "codex")
+            monkeypatch.setattr(
+                codex_first_prompt_util, "first_prompt_routing_enabled", lambda *a, **k: True
+            )
+            monkeypatch.setattr(codex_first_prompt_util, "_log", lambda _message: None)
+            codex_first_prompt_util.route(
+                prompt, workspace=WS, token=lambda: "token", available_models=CODEX_MODELS
+            )
+            base = codex_routing.REQUEST_TIMEOUT_S
 
         assert len(captured) == 1
         assert "attachment_context" not in smart_router_config(captured[0])

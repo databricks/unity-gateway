@@ -42,6 +42,10 @@ _loaded: tuple[tuple[str, int], Any] | None = None
 # skip it instead of waiting on the lock or importing it again.
 _loading: set[tuple[str, int]] = set()
 _load_lock = threading.Lock()
+# The resolver thread of the latest call. While it is still running (a
+# ``routing_context`` that never returns), later calls skip the resolver instead
+# of leaking another stuck thread each.
+_active: threading.Thread | None = None
 
 
 class _ResolverSilencedStream:
@@ -50,7 +54,9 @@ class _ResolverSilencedStream:
     Hooks answer on stdout, so a resolver ``print`` would corrupt the hook's JSON.
     Swapping ``sys.stdout`` only while the resolver runs is unsafe because an
     abandoned resolver outlives the swap; filtering by thread keeps every other
-    writer's output intact for the whole process.
+    writer's output intact for the whole process. Threads the resolver starts
+    itself are not filtered, so the resolver contract forbids writing to the
+    standard streams from them.
     """
 
     def __init__(self, stream: Any) -> None:
@@ -179,10 +185,15 @@ def routing_payload(
             # echo prompt text.
             pass
 
+    global _active
     wait = RESOLVER_JOIN_S if budget is None else min(RESOLVER_JOIN_S, budget)
-    _silence_resolver_output()
-    thread = threading.Thread(target=resolve, daemon=True, name=_RESOLVER_THREAD)
-    thread.start()
+    with _load_lock:
+        if _active is not None and _active.is_alive():
+            return None
+        _silence_resolver_output()
+        thread = threading.Thread(target=resolve, daemon=True, name=_RESOLVER_THREAD)
+        _active = thread
+        thread.start()
     thread.join(wait)
     if thread.is_alive():
         return None
@@ -194,7 +205,7 @@ def routing_payload_within(
 ) -> tuple[dict[str, Any] | None, float]:
     """The payload and the request timeout left once resolving it took its share.
 
-    Spawn hooks run under a fixed hook timeout, so the resolver's time comes out
+    Routing hooks run under a fixed hook timeout, so the resolver's time comes out
     of the routing request's own timeout instead of adding to it. Without a
     resolver the timeout is returned unchanged.
     """

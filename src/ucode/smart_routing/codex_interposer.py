@@ -18,7 +18,7 @@ from websockets.asyncio.server import serve
 
 from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
 from ucode.smart_routing import codex_routing, codex_savings, routing, session_env
-from ucode.smart_routing.attachment_context import routing_payload
+from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.codex_auto import CodexAutoPicker
 from ucode.smart_routing.codex_feedback import (
     CodexFeedbackInput,
@@ -700,17 +700,21 @@ def _first_turn_route_decision(
             token = token_provider()
         except RuntimeError as exc:
             return None, f"could not refresh workspace auth: {exc}"
+        # The first turn's own thread resolves its attachments; there is no
+        # parent session to inherit items from.
+        attachments, timeout = routing_payload_within(
+            codex_routing.REQUEST_TIMEOUT_S, prompt, session_id
+        )
         return codex_routing.request_routing_decision(
             workspace,
             token,
             prompt,
             available_models,
+            timeout=timeout,
             log=log,
             policy_version=routing.configured_policy_version(),
             latest_user_instruction=prompt,
-            # The first turn's own thread resolves its attachments; there is no
-            # parent session to inherit items from.
-            attachment_context=routing_payload(prompt, session_id),
+            attachment_context=attachments,
             **({"provider": provider} if provider else {}),
         )
 

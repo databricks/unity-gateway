@@ -27,7 +27,7 @@ from ucode import config_io
 from ucode.constants import AGENT_CODEX, SMART_ROUTING_ENV_KEYS, UG_HEADERS_ENV_VAR
 from ucode.custom_oauth import CUSTOM_OAUTH_CLI_ENV_VAR
 from ucode.smart_routing import codex_routing
-from ucode.smart_routing.attachment_context import routing_payload
+from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.codex_hooks import route_args
 from ucode.smart_routing.config import first_prompt_routing_enabled, resolve_environment
 from ucode.smart_routing.routing import ROUTER_NAME_ENV_VAR
@@ -108,15 +108,17 @@ def route(
     if not bearer:
         _log("[ROUTE] no workspace token; keeping current model")
         return None
+    # The app-server hook routes before it knows the thread, so the resolver
+    # treats this as a fresh session.
+    attachments, timeout = routing_payload_within(codex_routing.REQUEST_TIMEOUT_S, prompt)
     decision, reason = codex_routing.request_routing_decision(
         workspace,
         bearer,
         prompt,
         available_models,
+        timeout=timeout,
         log=_log,
-        # The app-server hook routes before it knows the thread, so the
-        # resolver treats this as a fresh session.
-        attachment_context=routing_payload(prompt),
+        attachment_context=attachments,
         **({"provider": provider} if provider else {}),
     )
     if decision is None:

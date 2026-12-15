@@ -214,6 +214,7 @@ def _isolate_attachment_resolver(monkeypatch, tmp_path):
     from ucode.smart_routing import attachment_context
 
     monkeypatch.setattr(attachment_context, "_loaded", None)
+    monkeypatch.setattr(attachment_context, "_active", None)
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(tmp_path / "resolver-absent"))
 
 
