@@ -218,7 +218,11 @@ def prompt_route_decision(
     latest_user_instruction = prompt if policy_version else None
     # The first prompt's own session resolves its attachments; there is no
     # parent session to inherit items from.
-    attachments = routing_payload(prompt, payload.get("session_id"))
+    attachments = routing_payload(prompt, payload.get("session_id"), budget=remaining)
+    # The resolver spends part of the hook's budget, so the request gets only what is left.
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
     if agent == AGENT_CLAUDE:
         decision, _ = v2.request_claude_routing_decision(
             host,

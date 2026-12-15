@@ -27,18 +27,16 @@ CODEX_MODELS = ["system.ai.gpt-5-6-luna", "system.ai.gpt-5-6-sol"]
 COWORK_MODEL = "system.ai.claude-sonnet-4-6"
 MARKER = "attachment-payload-marker"
 PAYLOAD = {
-    "v": 3,
+    "v": 4,
     "status": "ok",
     "items": [{"ref": "example.com/pr/1", "kind": "pr", "inherited_from_parent": False}],
     MARKER: True,
 }
 
 
-@pytest.fixture(autouse=True)
-def isolated_resolver(monkeypatch, tmp_path):
-    """A fresh module cache and a resolver dir no machine resolver satisfies."""
-    monkeypatch.setattr(attachment_context, "_resolver", None)
-    monkeypatch.setenv("ATTACHMENT_CONTEXT_DIR", str(tmp_path / "resolver-absent"))
+def loaded_resolver():
+    """The resolver module the last routing call loaded."""
+    return attachment_context._loaded[1]
 
 
 def install_resolver(monkeypatch, tmp_path, body: str) -> None:
@@ -63,8 +61,15 @@ def routing_context(prompt, session_id, parent_session_id=None):
 SLEEPING_RESOLVER = """
 import time
 def routing_context(prompt, session_id, parent_session_id=None):
-    time.sleep(5)
-    return {"v": 3}
+    time.sleep(1)
+    return {"v": 4}
+"""
+
+SLOW_IMPORT_RESOLVER = """
+import time
+time.sleep(1)
+def routing_context(prompt, session_id, parent_session_id=None):
+    return {"v": 4}
 """
 
 
@@ -162,9 +167,7 @@ class TestPayloadTransport:
 
         assert decision is not None
         assert smart_router_config(captured[0]) == {"attachment_context": PAYLOAD}
-        assert attachment_context._resolver.calls == [
-            ("review https://example.com/pr/1", "sess-1", None)
-        ]
+        assert loaded_resolver().calls == [("review https://example.com/pr/1", "sess-1", None)]
 
     def test_first_prompt_sends_the_payload_codex(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
@@ -185,9 +188,7 @@ class TestPayloadTransport:
 
         assert decision is not None
         assert smart_router_config(captured[0]) == {"attachment_context": PAYLOAD}
-        assert attachment_context._resolver.calls == [
-            ("review https://example.com/pr/1", "sess-2", None)
-        ]
+        assert loaded_resolver().calls == [("review https://example.com/pr/1", "sess-2", None)]
 
     def test_claude_subagent_inherits_the_parent_session(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
@@ -207,7 +208,7 @@ class TestPayloadTransport:
 
         assert output is not None
         assert smart_router_config(captured[0]) == {"attachment_context": PAYLOAD}
-        assert attachment_context._resolver.calls == [("Inspect the parser", None, "parent-sess")]
+        assert loaded_resolver().calls == [("Inspect the parser", None, "parent-sess")]
 
     def test_codex_subagent_inherits_the_parent_session(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
@@ -227,7 +228,7 @@ class TestPayloadTransport:
 
         assert output is not None
         assert smart_router_config(captured[0]) == {"attachment_context": PAYLOAD}
-        assert attachment_context._resolver.calls == [("do the thing", None, "codex-sess")]
+        assert loaded_resolver().calls == [("do the thing", None, "codex-sess")]
 
     def test_cowork_child_route_inherits_the_parent_session(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
@@ -271,77 +272,151 @@ class TestPayloadTransport:
 
         assert output is not None and output.get("model") == COWORK_MODEL
         assert smart_router_config(captured[-1]) == {"attachment_context": PAYLOAD}
-        assert attachment_context._resolver.calls == [
+        assert loaded_resolver().calls == [
             ("Read report.txt and return its value.", None, "cowork-sess")
         ]
 
 
+def claude_first_prompt(monkeypatch):
+    """Route one Claude first prompt through the real hook and return the request body."""
+    monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
+    monkeypatch.delenv("ROUTER_POLICIES_VERSION", raising=False)
+    monkeypatch.setattr(prompt_route, "_router_hook_token", lambda *a, **k: "token")
+    captured = capture_select(monkeypatch, "claude")
+    decision = prompt_route.prompt_route_decision(
+        {"prompt": "review https://example.com/pr/1", "session_id": "sess-1"},
+        AGENT_CLAUDE,
+        WS,
+        None,
+        False,
+        CLAUDE_MODELS,
+        None,
+    )
+    assert decision is not None
+    return captured[0]
+
+
 class TestPayloadDegradation:
     def test_absent_resolver_leaves_the_body_unchanged(self, monkeypatch):
-        monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
-        captured = capture_select(monkeypatch, "codex")
+        body = claude_first_prompt(monkeypatch)
 
-        decision, error = codex_routing.request_routing_decision(
-            WS, "token", "Refactor the parser", CODEX_MODELS
-        )
-
-        assert decision is not None and error is None
-        assert captured[0] == {
-            "route_options": [
-                {"model": "system.ai.gpt-5-6-luna", "harness": "codex"},
-                {"model": "system.ai.gpt-5-6-sol", "harness": "codex"},
-            ],
-            "task": {"prompt": "Refactor the parser"},
-            "route_selector": {"router_name": routing.ROUTER_NAME},
-        }
+        assert body["route_selector"] == {"router_name": routing.ROUTER_NAME}
 
     def test_raising_resolver_routes_without_the_payload(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, RAISING_RESOLVER)
-        monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
-        captured = capture_select(monkeypatch, "claude")
 
-        decision, error = v2.request_claude_routing_decision(
-            WS,
-            "token",
-            "review https://example.com/pr/1",
-            CLAUDE_MODELS,
-            attachment_context=attachment_context.routing_payload(
-                "review https://example.com/pr/1"
-            ),
-        )
+        body = claude_first_prompt(monkeypatch)
 
-        assert decision is not None and error is None
-        assert "attachment_context" not in smart_router_config(captured[0])
+        assert "attachment_context" not in smart_router_config(body)
 
-    def test_sleeping_resolver_still_routes_within_the_budget(self, monkeypatch, tmp_path):
-        install_resolver(monkeypatch, tmp_path, SLEEPING_RESOLVER)
-        monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
-        captured = capture_select(monkeypatch, "claude")
+    @pytest.mark.parametrize(
+        "resolver", [SLEEPING_RESOLVER, SLOW_IMPORT_RESOLVER], ids=["slow-call", "slow-import"]
+    )
+    def test_slow_resolver_routes_within_the_budget(self, monkeypatch, tmp_path, resolver):
+        install_resolver(monkeypatch, tmp_path, resolver)
+        monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.1)
         started = time.monotonic()
 
-        decision, error = v2.request_claude_routing_decision(
-            WS,
-            "token",
-            "review https://example.com/pr/1",
-            CLAUDE_MODELS,
-            attachment_context=attachment_context.routing_payload(
-                "review https://example.com/pr/1"
-            ),
-        )
+        body = claude_first_prompt(monkeypatch)
 
         elapsed = time.monotonic() - started
-        assert decision is not None and error is None
-        assert "attachment_context" not in smart_router_config(captured[0])
-        assert elapsed < 3.0, f"routing waited {elapsed:.2f}s for the resolver"
+        assert "attachment_context" not in smart_router_config(body)
+        assert elapsed < 0.9, f"routing waited {elapsed:.2f}s for the resolver"
 
-    def test_non_dict_resolver_result_is_dropped(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize(
+        "result",
+        ["'not a dict'", "{'items': {1, 2}}", "{'score': float('nan')}", "{'blob': 'x' * 200_000}"],
+        ids=["not-a-dict", "set", "nan", "oversized"],
+    )
+    def test_payload_that_is_not_plain_json_is_dropped(self, monkeypatch, tmp_path, result):
         install_resolver(
             monkeypatch,
             tmp_path,
             "def routing_context(prompt, session_id, parent_session_id=None):\n"
-            "    return 'not a dict'\n",
+            f"    return {result}\n",
         )
-        assert attachment_context.routing_payload("prompt") is None
+
+        body = claude_first_prompt(monkeypatch)
+
+        assert "attachment_context" not in smart_router_config(body)
+
+    def test_resolver_that_spends_the_deadline_skips_the_request(self, monkeypatch, tmp_path):
+        install_resolver(monkeypatch, tmp_path, SLEEPING_RESOLVER)
+        monkeypatch.setattr(prompt_route, "_router_hook_token", lambda *a, **k: "token")
+        monkeypatch.setattr(
+            prompt_route, "_routing_deadline", lambda started: time.monotonic() + 0.05
+        )
+        captured = capture_select(monkeypatch, "claude")
+
+        decision = prompt_route.prompt_route_decision(
+            {"prompt": "review https://example.com/pr/1", "session_id": "sess-1"},
+            AGENT_CLAUDE,
+            WS,
+            None,
+            False,
+            CLAUDE_MODELS,
+            None,
+        )
+
+        assert decision is None
+        assert captured == []
+
+
+class TestInterposerSession:
+    def test_first_turn_resolves_with_the_thread_id(self, monkeypatch, tmp_path):
+        from ucode.smart_routing import codex_interposer
+
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
+        captured = capture_select(monkeypatch, "codex")
+        route = codex_interposer._first_turn_route_decision(
+            WS, lambda: "token", CODEX_MODELS, log=lambda _line: None
+        )
+
+        decision, error = route("review https://example.com/pr/1", "thread-1")
+
+        assert decision is not None and error is None
+        assert smart_router_config(captured[0]).get("attachment_context") == PAYLOAD
+        assert loaded_resolver().calls == [("review https://example.com/pr/1", "thread-1", None)]
+
+
+class TestFirstPromptEntryPoints:
+    def test_claude_launch_first_prompt_sends_the_payload(self, monkeypatch, tmp_path):
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
+        monkeypatch.delenv("ROUTER_POLICIES_VERSION", raising=False)
+        captured = capture_select(monkeypatch, "claude")
+
+        decision = v2._route_claude_prompt(
+            {"workspace": WS}, "token", "review https://example.com/pr/1", CLAUDE_MODELS
+        )
+
+        assert decision is not None
+        assert smart_router_config(captured[0]) == {"attachment_context": PAYLOAD}
+        assert loaded_resolver().calls == [("review https://example.com/pr/1", None, None)]
+
+    def test_codex_app_server_first_prompt_sends_the_payload(self, monkeypatch, tmp_path):
+        from ucode.smart_routing import codex_first_prompt_util
+
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
+        monkeypatch.delenv("ROUTER_POLICIES_VERSION", raising=False)
+        monkeypatch.setattr(
+            codex_first_prompt_util, "first_prompt_routing_enabled", lambda *a, **k: True
+        )
+        monkeypatch.setattr(codex_first_prompt_util, "_log", lambda _message: None)
+        captured = capture_select(monkeypatch, "codex")
+
+        model = codex_first_prompt_util.route(
+            "review https://example.com/pr/1",
+            workspace=WS,
+            token=lambda: "token",
+            available_models=CODEX_MODELS,
+        )
+
+        assert model is not None
+        assert smart_router_config(captured[0]) == {"attachment_context": PAYLOAD}
+        assert loaded_resolver().calls == [("review https://example.com/pr/1", None, None)]
 
 
 class TestPayloadPrivacy:

@@ -37,7 +37,8 @@ TURN_STEER = "turn/steer"
 TURN_STARTED = "turn/started"
 TURN_COMPLETED = "turn/completed"
 
-RouteDecisionFn = Callable[[str], tuple[routing.RoutingDecision | None, str | None]]
+# Called with the first turn's prompt and its thread id.
+RouteDecisionFn = Callable[[str, str | None], tuple[routing.RoutingDecision | None, str | None]]
 SwitchMessageFn = Callable[[str, str, str | None], str]
 TokenProvider = Callable[[], str]
 
@@ -194,7 +195,10 @@ class _Session:
             if prompt is None:
                 no_prompt = True
             else:
-                route = self.route_decision(prompt)
+                thread_id = params.get("threadId")
+                route = self.route_decision(
+                    prompt, thread_id if isinstance(thread_id, str) else None
+                )
                 from ucode.smart_routing import orchestrator
 
                 orchestrator.record_codex_first_prompt_decision(
@@ -691,7 +695,7 @@ def _first_turn_route_decision(
 ) -> RouteDecisionFn:
     """Route the first human turn, attaching the policy layer when a preset enabled it."""
 
-    def route_decision(prompt: str):
+    def route_decision(prompt: str, session_id: str | None = None):
         try:
             token = token_provider()
         except RuntimeError as exc:
@@ -704,9 +708,9 @@ def _first_turn_route_decision(
             log=log,
             policy_version=routing.configured_policy_version(),
             latest_user_instruction=prompt,
-            # The interposer routes the first turn before Codex opens its
-            # session, so the payload is resolved without a session id.
-            attachment_context=routing_payload(prompt),
+            # The first turn's own thread resolves its attachments; there is no
+            # parent session to inherit items from.
+            attachment_context=routing_payload(prompt, session_id),
             **({"provider": provider} if provider else {}),
         )
 
