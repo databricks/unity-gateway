@@ -3835,15 +3835,35 @@ class TestWriteToolConfigManagedSettings:
         assert "availableModels" not in after
         assert "enforceAvailableModels" not in after
 
-    def test_upgrade_withdraws_legacy_ug_allow_list_keys(self, tmp_path, monkeypatch, capsys):
+    @pytest.mark.parametrize(
+        "mode",
+        [
+            "withdraw",
+            "admin-passthrough",
+            "restore-baseline",
+            "hand-edited-available-models",
+            "write-skipped",
+            "dry-run",
+        ],
+    )
+    def test_upgrade_legacy_ug_allow_list_migration(self, tmp_path, monkeypatch, capsys, mode):
         managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
         static_models = ["system.ai.claude-opus-4-8"]
+        baseline_models = ["system.ai.claude-sonnet-4-6"]
+        if mode == "restore-baseline":
+            managed_path.parent.mkdir(parents=True, exist_ok=True)
+            managed_path.write_text(
+                json.dumps({"availableModels": baseline_models, "enforceAvailableModels": False}),
+                encoding="utf-8",
+            )
         state = {"workspace": WS, "codex_models": [], "claude_static_models": static_models}
         claude.write_tool_config(state, "system.ai.claude-opus-4-8")
         capsys.readouterr()
         # Simulate an older ug having written and recorded availableModels + enforceAvailableModels.
         doc = json.loads(managed_path.read_text())
-        doc["availableModels"] = static_models
+        doc["availableModels"] = (
+            ["system.ai.glm-5-2"] if mode == "hand-edited-available-models" else static_models
+        )
         doc["enforceAvailableModels"] = True
         managed_path.write_text(json.dumps(doc), encoding="utf-8")
         managed_files.record_ug_picker(
@@ -3854,44 +3874,45 @@ class TestWriteToolConfigManagedSettings:
                 "modelPicker": doc["modelPicker"],
             },
         )
-        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
-        upgraded = json.loads(managed_path.read_text())
-        assert [o["model"] for o in upgraded["modelPicker"]["options"]] == static_models
-        assert "availableModels" not in upgraded
-        assert "enforceAvailableModels" not in upgraded
-        assert "agent_native_config.claude_code.managed_settings" in " ".join(
-            capsys.readouterr().out.split()
-        )
+        if mode == "admin-passthrough":
+            # Admin explicitly opts into the same allow-list value that an older ug recorded:
+            # passthrough runs after legacy withdrawal so the admin's keys survive intact.
+            state[claude.SETTINGS_PASSTHROUGH_STATE_KEY] = {
+                "availableModels": static_models,
+                "enforceAvailableModels": True,
+            }
+        elif mode == "write-skipped":
+            monkeypatch.setattr(claude, "managed_writes_allowed", lambda: False)
+        elif mode == "dry-run":
+            monkeypatch.setattr(claude, "is_dry_run", lambda: True)
+            monkeypatch.setattr(managed_files, "is_dry_run", lambda: True)
 
-    def test_upgrade_keeps_admin_passthrough_matching_legacy_ug_allow_list(
-        self, tmp_path, monkeypatch
-    ):
-        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
-        static_models = ["system.ai.claude-opus-4-8"]
-        state = {"workspace": WS, "codex_models": [], "claude_static_models": static_models}
-        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
-        doc = json.loads(managed_path.read_text())
-        doc["availableModels"] = static_models
-        doc["enforceAvailableModels"] = True
-        managed_path.write_text(json.dumps(doc), encoding="utf-8")
-        managed_files.record_ug_picker(
-            "claude",
-            {
-                "availableModels": static_models,
-                "enforceAvailableModels": True,
-                "modelPicker": doc["modelPicker"],
-            },
-        )
-        # Admin explicitly opts into the same allow-list value that an older ug recorded:
-        # passthrough runs after legacy withdrawal so the admin's keys survive intact.
-        state[claude.SETTINGS_PASSTHROUGH_STATE_KEY] = {
-            "availableModels": static_models,
-            "enforceAvailableModels": True,
-        }
         claude.write_tool_config(state, "system.ai.claude-opus-4-8")
         upgraded = json.loads(managed_path.read_text())
-        assert upgraded["availableModels"] == static_models
-        assert upgraded["enforceAvailableModels"] is True
+        out = " ".join(capsys.readouterr().out.split())
+        assert [o["model"] for o in upgraded["modelPicker"]["options"]] == static_models
+        if mode == "withdraw":
+            assert "availableModels" not in upgraded
+            assert "enforceAvailableModels" not in upgraded
+            assert "agent_native_config.claude_code.managed_settings" in out
+        elif mode == "admin-passthrough":
+            assert upgraded["availableModels"] == static_models
+            assert upgraded["enforceAvailableModels"] is True
+            assert "Removed Unity Gateway's default" not in out
+        elif mode == "restore-baseline":
+            assert upgraded["availableModels"] == baseline_models
+            assert upgraded["enforceAvailableModels"] is False
+            assert "Removed Unity Gateway's default" not in out
+        elif mode == "hand-edited-available-models":
+            # Hand-editing availableModels keeps the whole allow-list unit intact.
+            assert upgraded["availableModels"] == ["system.ai.glm-5-2"]
+            assert upgraded["enforceAvailableModels"] is True
+            assert "Removed Unity Gateway's default" not in out
+        else:
+            # Non-TTY skipped write and dry-run leave restrictions active and must not emit "Removed".
+            assert upgraded["availableModels"] == static_models
+            assert upgraded["enforceAvailableModels"] is True
+            assert "Removed Unity Gateway's default" not in out
 
     def test_hand_edited_legacy_allow_list_survives_static_list_removal(
         self, tmp_path, monkeypatch

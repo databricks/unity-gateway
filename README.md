@@ -686,8 +686,8 @@ Managed smart routing and `--enable-smart-routing` select `subagent_orch_savings
 With the Auto version and managed Claude smart routing, configure keeps
 `replaceBuiltInOptions=true` on the UG-owned static catalog and serves Auto from
 one row inside it, listed first after Claude's native Default row. The row uses the
-default variant's alias, with its `modelOverrides` mapping and aliases and targets
-in `availableModels`. With the Auto version but no managed routing, configure exposes
+default variant's alias, with its `modelOverrides` mapping and (when an admin sets
+`availableModels`) aliases and targets in `availableModels`. With the Auto version but no managed routing, configure exposes
 Auto through the native custom-model slot. With an explicitly selected non-Auto version,
 configure keeps the ordinary replacement picker.
 
