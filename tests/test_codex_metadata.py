@@ -1174,8 +1174,6 @@ def test_turn_completed_prunes_feedback_turn_state(running_interposer, monkeypat
         "disconnect",
         "error",
         "invalid_choice",
-        "invalid_note",
-        "multiple_notes",
         "short",
     ],
 )
@@ -1194,8 +1192,6 @@ def test_native_selector_replies_stay_local_and_cancel_cleanly(
     monkeypatch.setattr(feedback, "wait_for_feedback", delivery)
     invalid_answers = {
         "invalid_choice": ["unknown"],
-        "invalid_note": ["Provide a reason", "invented text"],
-        "multiple_notes": ["Provide a reason", "user_note: first", "user_note: second"],
         "short": ["Provide a reason", "user_note:   slow   "],
     }
 

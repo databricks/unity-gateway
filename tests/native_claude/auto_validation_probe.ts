@@ -14,6 +14,7 @@ export const register: Register = (on) => {
   const panes = new Set<string>();
   const seats = new Set<string>();
   let inspection = '';
+  let offRequested = false;
   on('fs.read', async ($, event, next) => {
     const result = await next(event);
     if (event.path.endsWith('.validation.json') && result.value === '1') {
@@ -24,6 +25,11 @@ export const register: Register = (on) => {
   on('session.start', async ($, event, next) => {
     await $.command.register({name: 'auto-validation-auto', description: 'Exercise Auto', immediate: true});
     $.clock.every(25, async () => {
+      if (!offRequested && await $.fs.exists(`${$.plugin.root}/request-off`)) {
+        offRequested = true;
+        const result = await $.command.run({command:'smart-router', args:'off'});
+        await $.fs.write(`${$.plugin.root}/off-result.json`, JSON.stringify(result));
+      }
       if (!await $.fs.exists(`${$.plugin.root}/inspect`)) return;
       const request = await $.fs.read(`${$.plugin.root}/inspect`);
       if (inspection === request) return;

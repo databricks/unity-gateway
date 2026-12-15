@@ -808,6 +808,8 @@ opens preserve that request and its fallback after cancellation. A newer direct 
 supersedes queued manual-selection feedback. A session restart clears an unfinished turn's
 fallback deferral. A feedback form placement failure after rejection offers retry guidance
 without a routing-state claim and allows the pending fallback to finish.
+The native TUI submit case also issues `/smart-router off` while the Auto feedback form is
+open. It requires the form and routing to remain intact, then completes the manual model choice.
 Confirmation-dependent Auto validation runs through real Claude 2.1.290 and 2.1.325 pickers,
 feedback forms, and command receipts. Watcher errors, narrow retries, feedback timing, and newer
 manual/static selections retain their behavioral assertions. Task matching excludes native title requests.

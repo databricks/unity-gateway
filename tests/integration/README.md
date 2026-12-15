@@ -962,6 +962,10 @@ failure. Manual-picker submission and native off's Omnigent deduplication
 have not been rerun live on this revision. Existing threads created without the native tool still need
 an updated launch/new thread, with no shell fallback or automatic conversation restart.
 
+The native TUI submit case in `native_claude/auto_validation.py` also issues off while an
+Auto feedback form is open, then submits and verifies the manual model choice. Its external
+services use fixtures; the case is not a live Gateway acceptance check.
+
 The required Isaac feedback form, evidence submission, and background delivery
 notifications need a separate manual Isaac check. The gateway toggle journey does
 not cover the form or notification timing. Use the released Isaac skill with the

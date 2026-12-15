@@ -506,6 +506,9 @@ async function writeSessionControls(
   }
   const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
   const nativeOff = syncSessionControls === 'native-off';
+  if (nativeOff && sessionControlArgs.length) {
+    throw new Error('Native routing off does not accept feedback arguments.');
+  }
   const args = nativeOff
     ? [python, '-m', 'ucode.smart_routing.session_env', DISABLE_ROUTING_FLAG]
     : [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];

@@ -398,6 +398,18 @@ def check_auto_validation_case(native_binary, tmp_path, case):
                 terminal.wait_for(lambda text: FORM in text, "feedback form after Auto restoration")
                 _wait_model(terminal, root, ALIAS)
                 assert _state(terminal, root)["model"] == ALIAS
+                if case == "feedback-unsupported-submit":
+                    (probe / "request-off").touch()
+                    result_path = probe / "off-result.json"
+                    terminal.wait_for(
+                        lambda _: result_path.exists() and result_path.stat().st_size > 0,
+                        "explicit off while the model-picker feedback form is open",
+                    )
+                    state = _state(terminal, root)
+                    assert state["model"] == ALIAS and "auto-main" in state["panes"]
+                    assert session_env.session_routing_enabled(controls)
+                    assert FORM in terminal.visible
+                    assert not (root / "feedback-calls.jsonl").exists()
                 if case == "auto-during-feedback-submit":
                     (probe / "pause-off").touch()
                 else:

@@ -76,6 +76,11 @@ export function createIsaacFeedbackState(): FeedbackState {
   return { submitted: false, reason: '' };
 }
 
+function validControl(key: string, value: unknown): boolean {
+  return ROUTING_CONTROL_KEYS.includes(key) && typeof value === 'string'
+    && (key === ROUTER_POLICIES_VERSION_KEY || value === '0' || value === '1');
+}
+
 async function feedbackEnvironment($: EngineInterface): Promise<Record<string, string>> {
   // Claude's capability scanner requires literal names at each $.env.get call.
   const env: Record<string, string> = {
@@ -100,8 +105,7 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
     try {
       const overrides = JSON.parse(await $.fs.read(controls));
       if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)
-          || Object.entries(overrides).some(([key, value]) => !ROUTING_CONTROL_KEYS.includes(key) || typeof value !== 'string'
-            || (key !== ROUTER_POLICIES_VERSION_KEY && value !== '0' && value !== '1'))) {
+          || Object.entries(overrides).some(([key, value]) => !validControl(key, value))) {
         throw new Error('Invalid routing controls.');
       }
       Object.assign(env, overrides);

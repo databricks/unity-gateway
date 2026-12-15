@@ -12,7 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ucode import cli
-from ucode.constants import SMART_ROUTING_ENV_KEYS
+from ucode.constants import SMART_ROUTING_CONFIG_KEYS, SMART_ROUTING_ENV_KEYS
 from ucode.env import env_bool
 from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
 from ucode.smart_routing.codex_feedback import (
@@ -454,7 +454,7 @@ def test_native_off_handoffs_freeze_evidence_before_disabling(native_router, inl
     controls, run, popen, calls = inline_feedback
     routing_context = {
         key: "router-policies-v1" if key == "ROUTER_POLICIES_VERSION" else "1"
-        for key in SMART_ROUTING_ENV_KEYS
+        for key in SMART_ROUTING_CONFIG_KEYS
     }
     controls.write_text(json.dumps(routing_context))
     start = popen.side_effect
@@ -623,6 +623,20 @@ def test_manual_feedback_discloses_capture_and_counts_trimmed_unicode(
 )
 def test_manual_feedback_empty_or_cancelled_answers_return_no_reason(answers):
     assert asyncio.run(collect_feedback(AsyncMock(side_effect=answers))) is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(["Provide a reason", "invented text"], id="unstructured-note"),
+        pytest.param(
+            ["Provide a reason", "user_note: first", "user_note: second"], id="multiple-notes"
+        ),
+    ],
+)
+def test_manual_feedback_rejects_malformed_notes(answer):
+    with pytest.raises(ValueError, match="Invalid feedback reason"):
+        asyncio.run(collect_feedback(AsyncMock(return_value=answer)))
 
 
 def test_native_boolean_opt_out_prevents_collection(inline_feedback, monkeypatch):
