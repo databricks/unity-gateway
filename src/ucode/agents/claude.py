@@ -141,6 +141,7 @@ from ucode.smart_routing.claude_hooks import (
     remove_smart_routing_hooks,
     sync_smart_routing_hooks,
 )
+from ucode.smart_routing.claude_routing import CLAUDE_VALUE_OPTIONS
 from ucode.smart_routing.config import auto_mode_enabled, version_chosen, with_default_version
 from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 from ucode.state import (
@@ -3856,6 +3857,8 @@ def _write_launch_marker(tool_args: list[str]) -> None:
                     path = value
             elif arg.startswith("--debug-file="):
                 path = arg.partition("=")[2] or path
+            elif arg in CLAUDE_VALUE_OPTIONS and next(args, "") == "--":
+                break
         if not path:
             return
         flags = (

@@ -4527,6 +4527,15 @@ class TestClaudeLaunch:
         assert b"[DEBUG] Launching Claude with Unity Gateway\n" in intended.read_bytes()
         assert not other.read_bytes()
 
+    def test_debug_file_like_option_value_is_not_a_path(self, monkeypatch, tmp_path):
+        path = tmp_path / "debug.log"
+        path.touch()
+        monkeypatch.setattr(claude, "_launch_configured_claude", lambda *args, **kwargs: None)
+
+        claude.launch({}, ["--system-prompt", f"--debug-file={path}"], options=LaunchOptions())
+
+        assert not path.read_bytes()
+
     def test_unsafe_debug_files_do_not_stop_launch(self, monkeypatch, tmp_path):
         missing = tmp_path / "missing"
         target = tmp_path / "target"
