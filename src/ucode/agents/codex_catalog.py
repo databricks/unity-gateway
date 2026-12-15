@@ -71,6 +71,12 @@ _HOSTED_DEFAULTS = {
     "upgrade": None,
 }
 
+# These targets arrive from provider-managed services, so they cannot be
+# recognized through the canonical hosted-model matcher.
+_KNOWN_FALLBACK_REASONING = {
+    "global-openai-gpt-6-3-astra": ("medium", ("low", "medium", "high", "xhigh", "max")),
+}
+
 
 def _model_key(slug: str) -> str:
     if "/" in slug:
@@ -110,8 +116,15 @@ def _fallback_metadata(
         )
     model = copy.deepcopy(baseline)
     model.update(copy.deepcopy(_HOSTED_DEFAULTS))
+    known_reasoning = _KNOWN_FALLBACK_REASONING.get(key)
+    if known_reasoning:
+        default_reasoning_level, efforts = known_reasoning
+        model.update(
+            default_reasoning_level=default_reasoning_level,
+            supported_reasoning_levels=_reasoning_levels(efforts),
+        )
     # Pre-GPT-5 models reject reasoning efforts, so they keep the none-only default.
-    if missing_gpt and not key.startswith(PRE_REASONING_GPT_PREFIXES):
+    elif missing_gpt and not key.startswith(PRE_REASONING_GPT_PREFIXES):
         model.update(
             default_reasoning_level="medium",
             supported_reasoning_levels=_reasoning_levels(GPT_FALLBACK_EFFORTS),

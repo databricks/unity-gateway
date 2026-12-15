@@ -132,6 +132,25 @@ def test_missing_gpt_uses_generic_compatibility_metadata(bundled, name):
     ]
 
 
+def test_provider_qualified_astra_uses_supported_reasoning_metadata(bundled):
+    name = "eng_dev.ai_gateway.gpt-6-3-astra"
+    model = catalog.build_codex_catalog(
+        bundled,
+        [name],
+        model_ids={name: ["global.openai.gpt-6.3-astra"]},
+    )["models"][0]
+
+    assert model["slug"] == name
+    assert model["default_reasoning_level"] == "medium"
+    assert [level["effort"] for level in model["supported_reasoning_levels"]] == [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    ]
+
+
 @pytest.mark.parametrize("name", ["system.ai.gpt-4o", "gpt-4.1", "databricks-gpt-4o-mini"])
 def test_missing_pre_reasoning_gpt_keeps_none_only_reasoning(bundled, name):
     model = catalog.build_codex_catalog(bundled, [name])["models"][0]
