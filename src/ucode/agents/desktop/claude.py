@@ -157,6 +157,16 @@ def configure_claude_desktop(
                 and isinstance(previous.get("managedMcpServers"), list)
             ):
                 rendered["managedMcpServers"] = previous["managedMcpServers"]
+            if "coworkEgressAllowedHosts" in previous:
+                allowed_hosts = previous["coworkEgressAllowedHosts"]
+                if not isinstance(allowed_hosts, list) or any(
+                    not isinstance(host, str) for host in allowed_hosts
+                ):
+                    raise ClaudeDesktopConflictError(
+                        "Claude Desktop coworkEgressAllowedHosts must be a list of strings; "
+                        "refusing to overwrite the profile."
+                    )
+                rendered["coworkEgressAllowedHosts"] = list(allowed_hosts)
         metadata_before = desktop_config.read_optional_bytes(paths.metadata)
         state_before = desktop_config.read_optional_bytes(paths.state)
         metadata = desktop_config.validate_metadata(

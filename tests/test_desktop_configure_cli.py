@@ -48,12 +48,17 @@ def test_explicit_global_desktop_scope_is_command_local(monkeypatch, flags, fail
     assert not managed_files.machine_wide_only()
 
 
-def test_global_skips_user_desktop_setup(monkeypatch):
+def test_global_skips_user_desktop_setup(monkeypatch, tmp_path):
     from ucode.agents.desktop import mdm
 
     managed_files.set_machine_wide_only(True)
     machine_configure = Mock()
     monkeypatch.setattr(mdm, "configure", machine_configure)
+    profile_path = tmp_path / "configLibrary" / f"{desktop.PROFILE_ID}.json"
+    profile_path.parent.mkdir()
+    profile_path.write_text(json.dumps({"coworkEgressAllowedHosts": []}), encoding="utf-8")
+    profile_before = profile_path.read_bytes()
+    monkeypatch.setattr(desktop_setup, "claude_desktop_directory", lambda: profile_path.parent)
 
     def unexpected_write(*args, **kwargs):
         pytest.fail("--global attempted user-level Desktop setup")
@@ -66,6 +71,7 @@ def test_global_skips_user_desktop_setup(monkeypatch):
     desktop_setup.configure_claude_cowork({}, [])
     desktop_setup.configure_claude_code_plugin([])
     machine_configure.assert_called_once_with("https://workspace.example", None)
+    assert profile_path.read_bytes() == profile_before
 
 
 def test_global_skips_desktop_mdm_on_other_platforms(monkeypatch):

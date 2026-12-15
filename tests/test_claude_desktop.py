@@ -365,6 +365,7 @@ def test_configure_registers_reserved_profile_without_comment(tmp_path, director
         "appliedId": desktop.PROFILE_ID,
     }
     assert "_comment" not in _read(result.profile_path)
+    assert "coworkEgressAllowedHosts" not in _read(result.profile_path)
     assert result.changed
 
 
@@ -433,6 +434,46 @@ def test_reconfigure_preserves_connectors_only_for_same_workspace(tmp_path, dire
     updated = _read(result.profile_path)
     assert updated["inferenceModels"] == [{"name": "new-claude-model"}]
     assert updated.get("managedMcpServers", []) == (connectors if change == "models" else [])
+
+
+@pytest.mark.parametrize(
+    "allowed_hosts",
+    [
+        pytest.param(["docs.example.com", "*.example.corp"], id="allow-selected-hosts"),
+        pytest.param([], id="deny-all-hosts"),
+    ],
+)
+def test_reconfigure_preserves_cowork_egress_hosts_across_workspace_changes(
+    tmp_path, directory, allowed_hosts
+):
+    state_path = tmp_path / "state.json"
+    first = _configure(state_path)
+    profile = _read(first.profile_path)
+    profile["coworkEgressAllowedHosts"] = allowed_hosts
+    _write_json(first.profile_path, profile)
+
+    for workspace, model in (
+        ("https://workspace.example", "updated-model"),
+        ("https://other.example", "other-model"),
+    ):
+        refreshed = _configure(state_path, workspace=workspace, models=(model,))
+
+        assert refreshed.profile_path == first.profile_path
+        assert _read(refreshed.profile_path)["coworkEgressAllowedHosts"] == allowed_hosts
+
+
+@pytest.mark.parametrize("allowed_hosts", ["docs.example.com", ["docs.example.com", None]])
+def test_configure_refuses_malformed_cowork_egress_hosts(tmp_path, directory, allowed_hosts):
+    result = _configure(tmp_path / "state.json")
+    profile = _read(result.profile_path)
+    profile["coworkEgressAllowedHosts"] = allowed_hosts
+    _write_json(result.profile_path, profile)
+    before = result.profile_path.read_bytes()
+
+    with pytest.raises(desktop.ClaudeDesktopConflictError, match="coworkEgressAllowedHosts"):
+        _configure(tmp_path / "state.json", models=("updated-model",))
+
+    assert result.profile_path.read_bytes() == before
 
 
 def test_repeat_configure_and_workspace_switch_replace_same_file(tmp_path, directory):
