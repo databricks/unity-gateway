@@ -378,7 +378,8 @@ def build_codex(
     return requirements, settings
 
 
-CODEX_NATIVE_FILE_TOOLS = ("codex-native-requirements", "codex-native-config")
+CODEX_NATIVE_CONFIG_TOOL = "codex-native-config"
+CODEX_NATIVE_FILE_TOOLS = ("codex-native-requirements", CODEX_NATIVE_CONFIG_TOOL)
 
 
 def _compose_codex_native(
@@ -629,6 +630,12 @@ def reconcile_codex_native_config(
                     display="Codex",
                     parser=codex_agent._parse_managed_config,
                     dumper=tomlkit.dumps,
+                    companion_reference=(
+                        ("model_catalog_json", catalog_path)
+                        if tool == CODEX_NATIVE_CONFIG_TOOL
+                        and (catalog_path := codex_agent._managed_catalog_path()) is not None
+                        else None
+                    ),
                 )
                 continue
             outcome = managed_files._reconcile_managed_file(
@@ -713,10 +720,15 @@ def _legacy_codex_lock_files(
         managed_text = read_managed_file(CODEX_MANAGED_CONFIG_PATH)
         if managed_text is not None and (ours or legacy is not None):
             files[CODEX_MANAGED_CONFIG_PATH] = None
+            reason = (
+                "its values would outrank every user's own settings, so the model list now ships "
+                "in the system config.toml instead."
+                if catalog_written
+                else "its values would outrank every user's own settings."
+            )
             warnings.append(
                 f"{'Would remove' if is_dry_run() else 'Removed'} {CODEX_MANAGED_CONFIG_PATH}, "
-                "which an earlier Unity Gateway wrote: its values would outrank every user's own "
-                "settings, so the model list now ships in the system config.toml instead."
+                f"which an earlier Unity Gateway wrote: {reason}"
             )
         elif managed_text is not None and catalog_written and _locks_model_catalog(managed_text):
             warnings.append(

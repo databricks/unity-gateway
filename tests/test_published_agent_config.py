@@ -472,7 +472,20 @@ class TestCodexFiles:
         )
         assert plan.files[machine.CODEX_MANAGED_CONFIG_PATH] is None
         assert any(
-            w.startswith(f"{verb} {machine.CODEX_MANAGED_CONFIG_PATH}") for w in plan.warnings
+            w.startswith(f"{verb} {machine.CODEX_MANAGED_CONFIG_PATH}")
+            and "system config.toml" not in w
+            for w in plan.warnings
+        )
+
+    def test_plan_legacy_removal_warning_mentions_system_config_when_catalog_written(self, catalog):
+        machine.CODEX_MANAGED_CONFIG_PATH.parent.mkdir(parents=True)
+        machine.CODEX_MANAGED_CONFIG_PATH.write_text('model_provider = "Databricks"\n')
+        [plan] = machine.plan_agents(self._static(), WS, ["codex"], {}, None)
+        assert plan.files[machine.CODEX_MANAGED_CONFIG_PATH] is None
+        assert any(
+            w.startswith(f"Removed {machine.CODEX_MANAGED_CONFIG_PATH}")
+            and "system config.toml" in w
+            for w in plan.warnings
         )
 
     @pytest.mark.parametrize("named", [True, False], ids=["named", "not-named"])
