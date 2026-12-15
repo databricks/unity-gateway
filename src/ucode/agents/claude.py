@@ -2037,6 +2037,8 @@ def write_tool_config(
         if path not in managed_file_keys:
             managed_file_keys.append(path)
 
+    legacy_allow_list_notified = [False]
+
     # V2 installs routing hooks in a transient per-launch settings file. Persistent settings must
     # contain no ucode routing hooks; surgically strip legacy ones while preserving user hooks.
     def _compose(
@@ -2172,38 +2174,45 @@ def write_tool_config(
             if written is None:
                 written = _presumed_ug_trace_leaves(merged, state["workspace"])
             merged = withdraw_ug_written_paths(merged, managed_settings_snapshots, written)
-        if not any(key in overlay_for_merge for key in CLAUDE_MANAGED_PICKER_KEYS):
-            if managed_settings_snapshots is None:
-                for key in (*CLAUDE_MANAGED_PICKER_KEYS, *_LEGACY_ALLOW_LIST_KEYS):
-                    merged.pop(key, None)
-            else:
-                # Revert only the picker ug recorded writing, and only while it is untouched as a
-                # unit; last-applied snapshots also hold foreign pickers ug merely preserved.
-                ug_picker = managed_settings_snapshots.ug_picker or {}
-                if ug_picker and all(merged.get(key) == ug_picker[key] for key in ug_picker):
-                    baseline = managed_settings_snapshots.original_before_ug or {}
-                    for key in ug_picker:
-                        if key in baseline:
-                            merged[key] = baseline[key]
-                        else:
-                            merged.pop(key, None)
-                elif not ug_picker:
-                    _warn_unrecorded_allow_list(merged, managed_settings_snapshots)
-        elif managed_settings_snapshots is None:
+        if managed_settings_snapshots is None:
             for key in _LEGACY_ALLOW_LIST_KEYS:
                 merged.pop(key, None)
+            if not any(key in overlay_for_merge for key in CLAUDE_MANAGED_PICKER_KEYS):
+                for key in CLAUDE_MANAGED_PICKER_KEYS:
+                    merged.pop(key, None)
         else:
-            # Withdraw stale allow-list keys written by an older ug while keeping any baseline or
-            # admin-authored values intact.
             ug_picker = managed_settings_snapshots.ug_picker or {}
-            if ug_picker:
-                baseline = managed_settings_snapshots.original_before_ug or {}
-                for key in _LEGACY_ALLOW_LIST_KEYS:
-                    if key in ug_picker and merged.get(key) == ug_picker[key]:
-                        if key in baseline:
-                            merged[key] = baseline[key]
-                        else:
-                            merged.pop(key, None)
+            baseline = managed_settings_snapshots.original_before_ug or {}
+            if not any(key in overlay_for_merge for key in CLAUDE_MANAGED_PICKER_KEYS):
+                # Revert only the picker ug recorded writing, and only while it is untouched as a
+                # unit; last-applied snapshots also hold foreign pickers ug merely preserved.
+                if ug_picker and all(merged.get(key) == ug_picker[key] for key in ug_picker):
+                    _restore_ug_picker_keys(merged, baseline, ug_picker)
+                elif not ug_picker:
+                    _warn_unrecorded_allow_list(merged, managed_settings_snapshots)
+            elif ug_picker:
+                # Withdraw stale allow-list keys written by an older ug while keeping any baseline
+                # or admin-authored values intact.
+                stale_allow_list = [
+                    key
+                    for key in _LEGACY_ALLOW_LIST_KEYS
+                    if key in ug_picker and merged.get(key) == ug_picker[key]
+                ]
+                if stale_allow_list:
+                    _restore_ug_picker_keys(merged, baseline, stale_allow_list)
+                    admin_native = state.get(SETTINGS_PASSTHROUGH_STATE_KEY) or {}
+                    removed = [
+                        key
+                        for key in stale_allow_list
+                        if key not in baseline and key not in admin_native
+                    ]
+                    if removed and not legacy_allow_list_notified[0]:
+                        legacy_allow_list_notified[0] = True
+                        print_note(
+                            f"Removed Unity Gateway's default {'/'.join(removed)} restriction; "
+                            "set them in agent_native_config.claude_code.managed_settings if you "
+                            "want strict allow-list enforcement."
+                        )
             else:
                 _warn_unrecorded_allow_list(merged, managed_settings_snapshots)
         sync_smart_routing_hooks(merged, state, enabled=False)
@@ -2809,6 +2818,14 @@ def _warn_if_settings_disable_smart_routing(
             f"Your managed settings set {', '.join(lockdown)}, which also blocks the per-launch "
             "hooks ug's smart routing installs; smart-routed launches will run unrouted."
         )
+
+
+def _restore_ug_picker_keys(merged: dict, baseline: dict, keys: Iterable[str]) -> None:
+    for key in keys:
+        if key in baseline:
+            merged[key] = baseline[key]
+        else:
+            merged.pop(key, None)
 
 
 def _warn_unrecorded_allow_list(merged: dict, snapshots: ManagedFileSnapshots) -> None:

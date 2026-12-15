@@ -3835,11 +3835,12 @@ class TestWriteToolConfigManagedSettings:
         assert "availableModels" not in after
         assert "enforceAvailableModels" not in after
 
-    def test_upgrade_withdraws_legacy_ug_allow_list_keys(self, tmp_path, monkeypatch):
+    def test_upgrade_withdraws_legacy_ug_allow_list_keys(self, tmp_path, monkeypatch, capsys):
         managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
         static_models = ["system.ai.claude-opus-4-8"]
         state = {"workspace": WS, "codex_models": [], "claude_static_models": static_models}
         claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        capsys.readouterr()
         # Simulate an older ug having written and recorded availableModels + enforceAvailableModels.
         doc = json.loads(managed_path.read_text())
         doc["availableModels"] = static_models
@@ -3858,6 +3859,9 @@ class TestWriteToolConfigManagedSettings:
         assert [o["model"] for o in upgraded["modelPicker"]["options"]] == static_models
         assert "availableModels" not in upgraded
         assert "enforceAvailableModels" not in upgraded
+        assert "agent_native_config.claude_code.managed_settings" in " ".join(
+            capsys.readouterr().out.split()
+        )
 
     def test_upgrade_keeps_admin_passthrough_matching_legacy_ug_allow_list(
         self, tmp_path, monkeypatch
