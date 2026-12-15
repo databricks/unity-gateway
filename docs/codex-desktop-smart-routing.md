@@ -129,10 +129,10 @@ do not press `t` at the top-level hook list, which trusts every hook.
 
 ### Native verification journey
 
-After upgrading, run `ug codex-desktop-smart-routing on --user` again. The v2 matcher correction
-changes the hook declaration, so native approval may need renewal for this one handler even when
-its command is unchanged. UG preserves saved native trust and never approves the changed handler.
-Approve only UG's handler, then quit and reopen Desktop.
+After a hook-declaration change, run `ug codex-desktop-smart-routing on --user` again. Native
+approval may need renewal for this one handler. UG preserves saved native trust and never approves
+the changed handler. Approve only UG's handler if Desktop marks it untrusted, then quit and reopen
+Desktop. The redacted trace added for the current follow-up leaves the matcher and command intact.
 Select an available UG GPT model, then start a fresh conversation. Do not keep using a previous
 custom parent unless it is actually in UG's configured candidate list.
 
@@ -165,6 +165,21 @@ An enabled but `untrusted` or `modified` handler is not admitted; saved approval
 cannot establish admission. A trusted result still does not prove invocation or readable input.
 Native 0.177.4 does not persist `HookStarted` or `HookCompleted` events in rollouts, so missing
 rollout hook events cannot establish a dispatch bypass.
+
+For a fresh controlled attempt, the hook also retains its last 12 outcomes in
+`CODEX_HOME/ug-desktop-routing-diagnostics.jsonl`. Read them with:
+
+```bash
+ug codex-desktop-routing-diagnostics
+```
+
+Each row records only time, hook stage, outcome, a fixed reason code, the recognized spawn tool
+name, a short hash of the native session ID, and (on errors) the exception class. It never stores
+the prompt, model, workspace, token, exception message, or hook input. A row proves UG's hook
+function ran and shows whether a runtime guard, authentication, router selection, or exception
+stopped routing. An empty result means no trace was retained; it cannot distinguish a hook that
+did not run from a local trace-write failure. The command and matcher are unchanged, so this
+instrumentation does not require re-approval unless Desktop itself reports the handler untrusted.
 
 This is the manual macOS procedure. The repository's macOS integration journey automates native
 handler approval, routed child completion, explicit-model bypass, and off fallback; this section

@@ -3297,6 +3297,8 @@ HTTP component coverage for `collaborationspawn_agent`, null/missing model, expl
 HTTP-error fallbacks, effective user/managed namespaces, and unrelated-name rejection. It is
 not a successful native protocol replay; GPT/v2 routing and selected-model rendering still
 require Mac verification after the correction.
+The local Desktop hook trace records bounded stage/reason codes and redacts prompt, token, and
+exception messages. Its component checks do not establish live hook invocation.
 Component cases additionally verify explicit routing opt-in selecting only effective UG
 candidates over a foreign user reference, source preservation/reference restoration, unchanged
 ordinary configure preservation, unrelated-file isolation and generated-catalog GPT/v2 requests.

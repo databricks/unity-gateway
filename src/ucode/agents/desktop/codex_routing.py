@@ -17,7 +17,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
@@ -44,11 +44,154 @@ RECORD_PATH = config_io.APP_DIR / "codex-desktop-routing.json"
 HOOK_INPUT_LIMIT = 1_048_576
 TRANSCRIPT_HEAD_LIMIT = 1_048_576
 TRANSCRIPT_TAIL_LIMIT = 4_194_304
+HOOK_DIAGNOSTIC_LIMIT = 12
+HOOK_DIAGNOSTIC_MAX_BYTES = 16_384
+HOOK_DIAGNOSTIC_STAGES = {"input", "payload", "runtime_guard", "authentication", "router"}
+HOOK_DIAGNOSTIC_OUTCOMES = {"fallback", "routed", "error"}
+HOOK_DIAGNOSTIC_REASONS = {
+    "unclassified",
+    "hook_input_too_large",
+    "payload_not_object",
+    "tool_name_not_spawn_agent",
+    "spawn_assignment_unreadable",
+    "native_tool_name_not_current",
+    "routing_binding_or_ownership_mismatch",
+    "configured_candidates_changed",
+    "unsupported_session_or_parent_context",
+    "provider_changed",
+    "session_or_enable_time_missing",
+    "session_started_before_enable",
+    "working_directory_invalid",
+    "project_configuration_override",
+    "native_catalog_or_parent_changed",
+    "no_compatible_native_models",
+    "workspace_missing",
+    "token_unavailable",
+    "explicit_child_model",
+    "decision_applied",
+    "router_returned_no_selection",
+    "exception",
+}
 
 
 def hooks_path() -> Path:
     root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     return root.expanduser().resolve() / "hooks.json"
+
+
+def _hook_diagnostics_path() -> Path:
+    return hooks_path().parent / "ug-desktop-routing-diagnostics.jsonl"
+
+
+def _append_hook_diagnostic(
+    payload: dict,
+    *,
+    stage: str,
+    outcome: str,
+    reason: str,
+    exception_type: str | None = None,
+) -> None:
+    row = {
+        "time": datetime.now(UTC).isoformat(timespec="milliseconds"),
+        "stage": stage,
+        "outcome": outcome,
+        "reason": reason,
+    }
+    session_id = payload.get("session_id")
+    if isinstance(session_id, str) and session_id:
+        row["session"] = hashlib.sha256(session_id.encode("utf-8", errors="replace")).hexdigest()[
+            :12
+        ]
+    if exception_type is not None:
+        row["exception"] = "".join(char for char in exception_type if char.isalnum())[:64]
+    try:
+        path = _hook_diagnostics_path()
+        tool_name = payload.get("tool_name")
+        if isinstance(tool_name, str) and (
+            tool_name in {"spawn_agent", "multi_agent_v1.spawn_agent"}
+            or re.fullmatch(r"[a-zA-Z0-9_-]{1,64}spawn_agent", tool_name)
+        ):
+            row["tool"] = tool_name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_symlink():
+            return
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        descriptor = os.open(path, flags, 0o600)
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(descriptor, 0o600)
+            os.write(descriptor, (json.dumps(row, separators=(",", ":")) + "\n").encode())
+            size = os.fstat(descriptor).st_size
+        finally:
+            os.close(descriptor)
+        if size > HOOK_DIAGNOSTIC_MAX_BYTES:
+            with path.open("rb") as source:
+                source.seek(max(0, source.seek(0, os.SEEK_END) - HOOK_DIAGNOSTIC_MAX_BYTES))
+                retained = source.read().splitlines()[-HOOK_DIAGNOSTIC_LIMIT:]
+            _atomic_bytes(path, b"\n".join(retained) + (b"\n" if retained else b""))
+    except Exception:
+        logging.getLogger(__name__).debug("Unable to retain Desktop routing diagnostic")
+
+
+def hook_diagnostics() -> dict:
+    path = _hook_diagnostics_path()
+    try:
+        if path.is_symlink():
+            return {"events": []}
+        with path.open("rb") as source:
+            source.seek(0, os.SEEK_END)
+            size = source.tell()
+            source.seek(max(0, size - HOOK_DIAGNOSTIC_MAX_BYTES))
+            lines = source.read().splitlines()[-HOOK_DIAGNOSTIC_LIMIT:]
+    except FileNotFoundError:
+        return {"events": []}
+    except OSError:
+        return {"events": [], "read_error": True}
+    events = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        if not isinstance(row, dict) or not set(row) <= {
+            "time",
+            "stage",
+            "outcome",
+            "reason",
+            "session",
+            "tool",
+            "exception",
+        }:
+            continue
+        if (
+            isinstance(row.get("time"), str)
+            and len(row["time"]) <= 40
+            and isinstance(row.get("stage"), str)
+            and row["stage"] in HOOK_DIAGNOSTIC_STAGES
+            and isinstance(row.get("outcome"), str)
+            and row["outcome"] in HOOK_DIAGNOSTIC_OUTCOMES
+            and isinstance(row.get("reason"), str)
+            and row["reason"] in HOOK_DIAGNOSTIC_REASONS
+            and (
+                "session" not in row
+                or isinstance(row["session"], str)
+                and re.fullmatch(r"[a-f0-9]{12}", row["session"]) is not None
+            )
+            and (
+                "tool" not in row
+                or isinstance(row["tool"], str)
+                and re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", row["tool"]) is not None
+            )
+            and (
+                "exception" not in row
+                or isinstance(row["exception"], str)
+                and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", row["exception"]) is not None
+            )
+        ):
+            events.append(row)
+    return {"events": events}
 
 
 def _read_bytes(path: Path) -> bytes | None:
@@ -848,7 +991,13 @@ def runtime_models(
     profile: str | None,
     workspace_id: str | None,
     models: list[str],
+    on_reject: Callable[[str], None] | None = None,
 ) -> list[str]:
+    def reject(reason: str) -> list[str]:
+        if on_reject is not None:
+            on_reject(reason)
+        return []
+
     record = _record()
     home = hooks_path().parent
     if (
@@ -861,10 +1010,10 @@ def runtime_models(
         or record.get("models") != models
         or not _owned_hook_present(record)
     ):
-        return []
+        return reject("routing_binding_or_ownership_mismatch")
     names = _catalog_candidates(state)
     if any(model not in names for model in models):
-        return []
+        return reject("configured_candidates_changed")
     metadata, context = _session_context(payload, home)
     if (
         metadata.get("originator") != "Codex Desktop"
@@ -872,29 +1021,29 @@ def runtime_models(
         or context.get("multi_agent_version") not in {"v1", "v2"}
         or context.get("model") != payload.get("model")
     ):
-        return []
+        return reject("unsupported_session_or_parent_context")
     if not _provider_matches(home, state):
-        return []
+        return reject("provider_changed")
     created = metadata.get("timestamp")
     enabled_since = record.get("enabled_since")
     if not isinstance(created, str) or not isinstance(enabled_since, (int, float)):
-        return []
+        return reject("session_or_enable_time_missing")
     created_at = datetime.fromisoformat(created.replace("Z", "+00:00"))
     if created_at.tzinfo is None or created_at.timestamp() < enabled_since:
-        return []
+        return reject("session_started_before_enable")
     cwd = payload.get("cwd")
     if not isinstance(cwd, str) or not Path(cwd).is_absolute():
-        return []
+        return reject("working_directory_invalid")
     directory = Path(cwd).resolve()
     if any(
         (ancestor / ".codex" / "config.toml").exists()
         for ancestor in (directory, *directory.parents)
         if ancestor / ".codex" != home
     ):
-        return []
+        return reject("project_configuration_override")
     native = configured_native_models(home)
     if payload.get("model") not in native or native != record.get("native_models"):
-        return []
+        return reject("native_catalog_or_parent_changed")
     return native
 
 
@@ -910,12 +1059,25 @@ def route_hook(
     token_loader: Callable[[str, str | None, bool], str | None],
 ) -> dict | None:
     """Handle a native Desktop spawn, preserving input when routing is unavailable."""
+    payload: dict = {}
+    diagnostic = {
+        "stage": "input",
+        "outcome": "fallback",
+        "reason": "unclassified",
+    }
     try:
         data = source.read(HOOK_INPUT_LIMIT + 1)
         if len(data) > HOOK_INPUT_LIMIT:
+            diagnostic["reason"] = "hook_input_too_large"
             return None
-        payload = json.loads(data)
-        if not isinstance(payload, dict) or not is_spawn_agent_tool(payload.get("tool_name")):
+        diagnostic["stage"] = "payload"
+        decoded = json.loads(data)
+        if not isinstance(decoded, dict):
+            diagnostic["reason"] = "payload_not_object"
+            return None
+        payload = decoded
+        if not is_spawn_agent_tool(payload.get("tool_name")):
+            diagnostic["reason"] = "tool_name_not_spawn_agent"
             return None
         tool_input = payload.get("tool_input")
         if (
@@ -923,10 +1085,19 @@ def route_hook(
             or not isinstance(tool_input.get("message"), str)
             or spawn_assignment(tool_input) is None
         ):
+            diagnostic["reason"] = "spawn_assignment_unreadable"
             return None
+
+        diagnostic["stage"] = "runtime_guard"
+        guard_rejection: str | None = None
+
+        def record_guard_rejection(reason: str) -> None:
+            nonlocal guard_rejection
+            guard_rejection = reason
 
         def current_native_models() -> list[str]:
             if payload["tool_name"] not in _spawn_tool_names(hooks_path().parent):
+                record_guard_rejection("native_tool_name_not_current")
                 return []
             return runtime_models(
                 payload,
@@ -935,15 +1106,23 @@ def route_hook(
                 profile=profile,
                 workspace_id=workspace_id,
                 models=models,
+                on_reject=record_guard_rejection,
             )
 
         native_models = current_native_models()
         available = native_compatible_models(models, native_models)
-        if not available or not host:
+        if not native_models or not available:
+            diagnostic["reason"] = guard_rejection or "no_compatible_native_models"
             return None
+        if not host:
+            diagnostic["reason"] = "workspace_missing"
+            return None
+        diagnostic["stage"] = "authentication"
         token = token_loader(host, profile, use_pat)
         if not token:
+            diagnostic["reason"] = "token_unavailable"
             return None
+        diagnostic["stage"] = "router"
         output = route_pre_tool_use(
             payload,
             workspace=host,
@@ -961,7 +1140,22 @@ def route_hook(
             updated["message"] = (
                 f"Smart Router · Selected: {updated['model']}\n\n{tool_input['message']}"
             )
+            diagnostic["outcome"] = "routed"
+            diagnostic["reason"] = "decision_applied"
+        else:
+            diagnostic["reason"] = guard_rejection or (
+                "explicit_child_model"
+                if isinstance(tool_input.get("model"), str)
+                and tool_input["model"].strip()
+                and tool_input["model"].strip().lower() != "inherit"
+                else "router_returned_no_selection"
+            )
         return output
-    except Exception:
+    except Exception as exc:
+        diagnostic["outcome"] = "error"
+        diagnostic["reason"] = "exception"
+        diagnostic["exception_type"] = type(exc).__name__
         logging.getLogger(__name__).debug("Desktop routing unavailable; preserving native input")
         return None
+    finally:
+        _append_hook_diagnostic(payload, **diagnostic)

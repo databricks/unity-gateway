@@ -3469,6 +3469,14 @@ def codex_desktop_smart_routing_cmd(
         raise typer.Exit(1) from None
 
 
+@app.command("codex-desktop-routing-diagnostics", hidden=True)
+def codex_desktop_routing_diagnostics_cmd() -> None:
+    """Print the bounded, redacted native Desktop hook trace."""
+    from ucode.agents.desktop import codex_routing
+
+    sys.stdout.write(json.dumps(codex_routing.hook_diagnostics(), separators=(",", ":")) + "\n")
+
+
 @app.command("cowork-router-hook", hidden=True)
 def cowork_router_hook_cmd(
     config: Annotated[Path, typer.Option("--config")],

@@ -1479,6 +1479,19 @@ def invoke_hook(payload, *, model=CHILD, profile="eng", workspace=WS, workspace_
     )
 
 
+def invoke_installed_hook_process(payload, *, env=None):
+    from ucode.os_compatibility.subprocess_cross_os import run
+
+    return run(
+        installed_hook_argv(),
+        input=json.dumps(payload),
+        capture_output=True,
+        env=env,
+        text=True,
+        timeout=15,
+    )
+
+
 @pytest.mark.parametrize("flags", [[], ["--user"]])
 def test_enable_idempotent_preserves_parent_and_other_hooks(device, flags):
     path = desktop.hooks_path()
@@ -1803,6 +1816,62 @@ def test_native_protocols_route_at_http_boundary(device, routed, parent, version
     decision = json.loads(routing.DECISIONS_PATH.read_text())
     assert decision["requested_model"] == CHILD
     assert payload["model"] == parent
+
+
+def test_hook_diagnostic_records_native_guard_without_prompt_or_session_id(device, routed):
+    payload = transcript(device, origin="Codex CLI", session="private-session-id")
+    payload["session_id"] = "private-session-id"
+    payload["tool_name"] = "collaborationspawn_agent"
+    payload["tool_input"]["message"] = "PRIVATE PROMPT CONTENT"
+    hooks_before = desktop.hooks_path().read_bytes()
+    result = invoke_installed_hook_process(payload)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+    assert desktop.hooks_path().read_bytes() == hooks_before
+
+    diagnostic = CliRunner().invoke(cli.app, ["codex-desktop-routing-diagnostics"])
+    assert diagnostic.exit_code == 0, diagnostic.output
+    report = json.loads(diagnostic.stdout)
+    assert report["events"][-1]["stage"] == "runtime_guard"
+    assert report["events"][-1]["reason"] == "routing_binding_or_ownership_mismatch"
+    assert report["events"][-1]["tool"] == "collaborationspawn_agent"
+    assert report["events"][-1]["session"] == hashlib.sha256(b"private-session-id").hexdigest()[:12]
+    assert "private-session-id" not in diagnostic.stdout
+    assert "PRIVATE PROMPT CONTENT" not in diagnostic.stdout
+
+
+def test_hook_diagnostic_records_error_type_only_and_bounds_history(device, routed, monkeypatch):
+    payload = transcript(device, session="private-session-id")
+    payload["session_id"] = "private-session-id"
+    payload["tool_name"] = "collaborationspawn_agent"
+    payload["tool_input"]["message"] = "PRIVATE PROMPT CONTENT"
+
+    def token_failure(*args, **kwargs):
+        raise RuntimeError("PRIVATE TOKEN VALUE")
+
+    monkeypatch.setattr(cli, "_router_hook_token", token_failure)
+    result = invoke_hook(payload)
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    error_event = desktop.hook_diagnostics()["events"][-1]
+    assert error_event["stage"] == "authentication", error_event
+    assert error_event["outcome"] == "error"
+    assert error_event["reason"] == "exception"
+    assert error_event["exception"] == "RuntimeError"
+
+    for _ in range(desktop.HOOK_DIAGNOSTIC_LIMIT + 2):
+        desktop._append_hook_diagnostic(
+            {}, stage="router", outcome="fallback", reason="router_returned_no_selection"
+        )
+    diagnostic = CliRunner().invoke(cli.app, ["codex-desktop-routing-diagnostics"])
+    assert diagnostic.exit_code == 0, diagnostic.output
+    report = json.loads(diagnostic.stdout)
+    assert len(report["events"]) == desktop.HOOK_DIAGNOSTIC_LIMIT
+    assert report["events"][-1]["stage"] == "router"
+    assert "PRIVATE TOKEN VALUE" not in diagnostic.stdout
+    assert "PRIVATE PROMPT CONTENT" not in diagnostic.stdout
+    if os.name != "nt":
+        assert desktop._hook_diagnostics_path().stat().st_mode & 0o777 == 0o600
 
 
 @pytest.mark.parametrize("choice", ["absent", "null", "explicit", "off", "http-error"])

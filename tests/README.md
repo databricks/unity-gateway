@@ -2822,6 +2822,9 @@ request/response and decision writer, not native inference or the code-mode engi
 Native hook-admission diagnostic cases preserve the native enabled/trust result and redact
 commands, unrelated hooks, source paths, hashes, and discovery message bodies. This covers report
 handling, not native nested code-mode dispatch or the running Desktop thread's admission state.
+The Desktop hook trace records bounded guard, authentication, routing, and exception outcomes with
+only fixed reason codes and a hashed session ID; component tests verify fallback, redaction, and
+bounded retention. These checks do not establish a live Mac hook invocation.
 Read-only diagnostic cases cover secret/prompt redaction, unchanged files and mtimes, native
 spawn/hook evidence, pre-file-mtime decisions, stale-thread rejection, exact custom GPT parents,
 managed code-mode exclusions, saved trust versus runtime guards, and malformed catalogs. They
