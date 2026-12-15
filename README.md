@@ -989,24 +989,22 @@ Where a level applies:
   `high` under the conditions above; a routed `max` leaves native effort unchanged.
 - Cowork never applies the routed effort.
 
-The revision `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` adds the
-orchestrator's per-prompt route: every routed prompt makes one `routes:select` decision
-that either delegates the turn to a cheaper owner or runs it natively, where this table's
-standing presets leave every prompt to the standing workflow and the first-prompt
-presets route only the launch's first prompt. A native turn keeps an explicit user
-request for a subagent, a named agent or a named model honored. A route that fails
-answers with the standing context, and the session's root model is never rerouted.
-Launch with
-`SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
-or `ug claude`.
-
-
 A preset owns the flag at launch, so opting back out means launching the preset
 without the revision — `subagent_orch_savings_v0_blind_subagent_model`. With no
 version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on unless
 `--enable-smart-routing` or managed routing selects the default preset. With the revision
 selected, the version owns the flag, so `ENABLE_SMART_ROUTING_EFFORT=0` has no effect.
-Every other preset turns the effort off, overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
+Every preset other than the two `routed_effort` revisions turns the effort off, overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
+
+The revision `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` is
+`..._routed_effort_v0` plus `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`, the orchestrator's
+per-prompt route. Each prompt gets one `routes:select` decision: delegate the turn to a
+cheaper owner, or run it natively. A native turn still honors an explicit request for a
+subagent, a named agent or a named model. A failed route falls back to the standing
+orchestrator workflow, and the root model is never rerouted. Other presets set the flag
+to `0`; to opt out, launch `..._routed_effort_v0` instead. Launch with
+`SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
+or `ug claude`.
 
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.
