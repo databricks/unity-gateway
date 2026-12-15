@@ -291,7 +291,8 @@ async function turnRoutingOff(
     }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    return { text: `Could not update Smart Router. ${detail} Retry /smart-router off or restart through UG.` };
+    try { $.ui.log(`Could not update Smart Router: ${detail}`, { to: 'debug' }); } catch {}
+    return { text: 'Could not update Smart Router. Retry /smart-router off or restart through UG.' };
   }
   return { text: SMART_ROUTER_OFF_REPLY };
 }

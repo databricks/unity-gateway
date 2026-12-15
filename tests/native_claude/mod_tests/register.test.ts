@@ -4,7 +4,7 @@ import { mergeExtraBody } from '../hooks/extra-body.ts';
 import { parseSmartRouterCommand, type RoutingOffObservation } from '../hooks/isaac-feedback.ts';
 import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
 import { cliOffReplies, observationContract } from './observation-contract.ts';
-import { ROUTING_CONTROL_KEYS } from '../hooks/constants.ts';
+import { envBool, ROUTING_CONTROL_KEYS } from '../hooks/constants.ts';
 import { formatElapsed, helperSummary } from '../hooks/smart-routing-status.ts';
 
 const CALLER_BODY = '{"caller_field":"keep"}';
@@ -458,6 +458,7 @@ function feedbackSession(
   const observations: {payload: RoutingOffObservation; env: Record<string, string>}[] = [];
   const handoffs: {payload: RoutingOffObservation; routing: string | undefined}[] = [];
   const logs: string[] = [];
+  const debugLogs: string[] = [];
   const panes: string[] = [];
   on('process.run', ($, e) => {
     runs.push(e.argv);
@@ -496,6 +497,7 @@ function feedbackSession(
   });
   on('ui.log', ($, e) => {
     logs.push(e.text);
+    if (e.to === 'debug') debugLogs.push(e.text);
     return { value: undefined };
   });
   on('ui.toast', () => ({ value: undefined }));
@@ -504,7 +506,7 @@ function feedbackSession(
     return { value: { isPlaced: true } };
   });
   on('ui.close', () => ({ value: undefined }));
-  return { env, writes, controls, runs, logs, panes, observations, handoffs, feedbackEnvironments,
+  return { env, writes, controls, runs, logs, debugLogs, panes, observations, handoffs, feedbackEnvironments,
     setOffExitCode: (code: number) => { offExitCode = code; } };
 }
 
@@ -766,12 +768,13 @@ for (const failed of [false, true]) {
 }
 
 test('failed controls do not commit or reuse an observation', { options: WITH_ISAAC }, async ($, on) => {
-  const offStderr = 'Request native command approval to write the session controls.';
-  const { env, observations, handoffs, setOffExitCode } = feedbackSession(on, { offExitCode: 1, offStderr });
+  const offStderr = 'Traceback (most recent call last):\nRuntimeError: synthetic session-control failure';
+  const { env, observations, handoffs, debugLogs, setOffExitCode } = feedbackSession(on, { offExitCode: 1, offStderr });
   for (let i = 0; i < 2; i++) {
     const result = await $.command.run({ command: 'smart-router', args: 'off' });
     expect(result.text).toContain('Could not update Smart Router');
-    expect(result.text).toContain(offStderr);
+    expect(result.text).not.toContain(offStderr);
+    expect(debugLogs.at(-1)).toContain(offStderr);
     expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   }
   expect(observations).toHaveLength(0);
@@ -790,10 +793,14 @@ test('failed controls do not commit or reuse an observation', { options: WITH_IS
   expect(new Set(preparations.map(item => item.payload.feedback_id)).size).toBe(4);
 });
 
+test('environment booleans accept only normalized truthy values', () => {
+  for (const value of ['1', 'true', 'yes', 'on', ' TRUE ']) expect(envBool(value)).toBe(true);
+  for (const value of [undefined, '', '0', 'false', 'no', 'off', 'anything']) expect(envBool(value)).toBe(false);
+});
+
 for (const [enabled, skip, disabled] of [
   // Prompt exemption neither grants collection nor overrides the sampling kill switch.
-  ['0', '1', '0'], ['1', '1', '0'], ['1', '1', '1'],
-  ['1', '1', 'true'], ['1', '1', 'yes'], ['1', '1', 'on'], ['1', '1', ' TRUE '],
+  ['0', '1', '0'], ['1', '1', '0'], ['1', '1', ' TRUE '],
 ]) {
   test(`off honors collection=${enabled} prompt-skip=${skip} sampling-disabled=${disabled}`, { options: WITH_ISAAC }, async ($, on) => {
     const { env, panes, observations, handoffs } = feedbackSession(on, {

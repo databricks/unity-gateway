@@ -932,7 +932,8 @@ See the [Smart Router feedback coverage](../README.md) for bypass behavior and c
 
 Native routing-off component tests cover session/command binding,
 prepare/commit correlation, saved controls, duplicate events, collection failures,
-and preserved manual-picker behavior. Native Claude cases check overlapping
+and preserved manual-picker behavior. Failed native Claude controls keep raw CLI diagnostics
+out of the transcript. Native Claude cases check overlapping
 marked/unmarked off commands in both orders and a later independent transition.
 Manual-input disclosure, empty/cancelled answers and trimmed Unicode length have
 direct collector/router coverage, including upload-start and control-write failures.
