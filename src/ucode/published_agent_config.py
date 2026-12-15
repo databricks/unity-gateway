@@ -1309,7 +1309,7 @@ def run(
                 raise ManagedRunError(EXIT_WRITE, str(exc)) from exc
             if (
                 claude_cleanup_path is not None
-                and claude_cleanup_path not in actions
+                and actions.get(claude_cleanup_path, UNCHANGED) == UNCHANGED
                 and read_managed_file(claude_cleanup_path) != snapshot.get(claude_cleanup_path)
             ):
                 actions[claude_cleanup_path] = REPLACE
