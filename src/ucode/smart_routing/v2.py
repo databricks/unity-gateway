@@ -126,7 +126,7 @@ from ucode.smart_routing.session_env import (
     validation_result_path,
 )
 from ucode.ug_headers import ug_headers
-from ucode.ui import print_note, print_warning
+from ucode.ui import print_note, print_warning, spinner
 from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     split_workspace_key,
@@ -748,7 +748,8 @@ def _start_savings_price_refresh(
             # A slow rates API may still be mid-response when this bound expires;
             # that turn answers with the standing context until the next refresh.
             waited = time.monotonic()
-            refresh_thread.join(join_timeout)
+            with spinner("Loading model prices for routing"):
+                refresh_thread.join(join_timeout)
             if persistent_cache is not None and refresh_thread.is_alive():
                 # The launch may exec before the refresh finishes, so stamp now
                 # unless the API already answered; a refresh that still

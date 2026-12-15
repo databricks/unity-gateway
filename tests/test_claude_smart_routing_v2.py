@@ -5400,28 +5400,24 @@ def test_answered_refresh_with_a_slow_session_write_does_not_write_the_stamp(mon
                 thread.join(5)
 
 
-def test_partly_seeded_launch_waits(monkeypatch, tmp_path):
-    """A partly seeded launch waits; a fully seeded one skips the wait."""
+@pytest.mark.parametrize(
+    ("seeded", "waits"),
+    [((), True), (("claude-opus-5-5",), True), (("claude-opus-5-5", "claude-sonnet-5-5"), False)],
+    ids=["cold", "partly-seeded", "fully-seeded"],
+)
+def test_launch_waits_until_the_seed_covers_every_service(monkeypatch, tmp_path, seeded, waits):
+    """A launch waits for rates unless the seeded cache already covers every service."""
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     monkeypatch.setattr(v2, "_prompt_route_launch", lambda _agent: True)
     services = ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"]
     persistent = pricing.price_cache_path(tmp_path / "price-cache", "workspace.example")
-    pricing.write_price_cache(
-        persistent, {"claude-opus-5-5": pricing.ModelPrice(input="1", output="2")}
-    )
+    price = pricing.ModelPrice(input="1", output="2")
+    pricing.write_price_cache(persistent, dict.fromkeys(seeded, price))
 
     plan = v2._prepare_launch_price_refresh(
-        config.AGENT_CLAUDE, "workspace.example", services, tmp_path / "partial.json"
+        config.AGENT_CLAUDE, "workspace.example", services, tmp_path / "launch.json"
     )
-    assert plan.join_timeout == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
-
-    pricing.write_price_cache(
-        persistent, {"claude-sonnet-5-5": pricing.ModelPrice(input="1", output="2")}
-    )
-    plan = v2._prepare_launch_price_refresh(
-        config.AGENT_CLAUDE, "workspace.example", services, tmp_path / "full.json"
-    )
-    assert plan.join_timeout is None
+    assert plan.join_timeout == (v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS if waits else None)
 
 
 def test_bounded_wait_keeps_the_full_request_timeout(monkeypatch, tmp_path):
