@@ -5213,12 +5213,11 @@ def test_override_smart_routing_clears_the_revision_flag(monkeypatch):
 
 
 def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):
-    """A refresh's newer rates survive the seed, never the other way around.
+    """The refresh starts on a session cache the persistent seed already warmed.
 
     The Codex launch site seeds the session cache from the workspace's
-    persistent one, then starts the refresh thread; the thread's freshly
-    written rates land on top and are never overwritten by older entries.
-    Events, not wall time, prove the ordering.
+    persistent one, then starts the refresh thread; the refresh therefore
+    sees the seeded rates when it begins, and its own rates land beside them.
     """
 
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
@@ -5228,30 +5227,17 @@ def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):
     )
     services = ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"]
     persistent = pricing.price_cache_path(v2.APP_DIR / "price-cache", "workspace.example")
-
-    # The persistent cache has stale rates for both models; the refresh
-    # writes fresh ones on top.
+    # The persistent cache prices only sonnet; the refresh prices opus.
     pricing.write_price_cache(
-        persistent,
-        {
-            "claude-opus-5-5": pricing.ModelPrice(input="1", output="2"),
-            "claude-sonnet-5-5": pricing.ModelPrice(input="1", output="2"),
-        },
+        persistent, {"claude-sonnet-5-5": pricing.ModelPrice(input="1", output="2")}
     )
 
+    seen_at_start = []
     refresh_done = threading.Event()
-    seed_done = threading.Event()
-
-    original_seed = pricing.copy_fresh_price_entries
-
-    def recording_seed(source, target, **kwargs):
-        seed_done.set()
-        return original_seed(source, target, **kwargs)
-
-    monkeypatch.setattr(v2.pricing, "copy_fresh_price_entries", recording_seed)
 
     def refresh(_workspace, _token, _services, cache, *_args, **_kwargs):
-        # The refresh writes newer rates over whatever the seed put there.
+        # A refresh that started before the seed would not see sonnet here.
+        seen_at_start.append(pricing.read_price_cache_keys(cache))
         pricing.write_price_cache(
             cache,
             {"claude-opus-5-5": pricing.ModelPrice(input="9", output="9")},
@@ -5260,10 +5246,6 @@ def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):
         return v2.RefreshResult.WROTE
 
     monkeypatch.setattr(v2, "_refresh_savings_prices", refresh)
-
-    # Drive the launch-site path itself: the Codex launch's own code seeds
-    # the session cache, then starts the refresh — the test does not call
-    # seed and refresh in order by hand.
 
     state = {"workspace": "workspace.example"}
     controls = tmp_path / "env.json"
@@ -5278,14 +5260,12 @@ def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):
     ):
         pass
 
-    assert seed_done.wait(5), "the seed never ran"
     assert refresh_done.wait(5), "the refresh never ran"
+    assert "claude-sonnet-5-5" in seen_at_start[0]
     cache = pricing.price_cache_path(controls.parent, "workspace.example")
     final = pricing.read_price_cache(cache) or {}
-    # The refresh's newer rates survive; the seed's stale ones do not.
-    opus = final.get("claude-opus-5-5")
-    assert opus is not None
-    assert opus.input == 9
+    assert final["claude-opus-5-5"].input == 9
+    assert final["claude-sonnet-5-5"].input == 1
 
 
 def test_recent_refresh_failure_skips_the_wait(monkeypatch, tmp_path):
@@ -5398,6 +5378,37 @@ def test_answered_refresh_past_its_deadline_does_not_write_the_stamp(monkeypatch
         return original_copy(source, target)
 
     monkeypatch.setattr(v2.pricing, "copy_fresh_price_entries", slow_copy)
+    try:
+        v2._start_savings_price_refresh(
+            "workspace.example",
+            "token",
+            ["system.ai.claude-opus-5-5"],
+            tmp_path / "session.json",
+            join_timeout=0.5,
+            persistent_cache=persistent,
+        )
+        assert not persistent.with_suffix(".refresh-failed").exists()
+    finally:
+        release.set()
+        for thread in threading.enumerate():
+            if thread.name == "ug-savings-prices":
+                thread.join(5)
+
+
+def test_answered_refresh_with_a_slow_session_write_does_not_write_the_stamp(monkeypatch, tmp_path):
+    """The API answered, so a session-cache write still waiting at the deadline is not stamped."""
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+    persistent = pricing.price_cache_path(v2.APP_DIR / "price-cache", "workspace.example")
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_, **__: ([], None))
+    release = threading.Event()
+    original_write = pricing.write_price_cache
+
+    def slow_write(*args, **kwargs):
+        # The session cache's lock is held elsewhere past the launch's deadline.
+        release.wait(5)
+        return original_write(*args, **kwargs)
+
+    monkeypatch.setattr(v2.pricing, "write_price_cache", slow_write)
     try:
         v2._start_savings_price_refresh(
             "workspace.example",

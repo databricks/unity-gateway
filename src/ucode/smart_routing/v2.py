@@ -562,12 +562,14 @@ def _refresh_savings_prices(
     file_writes: SessionFileWrites | None = None,
     *,
     request_timeout: float | None = None,
+    on_answered: Callable[[], None] | None = None,
 ) -> RefreshResult:
     """Fetch this launch's per-token rates and cache them for the savings pricer.
 
     On failure unexpired cached rates remain usable; without them the estimate stays hidden.
     Returns API_FAILED only when the rates API failed; SKIPPED covers no services,
-    an exited launch, and a failed local write.
+    an exited launch, and a failed local write. ``on_answered`` runs as soon as
+    the rates API answers, before the local write that may wait on a lock.
     """
     if not model_services:
         return RefreshResult.SKIPPED
@@ -585,6 +587,8 @@ def _refresh_savings_prices(
             )
             return RefreshResult.API_FAILED
         fetched = True
+        if on_answered is not None:
+            on_answered()
         prices = pricing.prices_from_endpoint_rates(rates)
         # A late background response must not recreate an exited launch's directory.
         with (file_writes or SessionFileWrites()).publish() as active:
@@ -710,6 +714,14 @@ def _start_savings_price_refresh(
     answered = threading.Event()
     try:
 
+        def mark_answered():
+            # The rates API answered, so later launches may wait again.
+            with stamp_lock:
+                answered.set()
+                if persistent_cache is not None:
+                    with suppress(OSError):
+                        persistent_cache.with_suffix(".refresh-failed").unlink(missing_ok=True)
+
         def refresh():
             refreshed = _refresh_savings_prices(
                 workspace,
@@ -717,6 +729,7 @@ def _start_savings_price_refresh(
                 model_services,
                 price_cache,
                 file_writes,
+                on_answered=mark_answered,
                 **({"request_timeout": join_timeout} if join_timeout is not None else {}),
             )
             if persistent_cache is not None and refreshed is RefreshResult.API_FAILED:
@@ -726,10 +739,6 @@ def _start_savings_price_refresh(
                     persistent_cache.with_suffix(".refresh-failed").touch()
                 return
             if persistent_cache is not None and refreshed is RefreshResult.WROTE:
-                # The rates API answered, so later launches may wait again.
-                with stamp_lock, suppress(OSError):
-                    answered.set()
-                    persistent_cache.with_suffix(".refresh-failed").unlink(missing_ok=True)
                 # Later launches of this workspace start warm: copy this
                 # session's fresh rates under the cache's own lock, keeping
                 # each entry's own fetch time and unpriced markers, so other
