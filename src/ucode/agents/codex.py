@@ -2353,10 +2353,9 @@ def _catalog_supplied_below_launch(tool_args: list[str]) -> bool:
         machine = _managed_catalog_path()
         if machine is None or value != str(machine):
             return False  # A foreign admin default ranks below ug's `-c`; keep the workspace list.
-        # ug's own machine catalog: step aside only while it matches the profile's list.
-        return catalog_slugs(read_json_safe(machine)) == catalog_slugs(
-            read_json_safe(CODEX_MODEL_CATALOG_PATH)
-        )
+        # ug's own machine catalog: step aside only while it matches the profile's catalog in
+        # full, since a Codex upgrade can change metadata without changing the slugs.
+        return read_json_safe(machine) == read_json_safe(CODEX_MODEL_CATALOG_PATH)
     return False
 
 

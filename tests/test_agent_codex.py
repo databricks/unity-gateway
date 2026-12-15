@@ -1459,19 +1459,23 @@ class TestCodexLaunch:
 
         assert f"model_catalog_json={json.dumps(str(app_catalog))}" in launches[0]
 
-    @pytest.mark.parametrize("stale", [False, True], ids=["same-list", "stale-list"])
-    def test_machine_catalog_steps_aside_only_for_the_same_list(self, tmp_path, monkeypatch, stale):
+    @pytest.mark.parametrize(
+        "stale", ["same-catalog", "stale-list", "stale-metadata"], ids=lambda case: case
+    )
+    def test_machine_catalog_steps_aside_only_for_the_same_catalog(
+        self, tmp_path, monkeypatch, stale
+    ):
         """The system config.toml names ug's own machine catalog; the CLI's static `-c` steps
-        aside only while the machine catalog holds the same models, so a failed or stale
-        privileged write can't strand the launch on the old list."""
+        aside only while the machine catalog matches in full, so a failed or stale privileged
+        write, or a metadata-only change after a Codex upgrade, can't strand the launch."""
         launches, app_catalog = self._launch_with_static_catalog(tmp_path, monkeypatch)
         machine_catalog = tmp_path / "etc-codex" / "ug-model-catalog.json"
         machine_catalog.parent.mkdir()
-        slugs = (
-            [{"slug": "gpt-4", "visibility": "list"}]
-            if stale
-            else [{"slug": "gpt-5", "visibility": "list"}]
-        )
+        slugs = {
+            "same-catalog": [{"slug": "gpt-5", "visibility": "list"}],
+            "stale-list": [{"slug": "gpt-4", "visibility": "list"}],
+            "stale-metadata": [{"slug": "gpt-5", "visibility": "list", "context_window": 32768}],
+        }[stale]
         machine_catalog.write_text(json.dumps({"models": slugs}), encoding="utf-8")
         (tmp_path / "etc-codex" / "config.toml").write_text(
             f"model_catalog_json = {json.dumps(str(machine_catalog))}\n", encoding="utf-8"
@@ -1479,7 +1483,9 @@ class TestCodexLaunch:
 
         codex.launch({"workspace": WS}, [], options=LaunchOptions())
 
-        assert (f"model_catalog_json={json.dumps(str(app_catalog))}" in launches[0]) is stale
+        assert (f"model_catalog_json={json.dumps(str(app_catalog))}" in launches[0]) is (
+            stale != "same-catalog"
+        )
 
     @pytest.mark.parametrize("reason", ["relay", "stale-machine", "spaced-key"])
     def test_caller_flag_wins_over_relay_and_stale_machine_catalog(

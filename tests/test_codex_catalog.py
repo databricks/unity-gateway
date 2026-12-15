@@ -33,6 +33,12 @@ def bundled():
     ]
 
 
+@pytest.fixture
+def generic():
+    """Bundled catalog with no GPT model, so a missing GPT has no sibling to inherit from."""
+    return [{**_sibling_bundled(("baseline", 272000))[0], "input_modalities": ["text", "image"]}]
+
+
 @pytest.mark.parametrize("multi_agent_tools_in_code_mode", [False, True, None])
 def test_gpt_metadata_preserved_with_admin_identity_and_order(
     bundled, multi_agent_tools_in_code_mode
@@ -109,14 +115,14 @@ def test_only_selected_gpt_models_get_hidden_routing_aliases(bundled):
 
 
 @pytest.mark.parametrize("name", ["gpt-99", "system.ai.gpt-99", "databricks-gpt-99", "eu/gpt-99"])
-def test_missing_gpt_uses_generic_compatibility_metadata(bundled, name):
+def test_missing_gpt_uses_generic_compatibility_metadata(generic, name):
     warnings = []
 
-    models = catalog.build_codex_catalog(bundled, [name], warn=warnings.append)["models"]
+    models = catalog.build_codex_catalog(generic, [name], warn=warnings.append)["models"]
 
     model = models[0]
     assert model["slug"] == name
-    assert model["base_instructions"] == bundled[0]["base_instructions"]
+    assert model["base_instructions"] == generic[0]["base_instructions"]
     assert model["tool_mode"] is None
     assert model["input_modalities"] == ["text"]
     assert model["context_window"] == 32768
@@ -127,9 +133,98 @@ def test_missing_gpt_uses_generic_compatibility_metadata(bundled, name):
         {"effort": "high", "description": "High reasoning"},
     ]
     assert warnings == [
-        f"Codex is missing metadata for managed GPT model '{name}', so UG is falling "
-        "back to default metadata. Try updating Codex with `ug codex update`."
+        f"Codex is missing metadata for managed GPT model '{name}', so UG is using "
+        "default metadata. Try updating Codex with `ug codex update`."
     ]
+
+
+def _sibling_bundled(*specs):
+    return [
+        {
+            "slug": slug,
+            "base_instructions": "Prompt",
+            "tool_mode": None,
+            "context_window": context,
+            "max_context_window": context * 3,
+            "default_reasoning_level": "high",
+            "supported_reasoning_levels": [{"effort": "ultra", "description": "Max"}],
+        }
+        for slug, context in specs
+    ]
+
+
+def test_missing_gpt_inherits_same_family_sibling_over_newer_other_family():
+    bundled = _sibling_bundled(
+        ("gpt-6.1-sol", 111), ("gpt-6.2-astra", 272000), ("gpt-6.2-sol", 222), ("gpt-7-astra", 9)
+    )
+    warnings = []
+
+    model = catalog.build_codex_catalog(
+        bundled,
+        ["ai_devtools_prod.default.gpt-6-3-astra", "system.ai.gpt-6-3-astra"],
+        model_ids={"ai_devtools_prod.default.gpt-6-3-astra": ["gpt-6-3-astra"]},
+        warn=warnings.append,
+    )["models"][0]
+
+    assert model["slug"] == "ai_devtools_prod.default.gpt-6-3-astra"
+    assert model["context_window"] == 272000
+    assert model["max_context_window"] == 816000
+    assert model["default_reasoning_level"] == "high"
+    assert model["supported_reasoning_levels"] == [{"effort": "ultra", "description": "Max"}]
+    assert model["description"].startswith("ai_devtools_prod.default.gpt-6-3-astra served")
+    assert warnings == [
+        "Codex is missing metadata for managed GPT model 'gpt-6-3-astra', so UG is using "
+        "gpt-6.2-astra's metadata. Try updating Codex with `ug codex update`.",
+        "Codex is missing metadata for managed GPT model 'system.ai.gpt-6-3-astra', so UG is "
+        "using gpt-6.2-astra's metadata. Try updating Codex with `ug codex update`.",
+    ]
+
+
+def test_missing_gpt_without_same_family_uses_newest_older_gpt():
+    bundled = _sibling_bundled(
+        ("gpt-5.2", 52), ("gpt-6.1-sol", 61), ("gpt-6.2-sol", 62), ("gpt-7", 7)
+    )
+
+    model = catalog.build_codex_catalog(bundled, ["gpt-6.3-nano"])["models"][0]
+
+    assert model["context_window"] == 62
+
+
+@pytest.mark.parametrize("name", ["gpt-5.1", "gpt-6-astra"])
+def test_missing_gpt_with_no_older_bundled_gpt_keeps_generic_fallback(name):
+    bundled = _sibling_bundled(("gpt-6.1-sol", 61), ("gpt-6.2-sol", 62), ("gpt-4o", 4))
+    bundled[2]["tool_mode"] = "code_mode_only"
+    warnings = []
+
+    model = catalog.build_codex_catalog(bundled, [name], warn=warnings.append)["models"][0]
+
+    assert model["context_window"] == 32768
+    assert [level["effort"] for level in model["supported_reasoning_levels"]] == [
+        "low",
+        "medium",
+        "high",
+    ]
+    assert "using default metadata" in warnings[0]
+
+
+def test_missing_non_gpt_ignores_gpt_siblings():
+    bundled = _sibling_bundled(("gpt-5.2", 52))
+
+    model = catalog.build_codex_catalog(bundled, ["main.team.custom"])["models"][0]
+
+    assert model["context_window"] == 32768
+    assert model["supported_reasoning_levels"] == [
+        {"effort": "none", "description": "Default model behavior"}
+    ]
+
+
+def test_missing_pre_reasoning_gpt_ignores_siblings():
+    bundled = _sibling_bundled(("gpt-5.2", 52))
+
+    model = catalog.build_codex_catalog(bundled, ["gpt-4.1"])["models"][0]
+
+    assert model["context_window"] == 32768
+    assert model["default_reasoning_level"] == "none"
 
 
 @pytest.mark.parametrize("name", ["system.ai.gpt-4o", "gpt-4.1", "databricks-gpt-4o-mini"])
@@ -142,8 +237,8 @@ def test_missing_pre_reasoning_gpt_keeps_none_only_reasoning(bundled, name):
     ]
 
 
-def test_missing_managed_gpt_keeps_hidden_native_alias(bundled):
-    models = catalog.build_codex_catalog(bundled, ["system.ai.gpt-6-1-sol"])["models"]
+def test_missing_managed_gpt_keeps_hidden_native_alias(generic):
+    models = catalog.build_codex_catalog(generic, ["system.ai.gpt-6-1-sol"])["models"]
 
     assert [(model["slug"], model["visibility"]) for model in models] == [
         ("system.ai.gpt-6-1-sol", "list"),
@@ -190,14 +285,9 @@ def test_custom_services_use_destination_metadata_and_keep_request_identity(bund
             assert models[0][key] == value
     assert models[1]["default_reasoning_level"] == "max"
     assert models[1]["input_modalities"] == ["text", "image"]
-    assert models[2]["default_reasoning_level"] == "medium"
+    assert models[2]["supported_reasoning_levels"] == bundled[2]["supported_reasoning_levels"]
     assert models[3]["display_name"] == "Another"
     assert models[0]["display_name"] != models[3]["display_name"]
-    assert [level["effort"] for level in models[2]["supported_reasoning_levels"]] == [
-        "low",
-        "medium",
-        "high",
-    ]
     assert bundled == original
 
 
@@ -266,8 +356,11 @@ def test_multiple_destinations_with_same_model_use_native_metadata(monkeypatch, 
 @pytest.mark.parametrize("native_available", [True, False])
 def test_provider_prefixed_gpt_fallback_preserves_service_identity(bundled, native_available):
     name = "main.team.opaque"
+    context_window = bundled[1]["context_window"]
     if native_available:
         bundled.append({**bundled[1], "slug": "gpt-6.1-sol"})
+    else:
+        bundled = [{**bundled[0], "slug": "baseline"}]
 
     model = catalog.build_codex_catalog(
         bundled,
@@ -278,7 +371,7 @@ def test_provider_prefixed_gpt_fallback_preserves_service_identity(bundled, nati
     assert model["slug"] == name
     expected_efforts = ["high"] if native_available else ["low", "medium", "high"]
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == expected_efforts
-    assert model["context_window"] == (bundled[1]["context_window"] if native_available else 32768)
+    assert model["context_window"] == (context_window if native_available else 32768)
 
 
 def test_mixed_destinations_use_only_shared_capabilities(bundled):
@@ -380,9 +473,11 @@ def test_mixed_destinations_use_only_shared_capabilities(bundled):
     ],
 )
 def test_mixed_reasoning_uses_shared_native_or_fallback_levels(
-    bundled, targets, expected_default, expected_efforts
+    bundled, generic, targets, expected_default, expected_efforts
 ):
     name = "main.team.opaque"
+    if "gpt-99" in targets:
+        bundled = generic
     model = catalog.build_codex_catalog(bundled, [name], model_ids={name: targets})["models"][0]
 
     assert model["default_reasoning_level"] == expected_default
@@ -468,7 +563,7 @@ def test_prepare_catalog_resolves_custom_destinations_with_selected_credentials(
 
     def run(binary, args, home):
         if args == ["debug", "models", "--bundled"]:
-            return subprocess.CompletedProcess([], 0, json.dumps({"models": [*bundled, native]}))
+            return subprocess.CompletedProcess([], 0, json.dumps({"models": [bundled[0], native]}))
         validated.append(json.loads((Path(home) / "catalog.json").read_text()))
 
     monkeypatch.setattr(db_mod, "_http_get_json", get_json)
@@ -490,7 +585,7 @@ def test_prepare_catalog_resolves_custom_destinations_with_selected_credentials(
     assert [model["slug"] for model in result["models"]] == names
     assert result["models"][0]["default_reasoning_level"] == "high"
     assert result["models"][0]["base_instructions"] == native["base_instructions"]
-    assert result["models"][1]["default_reasoning_level"] == "medium"
+    assert result["models"][1]["default_reasoning_level"] == "high"
     assert result["models"][2]["default_reasoning_level"] == "max"
 
 
@@ -832,7 +927,7 @@ def test_missing_gpt_warning_is_printed_after_validation(monkeypatch, bundled):
     assert result["models"][0]["slug"] == "system.ai.gpt-99"
     assert warnings == [
         "Codex is missing metadata for managed GPT model 'system.ai.gpt-99', so UG is "
-        "falling back to default metadata. Try updating Codex with `ug codex update`."
+        "using gpt-5.2's metadata. Try updating Codex with `ug codex update`."
     ]
 
 
