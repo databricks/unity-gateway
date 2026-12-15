@@ -1154,7 +1154,9 @@ def _reconcile_managed_file(
                 f"Refusing to update {display} managed settings at {path} non-interactively. "
                 "Run the command from an interactive terminal."
             )
-        raise RuntimeError(_windows_admin_required_message(display, path, "ug configure"))
+        raise ManagedFileWriteUnavailable(
+            _windows_admin_required_message(display, path, "ug configure")
+        )
     if current_text == desired_text:
         return "unchanged"
     if current_text is not None:

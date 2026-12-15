@@ -1735,6 +1735,15 @@ def _reconcile_system_catalog(catalog: dict | None) -> bool:
 
     from ucode.os_compatibility import system_cross_os
 
+    managed_path = codex_managed_config_path()
+    windows_unelevated_requirements = (
+        current_os() is OS.WINDOWS
+        and managed_path is not None
+        and managed_path.name == CODEX_REQUIREMENTS_FILE
+        and not system_cross_os.is_admin()
+        and not machine_wide_only()
+    )
+
     def unusable(detail: str, exc: Exception | None = None) -> None:
         """Report an unusable admin file: raise only when an explicit run has a catalog to write."""
         message = (
@@ -1744,9 +1753,7 @@ def _reconcile_system_catalog(catalog: dict | None) -> bool:
         if (
             catalog is not None
             and (_explicit_configure or machine_wide_only())
-            and (
-                current_os() is not OS.WINDOWS or system_cross_os.is_admin() or machine_wide_only()
-            )
+            and not windows_unelevated_requirements
         ):
             raise RuntimeError(message) from exc
         print_warning_err(message)
@@ -1795,23 +1802,14 @@ def _reconcile_system_catalog(catalog: dict | None) -> bool:
     from ucode.published_agent_config import CODEX_NATIVE_CONFIG_TOOL
 
     desired_catalog = json.dumps(catalog, indent=2) + "\n" if catalog is not None else None
+    lock_names_catalog = catalog is None and _file_names_managed_catalog(managed_path)
     if (
-        not is_dry_run()
-        and current_os() is OS.WINDOWS
-        and not system_cross_os.is_admin()
-        and not machine_wide_only()
+        catalog is None
+        and not desired
+        and not is_dry_run()
+        and managed_writes_allowed()
+        and not windows_unelevated_requirements
     ):
-        if desired_text == current_text and read_managed_file(catalog_path) == desired_catalog:
-            return False
-        print_warning_err(
-            f"Codex's machine-wide model catalog could not be updated at {path}; `ug codex` still "
-            f"applies the list through {CODEX_CONFIG_PATH}."
-        )
-        return False
-    lock_names_catalog = catalog is None and _file_names_managed_catalog(
-        codex_managed_config_path()
-    )
-    if catalog is None and not desired and not is_dry_run() and managed_writes_allowed():
         snapshots = managed_file_snapshots(CODEX_NATIVE_CONFIG_TOOL, _parse_managed_config)
         if snapshots.original_before_ug is None and snapshots.last_applied_by_ug is not None:
             revert_managed_file(
@@ -1843,10 +1841,10 @@ def _reconcile_system_catalog(catalog: dict | None) -> bool:
     except ManagedFileWriteUnavailable:
         # Explicit POSIX configure and `--global` must leave the machine default correct;
         # launches and compatible unelevated Windows reruns degrade to the per-user reference.
-        if machine_wide_only() or (_explicit_configure and current_os() is not OS.WINDOWS):
+        if machine_wide_only() or (_explicit_configure and not windows_unelevated_requirements):
             raise
         print_warning_err(
-            f"Codex's machine-wide model catalog could not be named at {path}; `ug codex` still "
+            f"Codex's machine-wide model catalog could not be updated at {path}; `ug codex` still "
             f"applies the list through {CODEX_CONFIG_PATH}."
         )
         return False
