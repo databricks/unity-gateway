@@ -924,7 +924,7 @@ versions disable routing for Codex:
 | `subagent_auto_savings_v0` | Claude, Codex | On | Off | On | On | Hidden | On | Off |
 | `subagent_auto_savings_v0_claude_only` | Claude | On | Off | On | On | Hidden | On | Off |
 | `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` | Claude, Codex | On | Off | On | Off | Hidden | On | On |
-| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` | Claude, Codex | On | Off | On | Off | Hidden | On | On |
+| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` | Claude, Codex | On | Per-prompt | On | Off | Hidden | On | On |
 
 For Codex Auto with savings, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.
@@ -996,9 +996,7 @@ standing presets leave every prompt to the standing workflow and the first-promp
 presets route only the launch's first prompt. A native turn keeps an explicit user
 request for a subagent, a named agent or a named model honored. A route that fails
 answers with the standing context, and the session's root model is never rerouted.
-Its Claude and interactive Codex launches also wait (bounded by the app-server
-price-refresh timeout) for any rates the cache lacks, since the very first turn prices
-against them. Launch with
+Launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
 or `ug claude`.
 

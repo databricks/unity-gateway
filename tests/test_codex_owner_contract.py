@@ -1697,3 +1697,57 @@ def test_prompt_route_revision_off_controls_make_no_router_calls(monkeypatch, ag
     assert not orchestrator._prompt_route_claimed(payload)
     assert not orchestrator._session_file(payload, "pick").exists()
     assert output is not None
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_prompt_route_flag_off_makes_no_router_call(monkeypatch, agent):
+    """The revision with the flag off behaves exactly like its v0 base.
+
+    With ENABLE_SMART_ROUTER_PROMPT_ROUTE at "0" the prompt hook makes no
+    router call, and Codex still gets #2399's unrouted instruction.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    # Drop the selector so the consumed preset cannot expand the flag back to
+    # "1": a session whose prompt route is off keeps its routing policy.
+    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_PROMPT_ROUTE", "0")
+    _priced_root(monkeypatch, agent)
+    calls = _stub_router(monkeypatch, agent, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    assert calls == []
+    assert not orchestrator._prompt_route_claimed(payload)
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    if agent == AGENT_CODEX:
+        assert orchestrator.UNROUTED_DELEGATE_CONTEXT in additional
+    else:
+        assert orchestrator.CONTEXT_ID_PREFIX in additional
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_v1_routes_the_prompt_where_v0_does_not(monkeypatch, agent):
+    """The revision alone turns the per-prompt route on for subagent-only sessions.
+
+    v0 leaves every prompt to the standing workflow — zero router calls and,
+    for Codex, #2399's forced instruction — while v1 makes exactly one
+    routes:select for the prompt and pins the cheaper pick.
+    """
+    for version, routed in (
+        (config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0, False),
+        (config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1, True),
+    ):
+        _enable_orchestration(monkeypatch, version=version)
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+        _priced_root(monkeypatch, agent)
+        calls = _stub_router(monkeypatch, agent, "system.ai.gpt-6-luna")
+        payload = _prompt_event()
+        output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+        assert calls == (["fix the parser"] if routed else [])
+        assert orchestrator._prompt_route_claimed(payload) is routed
+        pick = orchestrator._session_file(payload, "pick")
+        assert pick.exists() is routed
+        additional = output["hookSpecificOutput"]["additionalContext"]
+        assert (orchestrator.PROMPT_FULL_BRIEF_CONTEXT[agent] in additional) is (
+            routed and agent == AGENT_CODEX
+        )
