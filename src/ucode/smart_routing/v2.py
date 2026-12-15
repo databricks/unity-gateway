@@ -31,12 +31,12 @@ from ucode.codex_config import (
     custom_catalog_models,
     custom_catalog_path,
     is_codex_app_server_launch,
+    managed_catalog_path,
     report_default_model,
 )
 from ucode.config_io import (
     APP_DIR,
     read_json_safe,
-    read_toml_safe,
     write_json_file,
     write_text_file,
 )
@@ -54,6 +54,7 @@ from ucode.constants import (
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
+    SMART_ROUTING_CONFIG_KEYS,
     SMART_ROUTING_ENV_KEYS,
     TRUE_ENV_VALUES,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
@@ -313,9 +314,12 @@ def override_smart_routing(
     if enabled:
         return apply_enabled_version(env, agent=agent)
     target = os.environ if env is None else env
-    previous = {var: target.get(var) for var in SMART_ROUTING_ENV_KEYS}
+    previous = {var: target.get(var) for var in SMART_ROUTING_CONFIG_KEYS}
     previous.update(apply_config(target, agent=agent))
-    target.update(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
+    # The launch environment clears the config-key set, matching the mod's own
+    # off write: the revision flag goes to "0" here too, while the session
+    # controls' wholesale clear stays the eight session-visible keys.
+    target.update(dict.fromkeys(SMART_ROUTING_CONFIG_KEYS, "0"))
     return previous
 
 
@@ -336,7 +340,7 @@ def disable_smart_routing(
 ) -> dict[str, str | None]:
     """Temporarily remove the smart-routing env vars and return their prior values."""
     target = os.environ if env is None else env
-    previous = {var: target.pop(var, None) for var in SMART_ROUTING_ENV_KEYS}
+    previous = {var: target.pop(var, None) for var in SMART_ROUTING_CONFIG_KEYS}
     if SMART_ROUTER_CONFIG_VERSION_ENV_VAR in target:
         previous[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = target.pop(
             SMART_ROUTER_CONFIG_VERSION_ENV_VAR
@@ -367,12 +371,6 @@ def _wait_for_app_server(port: int, timeout: float) -> bool:
         except Exception:  # noqa: BLE001
             time.sleep(HEALTH_POLL_INTERVAL_SECONDS)
     return False
-
-
-def _claude_effort(effort: str | None) -> str | None:
-    """Claude's `max` needs the routed model's own level list, which the launch never
-    carries, so it falls back to the model's default; other levels pass through."""
-    return None if effort == "max" else effort
 
 
 def _switch_message(model: str, reason: str, effort: str | None = None) -> str:
@@ -453,9 +451,9 @@ def _claude_mod_launch_options(
     )
     isaac = shutil.which("isaac")
     return {
-        **{key: source.get(key, "") for key in SMART_ROUTING_ENV_KEYS},
+        **{key: source.get(key, "") for key in SMART_ROUTING_CONFIG_KEYS},
         # Native plugin options cannot represent null; preserve absent versus empty values.
-        "unset": [key for key in SMART_ROUTING_ENV_KEYS if key not in source],
+        "unset": [key for key in SMART_ROUTING_CONFIG_KEYS if key not in source],
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": (
@@ -775,7 +773,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                 },
                 **{
                     key: {"type": "string", "title": key, "description": "Original routing flag"}
-                    for key in SMART_ROUTING_ENV_KEYS
+                    for key in SMART_ROUTING_CONFIG_KEYS
                 },
                 "unset": {
                     "type": "string",
@@ -1158,20 +1156,17 @@ def _route_claude_subagent(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
         return complete(None)
-    route = replace(
-        route,
-        decision=replace(
-            route.decision, reasoning_effort=_claude_effort(route.decision.reasoning_effort)
-        ),
-    )
     decline = orchestrator.selective_decline(payload, route.routed_model, agent=AGENT_CLAUDE)
     if not decline:
         candidate = replace(
             route.decision,
-            reasoning_effort=_claude_effort(
+            reasoning_effort=routing.routed_effort_level(
                 selected_decision.reasoning_effort
                 if selected_decision is not None
-                else route.decision.reasoning_effort
+                else route.decision.reasoning_effort,
+                route.routed_model,
+                read_catalog=False,
+                claude_route=True,
             ),
         )
         pinned = orchestrator.record_owner_pick(
@@ -1188,11 +1183,26 @@ def _route_claude_subagent(
             )
             pinned = replace(
                 pinned,
-                reasoning_effort=None
-                if explicit_effort
-                else _claude_effort(pinned.reasoning_effort),
+                reasoning_effort=None if explicit_effort else pinned.reasoning_effort,
             )
             route = replace(route, decision=pinned, routed_model=pinned.model)
+    if route.decision.reasoning_effort is not None:
+        # The record the mod reads, the decision record and the session log all carry
+        # the gated level, so every surface names the effort the child actually gets.
+        # The Claude route reads no Codex catalog: that catalog describes what Codex
+        # validates, and it lists claude models with none.
+        route = replace(
+            route,
+            decision=replace(
+                route.decision,
+                reasoning_effort=routing.routed_effort_level(
+                    route.decision.reasoning_effort,
+                    route.routed_model,
+                    read_catalog=False,
+                    claude_route=True,
+                ),
+            ),
+        )
     if audit_decision:
         audit_task = (
             routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
@@ -1820,15 +1830,9 @@ def _codex_routing_catalog(
 ) -> str:
     from ucode.agents.codex_catalog import prepare_codex_catalog
 
-    managed_path = codex_managed_config_path()
-    managed_catalog = None
-    if managed_path is not None:
-        reference = read_toml_safe(managed_path).get("model_catalog_json")
-        if isinstance(reference, str) and reference.strip():
-            managed_catalog = Path(reference).expanduser()
-            if not managed_catalog.is_absolute():
-                managed_catalog = managed_path.parent / managed_catalog
-            catalog_path = managed_catalog
+    managed_catalog = managed_catalog_path(codex_managed_config_path())
+    if managed_catalog is not None:
+        catalog_path = managed_catalog
     catalog = (
         read_json_safe(Path(catalog_path))
         if catalog_path
@@ -2006,7 +2010,7 @@ def launch_codex(
             binary,
             catalog_path,
             list(dict.fromkeys([*available_models, start_model])),
-            session_env_path.with_suffix(".models.json"),
+            routing.session_catalog_path(session_env_path),
             workspace=workspace,
             get_token=lambda: token,
         )

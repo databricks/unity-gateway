@@ -4997,3 +4997,22 @@ def test_orchestrator_off_launch_clears_inherited_price_context(tmp_path, monkey
     child = {**os.environ, **captured["env"]}
     assert not child.get(v2.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR)
     assert not child.get(v2.SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR)
+
+
+def test_override_smart_routing_clears_the_revision_flag(monkeypatch):
+    """The Python override clears the config-key set like the mod's off write.
+
+    A routing-off launch leaves no revision flag behind in the environment,
+    so a session that later turns routing back on starts from a clean flag.
+    """
+    # The v1 revision turns the flag on, so without the clear it would stay "1".
+    source = {
+        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR: (
+            config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1
+        ),
+        "ENABLE_SMART_ROUTER_PROMPT_ROUTE": "1",
+    }
+    previous = v2.override_smart_routing(False, source, agent=config.AGENT_CLAUDE)
+    assert source["ENABLE_SMART_ROUTER_PROMPT_ROUTE"] == "0"
+    v2.restore_smart_routing_env(previous, source)
+    assert source["ENABLE_SMART_ROUTER_PROMPT_ROUTE"] == "1"

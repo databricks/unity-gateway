@@ -31,6 +31,7 @@ export const ROUTING_CONTROL_KEYS: readonly string[] = [
   'ENABLE_SMART_ROUTER_AUTO_MODE',
   'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI',
   'ENABLE_SMART_ROUTING_EFFORT',
+  'ENABLE_SMART_ROUTER_PROMPT_ROUTE',
   ROUTER_POLICIES_VERSION_KEY,
 ];
 export const TRUE_ENV_VALUES: readonly string[] = ['1', 'true', 'yes', 'on'];

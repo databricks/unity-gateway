@@ -699,8 +699,8 @@ class TestRenderOverlay:
         # Static models are written into the picker allow-list.
         static = ["system.ai.claude-opus-4-8", "system.ai.gpt-5-6-sol"]
         overlay, keys = claude.render_overlay(WS, "s4", static_models=static)
-        assert overlay["availableModels"] == static
-        assert overlay["enforceAvailableModels"] is True
+        assert "availableModels" not in overlay
+        assert "enforceAvailableModels" not in overlay
         assert overlay["modelPicker"]["replaceBuiltInOptions"] is True
         assert len(overlay["modelPicker"]["options"]) == 2
         assert overlay["modelPicker"]["options"][0]["model"] == "system.ai.claude-opus-4-8"
@@ -711,11 +711,11 @@ class TestRenderOverlay:
         }
 
     def test_static_models_keys_tracked(self):
-        # The picker keys are added to managed_keys so they're tracked in the managed file.
+        # The picker key is added to managed_keys so it's tracked in the managed file.
         static = ["system.ai.claude-opus-4-8"]
         _, keys = claude.render_overlay(WS, "s4", static_models=static)
-        assert ["availableModels"] in keys
-        assert ["enforceAvailableModels"] in keys
+        assert ["availableModels"] not in keys
+        assert ["enforceAvailableModels"] not in keys
         assert ["modelPicker"] in keys
 
     def test_static_models_skipped_when_provider_set(self):
@@ -767,7 +767,7 @@ class TestRenderOverlay:
         assert options[2]["description"] == options[1]["description"]
         assert "description" not in options[3]
         if source == "static":
-            assert overlay["availableModels"] == models
+            assert "availableModels" not in overlay
             assert all("behavesAs" not in option for option in options)
 
     def test_picker_preserves_explicit_description_for_gateway_alias(self):
@@ -796,8 +796,9 @@ class TestRenderOverlay:
         overlay, _ = claude.render_overlay(
             WS, "s4", relayed=True, relayed_base_url="http://localhost:8000", static_models=static
         )
-        assert overlay["availableModels"] == static
+        assert "availableModels" not in overlay
         assert overlay["modelPicker"]["replaceBuiltInOptions"] is True
+        assert [opt["model"] for opt in overlay["modelPicker"]["options"]] == static
         assert "apiKeyHelper" not in overlay
         assert "Databricks-Model-Provider-Service" not in overlay["env"]["ANTHROPIC_CUSTOM_HEADERS"]
 
@@ -822,7 +823,7 @@ class TestRenderOverlay:
             "Claude Opus 5.5",
             "Claude Sonnet 5.5",
         ]
-        assert overlay["availableModels"] == static
+        assert "availableModels" not in overlay
         assert [opt["model"] for opt in overlay["modelPicker"]["options"]] == static
 
 
@@ -1953,10 +1954,7 @@ class TestWriteToolConfigManagedSettings:
             assert auto_rows[0]["label"] == "Auto"
             alias = auto_rows[0]["model"]
             assert managed["modelOverrides"][alias] == "system.ai.claude-sonnet-4-6"
-            assert managed["availableModels"] == [
-                "system.ai.claude-sonnet-4-6",
-                alias,
-            ]
+            assert "availableModels" not in managed
         installed = path.read_bytes()
         write_count = len(writes)
         monkeypatch.setattr(claude, "_explicit_configure", False)
@@ -2691,7 +2689,7 @@ class TestWriteToolConfigManagedSettings:
         }
         claude.write_tool_config(state, "system.ai.claude-opus-4-8")
         doc = json.loads(managed_path.read_text())
-        doc["availableModels"] = ["system.ai.glm-5-2"]
+        doc["modelPicker"]["options"] = [{"model": "system.ai.glm-5-2", "label": "GLM 5.2"}]
         managed_path.write_text(json.dumps(doc), encoding="utf-8")
 
         del state["claude_static_models"]
@@ -2789,7 +2787,7 @@ class TestWriteToolConfigManagedSettings:
         claude.write_tool_config(state, None, derive_managed_model_inputs=True)
 
         managed = json.loads(managed_path.read_text())
-        assert managed["availableModels"] == ["system.ai.claude-opus-4-8", "system.ai.glm-5-3"]
+        assert "availableModels" not in managed
         assert [row["model"] for row in managed["modelPicker"]["options"]] == [
             "system.ai.claude-opus-4-8",
             "system.ai.glm-5-3",
@@ -2854,7 +2852,7 @@ class TestWriteToolConfigManagedSettings:
 
         curated = apply(native_settings={"enforceAvailableModels": True}, curated=True)
         assert curated["enforceAvailableModels"] is True, curated
-        assert curated["availableModels"] == sources
+        assert "availableModels" not in curated
         assert [row["model"] for row in curated["modelPicker"]["options"]] == sources
 
     @pytest.mark.parametrize(
@@ -2994,7 +2992,13 @@ class TestWriteToolConfigManagedSettings:
         state = {
             "workspace": WS,
             "managed_configs": {
-                "claude": {"keys": [[key] for key in claude.CLAUDE_MANAGED_PICKER_KEYS]}
+                "claude": {
+                    "keys": [
+                        *([key] for key in claude.CLAUDE_MANAGED_PICKER_KEYS),
+                        ["availableModels"],
+                        ["enforceAvailableModels"],
+                    ]
+                }
             },
         }
 
@@ -3796,10 +3800,148 @@ class TestWriteToolConfigManagedSettings:
         # Managed file should have the picker.
         assert len(managed_writes) > 0
         managed_content = json.loads(managed_writes[0][1])
-        assert managed_content["availableModels"] == static_models
-        assert managed_content["enforceAvailableModels"] is True
+        assert "availableModels" not in managed_content
+        assert "enforceAvailableModels" not in managed_content
         assert "modelPicker" in managed_content
-        assert len(managed_content["modelPicker"]["options"]) == 2
+        assert [o["model"] for o in managed_content["modelPicker"]["options"]] == static_models
+
+    def test_admin_allow_list_passes_through_with_static_models(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        static_models = ["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-4-6"]
+        admin_allow_list = [*static_models, "system.ai.claude-haiku-4-5"]
+        state = {
+            "workspace": WS,
+            "codex_models": [],
+            "claude_static_models": static_models,
+            claude.SETTINGS_PASSTHROUGH_STATE_KEY: {
+                "availableModels": admin_allow_list,
+                "enforceAvailableModels": True,
+            },
+        }
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        written = json.loads(managed_path.read_text())
+        assert [o["model"] for o in written["modelPicker"]["options"]] == static_models
+        assert written["availableModels"] == admin_allow_list
+        assert written["enforceAvailableModels"] is True
+        out = capsys.readouterr().out
+        assert "availableModels" not in out
+        assert "enforceAvailableModels" not in out
+
+        state.pop(claude.SETTINGS_PASSTHROUGH_STATE_KEY)
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        after = json.loads(managed_path.read_text())
+        assert "availableModels" not in after
+        assert "enforceAvailableModels" not in after
+
+    @pytest.mark.parametrize(
+        "mode",
+        [
+            "withdraw",
+            "admin-passthrough",
+            "restore-baseline",
+            "hand-edited-available-models",
+            "write-skipped",
+            "dry-run",
+        ],
+    )
+    def test_upgrade_legacy_ug_allow_list_migration(self, tmp_path, monkeypatch, capsys, mode):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        static_models = ["system.ai.claude-opus-4-8"]
+        baseline_models = ["system.ai.claude-sonnet-4-6"]
+        if mode == "restore-baseline":
+            managed_path.parent.mkdir(parents=True, exist_ok=True)
+            managed_path.write_text(
+                json.dumps({"availableModels": baseline_models, "enforceAvailableModels": False}),
+                encoding="utf-8",
+            )
+        state = {"workspace": WS, "codex_models": [], "claude_static_models": static_models}
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        capsys.readouterr()
+        # Simulate an older ug having written and recorded availableModels + enforceAvailableModels.
+        doc = json.loads(managed_path.read_text())
+        doc["availableModels"] = (
+            ["system.ai.glm-5-2"] if mode == "hand-edited-available-models" else static_models
+        )
+        doc["enforceAvailableModels"] = True
+        managed_path.write_text(json.dumps(doc), encoding="utf-8")
+        managed_files.record_ug_picker(
+            "claude",
+            {
+                "availableModels": static_models,
+                "enforceAvailableModels": True,
+                "modelPicker": doc["modelPicker"],
+            },
+        )
+        if mode == "admin-passthrough":
+            # Admin explicitly opts into the same allow-list value that an older ug recorded:
+            # passthrough runs after legacy withdrawal so the admin's keys survive intact.
+            state[claude.SETTINGS_PASSTHROUGH_STATE_KEY] = {
+                "availableModels": static_models,
+                "enforceAvailableModels": True,
+            }
+        elif mode == "write-skipped":
+            monkeypatch.setattr(claude, "managed_writes_allowed", lambda: False)
+        elif mode == "dry-run":
+            monkeypatch.setattr(claude, "is_dry_run", lambda: True)
+            monkeypatch.setattr(managed_files, "is_dry_run", lambda: True)
+
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        upgraded = json.loads(managed_path.read_text())
+        out = " ".join(capsys.readouterr().out.split())
+        assert [o["model"] for o in upgraded["modelPicker"]["options"]] == static_models
+        if mode == "withdraw":
+            assert "availableModels" not in upgraded
+            assert "enforceAvailableModels" not in upgraded
+            assert "agent_native_config.claude_code.managed_settings" in out
+        elif mode == "admin-passthrough":
+            assert upgraded["availableModels"] == static_models
+            assert upgraded["enforceAvailableModels"] is True
+            assert "Removed Unity Gateway's default" not in out
+        elif mode == "restore-baseline":
+            assert upgraded["availableModels"] == baseline_models
+            assert upgraded["enforceAvailableModels"] is False
+            assert "Removed Unity Gateway's default" not in out
+        elif mode == "hand-edited-available-models":
+            # Hand-editing availableModels keeps the whole allow-list unit intact.
+            assert upgraded["availableModels"] == ["system.ai.glm-5-2"]
+            assert upgraded["enforceAvailableModels"] is True
+            assert "Removed Unity Gateway's default" not in out
+        else:
+            # Non-TTY skipped write and dry-run leave restrictions active and must not emit "Removed".
+            assert upgraded["availableModels"] == static_models
+            assert upgraded["enforceAvailableModels"] is True
+            assert "Removed Unity Gateway's default" not in out
+
+    def test_hand_edited_legacy_allow_list_survives_static_list_removal(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        state = {
+            "workspace": WS,
+            "codex_models": [],
+            "claude_static_models": ["system.ai.claude-opus-4-8"],
+        }
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        doc = json.loads(managed_path.read_text())
+        managed_files.record_ug_picker(
+            "claude",
+            {
+                "availableModels": ["system.ai.claude-opus-4-8"],
+                "enforceAvailableModels": True,
+                "modelPicker": doc["modelPicker"],
+            },
+        )
+        doc["availableModels"] = ["system.ai.glm-5-2"]
+        doc["enforceAvailableModels"] = True
+        managed_path.write_text(json.dumps(doc), encoding="utf-8")
+
+        del state["claude_static_models"]
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        written = json.loads(managed_path.read_text())
+        assert written["availableModels"] == ["system.ai.glm-5-2"]
+        assert written["enforceAvailableModels"] is True
 
     def test_static_models_not_written_when_absent(self, monkeypatch):
         # When claude_static_models is not in state, picker fields are not written.

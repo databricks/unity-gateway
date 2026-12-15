@@ -1244,9 +1244,12 @@ def test_core_parallel_owner_pin_arbitrates_model_and_effort(
     def select(*_args, **_kwargs):
         name = threading.current_thread().name
         barrier.wait(timeout=5)
+        first = name.endswith("_0")
         return routing.RoutingDecision(
-            model="model" if same_model else name,
-            reasoning_effort="high" if name.endswith("_0") else None,
+            # Real gateway slugs: the route record gates the effort against the
+            # selected model's levels, and a thread name is no model.
+            model="system.ai.claude-sonnet-5" if same_model or first else "system.ai.glm-5-3",
+            reasoning_effort="high" if first else None,
         ), None
 
     monkeypatch.setattr(v2, "request_claude_routing_decision", select)
@@ -1277,7 +1280,10 @@ def test_core_owner_effort_override_preserves_pin(monkeypatch, core_owner_case):
 
     def select(*_args, **_kwargs):
         calls.append(1)
-        return routing.RoutingDecision(model="model", reasoning_effort="high"), None
+        return (
+            routing.RoutingDecision(model="system.ai.claude-sonnet-5", reasoning_effort="high"),
+            None,
+        )
 
     monkeypatch.setattr(v2, "request_claude_routing_decision", select)
     explicit = {**payload, "tool_input": {**payload["tool_input"], "effort": "low"}}

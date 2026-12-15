@@ -317,7 +317,7 @@ class _Session:
         if not routed_effort or explicit:
             return
         supported = self._supported_efforts(self.target) or ()
-        routed_effort = _nearest_effort(routed_effort, supported)
+        routed_effort = routing.nearest_effort(routed_effort, supported)
         if routed_effort is None:
             self.log(f"[ROUTE] routed effort not applied: {self.target!r} reports no level")
             return
@@ -646,22 +646,6 @@ class _Session:
                 "params": {"threadId": plan.thread_id, "threadSettings": settings},
             }
         ]
-
-
-_EFFORT_RANK = {"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4}
-
-
-def _nearest_effort(effort: str, supported: tuple[str, ...]) -> str | None:
-    """The reported level closest to the router's: the highest at or below it, else
-    the lowest above it. None when the model reports no level this mapping knows."""
-    if effort in supported:
-        return effort
-    rank = _EFFORT_RANK.get(effort)
-    ranked = sorted((_EFFORT_RANK[level], level) for level in supported if level in _EFFORT_RANK)
-    if rank is None or not ranked:
-        return None
-    at_or_below = [level for level_rank, level in ranked if level_rank <= rank]
-    return at_or_below[-1] if at_or_below else ranked[0][1]
 
 
 def _reported_efforts(entry: dict) -> tuple[str, ...] | None:
