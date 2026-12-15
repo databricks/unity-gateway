@@ -260,8 +260,16 @@ def test_enabled_windows_hook_routes_through_generated_command(windows_hook):
             trace = run_python(
                 windows_hook,
                 "-c",
-                "import logging,runpy,sys; logging.basicConfig(level=logging.DEBUG); "
-                "sys.argv=['ucode.cli',*sys.argv[1:]]; runpy.run_module('ucode.cli',run_name='__main__')",
+                "import logging,runpy,sys\n"
+                "def trace(frame,event,arg):\n"
+                " if event=='exception' and arg[0].__name__=='JSONDecodeError' "
+                "and 'ucode' in frame.f_code.co_filename:\n"
+                "  print(frame.f_code.co_filename,frame.f_lineno,file=sys.stderr)\n"
+                " return trace\n"
+                "logging.basicConfig(level=logging.DEBUG)\n"
+                "sys.settrace(trace)\n"
+                "sys.argv=['ucode.cli',*sys.argv[1:]]\n"
+                "runpy.run_module('ucode.cli',run_name='__main__')",
                 *direct_args[2:],
                 input_text=json.dumps(windows_hook.payload),
             )
