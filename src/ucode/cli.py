@@ -5690,7 +5690,7 @@ def _enable_force_agent_config(ctx: typer.Context, enabled: bool) -> None:
 _PROMPT_SUFFIX_KEY = "ucode_explicit_prompt_suffix"
 
 # Subcommands that launch an agent; a bare `ug` launches one too.
-_AGENT_LAUNCH_COMMANDS = frozenset({*TOOL_ALIASES, "cursor"})
+_AGENT_LAUNCH_COMMANDS = frozenset({*TOOL_ALIASES, "cursor", "genie"})
 
 
 class _PromptAwareCommand(TyperCommand):
@@ -5760,8 +5760,8 @@ def default(
         metrics.start_agent("unknown")
     elif command in TOOL_ALIASES:
         metrics.start_agent(TOOL_ALIASES[command])
-    elif command == "cursor":
-        metrics.start_agent("cursor")
+    elif command in {"cursor", "genie"}:
+        metrics.start_agent(command)
     for number, line in enumerate(header or [], 1):
         if parse_header_line(line) is None:
             # Name only the flag's position: the value may be a token.
@@ -6245,6 +6245,34 @@ app.command(
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
     hidden=True,
 )(antigravity_cmd)
+
+
+@app.command(
+    "genie",
+    context_settings={
+        "allow_extra_args": True,
+        "ignore_unknown_options": True,
+        "allow_interspersed_args": False,
+    },
+    rich_help_panel="Launch",
+)
+def genie_cmd(ctx: typer.Context) -> None:
+    """Launch Genie Code CLI using its own Databricks authentication."""
+    from ucode.launcher import exec_or_spawn
+
+    if not shutil.which("genie"):
+        print_err(
+            "`genie` was not found on PATH. Install Genie Code CLI using "
+            "https://docs.databricks.com/aws/en/genie-code/genie-code-cli, "
+            "then re-run `ug genie`."
+        )
+        raise typer.Exit(1)
+    try:
+        exec_or_spawn(["genie", *ctx.args])
+    except OSError as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc)
+        print_err(f"Could not start Genie Code CLI: {exc}")
+        raise typer.Exit(1) from None
 
 
 @app.command(

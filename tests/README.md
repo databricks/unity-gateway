@@ -1,5 +1,9 @@
 # Test suites and user journeys
 
+`test_genie_launch.py` covers native argument forwarding, a missing executable, and
+inherited agent attribution for `ug genie`. It does not exercise Genie authentication
+or live inference.
+
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
 then requires current-launch readiness before every actual test prompt. MCP tasks also
 wait for a current-launch `web_search` connection before preparing or opening the test task.

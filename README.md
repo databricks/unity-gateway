@@ -79,11 +79,19 @@ ug copilot
 ug pi
 ug antigravity   # Google Antigravity CLI; `ug agy` is an alias
 ug cursor   # Cursor Agent, MCP-only
+ug genie    # Genie Code CLI
 ```
 
 On first launch of a model-backed agent, `ug` prompts for a Databricks
 workspace, authenticates, and writes local agent config. Later launches reuse
 the saved workspace and credentials.
+
+`ug genie` starts the separately installed [Genie Code CLI](https://docs.databricks.com/aws/en/genie-code/genie-code-cli)
+and forwards its arguments, for example `ug genie resume --last`. Genie selects its own
+Databricks CLI OAuth user profile and uses Databricks-provided models and Genie billing.
+UG's configured models, workspace selection, smart routing, and managed agent settings do
+not configure Genie. Install Genie Code CLI and the Databricks CLI first, then follow
+Genie's profile prompt. Use `ug genie -- --help` for Genie's native options.
 
 When Claude Code or Codex is older than the minimum version `ug` supports, `ug`
 asks before upgrading it in place. Set `UG_AUTO_UPGRADE_AGENT=1` to upgrade
