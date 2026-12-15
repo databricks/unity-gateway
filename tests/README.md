@@ -406,8 +406,10 @@ component checks cover fallbacks, missing GPT metadata, and preserved incompatib
 Dotted Bedrock GPT IDs and provider-qualified targets retain their request IDs while reusing
 native context/reasoning metadata, with or without dotted model versions. OpenAI provider
 prefixes (unprefixed or `us`/`eu`/`apac`/`au`/`jp`/`global`) match case-insensitively;
-three-part custom services, including GPT-named services
+other three-part custom services, including GPT-named services
 with dotted versions, still require destination lookup.
+Unscoped routing retains distinct provider routes in the native menu even when they share
+underlying metadata with a bundled GPT model.
 Selected-credential lookup uses controlled time; the separate deadline case advances it
 to verify that exhausted lookups do not run.
 Manual live validation on 2026-11-18 used a separate arclet, the `eng-ml-inference` profile,

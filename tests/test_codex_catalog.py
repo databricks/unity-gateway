@@ -793,7 +793,16 @@ def test_extract_and_validate_with_same_binary_in_isolation(monkeypatch, bundled
     assert not homes[0].exists()
 
 
-def test_unscoped_routing_catalog_retains_native_menu(monkeypatch, bundled):
+@pytest.mark.parametrize(
+    "provider_route",
+    [
+        "main.team.provider.us.openai.gpt-5.6-sol",
+        "us.openai.gpt-5.6-sol",
+        "openai.gpt-5.6-sol",
+        "eu/gpt-5.6-sol",
+    ],
+)
+def test_unscoped_routing_catalog_retains_native_menu(monkeypatch, bundled, provider_route):
     original = copy.deepcopy(bundled)
     monkeypatch.setattr(
         catalog,
@@ -802,11 +811,24 @@ def test_unscoped_routing_catalog_retains_native_menu(monkeypatch, bundled):
     )
 
     result = catalog.prepare_codex_catalog(
-        "codex", ["system.ai.gpt-6-astra", "system.ai.glm-5-3-flash"], include_bundled=True
+        "codex",
+        [
+            "system.ai.gpt-6-astra",
+            "system.ai.databricks-gpt-5-6-sol",
+            "databricks-gpt-5-6-sol",
+            "system.ai.glm-5-3-flash",
+            provider_route,
+        ],
+        include_bundled=True,
     )["models"]
 
     assert result[: len(bundled)] == original
-    assert [m["slug"] for m in result[len(bundled) :]] == ["system.ai.glm-5-3-flash"]
+    assert [m["slug"] for m in result[len(bundled) :]] == [
+        "system.ai.glm-5-3-flash",
+        provider_route,
+    ]
+    assert result[-1]["context_window"] == bundled[1]["context_window"]
+    assert result[-1]["supported_reasoning_levels"] == bundled[1]["supported_reasoning_levels"]
     assert result[-1]["visibility"] == "list"
     assert result[-1]["priority"] > max(m["priority"] for m in bundled)
     assert bundled == original
