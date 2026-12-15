@@ -394,6 +394,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     privileged writer for an OS-managed agent config.
     """
     import ucode.agents as agents_mod
+    import ucode.background_service as background_service_mod
     import ucode.codex_config as codex_config_mod
     import ucode.config_io as config_io_mod
     import ucode.databricks as databricks_mod
@@ -412,6 +413,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     from ucode.agents.desktop import copilot_app as copilot_app_mod
     from ucode.agents.desktop import copilot_app_plugin as copilot_app_plugin_mod
     from ucode.agents.desktop import copilot_app_tracing as copilot_app_tracing_mod
+    from ucode.agents.desktop import copilot_inference_url as copilot_inference_url_mod
     from ucode.agents.desktop import cowork as cowork_mod
     from ucode.agents.desktop import mdm as mdm_mod
     from ucode.agents.desktop import setup as desktop_setup_mod
@@ -429,8 +431,24 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.setattr(config_io_mod, "_dry_run", False)
     monkeypatch.setattr(claude_mod, "_explicit_configure", False)
     monkeypatch.setattr(codex_mod, "_explicit_configure", False)
-    monkeypatch.setattr(codex_mod, "_otel_service_path", lambda: state_dir / "otel.service")
     monkeypatch.setattr(desktop_mod, "APP_DIR", state_dir)
+    # Nor install a background service, write GitHub Copilot's managed settings or probe a real relay.
+    monkeypatch.setattr(
+        background_service_mod,
+        "service_path",
+        lambda service: state_dir / f"{service.label}.service",
+    )
+    monkeypatch.setattr(
+        background_service_mod,
+        "_run",
+        lambda argv, **_kwargs: pytest.fail(f"test ran a service manager: {argv}"),
+    )
+    monkeypatch.setattr(
+        copilot_inference_url_mod,
+        "copilot_managed_settings_path",
+        lambda: tmp_path / "etc" / "github-copilot" / "managed-settings.json",
+    )
+    monkeypatch.setattr(background_service_mod, "probe", lambda **_kwargs: ("down", frozenset()))
     # Bound from APP_DIR at import; creating a log also prunes old ones in that directory.
     monkeypatch.setattr(session_log_mod, "LOG_DIR", state_dir / "smart-router" / "sessions")
     monkeypatch.setattr(cowork_mod, "_code_config_root", lambda: tmp_path / ".claude")

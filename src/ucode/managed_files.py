@@ -123,6 +123,17 @@ def current_os() -> OS:
 
 
 _POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH = Path("/etc/unitygateway/managed-settings.json")
+COPILOT_MANAGED_SETTINGS_PATHS = {
+    OS.LINUX: Path("/etc/github-copilot/managed-settings.json"),
+    OS.MACOS: Path("/Library/Application Support/GitHubCopilot/managed-settings.json"),
+}
+
+
+def copilot_managed_settings_path() -> Path | None:
+    """GitHub Copilot's device managed settings, which every Copilot client on the machine reads."""
+    if current_os() is OS.WINDOWS:
+        return _windows_copilot_managed_settings_path()
+    return COPILOT_MANAGED_SETTINGS_PATHS.get(current_os())
 
 
 def unity_gateway_managed_settings_path() -> Path:
@@ -156,6 +167,7 @@ _SUDO_REPLACE_TARGETS = {
             _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH,
             CODEX_SYSTEM_REQUIREMENTS_PATH,
             CODEX_SYSTEM_CONFIG_PATH,
+            COPILOT_MANAGED_SETTINGS_PATHS[OS.LINUX],
             *(CLAUDE_HEADER_MOD_ROOTS[OS.LINUX] / name for name in CLAUDE_HEADER_MOD_FILES),
         }
     ),
@@ -171,6 +183,7 @@ _SUDO_REPLACE_TARGETS = {
             CLAUDE_DESKTOP_POLICY_PATH,
             CLAUDE_DESKTOP_MDM_ROOT / "ug",
             CLAUDE_DESKTOP_MDM_ROOT / "otel-headers.sh",
+            COPILOT_MANAGED_SETTINGS_PATHS[OS.MACOS],
             *(CLAUDE_HEADER_MOD_ROOTS[OS.MACOS] / name for name in CLAUDE_HEADER_MOD_FILES),
         }
     ),
@@ -2146,7 +2159,12 @@ def _windows_managed_targets() -> tuple[Path, ...]:
         *_windows_codex_targets(),
         UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
         PUBLISHED_AGENT_CONFIG_MARKER_PATH,
+        _windows_copilot_managed_settings_path(),
     )
+
+
+def _windows_copilot_managed_settings_path() -> Path:
+    return system_cross_os.windows_program_files_dir() / "GitHubCopilot" / "managed-settings.json"
 
 
 def _validate_windows_target(path: Path) -> None:
@@ -2166,7 +2184,11 @@ def _validate_windows_target(path: Path) -> None:
         for folder in (path.parent, path.parent.parent):
             if folder.is_symlink() or folder.is_junction():
                 raise RuntimeError(f"Refusing to write managed settings through link {folder}")
-    elif path in (UNITY_GATEWAY_MANAGED_SETTINGS_PATH, PUBLISHED_AGENT_CONFIG_MARKER_PATH):
+    elif path in (
+        UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
+        PUBLISHED_AGENT_CONFIG_MARKER_PATH,
+        _windows_copilot_managed_settings_path(),
+    ):
         if path.parent.is_symlink() or path.parent.is_junction():
             raise RuntimeError(f"Refusing to write managed settings through link {path.parent}")
 
