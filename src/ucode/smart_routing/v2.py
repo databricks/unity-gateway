@@ -558,10 +558,11 @@ def _refresh_savings_prices(
 
     On failure unexpired cached rates remain usable; without them the estimate stays hidden.
     Returns True when rates were written, False when the fetch failed, and None
-    when there was nothing to do (no services, or the launch already exited).
+    otherwise (no services, the launch already exited, or a local write failed).
     """
     if not model_services:
         return None
+    fetched = False
     try:
         rates, reason = fetch_endpoint_rates(
             workspace, token, model_services, timeout=request_timeout or routing.REQUEST_TIMEOUT_S
@@ -574,6 +575,7 @@ def _refresh_savings_prices(
                 workspace=workspace,
             )
             return False
+        fetched = True
         prices = pricing.prices_from_endpoint_rates(rates)
         # A late background response must not recreate an exited launch's directory.
         with (file_writes or SessionFileWrites()).publish() as active:
@@ -590,7 +592,8 @@ def _refresh_savings_prices(
             continued_with_fallback=True,
             workspace=workspace,
         )
-        return False
+        # Only a rates-API failure should stop later launches from waiting.
+        return None if fetched else False
 
 
 def _prompt_route_launch(agent: str) -> bool:
@@ -726,6 +729,12 @@ def _start_savings_price_refresh(
             # that turn answers with the standing context until the next refresh.
             waited = time.monotonic()
             prepared.join(join_timeout)
+            if persistent_cache is not None and prepared.is_alive():
+                # The launch may exec before the refresh finishes, so stamp now;
+                # a refresh that still completes clears the stamp.
+                with suppress(OSError):
+                    persistent_cache.parent.mkdir(parents=True, exist_ok=True)
+                    persistent_cache.with_suffix(".refresh-failed").touch()
             metrics.record(
                 metrics.SAVINGS_PRICE_REFRESH_DURATION_MS,
                 round((time.monotonic() - waited) * 1000, 1),

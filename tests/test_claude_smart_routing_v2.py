@@ -5361,6 +5361,52 @@ def test_refresh_success_clears_the_stamp(monkeypatch, tmp_path):
     assert not persistent.with_suffix(".refresh-failed").exists()
 
 
+def test_refresh_past_its_deadline_writes_the_stamp(monkeypatch, tmp_path):
+    """A refresh still running at the deadline stamps, so the next launch skips the wait."""
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+    persistent = pricing.price_cache_path(v2.APP_DIR / "price-cache", "workspace.example")
+    release = threading.Event()
+
+    def hanging_fetch(*_args, **_kwargs):
+        release.wait(5)
+        return [], None
+
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", hanging_fetch)
+    try:
+        v2._start_savings_price_refresh(
+            "workspace.example",
+            "token",
+            ["system.ai.claude-opus-5-5"],
+            tmp_path / "session.json",
+            join_timeout=0.05,
+            persistent_cache=persistent,
+        )
+        assert persistent.with_suffix(".refresh-failed").exists()
+    finally:
+        release.set()
+
+
+def test_local_write_failure_does_not_write_the_stamp(monkeypatch, tmp_path):
+    """Only a rates-API failure stamps; a failed local cache write does not."""
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+    persistent = pricing.price_cache_path(v2.APP_DIR / "price-cache", "workspace.example")
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_, **__: ([], None))
+
+    def failing_write(*_args, **_kwargs):
+        raise OSError("lock timeout")
+
+    monkeypatch.setattr(v2.pricing, "write_price_cache", failing_write)
+    v2._start_savings_price_refresh(
+        "workspace.example",
+        "token",
+        ["system.ai.claude-opus-5-5"],
+        tmp_path / "session.json",
+        join_timeout=8.0,
+        persistent_cache=persistent,
+    )
+    assert not persistent.with_suffix(".refresh-failed").exists()
+
+
 def test_price_refresh_wait_is_a_registered_duration_metric():
     from ucode import metrics
 
