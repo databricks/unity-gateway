@@ -654,13 +654,15 @@ test('an external off between preparation and the native write is not confirmed'
   expect(observations).toEqual([]);
 });
 
-test('an unreadable control acknowledgement does not undo off or confirm capture', { options: WITH_ISAAC }, async ($, on) => {
-  const { env, observations, panes, debugLogs } = feedbackSession(on, { offReply: 'not-json' });
+test('an unreadable control acknowledgement warns without undoing off or confirming capture', { options: WITH_ISAAC }, async ($, on) => {
+  const { env, observations, panes, logs, debugLogs } = feedbackSession(on, { offReply: 'not-json' });
   expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
   expect(panes).toEqual([]);
   expect(observations).toEqual([]);
-  expect(debugLogs.length).toBeGreaterThan(0);
+  expect(logs.filter(message => !debugLogs.includes(message))).toEqual([
+    expect.stringMatching(/automatic.*capture.*not confirmed/i),
+  ]);
 });
 
 test('a warning before the control acknowledgement does not lose capture', { options: WITH_ISAAC }, async ($, on) => {

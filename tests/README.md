@@ -1061,8 +1061,16 @@ Inactive launch reasons are recorded with `UCODE_DEBUG=1` rather than warning on
 These checks establish payload transformation and native activation, not gateway cache hits,
 benchmark quality or dollar savings.
 
-See [routing-off feedback](#routing-off-feedback) for automatic-observation and
-manual-feedback coverage, including the remaining live acceptance checks.
+### Routing-off feedback
+
+`native_claude/mod_tests/register.test.ts` covers native off's launcher bindings,
+collection controls, frozen routing context, duplicate suppression and recovery.
+An invalid control acknowledgement must produce a visible warning while leaving
+routing off and capture unconfirmed. `native_claude/test_mod.py` also exercises
+the real Python control writer. `test_smart_router_feedback.py` and
+`test_codex_metadata.py` cover Codex's automatic handoff and retained manual feedback.
+These component checks do not establish receiving-side acceptance; see the
+[live acceptance checks](integration/README.md).
 
 `test_claude_answer_delivery.py` covers Claude answer selection, composition, ownership,
 failed tasks and resumed revisions using transcript inputs, plus real subprocess I/O,

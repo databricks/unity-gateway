@@ -73,9 +73,14 @@ to restart through an updated Unity Gateway with smart routing enabled.
 If the command reports that Smart Router is already on or already off, return that
 result and stop. Do not retry, restart a turn, or request feedback for unchanged settings.
 
-Collection controls, prompt exemptions and Omni handling are defined in the
-[routing-off feedback rules](https://github.com/databricks/unity-gateway#routing-off-feedback).
-Let the native tool or CLI apply those settings; do not change them yourself.
+Native off collects permitted automatic feedback in the background without a
+reason, feedback form or upload wait. `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` opts out
+of automatic capture; `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` exempts only
+the manual feedback prompt. Let the native tool or CLI apply collection settings,
+permissions, audience and limits; do not change them yourself.
+The `--feedback-collected` marker suppresses duplicate native Claude capture only
+in Omni mode (`ISAAC_LAUNCH_MODE=omni`) after Omni has saved feedback. Do not add
+that marker yourself.
 Do not run separate feedback commands or invent text for native off.
 Users can separately run `isaac feedback` to add a manual comment, or invoke
 `/isaac-feedback` in Claude.

@@ -537,7 +537,7 @@ async function writeNativeOffControls($: EngineInterface): Promise<RoutingContro
   if (typeof changed === 'boolean') return { kind: 'transition', changed };
   // A missing acknowledgement cannot confirm capture or undo a successful off.
   try {
-    $.ui.log('Smart Router control acknowledgement is missing or invalid; automatic capture was not confirmed.', { to: 'debug' });
+    $.ui.log('Automatic feedback capture was not confirmed. Smart Router remains off.');
   } catch {}
   return { kind: 'transition', changed: false };
 }
