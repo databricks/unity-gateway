@@ -1693,3 +1693,11 @@ def test_prompt_route_revision_off_controls_make_no_router_calls(monkeypatch, ag
     assert not orchestrator._prompt_route_claimed(payload)
     assert not orchestrator._session_file(payload, "pick").exists()
     assert output is not None
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    for verdict in (
+        orchestrator.NATIVE_TURN_INSTRUCTION,
+        orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE,
+        orchestrator.UNROUTED_DELEGATE_CONTEXT,
+        *orchestrator.PROMPT_DELEGATE_CONTEXT.values(),
+    ):
+        assert verdict not in additional
