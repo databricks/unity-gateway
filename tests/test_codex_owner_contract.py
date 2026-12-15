@@ -427,6 +427,10 @@ def test_prompt_routed_through_the_module_hook(monkeypatch, agent):
         else orchestrator.PROMPT_FULL_BRIEF_CONTEXT[agent]
     )
     assert instruction in additional
+    assert orchestrator.INLINE_TASK_GUIDANCE in additional
+    assert additional.index(orchestrator.INLINE_TASK_GUIDANCE) < additional.index(
+        "delegate this whole task"
+    )
     pick = json.loads(orchestrator._session_file(payload, "pick").read_text("utf-8"))
     assert pick["model"] == _routed_pick(agent)
     assert orchestrator._delegation_marker(payload).is_file()

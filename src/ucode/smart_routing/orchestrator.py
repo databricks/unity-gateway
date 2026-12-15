@@ -54,11 +54,15 @@ if TYPE_CHECKING:
     from ucode.smart_routing.routing import RoutingDecision
 
 HOOK_MODULE = "ucode.smart_routing.orchestrator"
-CLAUDE_AGENT_DESCRIPTION = """Launch a subagent to own a complete task under the active Smart Router Orchestrator workflow.
+INLINE_TASK_GUIDANCE = (
+    "Handle simple answers and bounded lookups directly when you can finish faster "
+    "than delegating. Honor explicit no-subagent requests."
+)
+CLAUDE_AGENT_DESCRIPTION = f"""Launch a subagent to own a complete task under the active Smart Router Orchestrator workflow.
 
 When orchestration is on, delegate substantive investigation, implementation, debugging,
-research, and verification before gathering source evidence. Handle simple answers and
-bounded lookups directly. Follow explicit user ownership choices and the latest activation
+research, and verification before gathering source evidence. {INLINE_TASK_GUIDANCE}
+Follow explicit user ownership choices and the latest activation
 context; when orchestration is off, do not start automatic delegation. A delegated worker
 executes its assignment directly without delegating again.
 
@@ -176,7 +180,8 @@ PROMPT_ROUTE_MIN_SHARE = Decimal("0.5")
 # routing is skipped, so its root always writes the owner's full brief itself.
 PROMPT_DELEGATE_CONTEXT = {
     "claude": (
-        "Smart Router: delegate this whole task now. Your first action is one Agent call with "
+        f"Smart Router: {INLINE_TASK_GUIDANCE} Otherwise, delegate this whole task now. "
+        "Your first action for delegated work is one Agent call with "
         "subagent_type ug-smart-router:reviewer for a code review, otherwise "
         'ug-smart-router:worker, and prompt "Do the task." Smart Router attaches the task '
         "verbatim and has already picked the owner's model. Do not read files first. When it "
@@ -191,7 +196,8 @@ PROMPT_DELEGATE_CONTEXT = {
 # For Codex this is also the only instruction: its spawns never get an attached brief.
 PROMPT_FULL_BRIEF_CONTEXT = {
     "claude": (
-        "Smart Router: delegate this whole task now. Your first action is one Agent call with "
+        f"Smart Router: {INLINE_TASK_GUIDANCE} Otherwise, delegate this whole task now. "
+        "Your first action for delegated work is one Agent call with "
         "subagent_type ug-smart-router:reviewer for a code review, otherwise "
         "ug-smart-router:worker. Smart Router has already picked the owner's model, and this "
         "launch never edits a spawned brief, so write the owner's prompt yourself in full, "
@@ -200,7 +206,8 @@ PROMPT_FULL_BRIEF_CONTEXT = {
         "owner's result to the user faithfully and in full."
     ),
     "codex": (
-        "Smart Router: delegate this whole task now. Your first action is one spawn_agent call "
+        f"Smart Router: {INLINE_TASK_GUIDANCE} Otherwise, delegate this whole task now. "
+        "Your first action for delegated work is one spawn_agent call "
         'with agent_type "reviewer" for a code review, otherwise "worker". Smart Router has '
         "already picked the owner's model, and this launch never edits a spawned brief, so "
         "write the owner's message yourself in full, starting from the user's request "

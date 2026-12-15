@@ -1025,7 +1025,24 @@ export function register(on: On, options: PluginOptions): void {
       let forwarded = false;
       async function* modelStep() {
         forwarded = true;
-        return yield* forward(request);
+        const started = await savingsNow($);
+        let finished = false;
+        try {
+          const result = yield* forward(request);
+          finished = true;
+          return result;
+        } finally {
+          const ended = await savingsNow($);
+          if (started !== undefined && ended !== undefined && ended >= started) {
+            try {
+              $.ui.log(JSON.stringify({
+                event: 'smart_router_step_timing', turn_id: request.turnId,
+                agent_id: request.agentId ?? 'main', step_index: request.index,
+                duration_ms: ended - started, outcome: finished ? 'completed' : 'incomplete',
+              }), { to: 'debug' });
+            } catch {}
+          }
+        }
       }
       try {
         const result = yield* trackBackgroundStep($, backgroundWait, request, modelStep());
