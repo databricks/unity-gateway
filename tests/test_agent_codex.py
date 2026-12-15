@@ -6,7 +6,6 @@ import json
 import os
 import plistlib
 import re
-import sys
 from pathlib import Path
 from subprocess import CalledProcessError, CompletedProcess, TimeoutExpired
 from unittest.mock import Mock
@@ -15,13 +14,56 @@ import pytest
 import tomlkit
 
 from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
-from ucode import custom_oauth, databricks, gateway_proxy, managed_files, ui
+from ucode import background_service, custom_oauth, databricks, gateway_proxy, managed_files, ui
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.config_io import read_toml_safe
 from ucode.smart_routing import codex_routing
 from ucode.telemetry import client_platform
 
 WS = "https://example.databricks.com"
+
+
+@pytest.fixture
+def services(monkeypatch):
+    """ug's background service with its service manager faked; returns the commands it ran."""
+    commands: list[list[str]] = []
+
+    def run(argv, *, check=True):
+        commands.append(argv)
+        # Nothing is loaded yet, so a reload never waits for an unload.
+        return argv[:2] != ["launchctl", "print"]
+
+    monkeypatch.setattr(background_service, "_run", run)
+    monkeypatch.setattr(background_service, "ug_argv", lambda sub: ["/opt/ug", *sub])
+    monkeypatch.setattr(background_service.os, "getuid", lambda: 501, raising=False)
+    monkeypatch.delenv(background_service.PORT_ENV, raising=False)
+    return commands
+
+
+def _otel_listener(host, workspace_id=None):
+    return background_service.Listener(
+        "codex-otel",
+        "/codex-otel/",
+        "ucode.agents.codex:otel_route",
+        {"host": host, "workspace_id": workspace_id},
+        strip_prefix=True,
+        host=host,
+        workspace_id=workspace_id,
+        display="Codex app tracing",
+    )
+
+
+def _relay_listener(host, workspace_id=None, *, model_service):
+    return background_service.Listener(
+        "codex-relay",
+        "/codex-relay/",
+        "ucode.agents.codex:relay_route",
+        {"host": host, "workspace_id": workspace_id, "model_service": model_service},
+        strip_prefix=True,
+        host=host,
+        workspace_id=workspace_id,
+        display="Codex app relay",
+    )
 
 
 class TestCodexSpec:
@@ -3415,7 +3457,7 @@ class TestCodexManagedConfig:
     @pytest.mark.parametrize("provider", [None, "cat.s.mps"])
     @pytest.mark.parametrize("filename", ["managed_config.toml", "requirements.toml"])
     def test_configure_unlocks_relay_without_removing_gateway_auth(
-        self, tmp_path, monkeypatch, provider, filename
+        self, tmp_path, monkeypatch, services, provider, filename
     ):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         managed_path = managed_path.with_name(filename)
@@ -4061,53 +4103,44 @@ class TestCodexManagedConfig:
         with pytest.raises(managed_files.ManagedFileWriteUnavailable, match="sudo denied"):
             codex.write_tool_config({"workspace": WS, "codex_models": ["gpt-5"]})
 
-    @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd configuration")
-    def test_desktop_tracing_lifecycle(self, tmp_path, monkeypatch):
+    def test_desktop_tracing_lifecycle(self, tmp_path, monkeypatch, services):
         managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.LINUX)
         app_path = codex._legacy_config_path()
         app_path.parent.mkdir(parents=True, exist_ok=True)
         app_path.write_text('[otel]\nenvironment = "existing"\n')
-        unit_path = codex._otel_service_path()
-        monkeypatch.setattr(codex, "_allocate_otel_port", lambda: 43199)
-        monkeypatch.setattr(codex, "ug_binary", lambda: "/opt/ug path/$bin%/ug")
-        monkeypatch.setenv("PATH", "/tmp/$cli%bin:/usr/bin")
-        monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
-        run = Mock(side_effect=OSError("no systemd user manager"))
-        monkeypatch.setattr(codex.subprocess_cross_os, "run", run)
         tracing = {"workspace": WS, "codex_otel_tracing": True}
 
         # Without a working service, setup only warns and Codex settings stay untouched.
-        codex.write_tool_config(dict(tracing))
+        with monkeypatch.context() as broken:
+            broken.setattr(
+                background_service,
+                "_run",
+                Mock(side_effect=RuntimeError("no systemd user manager")),
+            )
+            codex.write_tool_config(dict(tracing))
         assert read_toml_safe(app_path)["otel"] == {"environment": "existing"}
 
-        run.side_effect = None
         codex.write_tool_config(dict(tracing))
-        exporter = codex._otel_proxy_overlay("http://127.0.0.1:43199/v1/traces")["otel"]
+        exporter = codex._otel_proxy_overlay(background_service.url("/codex-otel/v1/traces"))[
+            "otel"
+        ]
         assert read_toml_safe(app_path)["otel"] == {"environment": "existing", **exporter}
         # The managed file would outrank a `ug codex` session's own -c exporter.
         assert "otel" not in read_toml_safe(managed_path)
-        unit = unit_path.read_text()
-        assert 'ExecStart="/opt/ug path/$bin%%/ug" otel-proxy --host ' in unit
-        assert 'Environment="PATH=/tmp/$cli%%bin:/usr/bin"' in unit
-        assert 'Environment="ENABLE_CUSTOM_OAUTH_FROM_CLI=1"' in unit
+        assert background_service.listeners() == {"codex-otel": _otel_listener(WS)}
+        assert background_service.installed(background_service.SERVICE)
 
         codex.write_tool_config(dict(tracing))
         newer = "https://newer.databricks.com"
         codex.write_tool_config({**tracing, "workspace": newer})
-        assert f'--host "{newer}" --port 43199' in unit_path.read_text()
-        # Unchanged launches start a stopped proxy but never restart a running one.
-        assert [call.args[0][2:] for call in run.call_args_list] == [
-            ["daemon-reload"],
-            ["enable", "--now", codex.CODEX_OTEL_SERVICE_NAME],
-            ["enable", "--now", codex.CODEX_OTEL_SERVICE_NAME],
-            ["daemon-reload"],
-            ["enable", codex.CODEX_OTEL_SERVICE_NAME],
-            ["restart", codex.CODEX_OTEL_SERVICE_NAME],
-        ]
+        assert background_service.listeners() == {"codex-otel": _otel_listener(newer)}
+        assert read_toml_safe(app_path)["otel"] == {"environment": "existing", **exporter}
 
         codex.write_tool_config({"workspace": newer})
         assert read_toml_safe(app_path)["otel"] == {"environment": "existing"}
-        assert not unit_path.exists()
+        assert background_service.listeners() == {}
+        assert not background_service.installed(background_service.SERVICE)
 
         foreign = "http://127.0.0.1:4318/v1/traces"
         app_path.write_text(f'[otel.trace_exporter.otlp-http]\nendpoint = "{foreign}"\n')
@@ -4115,24 +4148,21 @@ class TestCodexManagedConfig:
         assert read_toml_safe(app_path)["otel"]["trace_exporter"]["otlp-http"] == {
             "endpoint": foreign
         }
-        assert not unit_path.exists()
+        assert background_service.listeners() == {}
 
         app_path.unlink()
         codex.write_tool_config(dict(tracing))
         assert codex.revert_legacy_shared_config() is True
         assert "otel" not in read_toml_safe(app_path)
-        assert not unit_path.exists()
+        assert background_service.listeners() == {}
+        assert not background_service.installed(background_service.SERVICE)
 
-    @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd configuration")
     @pytest.mark.parametrize("schema", [None, "main.team"])
-    def test_desktop_model_service_relay_lifecycle(self, tmp_path, monkeypatch, schema):
+    def test_desktop_model_service_relay_lifecycle(self, tmp_path, monkeypatch, services, schema):
         managed, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.LINUX)
         monkeypatch.setattr(codex, "_explicit_configure", True)
-        monkeypatch.setattr(codex, "ug_binary", lambda: "/opt/ug")
-        monkeypatch.setattr(codex, "_run_systemctl", Mock())
         monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
-        ports = iter(range(43198, 43210))
-        monkeypatch.setattr(codex, "_allocate_otel_port", lambda: next(ports))
         catalog = {"models": [{"slug": "main.team.mixed"}, {"slug": "main.team.stored"}]}
         discover = Mock(return_value=catalog)
         monkeypatch.setattr(codex, "_fetch_codex_model_catalog", discover)
@@ -4156,7 +4186,7 @@ class TestCodexManagedConfig:
         app_path = codex._legacy_config_path()
         doc = read_toml_safe(app_path)
         block = doc["model_providers"][doc["model_provider"]]
-        assert block["base_url"] == "http://127.0.0.1:43198/v1"
+        assert block["base_url"] == background_service.url("/codex-relay/v1")
         assert block["requires_openai_auth"] and "auth" not in block
         assert codex.MODEL_PROVIDER_SERVICE_HEADER not in block["http_headers"]
         assert "gateway_oauth" not in block
@@ -4171,10 +4201,9 @@ class TestCodexManagedConfig:
         managed_doc = read_toml_safe(managed)
         assert "model_provider" not in managed_doc
         assert "auth" in managed_doc["model_providers"]["Databricks"]
-        assert (
-            "--model-service-relay-port 43198 --port 43199"
-            in codex._otel_service_path().read_text()
-        )
+        assert background_service.listeners() == {
+            "codex-relay": _relay_listener(WS, model_service=True)
+        }
         configure()
         assert read_toml_safe(app_path) == doc
 
@@ -4188,10 +4217,10 @@ class TestCodexManagedConfig:
             )
             codex.write_tool_config(dict(state), parent_schema=schema)
         assert managed.read_bytes() == configured
-        unit = codex._otel_service_path().read_text()
+        registered = background_service.listeners()
         monkeypatch.setattr(codex, "workspace_headers", lambda _ws: {"X-Databricks-Org-Id": "222"})
         assert not codex._sync_desktop_tracing(WS)
-        assert codex._otel_service_path().read_text() == unit
+        assert background_service.listeners() == registered
         codex.sync_app_model_catalog({"models": [{"slug": "another-workspace"}]})
         codex.write_tool_config({"workspace": "https://other.example"})
         assert "model_provider" not in read_toml_safe(managed)
@@ -4200,17 +4229,19 @@ class TestCodexManagedConfig:
         assert read_toml_safe(app_path)["model_catalog_json"] == str(path)
         assert json.loads(path.read_text()) == catalog
         assert codex.revert_legacy_shared_config()
-        assert not codex._otel_service_path().exists()
+        assert background_service.listeners() == {}
+        assert not background_service.installed(background_service.SERVICE)
         assert not path.exists()
         assert "model_catalog_json" not in read_toml_safe(app_path)
 
     @pytest.mark.parametrize(
         "failure", ["_launch_token", "_fetch_codex_model_catalog", "validate_codex_catalog"]
     )
-    def test_schema_reconfigure_keeps_existing_managed_auth(self, tmp_path, monkeypatch, failure):
+    def test_schema_reconfigure_keeps_existing_managed_auth(
+        self, tmp_path, monkeypatch, services, failure
+    ):
         managed, _ = self._sudo_counting_env(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.LINUX)
-        monkeypatch.setattr(codex, "ug_binary", lambda: "/opt/ug")
         monkeypatch.setattr(codex, "_explicit_configure", True)
         monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
         monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
@@ -4219,7 +4250,6 @@ class TestCodexManagedConfig:
         lookup = Mock(return_value=["main.team.mixed"])
         monkeypatch.setattr(codex, "relay_model_services", lookup)
         monkeypatch.setattr(codex, "validate_codex_catalog", Mock())
-        monkeypatch.setattr(codex, "_run_systemctl", Mock())
         state = codex.write_tool_config({"workspace": WS})
         assert read_toml_safe(managed)["model_provider"] == "Databricks"
         gateway = read_toml_safe(managed)["model_providers"]["Databricks"]
@@ -4235,14 +4265,17 @@ class TestCodexManagedConfig:
         assert updated["base_url"] == gateway["base_url"]
         assert updated["http_headers"][codex.MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.team"
         assert codex._desktop_relay_catalog_path().exists()
-        assert codex._service_port("model-service-relay-port")
+        assert background_service.listeners() == {
+            "codex-relay": _relay_listener(WS, model_service=True)
+        }
 
         paths = (
             managed,
             codex.CODEX_CONFIG_PATH,
             codex._legacy_config_path(),
             codex._desktop_relay_catalog_path(),
-            codex._otel_service_path(),
+            background_service.config_path(),
+            background_service.service_path(background_service.SERVICE),
             managed_files.CODEX_SYSTEM_CONFIG_PATH,
             managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH,
         )
@@ -4291,17 +4324,19 @@ class TestCodexManagedConfig:
             '[model_providers.DatabricksRelay.gateway_oauth]\ncredential_export = "edited"',
         ],
     )
-    def test_tracing_preserves_hand_edited_desktop_provider(self, tmp_path, monkeypatch, value):
+    def test_tracing_preserves_hand_edited_desktop_provider(
+        self, tmp_path, monkeypatch, services, value
+    ):
         self._sudo_counting_env(tmp_path, monkeypatch)
         path = codex._legacy_config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(value)
-        monkeypatch.setattr(codex, "_service_port", lambda flag: 43198)
-        ensure = Mock()
-        monkeypatch.setattr(codex, "_ensure_otel_service", ensure)
+        background_service.enable(_relay_listener(WS, model_service=True))
+        enable = Mock()
+        monkeypatch.setattr(background_service, "enable", enable)
         assert not codex._sync_desktop_tracing(WS)
         assert path.read_text() == value
-        ensure.assert_not_called()
+        enable.assert_not_called()
 
     def test_revert_detaches_relay_catalog_after_provider_table_is_removed(
         self, tmp_path, monkeypatch
@@ -4326,12 +4361,12 @@ class TestCodexManagedConfig:
         assert not catalog.exists()
 
     @pytest.mark.parametrize("inactive", [False, True])
-    def test_reconfigure_removes_old_credential_export(self, tmp_path, monkeypatch, inactive):
+    def test_reconfigure_removes_old_credential_export(
+        self, tmp_path, monkeypatch, services, inactive
+    ):
         self._sudo_counting_env(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "_explicit_configure", True)
         monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
-        monkeypatch.setattr(codex, "_ensure_otel_service", Mock())
-        monkeypatch.setattr(codex, "_allocate_otel_port", Mock(side_effect=range(43198, 43210)))
         app_path = codex._legacy_config_path()
         app_path.parent.mkdir(parents=True, exist_ok=True)
         app = {
@@ -4360,15 +4395,14 @@ class TestCodexManagedConfig:
             assert updated["model_providers"] == {"mine": app["model_providers"]["mine"]}
         else:
             assert provider["requires_openai_auth"] and "auth" not in provider
-            assert provider["base_url"] == "http://127.0.0.1:43198/v1"
+            assert provider["base_url"] == background_service.url("/codex-relay/v1")
 
     def test_providerless_relay_retries_listener_cleanup_after_config_write(
         self, tmp_path, monkeypatch
     ):
         self._sudo_counting_env(tmp_path, monkeypatch)
-        monkeypatch.setattr(codex, "_service_port", lambda _flag: 43198)
-        cleanup = Mock(side_effect=[OSError("busy"), None])
-        monkeypatch.setattr(codex, "_remove_otel_service", cleanup)
+        cleanup = Mock(side_effect=[RuntimeError("busy"), True])
+        monkeypatch.setattr(background_service, "disable", cleanup)
         path = codex._legacy_config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
@@ -4381,7 +4415,6 @@ class TestCodexManagedConfig:
             None,
             parent_schema=None,
             catalog=None,
-            tracing=False,
             model_service_relay=False,
         )
         assert "model_provider" not in read_toml_safe(path)
@@ -4393,38 +4426,33 @@ class TestCodexManagedConfig:
             None,
             parent_schema=None,
             catalog=None,
-            tracing=False,
             model_service_relay=False,
         )
-        assert cleanup.call_count == 2
+        assert [call.args for call in cleanup.call_args_list] == [("codex-relay",)] * 2
         write.assert_not_called()
 
-    @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd configuration")
-    def test_desktop_relay_lifecycle(self, tmp_path, monkeypatch):
+    def test_desktop_relay_lifecycle(self, tmp_path, monkeypatch, services):
         managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.LINUX)
         app_path = codex._legacy_config_path()
         app_path.parent.mkdir(parents=True, exist_ok=True)
-        unit_path = codex._otel_service_path()
-        # A repeated allocation is retried, so the service never gets the same port twice.
-        ports = iter([43198, 43198, *range(43199, 43298)])
-        monkeypatch.setattr(codex, "_allocate_otel_port", lambda: next(ports))
-        monkeypatch.setattr(codex, "ug_binary", lambda: "/opt/ug")
-        monkeypatch.setattr(codex.subprocess_cross_os, "run", Mock())
         relayed = {"workspace": WS}
 
         # Like Claude Desktop, a launch's --provider never changes the app; only `ug configure` does.
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
-        assert not app_path.exists() and not unit_path.exists()
+        assert not app_path.exists() and background_service.listeners() == {}
         monkeypatch.setattr(codex, "_explicit_configure", True)
         monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
         provider = read_toml_safe(app_path)["model_providers"]["DatabricksRelay"]
         assert read_toml_safe(app_path)["model_provider"] == "DatabricksRelay"
-        assert provider["base_url"] == "http://127.0.0.1:43198/v1"
+        assert provider["base_url"] == background_service.url("/codex-relay/v1")
         assert provider["requires_openai_auth"] is True
         assert "auth" not in provider
         assert provider["http_headers"][codex.MODEL_PROVIDER_SERVICE_HEADER] == "cat.s.mps"
-        assert f'--host "{WS}" --relay-port 43198 --port 43199' in unit_path.read_text()
+        assert background_service.listeners() == {
+            "codex-relay": _relay_listener(WS, model_service=False)
+        }
 
         # A different workspace's CLI discovery cannot pin its picker to Desktop's direct relay.
         app_before = app_path.read_bytes()
@@ -4435,46 +4463,49 @@ class TestCodexManagedConfig:
         assert json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_text()) == other_catalog
         monkeypatch.setattr(codex, "_explicit_configure", True)
 
-        # The ports are stable across reconfigures, and tracing shares the one service.
+        # The URL is stable across reconfigures, and tracing shares the one service.
         codex.write_tool_config(
             {**relayed, "codex_otel_tracing": True}, provider="cat.s.mps", relayed=True
         )
         assert read_toml_safe(app_path)["model_providers"]["DatabricksRelay"] == provider
-        assert "--relay-port 43198 --port 43199" in unit_path.read_text()
+        assert set(background_service.listeners()) == {"codex-otel", "codex-relay"}
         assert read_toml_safe(app_path)["otel"]["trace_exporter"]
 
         # Dropping relay keeps the service for tracing and removes only ug's provider entries.
         codex.write_tool_config({**relayed, "codex_otel_tracing": True})
         doc = read_toml_safe(app_path)
         assert "model_provider" not in doc and "model_providers" not in doc
-        assert "--relay-port" not in unit_path.read_text()
-        assert "--port 43199" in unit_path.read_text()
+        assert background_service.listeners() == {"codex-otel": _otel_listener(WS)}
 
         managed_path.unlink(missing_ok=True)  # a non-relayed run owns it; relay refuses that file
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
         codex.write_tool_config(dict(relayed))
-        assert not unit_path.exists()
+        assert background_service.listeners() == {}
+        assert not background_service.installed(background_service.SERVICE)
         assert "model_providers" not in read_toml_safe(app_path)
 
         managed_path.unlink(missing_ok=True)
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
         assert codex.revert_legacy_shared_config() is True
         assert "model_providers" not in read_toml_safe(app_path)
-        assert not unit_path.exists()
+        assert background_service.listeners() == {}
 
         # The name marks the entry as ug's, so it is replaced even after its service is lost.
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
-        unit_path.unlink()
+        background_service.config_path().unlink()
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
         relay = read_toml_safe(app_path)["model_providers"]["DatabricksRelay"]
-        port = relay["base_url"].removeprefix("http://127.0.0.1:").removesuffix("/v1")
-        assert relay["base_url"] != provider["base_url"]
-        assert f"--relay-port {port} " in unit_path.read_text()
+        assert relay["base_url"] == background_service.url("/codex-relay/v1")
+        assert background_service.listeners() == {
+            "codex-relay": _relay_listener(WS, model_service=False)
+        }
 
         # A traced launch in another workspace leaves the service, and so the relay, on this one.
         monkeypatch.setattr(codex, "_explicit_configure", False)
         codex.write_tool_config({"workspace": "https://other.example", "codex_otel_tracing": True})
-        assert f'--host "{WS}" --relay-port {port} ' in unit_path.read_text()
+        assert background_service.listeners() == {
+            "codex-relay": _relay_listener(WS, model_service=False)
+        }
 
         # Removal writes the config first, so a failed write keeps the relay served.
         monkeypatch.setattr(codex, "write_toml_file", Mock(side_effect=OSError("denied")))
@@ -4485,14 +4516,12 @@ class TestCodexManagedConfig:
                 None,
                 parent_schema=None,
                 catalog=None,
-                tracing=False,
                 model_service_relay=False,
             )
             is False
         )
-        assert f"--relay-port {port} " in unit_path.read_text()
+        assert "codex-relay" in background_service.listeners()
 
-    @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd configuration")
     @pytest.mark.parametrize("long_path", [False, True], ids=["standard", "long-path"])
     def test_desktop_relay_preserves_user_provider_and_dry_run(
         self, tmp_path, monkeypatch, capsys, long_path
@@ -4503,19 +4532,18 @@ class TestCodexManagedConfig:
             extra = (130 - len(str(tmp_path / ".codex/config.toml")) - 1) % 80 or 80
             tmp_path = tmp_path / ("x" * extra)
         self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.LINUX)
         app_path = codex._legacy_config_path()
         app_path.parent.mkdir(parents=True, exist_ok=True)
         user = 'model_provider = "mine"\n[model_providers.mine]\nbase_url = "https://x"\n'
         app_path.write_text(user)
-        monkeypatch.setattr(codex.subprocess_cross_os, "run", Mock())
-        monkeypatch.setattr(codex, "ug_binary", lambda: "/opt/ug")
         monkeypatch.setattr(codex, "_explicit_configure", True)
         monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
 
         codex.write_tool_config({"workspace": WS}, provider="cat.s.mps", relayed=True)
         assert app_path.read_text() == user
         assert "model provider" in capsys.readouterr().err
-        assert not codex._otel_service_path().exists()
+        assert background_service.listeners() == {}
 
         app_path.write_text("")
         monkeypatch.setattr(codex, "is_dry_run", lambda: True)
@@ -4526,150 +4554,177 @@ class TestCodexManagedConfig:
                 "cat.s.mps",
                 parent_schema=None,
                 catalog=None,
-                tracing=False,
                 model_service_relay=False,
             )
             is False
         )
         assert app_path.read_text() == ""
 
-    @pytest.mark.parametrize("flag", ["--relay-port", "--model-service-relay-port"])
-    def test_desktop_relay_service_argv_includes_relay_port(self, tmp_path, monkeypatch, flag):
-        self._sudo_counting_env(tmp_path, monkeypatch)
-        ensure = Mock()
-        monkeypatch.setattr(codex, "_ensure_launch_agent", ensure)
-        monkeypatch.setattr(codex, "_ensure_scheduled_task", ensure)
-        monkeypatch.setattr(codex, "ug_binary", lambda: str(tmp_path / "ug"))
-        for target in (managed_files.OS.MACOS, managed_files.OS.WINDOWS):
-            monkeypatch.setattr(codex, "current_os", lambda target=target: target)
-            codex._ensure_otel_service(WS, 43199, [flag, "43198"])
-            argv = ensure.call_args.args[1]
-            assert argv[argv.index("--host") + 2 :] == [flag, "43198", "--port", "43199"]
+    @staticmethod
+    def _install_legacy_service(monkeypatch, target, relay_flag):
+        """The per-feature service an earlier ug installed for the Codex app, in its own format."""
+        monkeypatch.setattr(codex, "current_os", lambda: target)
+        monkeypatch.setattr(background_service, "current_os", lambda: target)
+        marker = background_service.MARKER
+        argv = ["otel-proxy", "--host", WS, *relay_flag, "--port", "43199"]
+        argv += ["--workspace-id", "1234"]
+        path = background_service.service_path(background_service.LEGACY_SERVICES[0])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if target == managed_files.OS.MACOS:
+            text = plistlib.dumps(
+                {
+                    "Label": "com.databricks.ug-codex-otel",
+                    "ProgramArguments": ["/opt/ug", *argv],
+                    "EnvironmentVariables": {"PATH": "/opt/homebrew/bin"},
+                    "RunAtLoad": True,
+                    "KeepAlive": {"SuccessfulExit": False},
+                }
+            ).decode()
+            path.write_text(text.replace("<plist", f"<!-- {marker} -->\n<plist", 1))
+        elif target == managed_files.OS.WINDOWS:
+            args = " ".join(["-m", "ucode.cli", *argv])
+            path.write_text(
+                '<?xml version="1.0" encoding="UTF-16"?>\n<Task version="1.2">\n'
+                f"  <RegistrationInfo><Description>{marker}</Description></RegistrationInfo>\n"
+                '  <Actions Context="Author">\n    <Exec>\n'
+                "      <Command>C:\\Python\\pythonw.exe</Command>\n"
+                f"      <Arguments>{args}</Arguments>\n"
+                "    </Exec>\n  </Actions>\n</Task>\n",
+                encoding="utf-16",
+            )
+        else:
+            path.write_text(
+                f"{marker}\n[Service]\n"
+                f'ExecStart="/opt/ug" otel-proxy --host "{WS}" '
+                + " ".join([*relay_flag, "--port", "43199"])
+                + ' "--workspace-id" "1234"\n'
+                'Restart=on-failure\nRestartSec=1s\nEnvironment="PATH=/usr/bin"\n\n'
+                "[Install]\nWantedBy=default.target\n"
+            )
+        assert background_service.installed(background_service.LEGACY_SERVICES[0])
+        return path
 
-    def test_desktop_tracing_launch_agent_lifecycle(self, tmp_path, monkeypatch):
+    @staticmethod
+    def _legacy_app_config(*, relay: bool) -> dict:
+        app = codex._otel_proxy_overlay("http://127.0.0.1:43199/v1/traces")
+        app["projects"] = {"mine": {"trust_level": "trusted"}}
+        if relay:
+            app["model_provider"] = "DatabricksRelay"
+            app["model_providers"] = {
+                "DatabricksRelay": {
+                    "name": "Databricks",
+                    "base_url": "http://127.0.0.1:43198/v1",
+                    "requires_openai_auth": True,
+                }
+            }
+        return app
+
+    @pytest.mark.parametrize("mode", ["relay-port", "model-service-relay-port"])
+    @pytest.mark.parametrize(
+        "target", [managed_files.OS.LINUX, managed_files.OS.MACOS, managed_files.OS.WINDOWS]
+    )
+    def test_launch_moves_an_earlier_codex_service_to_the_background_service(
+        self, tmp_path, monkeypatch, services, target, mode
+    ):
         self._sudo_counting_env(tmp_path, monkeypatch)
+        legacy = self._install_legacy_service(monkeypatch, target, [f"--{mode}", "43198"])
+        monkeypatch.setattr(codex, "workspace_id_args", lambda host: ["--workspace-id", "1234"])
         app_path = codex._legacy_config_path()
-        plist_path = codex._otel_service_path()
-        ug_path = str(tmp_path / "ug")
-        monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.MACOS)
-        monkeypatch.setattr(codex.os, "getuid", lambda: 501, raising=False)
-        monkeypatch.setattr(codex, "_allocate_otel_port", lambda: 43199)
-        monkeypatch.setattr(codex, "ug_binary", lambda: ug_path)
-        monkeypatch.setenv("PATH", "/opt/homebrew/bin")
-        for name in (
-            "DATABRICKS_CONFIG_FILE",
-            "DATABRICKS_AUTH_STORAGE",
-            "ENABLE_CUSTOM_OAUTH_FROM_CLI",
-        ):
-            monkeypatch.delenv(name, raising=False)
-        target = f"gui/501/{codex.CODEX_OTEL_SERVICE_LABEL}"
-        loaded = False
-        commands = []
+        app_path.parent.mkdir(parents=True, exist_ok=True)
+        app_path.write_text(tomlkit.dumps(self._legacy_app_config(relay=True)))
 
-        def launchctl(argv, **_kwargs):
-            nonlocal loaded
-            commands.append(argv[1:])
-            if argv[1] == "bootstrap":
-                loaded = True
-            elif argv[1] == "bootout":
-                loaded = False
-            elif not loaded:
-                raise CalledProcessError(113, argv, stderr="Could not find service")
+        codex._sync_desktop_tracing(WS)
 
-        monkeypatch.setattr(codex.subprocess_cross_os, "run", Mock(side_effect=launchctl))
-        tracing = {"workspace": WS, "codex_otel_tracing": True}
-
-        codex.write_tool_config(dict(tracing))
-        exporter = codex._otel_proxy_overlay("http://127.0.0.1:43199/v1/traces")["otel"]
-        assert read_toml_safe(app_path)["otel"] == exporter
-        assert plistlib.loads(plist_path.read_bytes()) == {
-            "Label": codex.CODEX_OTEL_SERVICE_LABEL,
-            "ProgramArguments": [ug_path, "otel-proxy", "--host", WS, "--port", "43199"],
-            "EnvironmentVariables": {"PATH": "/opt/homebrew/bin"},
-            "RunAtLoad": True,
-            "KeepAlive": {"SuccessfulExit": False},
+        assert not legacy.exists()
+        assert background_service.listeners() == {
+            "codex-relay": _relay_listener(
+                WS, "1234", model_service=mode == "model-service-relay-port"
+            ),
+            "codex-otel": _otel_listener(WS, "1234"),
         }
+        assert background_service.installed(background_service.SERVICE)
+        doc = read_toml_safe(app_path)
+        exporter = codex._otel_proxy_overlay(background_service.url("/codex-otel/v1/traces"))
+        assert doc["otel"] == exporter["otel"]
+        assert doc["model_provider"] == "DatabricksRelay"
+        assert doc["model_providers"]["DatabricksRelay"]["base_url"] == background_service.url(
+            "/codex-relay/v1"
+        )
+        assert doc["projects"] == {"mine": {"trust_level": "trusted"}}
 
-        codex.write_tool_config(dict(tracing))
-        newer = "https://newer.databricks.com"
-        codex.write_tool_config({**tracing, "workspace": newer})
-        assert plistlib.loads(plist_path.read_bytes())["ProgramArguments"][3:] == [
-            newer,
-            "--port",
-            "43199",
-        ]
-        codex.write_tool_config({"workspace": newer})
-        assert "otel" not in read_toml_safe(app_path)
-        assert not plist_path.exists()
-        # An unchanged launch leaves the loaded agent alone; a new plist needs a reload.
-        assert commands == [
-            ["print", target],
-            ["bootstrap", "gui/501", str(plist_path)],
-            ["print", target],
-            ["print", target],
-            ["bootout", target],
-            ["bootstrap", "gui/501", str(plist_path)],
-            ["bootout", target],
-        ]
+        # Once moved, a launch leaves the Codex app's settings alone.
+        before = app_path.read_bytes()
+        assert not codex._sync_desktop_tracing(WS)
+        assert app_path.read_bytes() == before
 
-    def test_desktop_tracing_scheduled_task_lifecycle(self, tmp_path, monkeypatch):
+    def test_earlier_codex_service_nothing_points_at_is_only_removed(
+        self, tmp_path, monkeypatch, services
+    ):
         self._sudo_counting_env(tmp_path, monkeypatch)
+        legacy = self._install_legacy_service(monkeypatch, managed_files.OS.LINUX, [])
         app_path = codex._legacy_config_path()
-        task_path = codex._otel_service_path()
-        pythonw = tmp_path / "Scripts" / "pythonw.exe"
-        pythonw.parent.mkdir()
-        pythonw.write_text("")
-        monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.WINDOWS)
-        monkeypatch.setattr(codex.sys, "executable", str(pythonw.with_name("python.exe")))
-        monkeypatch.setattr(codex, "_allocate_otel_port", lambda: 43199)
-        monkeypatch.setenv("USERDOMAIN", "CORP")
-        monkeypatch.setenv("USERNAME", "dev")
-        registered = running = False
-        verbs = []
+        app_path.parent.mkdir(parents=True, exist_ok=True)
+        foreign = (
+            'model = "o3"\n[otel.trace_exporter.otlp-http]\nendpoint = "http://127.0.0.1:4318"\n'
+        )
+        app_path.write_text(foreign)
 
-        def schtasks(argv, **_kwargs):
-            nonlocal registered, running
-            verb = argv[1]
-            verbs.append(verb)
-            assert argv[2:4] == ["/TN", codex.CODEX_OTEL_SERVICE_LABEL]
-            if verb == "/Create":
-                assert argv[4:] == ["/XML", str(task_path), "/F"]
-                registered = True
-            elif verb == "/Delete":
-                registered = running = False
-            elif not registered or (verb == "/End" and not running):
-                raise CalledProcessError(1, argv, stderr="ERROR:")
-            elif verb in ("/Run", "/End"):
-                running = verb == "/Run"
+        assert not codex._sync_desktop_tracing(WS)
 
-        monkeypatch.setattr(codex.subprocess_cross_os, "run", Mock(side_effect=schtasks))
-        tracing = {"workspace": WS, "codex_otel_tracing": True}
+        assert not legacy.exists()
+        assert background_service.listeners() == {}
+        assert not background_service.installed(background_service.SERVICE)
+        assert app_path.read_text() == foreign
 
-        codex.write_tool_config(dict(tracing))
-        exporter = codex._otel_proxy_overlay("http://127.0.0.1:43199/v1/traces")["otel"]
-        assert read_toml_safe(app_path)["otel"] == exporter
-        # schtasks reads the UTF-16 that Task Scheduler itself exports.
-        assert task_path.read_bytes().startswith((b"\xff\xfe", b"\xfe\xff"))
-        task = task_path.read_text(encoding="utf-16")
-        assert f"<Command>{pythonw}</Command>" in task
-        assert f"<Arguments>-m ucode.cli otel-proxy --host {WS} --port 43199</Arguments>" in task
-        assert "<UserId>CORP\\dev</UserId>" in task
+    def test_revert_takes_out_an_earlier_codex_service_without_starting_the_background_service(
+        self, tmp_path, monkeypatch, services
+    ):
+        self._sudo_counting_env(tmp_path, monkeypatch)
+        legacy = self._install_legacy_service(
+            monkeypatch, managed_files.OS.LINUX, ["--relay-port", "43198"]
+        )
+        app_path = codex._legacy_config_path()
+        app_path.parent.mkdir(parents=True, exist_ok=True)
+        app_path.write_text(tomlkit.dumps(self._legacy_app_config(relay=True)))
 
-        codex.write_tool_config(dict(tracing))
-        newer = "https://newer.databricks.com"
-        codex.write_tool_config({**tracing, "workspace": newer})
-        assert f"--host {newer} --port 43199</Arguments>" in task_path.read_text(encoding="utf-16")
-        codex.write_tool_config({"workspace": newer})
-        assert "otel" not in read_toml_safe(app_path)
-        assert not task_path.exists()
-        assert not registered
-        # IgnoreNew makes /Run a no-op for a running proxy; a new definition ends the old one.
-        assert verbs == [
-            *["/End", "/Create", "/Run"],
-            *["/Query", "/Run"],
-            *["/End", "/Create", "/Run"],
-            *["/End", "/Delete"],
-        ]
+        assert codex.revert_legacy_shared_config() is True
+
+        assert not legacy.exists()
+        assert read_toml_safe(app_path) == {"projects": {"mine": {"trust_level": "trusted"}}}
+        assert background_service.listeners() == {}
+        assert not background_service.installed(background_service.SERVICE)
+        assert not any(background_service.SERVICE.unit in argv for argv in services)
+
+    @pytest.mark.parametrize("model_service", [False, True])
+    def test_background_service_entry_points_serve_the_saved_workspace(
+        self, monkeypatch, model_service
+    ):
+        from ucode.state import save_state
+
+        save_state({"workspace": WS, "profile": "saved"})
+        monkeypatch.setattr(codex, "_launch_token", lambda state, ws, **kw: f"{state['profile']}")
+        otel_server, relay_server = object(), object()
+        start_otel = Mock(return_value=(otel_server, Mock(), Mock()))
+        start_relay = Mock(return_value=(relay_server, Mock(), Mock()))
+        monkeypatch.setattr(gateway_proxy, "start_otel_proxy", start_otel)
+        monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start_relay)
+
+        assert codex.otel_route({"host": WS, "workspace_id": None}, 24001) is otel_server
+        assert start_otel.call_args.args[0] == WS
+        assert start_otel.call_args.args[1](False) == "saved"
+        assert start_otel.call_args.kwargs == {"port": 24001, "bind": False}
+
+        args = {"host": WS, "workspace_id": None, "model_service": model_service}
+        assert codex.relay_route(args, 24001) is relay_server
+        assert start_relay.call_args.args[0] == WS
+        assert start_relay.call_args.args[1](False) == "saved"
+        assert start_relay.call_args.args[2] == 24001
+        kwargs = start_relay.call_args.kwargs
+        assert (kwargs["agent"], kwargs["bind"]) == ("codex", False)
+        assert (kwargs["routes_to_subscription_relay"] is not None) is model_service
+
+        with pytest.raises(RuntimeError, match="No saved configuration"):
+            codex.otel_route({"host": "https://unsaved.example", "workspace_id": None}, 24001)
 
 
 class TestWriteConfigBackup:

@@ -30,6 +30,9 @@ CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR = "UCODE_CLAUDE_ORCHESTRATOR_EPOCH"
 ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR = "ENABLE_SMART_ROUTER_AUTO_MODE"
 ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR = "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI"
 ENABLE_SMART_ROUTING_EFFORT_ENV_VAR = "ENABLE_SMART_ROUTING_EFFORT"
+# Opt-in for the attachment-context resolver: off, no resolver code runs and no
+# routing request carries an attachment payload.
+ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR = "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT"
 ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR = "ENABLE_SMART_ROUTER_PROMPT_ROUTE"
 # Internal routing policy layer for routes:select, set only by the
 # SMART_ROUTER_CONFIG_VERSION preset resolver — never a user-facing knob.
@@ -56,10 +59,15 @@ SMART_ROUTING_ENV_KEYS = (
     ROUTER_POLICIES_VERSION_ENV_VAR,
 )
 # Every key a smart-routing version may set: the session-visible flags plus the
-# per-prompt-route revision flag, which version validation, session overrides,
+# revision- and session-scoped flags (the per-prompt route and the attachment-context
+# opt-in), which version validation, session overrides,
 # restoration, and the native mod's setters must all carry while the routing-off
 # toggle's wholesale clear keeps writing exactly the eight session-visible keys.
-SMART_ROUTING_CONFIG_KEYS = (*SMART_ROUTING_ENV_KEYS, ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR)
+SMART_ROUTING_CONFIG_KEYS = (
+    *SMART_ROUTING_ENV_KEYS,
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
+)
 # The orchestrator's root model and price cache stay out of SMART_ROUTING_ENV_KEYS:
 # they are launch-scoped values the launcher derives per session (never presets, and
 # never inherited by a child agent's launch, which derives its own), so each launch
@@ -136,6 +144,9 @@ UG_CLAUDE_SERVER_SIDE_WEB_SEARCH_ENV_VAR = "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH"
 UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR = "UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS"
 # Opt-in to pulling workspace coding agent configs marked opt_in_only=true.
 UG_FORCE_AGENT_CONFIG_ENV_VAR = "UG_FORCE_AGENT_CONFIG"
+# Set to "1" by `ug cloud` for a headless Claude run in a Sandbox; the Sandbox's ug reads and
+# removes it, so it never reaches the agent.
+CLOUD_HEADLESS_AUTO_ENV_VAR = "UCODE_CLOUD_HEADLESS_AUTO"
 # Saved by `ug configure --enable-server-side-web-search`; absent means off.
 CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY = "claude_server_side_web_search"
 MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY = "managed_model_source_expansions"

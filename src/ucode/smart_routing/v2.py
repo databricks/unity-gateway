@@ -15,9 +15,10 @@ import threading
 import time
 import tomllib
 import urllib.request
-from collections.abc import Callable, Mapping, MutableMapping
+from collections.abc import Callable, Iterable, Mapping, MutableMapping
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NoReturn, TextIO
@@ -45,6 +46,7 @@ from ucode.constants import (
     AGENT_CODEX,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
@@ -93,6 +95,7 @@ from ucode.smart_routing import (
     routing,
     session_log,
 )
+from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
     ROUTE_SUBAGENT_MOD_EVENT,
@@ -124,7 +127,7 @@ from ucode.smart_routing.session_env import (
     validation_result_path,
 )
 from ucode.ug_headers import ug_headers
-from ucode.ui import print_note, print_warning
+from ucode.ui import print_note, print_warning, spinner
 from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     split_workspace_key,
@@ -544,6 +547,14 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
     return sorted(services)
 
 
+class RefreshResult(Enum):
+    """What a savings price refresh did."""
+
+    WROTE = "wrote"
+    API_FAILED = "api_failed"
+    SKIPPED = "skipped"
+
+
 def _refresh_savings_prices(
     workspace: str,
     token: str,
@@ -552,13 +563,18 @@ def _refresh_savings_prices(
     file_writes: SessionFileWrites | None = None,
     *,
     request_timeout: float | None = None,
-) -> None:
+    on_answered: Callable[[], None] | None = None,
+) -> RefreshResult:
     """Fetch this launch's per-token rates and cache them for the savings pricer.
 
     On failure unexpired cached rates remain usable; without them the estimate stays hidden.
+    Returns API_FAILED only when the rates API failed; SKIPPED covers no services,
+    an exited launch, and a failed local write. ``on_answered`` runs as soon as
+    the rates API answers, before the local write that may wait on a lock.
     """
     if not model_services:
-        return
+        return RefreshResult.SKIPPED
+    fetched = False
     try:
         rates, reason = fetch_endpoint_rates(
             workspace, token, model_services, timeout=request_timeout or routing.REQUEST_TIMEOUT_S
@@ -570,7 +586,10 @@ def _refresh_savings_prices(
                 continued_with_fallback=True,
                 workspace=workspace,
             )
-            return
+            return RefreshResult.API_FAILED
+        fetched = True
+        if on_answered is not None:
+            on_answered()
         prices = pricing.prices_from_endpoint_rates(rates)
         # A late background response must not recreate an exited launch's directory.
         with (file_writes or SessionFileWrites()).publish() as active:
@@ -578,6 +597,8 @@ def _refresh_savings_prices(
                 pricing.write_price_cache(
                     price_cache, prices, refreshed_models=model_services, create_parent=False
                 )
+                return RefreshResult.WROTE
+            return RefreshResult.SKIPPED
     except Exception as error:  # noqa: BLE001 - background failures must not surface in the TUI
         metrics.failure(
             metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -585,6 +606,86 @@ def _refresh_savings_prices(
             continued_with_fallback=True,
             workspace=workspace,
         )
+        # Only a rates-API failure should stop later launches from waiting.
+        return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
+
+
+def _prompt_route_launch(agent: str) -> bool:
+    """Whether this session's launch routes its prompts through the revision."""
+    # The prompt hook's own environment, so the launch and the hook agree.
+    try:
+        environment = effective_environment(agent=agent)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        return False
+    return (
+        orchestrator.prompt_route_active(agent, environment=environment)
+        and environment.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
+    )
+
+
+@dataclass(frozen=True)
+class LaunchPricePlan:
+    """A launch's price-refresh wait and the workspace cache its refresh warms."""
+
+    join_timeout: float | None = None
+    persistent_cache: Path | None = None
+
+
+def _prepare_launch_price_refresh(
+    agent: str, workspace: str, services: Iterable[str], price_cache: Path
+) -> LaunchPricePlan:
+    """Seed a prompt-route launch's cache and plan its price refresh.
+
+    Outside the prompt-route revision a launch neither waits nor warms the
+    workspace cache. Inside it, the workspace's fresh rates are seeded into the
+    launch's cache (each entry keeping its own fetch time), and the launch
+    waits, bounded like the app-server launch, only when the seeded cache still
+    lacks a rate the session needs and the rates API has not failed recently.
+    """
+    if not _prompt_route_launch(agent):
+        return LaunchPricePlan()
+    persistent = pricing.price_cache_path(APP_DIR / "price-cache", workspace)
+    pricing.copy_fresh_price_entries(persistent, price_cache)
+    needed = {key for service in services if (key := pricing.model_key(service))}
+    # Priced and explicitly unpriced keys both satisfy the wait, as for the
+    # app-server launch, so a session with one unpriced model does not wait.
+    cached = pricing.read_price_cache_keys(price_cache)
+    if (needed and needed <= cached) or _refresh_failed_recently(persistent):
+        return LaunchPricePlan(persistent_cache=persistent)
+    return LaunchPricePlan(APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS, persistent)
+
+
+_PRICE_REFRESH_FAILURE_SKIP_S = 10 * 60
+
+
+def _refresh_failed_recently(persistent: Path) -> bool:
+    """The rates API failed recently, so the bounded wait would just stall.
+
+    A stamp beside the cache records the last failure; a launch within ten
+    minutes of it skips the wait, so a failing rates API does not add its
+    bound to every launch.
+    """
+    try:
+        # A future stamp (clock skew) must not suppress the wait.
+        age = time.time() - _refresh_failed_stamp(persistent).stat().st_mtime
+        return 0 <= age < _PRICE_REFRESH_FAILURE_SKIP_S
+    except OSError:
+        return False
+
+
+def _refresh_failed_stamp(persistent: Path) -> Path:
+    return persistent.with_suffix(".refresh-failed")
+
+
+def _mark_refresh_failed(persistent: Path) -> None:
+    with suppress(OSError):
+        persistent.parent.mkdir(parents=True, exist_ok=True)
+        _refresh_failed_stamp(persistent).touch()
+
+
+def _clear_refresh_failed(persistent: Path) -> None:
+    with suppress(OSError):
+        _refresh_failed_stamp(persistent).unlink(missing_ok=True)
 
 
 def _start_savings_price_refresh(
@@ -593,15 +694,76 @@ def _start_savings_price_refresh(
     model_services: list[str],
     price_cache: Path,
     file_writes: SessionFileWrites | None = None,
+    join_timeout: float | None = None,
+    persistent_cache: Path | None = None,
 ) -> None:
-    """Refresh prices off the launch path so a slow rates API never delays agent startup."""
+    """Refresh prices off the launch path so a slow rates API never delays agent startup.
+
+    A per-prompt-route launch passes ``join_timeout``: its first turn routes
+    against the workspace's rates, so that launch waits for them (bounded) the
+    way the app-server launch does. Passing ``persistent_cache`` makes the
+    refresh warm that cache too, so the next launch of the same workspace seeds
+    from it instead of waiting again.
+    """
+    # Serializes the stamp writes of the refresh and of a deadline that expires
+    # mid-refresh, so a refresh whose API already answered is never stamped.
+    stamp_lock = threading.Lock()
+    answered = threading.Event()
     try:
-        threading.Thread(
-            target=_refresh_savings_prices,
-            args=(workspace, token, model_services, price_cache, file_writes),
+
+        def mark_answered():
+            # The rates API answered, so later launches may wait again.
+            with stamp_lock:
+                answered.set()
+                if persistent_cache is not None:
+                    _clear_refresh_failed(persistent_cache)
+
+        def refresh():
+            refreshed = _refresh_savings_prices(
+                workspace,
+                token,
+                model_services,
+                price_cache,
+                file_writes,
+                on_answered=mark_answered,
+            )
+            if persistent_cache is not None and refreshed is RefreshResult.API_FAILED:
+                # A recent failure means the next launch skips the wait.
+                _mark_refresh_failed(persistent_cache)
+                return
+            if persistent_cache is not None and refreshed is RefreshResult.WROTE:
+                # Later launches of this workspace start warm: copy this
+                # session's fresh rates under the cache's own lock, keeping
+                # each entry's own fetch time and unpriced markers, so other
+                # models' cached rates survive.
+                with suppress(OSError, RuntimeError, ValueError):
+                    pricing.copy_fresh_price_entries(price_cache, persistent_cache)
+
+        refresh_thread = threading.Thread(
+            target=refresh,
             name="ug-savings-prices",
             daemon=True,
-        ).start()
+        )
+        refresh_thread.start()
+        if join_timeout is not None:
+            # A slow rates API may still be mid-response when this bound expires;
+            # that turn answers with the standing context until the next refresh.
+            waited = time.monotonic()
+            with spinner("Loading model prices for routing"):
+                refresh_thread.join(join_timeout)
+            if persistent_cache is not None and refresh_thread.is_alive():
+                # The launch may exec before the refresh finishes, so stamp now
+                # unless the API already answered; a refresh that still
+                # completes clears the stamp.
+                with stamp_lock:
+                    if not answered.is_set():
+                        _mark_refresh_failed(persistent_cache)
+            metrics.record(
+                metrics.SAVINGS_PRICE_REFRESH_DURATION_MS,
+                round((time.monotonic() - waited) * 1000, 1),
+                workspace=workspace,
+                deadline_reached=refresh_thread.is_alive(),
+            )
     except Exception as error:  # noqa: BLE001 - optional prices must not block agent launch
         metrics.failure(
             metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -665,8 +827,19 @@ def _codex_savings_launch(
             )
         services = {service for model in models if (service := _savings_model_service(model))}
         if interactive:
+            # A prompt-route session prices its first turn, so it waits for missing rates.
+            codex_services = sorted(services)
+            codex_plan = _prepare_launch_price_refresh(
+                AGENT_CODEX, workspace, codex_services, price_cache
+            )
             _start_savings_price_refresh(
-                workspace, token, sorted(services), price_cache, file_writes=file_writes
+                workspace,
+                token,
+                codex_services,
+                price_cache,
+                file_writes=file_writes,
+                join_timeout=codex_plan.join_timeout,
+                persistent_cache=codex_plan.persistent_cache,
             )
         else:
             # The first app-server hook needs prices cached before the client can submit a
@@ -873,6 +1046,7 @@ def request_claude_routing_decision(
     attribution_headers: Mapping[str, str] | None = None,
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
+    attachment_context: dict | None = None,
     accept_subagent_effort: bool = False,
     timeout: float = CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
 ) -> tuple[routing.RoutingDecision | None, str | None]:
@@ -900,6 +1074,7 @@ def request_claude_routing_decision(
         attribution_headers=attribution_headers,
         policy_version=policy_version,
         latest_user_instruction=latest_user_instruction,
+        attachment_context=attachment_context,
     )
 
 
@@ -908,6 +1083,8 @@ def _route_claude_prompt(
     token: str,
     prompt: str,
     model_ids: list[str] | None = None,
+    *,
+    session_id: str | None = None,
 ) -> routing.RoutingDecision:
     workspace = state.get("workspace")
     if not isinstance(workspace, str):
@@ -919,6 +1096,11 @@ def _route_claude_prompt(
             raise RuntimeError(
                 discovery_error or "Anthropic models endpoint returned no Claude models"
             )
+    # The PTY launch passes the held prompt's session id; a headless first prompt
+    # runs before a Claude session exists and passes None.
+    attachments, selection_timeout = routing_payload_within(
+        CLAUDE_ROUTE_SELECTION_TIMEOUT_S, prompt, session_id, agent=AGENT_CLAUDE
+    )
     decision, error = request_claude_routing_decision(
         workspace,
         token,
@@ -928,6 +1110,8 @@ def _route_claude_prompt(
         # The first prompt is the human's latest message; subagent spawns read the transcript.
         policy_version=routing.configured_policy_version(),
         latest_user_instruction=prompt,
+        attachment_context=attachments,
+        timeout=selection_timeout,
     )
     if decision is None:
         raise RuntimeError(error or "router returned no Claude model selection")
@@ -1098,6 +1282,16 @@ def _route_claude_subagent(
             selected_decision = pinned
             return pinned, None
         routing_attempted = True
+        # The spawn's own task text drives the attachment payload; the child's
+        # session id does not exist yet, so the parent's session supplies the
+        # inherited items. The resolver's time comes out of the selection timeout.
+        attachments, selection_timeout = routing_payload_within(
+            CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
+            task,
+            None,
+            payload.get("session_id"),
+            agent=AGENT_CLAUDE,
+        )
         decision, routing_failure = request_claude_routing_decision(
             workspace,
             token,
@@ -1107,7 +1301,9 @@ def _route_claude_subagent(
             attribution_headers=attribution,
             policy_version=policy_version,
             latest_user_instruction=user_instruction,
+            attachment_context=attachments,
             accept_subagent_effort=True,
+            timeout=selection_timeout,
         )
         selected_decision = decision
         return decision, routing_failure
@@ -1577,8 +1773,8 @@ def launch_claude(
     )
     model_setting = _ClaudeModelSettingGuard(user_settings_path)
 
-    def route_prompt(prompt: str) -> claude_pty.FirstPromptRoute:
-        decision = _route_claude_prompt(state, token, prompt, model_ids)
+    def route_prompt(prompt: str, session_id: str | None = None) -> claude_pty.FirstPromptRoute:
+        decision = _route_claude_prompt(state, token, prompt, model_ids, session_id=session_id)
         return claude_pty.FirstPromptRoute(
             model=model_name(_unwrapped_claude_model_id(decision.model)),
             display_model=catalog.model_id_to_display_name.get(decision.model, decision.model),
@@ -1716,22 +1912,30 @@ def launch_claude(
                     mod_options["savings_statusline_receipt"] = str(
                         claude_statusline.receipt_path(session_path)
                     )
+                model_services = _savings_model_services(
+                    [
+                        *model_ids,
+                        launch_model,
+                        start_model,
+                        explicit_model_arg_value(remaining),
+                        default_model,
+                        orchestrator_root_model,
+                    ],
+                    {**settings, "env": effective_model_env},
+                )
+                # A prompt-route launch prices its first turn, so it waits for missing rates.
+                claude_workspace = state_workspace_key(state) or workspace
+                claude_plan = _prepare_launch_price_refresh(
+                    AGENT_CLAUDE, claude_workspace, model_services, price_cache
+                )
                 _start_savings_price_refresh(
-                    state_workspace_key(state) or workspace,
+                    claude_workspace,
                     token,
-                    _savings_model_services(
-                        [
-                            *model_ids,
-                            launch_model,
-                            start_model,
-                            explicit_model_arg_value(remaining),
-                            default_model,
-                            orchestrator_root_model,
-                        ],
-                        {**settings, "env": effective_model_env},
-                    ),
+                    model_services,
                     price_cache,
                     file_writes=file_writes,
+                    join_timeout=claude_plan.join_timeout,
+                    persistent_cache=claude_plan.persistent_cache,
                 )
             try:
                 write_json_file(settings_path, settings)

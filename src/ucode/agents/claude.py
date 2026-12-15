@@ -41,6 +41,7 @@ from ucode.constants import (
     AGENT_CLAUDE,
     AI_GATEWAY_REQUEST_TAGS_HEADER,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
+    CLOUD_HEADLESS_AUTO_ENV_VAR,
     LOOPBACK_HOST,
     MCP_CLEANUP_SCOPES,
     MCP_USER_SCOPE,
@@ -150,7 +151,7 @@ from ucode.state import (
 from ucode.string_utils import model_picker_label
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ug_headers import published_agent_config_headers_warning
-from ucode.ui import print_note, print_success, print_warning
+from ucode.ui import is_quiet_startup, print_note, print_success, print_warning
 from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     WORKSPACE_ID_ENV_VAR,
@@ -1572,10 +1573,14 @@ def _register_web_search_mcp(
         existing is not None
         and (existing != previous_entry or not _generated_search_entry(existing))
     ):
-        print_warning(
+        message = (
             "Preserving web_search: its Claude configuration is unreadable or its entry is not "
             "an unchanged ug-generated registration. Review it before reconfiguring search."
         )
+        # In a Sandbox nobody is there to review it, and the image's own registration is the
+        # expected cause, so a quiet-startup launch hides the message instead of warning.
+        if not is_quiet_startup():
+            print_warning(message)
         return False
     if existing is not None:
         try:
@@ -3795,13 +3800,56 @@ def _configure_gpt_cache_boundary(state: dict) -> None:
     )
 
 
+_PERMISSION_MODE_FLAGS = frozenset(
+    {
+        "--permission-mode",
+        "--dangerously-skip-permissions",
+    }
+)
+
+
+def _headless_auto_args(tool_args: list[str]) -> list[str]:
+    """Run a headless Sandbox Claude in auto permission mode, unless a permission mode was chosen.
+
+    The caller's flags win, and so does any settings file that sets ``permissions.defaultMode``
+    (the workspace config included), so this only supplies a default.
+    """
+    if any(
+        arg in _PERMISSION_MODE_FLAGS or arg.startswith("--permission-mode=") for arg in tool_args
+    ):
+        return tool_args
+    caller_values, _ = _extract_caller_settings(tool_args)
+    settings = []
+    for path in (*native_settings_paths(), CLAUDE_SETTINGS_PATH):
+        try:
+            settings.append(read_native_settings(path))
+        except (RuntimeError, OSError, ValueError):
+            # Never override a permission mode in settings we could not inspect.
+            return tool_args
+    for value in caller_values:
+        try:
+            settings.append(_load_caller_settings(value))
+        except RuntimeError:
+            # An unreadable --settings value fails in _build_claude_argv with its own message.
+            continue
+    for source in settings:
+        mode = _settings_path_value(source, ["permissions", "defaultMode"])
+        if isinstance(mode, str) and mode:
+            return tool_args
+    return ["--permission-mode", "auto", *tool_args]
+
+
 def launch(
     state: dict,
     tool_args: list[str],
     *,
     options: LaunchOptions,
 ) -> None:
+    # Read and removed here, so the agent this launch starts never inherits the request.
+    headless_auto = os.environ.pop(CLOUD_HEADLESS_AUTO_ENV_VAR, None) == "1"
     tool_args = _external_web_search_args(state, tool_args)
+    if headless_auto:
+        tool_args = _headless_auto_args(tool_args)
     workspace = state.get("workspace")
     ensure_hooks_modules_gate()
     _warn_if_launch_headers_dropped()

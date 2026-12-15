@@ -223,6 +223,7 @@ def test_launch_options_preserve_empty_and_absent_values():
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "",
         "ENABLE_SMART_ROUTING_EFFORT": "",
         "ENABLE_SMART_ROUTER_PROMPT_ROUTE": "",
+        "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT": "",
         "ROUTER_POLICIES_VERSION": "",
         "unset": [
             key

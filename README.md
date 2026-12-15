@@ -1040,6 +1040,17 @@ or `ug claude`.
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.
 
+`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=1` opts into the attachment-context resolver. Every
+version preset sets it to `0`, so with a version selected it is turned on through the session
+controls (session overrides apply after the version); with no version selector an inherited
+`1` turns it on. With the flag on and a resolver at `~/.local/share/attachment-context/resolver.py` (or in
+`ATTACHMENT_CONTEXT_DIR`), each first-prompt and subagent `routes:select` call carries the
+resolver's metadata for the prompt's links and files as
+`route_selector.config.smart_router.attachment_context`. The resolver runs inside ug's
+routing hooks and receives the prompt text, so only install one you trust. It gets at
+most 2.5 s per call, taken out of the routing request's own timeout; a slow, failing or
+silent resolver just leaves the field out. Without the flag, no resolver code runs.
+
 For Auto with savings
 on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use
 `subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
@@ -1204,7 +1215,7 @@ Managed policy headers must not contain secrets: the policy is readable by all l
 ### Codex desktop ChatGPT relay
 
 When `ug configure` sets up Codex with a relayed OpenAI provider, it also points the Codex app's
-`~/.codex/config.toml` at a loopback relay served by the same login service below (plain `codex`
+`~/.codex/config.toml` at a loopback relay served by the same background service below (plain `codex`
 then uses it too). Like Claude Desktop, `ug codex --provider` doesn't change the app. Restart the
 app and sign in with ChatGPT. A provider you already set is left alone; `ug revert` removes ug's
 entries.
@@ -1213,15 +1224,17 @@ entries.
 
 With workspace tracing enabled, run `ug configure --agents codex` on the machine
 where Codex desktop's app server runs, then restart the app server once. This points
-Codex's trace exporter in `~/.codex/config.toml` at the existing CLI OTEL proxy, run
-as a per-user service that starts at login; `ug codex` sessions keep their own proxy.
-An exporter you already set is left alone. Disabling tracing or `ug revert` removes both.
+Codex's trace exporter in `~/.codex/config.toml` at the existing CLI OTEL proxy, served
+by ug's per-user background service that starts at login; `ug codex` sessions keep their own proxy.
+An exporter you already set is left alone. Disabling tracing or `ug revert` removes both. The
+service runs once for every ug feature that needs it, on one loopback port, and stops when the
+last one is removed; ug moves a `ug-codex-otel` service from an earlier version onto it.
 
 | OS | Service | Diagnostics |
 |----|---------|-------------|
-| Linux | systemd user service `ug-codex-otel.service` | `journalctl --user -u ug-codex-otel.service` |
-| macOS | LaunchAgent `com.databricks.ug-codex-otel` | `launchctl print gui/$(id -u)/com.databricks.ug-codex-otel` |
-| Windows | Scheduled task `com.databricks.ug-codex-otel` | `schtasks /Query /TN com.databricks.ug-codex-otel /V /FO LIST` |
+| Linux | systemd user service `ug-background.service` | `journalctl --user -u ug-background.service` |
+| macOS | LaunchAgent `com.databricks.ug-background` | `launchctl print gui/$(id -u)/com.databricks.ug-background` |
+| Windows | Scheduled task `com.databricks.ug-background` | `schtasks /Query /TN com.databricks.ug-background /V /FO LIST` |
 
 ## Development
 

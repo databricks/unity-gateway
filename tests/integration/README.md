@@ -2289,7 +2289,7 @@ It uploads `integration-headless-windows-claude` evidence and is part of the
 required gate. Codex's Windows CI
 journey is deferred while the npm proxy rejects its package metadata; the runner
 still supports explicitly selecting it once the requested package is available.
-Desktop model-service subscription relay has component coverage for the login service and
+Desktop model-service subscription relay has component coverage for the background service and
 credential selection. The macOS and Windows GUI inference jobs do not configure a subscription
 relay. There is no live Desktop GUI relay journey.
 
@@ -3273,3 +3273,7 @@ failures remain fatal. PAT tests cover safe phase diagnostics, the parent timeou
 DNS-only creation retries; quarantine/workflow contracts distinguish unavailable lists from
 valid empty lists and bound independent cleanup steps. These Linux component checks do not
 establish native macOS recovery or identify the observed PAT timeout's network cause.
+
+Cloud Sandbox timing summaries, shell tunnel stderr, and headless Claude permission-setting
+precedence have component regressions in `../test_cloud.py` and
+`../test_claude_launch_settings.py`; live Sandbox/native Claude verification is still outstanding.

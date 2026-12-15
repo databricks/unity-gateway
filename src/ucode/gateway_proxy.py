@@ -1152,8 +1152,12 @@ def _start_proxy(
     handler_attrs: Mapping[str, object] | None = None,
     metrics_proxy_mode: str = "gateway_auth",
     on_refresh_failure: Callable[[BaseException], None] = log_token_refresh_failure,
+    bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start the loopback refresh proxy + its background token refresher.
+
+    Without ``bind``, the server has no socket of its own: ug's background service passes it the
+    connections for its route on the shared ``port`` (see ``ucode.background_service``).
 
     Binds ``port``, optionally falling back to an OS-assigned port when occupied.
     The caller reads ``server.server_address[1]`` for the actual port. Desktop
@@ -1193,6 +1197,13 @@ def _start_proxy(
             },
         ),
     )
+    if not bind:
+        server = _LoopbackHTTPServer(("127.0.0.1", port), handler, bind_and_activate=False)
+        server.socket.close()
+        server.server_port = port
+        metrics.start_periodic()
+        threading.Thread(target=cache.run_refresher, daemon=True).start()
+        return server, cache, client
     try:
         server = _LoopbackHTTPServer(("127.0.0.1", port), handler)
     except OSError:
@@ -1227,6 +1238,7 @@ def start_relay_proxy(
     agent: str = AGENT_CLAUDE,
     fallback_on_bind_error: bool = True,
     routes_to_subscription_relay: Callable[[str, str], bool] | None = None,
+    bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start ``agent``'s subscription relay proxy (see ``_RELAY_ROUTES``).
 
@@ -1258,6 +1270,7 @@ def start_relay_proxy(
         fallback_on_bind_error=fallback_on_bind_error,
         handler_attrs=handler_attrs,
         metrics_proxy_mode="relay",
+        bind=bind,
     )
 
 
@@ -1266,6 +1279,7 @@ def start_otel_proxy(
     token_provider: Callable[[bool], str],
     *,
     port: int = 0,
+    bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start the Codex OTLP proxy, optionally on desktop's persistent port."""
     return _start_proxy(
@@ -1278,6 +1292,7 @@ def start_otel_proxy(
         handler_type=_OtelProxyHandler,
         force_refresh_near_expiry=True,
         fallback_on_bind_error=False,
+        bind=bind,
     )
 
 

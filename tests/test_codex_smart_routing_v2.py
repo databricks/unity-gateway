@@ -2117,7 +2117,7 @@ class TestInterposerSession:
         session = codex_interposer._Session(
             None,
             log=lambda _m: None,
-            route_decision=lambda _prompt: (
+            route_decision=lambda _prompt, _session_id=None: (
                 codex_interposer.routing.RoutingDecision(model="system.ai.glm-5-3"),
                 None,
             ),
@@ -2134,7 +2134,7 @@ class TestInterposerSession:
     def test_failed_or_missing_first_selection_keeps_launch_model(self, orchestrated_root, prompt):
         calls = []
 
-        def fail_selection(text):
+        def fail_selection(text, _session_id=None):
             calls.append(text)
             return None, "selection failed"
 
@@ -2230,7 +2230,7 @@ class TestInterposerSession:
     def test_routes_first_prompt_and_uses_returned_model_and_rationale(self):
         calls = []
 
-        def select(prompt):
+        def select(prompt, _session_id=None):
             calls.append(prompt)
             return (
                 codex_interposer.routing.RoutingDecision(
@@ -2256,7 +2256,7 @@ class TestInterposerSession:
         assert "Task classified as bugfix." in sess.switch_message
 
     def test_maps_selected_uc_gpt_model_and_shows_routing_notice(self):
-        def select(_prompt):
+        def select(_prompt, _session_id=None):
             return (
                 codex_interposer.routing.RoutingDecision(
                     model="system.ai.gpt-5-6-luna",
@@ -2285,7 +2285,7 @@ class TestInterposerSession:
         assert "Selected Model : gpt-5.6-luna" in (injected[1]["params"]["item"]["text"])
 
     def test_routes_first_prompt_to_oss_model(self):
-        def select(_prompt):
+        def select(_prompt, _session_id=None):
             return (
                 codex_interposer.routing.RoutingDecision(
                     model="system.ai.glm-5-2",
@@ -2312,7 +2312,7 @@ class TestInterposerSession:
         sess = codex_interposer._Session(
             None,
             log=lambda _m: None,
-            route_decision=lambda prompt: (None, "router unavailable"),
+            route_decision=lambda prompt, _session_id=None: (None, "router unavailable"),
         )
         frame = self._turn_start("gpt-start")
 
@@ -2328,7 +2328,7 @@ class TestInterposerSession:
         sess = codex_interposer._Session(
             None,
             log=lambda _m: None,
-            route_decision=lambda _p: (
+            route_decision=lambda _p, _session_id=None: (
                 codex_interposer.routing.RoutingDecision(
                     model="gpt-5.6-luna",
                     rationale="trivial",
@@ -2370,7 +2370,7 @@ class TestInterposerSession:
         include_model_list=True,
         switch_message_fn=v2._switch_message,
     ):
-        def select(_prompt):
+        def select(_prompt, _session_id=None):
             return (
                 codex_interposer.routing.RoutingDecision(
                     model=routed_model,
@@ -2925,7 +2925,7 @@ def test_interposer_restores_routed_effort_when_completion_arrives_immediately(m
     monkeypatch.setattr(
         codex_interposer,
         "_first_turn_route_decision",
-        lambda *args, **kwargs: lambda _prompt: (decision, None),
+        lambda *args, **kwargs: lambda _prompt, _session_id=None: (decision, None),
     )
 
     async def exercise():
@@ -3022,7 +3022,7 @@ def test_routing_request_uses_models_prompt_and_same_token(monkeypatch):
     logged = []
 
     def select_route(
-        workspace, token, task, route_options, *, router_name, timeout, attribution_headers
+        workspace, token, task, route_options, *, router_name, timeout, attribution_headers, **_
     ):
         captured.update(
             workspace=workspace,
@@ -3090,7 +3090,7 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
     captured = {}
 
     def select_route(
-        workspace, token, task, route_options, *, router_name, timeout, attribution_headers
+        workspace, token, task, route_options, *, router_name, timeout, attribution_headers, **_
     ):
         captured["route_options"] = list(route_options)
         return None, "not selected"

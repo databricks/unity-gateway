@@ -21,6 +21,7 @@ import re
 import tempfile
 import time
 from collections.abc import Iterable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, fields
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -238,6 +239,71 @@ def price_cache_path(directory: Path, workspace: str) -> Path:
     return directory / f"model-prices-{workspace_digest(workspace)}.json"
 
 
+def _merge_price_entries(
+    target: Path,
+    incoming: dict[str, tuple[ModelPrice | None, float]],
+    *,
+    newer_wins: bool = False,
+) -> None:
+    """Merge validated entries into a cache under its lock.
+
+    A refresh replaces each model's entry; with ``newer_wins`` (the copy path)
+    an entry replaces the target's only when its fetch time is newer. The
+    target is read inside the lock, so a concurrent writer's entries survive
+    the replace. Errors propagate so a late refresh still reports failure.
+    """
+    with target.with_name(f"{target.name}.lock").open("a") as lock:
+        acquire_exclusive_file_lock(lock, timeout=5)
+        try:
+            merged = _read_price_entries(target, now=time.time())
+            for model, entry in incoming.items():
+                if not newer_wins:
+                    merged[model] = entry
+                    continue
+                existing = merged.get(model)
+                if existing is None or entry[1] > existing[1]:
+                    merged[model] = entry
+            payload = {
+                "version": _PRICE_CACHE_VERSION,
+                "models": {
+                    model: {
+                        **(_dump_price(price) if price is not None else {"unpriced": True}),
+                        "fetched_at": fetched_at,
+                    }
+                    for model, (price, fetched_at) in merged.items()
+                },
+            }
+            fd, temporary = tempfile.mkstemp(
+                dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(payload, handle, separators=(",", ":"))
+                os.replace(temporary, target)
+            except BaseException:
+                Path(temporary).unlink(missing_ok=True)
+                raise
+        finally:
+            release_file_lock(lock)
+
+
+def copy_fresh_price_entries(source: Path, target: Path) -> None:
+    """Copy another cache's fresh entries into this one, keeping the newer
+    fetch time per model so stale source entries never overwrite fresh target
+    rates.
+
+    Reading goes through the same validated entries every consumer uses, and
+    writing through the one shared locked writer. A failed copy leaves the
+    target unchanged.
+    """
+    entries = _read_price_entries(source, now=time.time())
+    if not entries:
+        return
+    with suppress(OSError, RuntimeError, ValueError):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _merge_price_entries(target, entries, newer_wins=True)
+
+
 def write_price_cache(
     path: Path,
     prices: Mapping[str, ModelPrice],
@@ -253,38 +319,12 @@ def write_price_cache(
     """
     if create_parent:
         path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_name(f"{path.name}.lock").open("a") as lock:
-        acquire_exclusive_file_lock(lock, timeout=5)
-        try:
-            fetched_at = time.time() if now is None else now
-            merged = _read_price_entries(path, now=fetched_at)
-            for model in refreshed_models:
-                merged[model_key(model)] = (None, fetched_at)
-            merged.update(
-                {model_key(model): (price, fetched_at) for model, price in prices.items()}
-            )
-            payload = {
-                "version": _PRICE_CACHE_VERSION,
-                "models": {
-                    model: {
-                        **(_dump_price(price) if price is not None else {"unpriced": True}),
-                        "fetched_at": timestamp,
-                    }
-                    for model, (price, timestamp) in merged.items()
-                },
-            }
-            fd, temporary = tempfile.mkstemp(
-                dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
-            )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump(payload, handle, separators=(",", ":"))
-                os.replace(temporary, path)
-            except BaseException:
-                Path(temporary).unlink(missing_ok=True)
-                raise
-        finally:
-            release_file_lock(lock)
+    fetched_at = time.time() if now is None else now
+    entries: dict[str, tuple[ModelPrice | None, float]] = {
+        model_key(model): (None, fetched_at) for model in refreshed_models
+    }
+    entries.update({model_key(model): (price, fetched_at) for model, price in prices.items()})
+    _merge_price_entries(path, entries)
 
 
 def _read_price_entries(path: Path, *, now: float) -> dict[str, tuple[ModelPrice | None, float]]:

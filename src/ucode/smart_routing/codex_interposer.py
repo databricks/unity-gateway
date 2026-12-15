@@ -16,8 +16,9 @@ from typing import Any
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
-from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
+from ucode.constants import AGENT_CODEX, CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
 from ucode.smart_routing import codex_routing, codex_savings, routing, session_env
+from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.codex_auto import CodexAutoPicker
 from ucode.smart_routing.codex_feedback import (
     CodexFeedbackInput,
@@ -35,7 +36,8 @@ TURN_STEER = "turn/steer"
 TURN_STARTED = "turn/started"
 TURN_COMPLETED = "turn/completed"
 
-RouteDecisionFn = Callable[[str], tuple[routing.RoutingDecision | None, str | None]]
+# Called with the first turn's prompt and its thread id.
+RouteDecisionFn = Callable[[str, str | None], tuple[routing.RoutingDecision | None, str | None]]
 SwitchMessageFn = Callable[[str, str, str | None], str]
 TokenProvider = Callable[[], str]
 
@@ -192,7 +194,10 @@ class _Session:
             if prompt is None:
                 no_prompt = True
             else:
-                route = self.route_decision(prompt)
+                thread_id = params.get("threadId")
+                route = self.route_decision(
+                    prompt, thread_id if isinstance(thread_id, str) else None
+                )
                 from ucode.smart_routing import orchestrator
 
                 orchestrator.record_codex_first_prompt_decision(
@@ -689,19 +694,26 @@ def _first_turn_route_decision(
 ) -> RouteDecisionFn:
     """Route the first human turn, attaching the policy layer when a preset enabled it."""
 
-    def route_decision(prompt: str):
+    def route_decision(prompt: str, session_id: str | None = None):
         try:
             token = token_provider()
         except RuntimeError as exc:
             return None, f"could not refresh workspace auth: {exc}"
+        # The first turn's own thread resolves its attachments; there is no
+        # parent session to inherit items from.
+        attachments, timeout = routing_payload_within(
+            codex_routing.REQUEST_TIMEOUT_S, prompt, session_id, agent=AGENT_CODEX
+        )
         return codex_routing.request_routing_decision(
             workspace,
             token,
             prompt,
             available_models,
+            timeout=timeout,
             log=log,
             policy_version=routing.configured_policy_version(),
             latest_user_instruction=prompt,
+            attachment_context=attachments,
             **({"provider": provider} if provider else {}),
         )
 
