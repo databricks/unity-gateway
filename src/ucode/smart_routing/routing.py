@@ -70,23 +70,32 @@ def nearest_effort(effort: str, supported: tuple[str, ...]) -> str | None:
     return at_or_below[-1] if at_or_below else ranked[0][1]
 
 
-def routed_effort_level(effort: str | None, model: str, *, read_catalog: bool = True) -> str | None:
+def routed_effort_level(
+    effort: str | None,
+    model: str,
+    *,
+    read_catalog: bool = True,
+    claude_route: bool = False,
+) -> str | None:
     """The routed level the selected model takes, or None when it accepts none.
 
     The model's levels come from its catalog entry (skipped for ``read_catalog``
     false — the Claude route must not read Codex's catalog, which lists claude
     models with none), else the hosted-model table, else family defaults: gateway
     GPT models take ``low``, ``medium`` and ``high``, and a claude model on the
-    Claude route any level Claude's Agent input accepts. Any other model gets
-    none: a custom UC service or Foundry name establishes no model, even when it
-    fronts Claude. A level the model lacks clamps to the nearest one by rank.
+    Claude route (``claude_route``) the same three, so a routed ``xhigh`` or
+    ``max`` clamps to ``high``. Any other model gets none: a custom UC service or
+    Foundry name establishes no model, even when it fronts Claude. A level the
+    model lacks clamps to the nearest one by rank.
     """
     if effort is None:
         return None
-    return nearest_effort(effort, _model_effort_levels(model, read_catalog=read_catalog))
+    return nearest_effort(
+        effort, _model_effort_levels(model, read_catalog=read_catalog, claude_route=claude_route)
+    )
 
 
-def _model_effort_levels(model: str, *, read_catalog: bool) -> tuple[str, ...]:
+def _model_effort_levels(model: str, *, read_catalog: bool, claude_route: bool) -> tuple[str, ...]:
     """Levels the model accepts, from its catalog entry, the hosted table, or family."""
     # Claude Code names routed models by their gateway alias with a context suffix.
     model = unwrap_anthropic_gateway_model(model).removesuffix("[1m]")
@@ -99,14 +108,13 @@ def _model_effort_levels(model: str, *, read_catalog: bool) -> tuple[str, ...]:
         return levels
     key = codex_model_key(model)
     # Gateway GPT models take Codex's three fallback levels, so a routed `xhigh` or
-    # `max` clamps to `high`. A claude model on the Claude route instead passes any
-    # level Claude's Agent input accepts unchanged — Claude owns model-specific
-    # effort capabilities and defaults (AGENTS.md), so Claude Code caps the child —
-    # and the Codex route keeps giving an unlisted claude model no effort.
+    # `max` clamps to `high`. A claude model on the Claude route takes the same
+    # three — Claude Code's routed spawns are only proven on `low`, `medium` and
+    # `high` — and the Codex route keeps giving an unlisted claude model no effort.
     if key.startswith("gpt-") and not key.startswith(PRE_REASONING_GPT_PREFIXES):
         return GPT_FALLBACK_EFFORTS
-    if key.startswith("claude-") and not read_catalog:
-        return CLAUDE_EFFORT_LEVELS
+    if key.startswith("claude-") and claude_route:
+        return GPT_FALLBACK_EFFORTS
     return ()
 
 

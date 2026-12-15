@@ -965,13 +965,13 @@ test('optional effort is validated independently of the routing detail', { optio
   await ui.press({ key: 'd1' });
   let tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Recorded prompt preview');
-  expect(tree).not.toContain('Routed Request:');
+  expect(tree).not.toContain('Requested Effort:');
   await ui.press({ key: 'back' });
   effort = 'turbo';
   await ui.press({ key: 'd1' });
   tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Recorded prompt preview');
-  expect(tree).not.toContain('Routed Request:');
+  expect(tree).not.toContain('Requested Effort:');
   await ui.unmount();
 });
 
@@ -996,16 +996,17 @@ test('decision detail reports the routed effort requested on the spawn', { optio
     provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
     permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
   });
-  // The router proposed `max` and the spawn carried a native `low`; the record the
-  // mod reads carries the gated level, which replaces the native one. The receipt
-  // records the level as requested on the spawn, and the decision detail renders
-  // it as a request — a definition may override it on the child unseen.
-  expect(receipts.some(r => r.path === '/labels/session-one/effort-t1.json' && JSON.parse(r.text).effort === 'high' && JSON.parse(r.text).requested === true && JSON.parse(r.text).routed === true)).toBe(true);
+  // The router proposes `max`, the spawn carries a native `low`, and the mocked
+  // decision log carries a `max` proposal; the record the mod reads carries the
+  // gated `high`, which replaces the native one. The receipt records that level
+  // and the decision detail renders it as requested — a definition may override it
+  // on the child unseen.
+  expect(receipts.some(r => r.path === '/labels/session-one/effort-t1.json' && JSON.parse(r.text).effort === 'high' && JSON.parse(r.text).routed === true)).toBe(true);
   await $.command.run(command);
   const ui = await $.ui.mount(pane);
   await ui.press({ key: 'd1' });
   const tree = JSON.stringify(await ui.drawn());
-  expect(tree).toContain('Routed Request:');
+  expect(tree).toContain('Requested Effort:');
   expect(tree).not.toContain('Routed Effort:');
   expect(tree).toContain('high');
   expect(tree).not.toContain('"max"');
@@ -1029,14 +1030,14 @@ test('decision detail uses a saved spawn effort after session restore', { option
   await ui.press({ key: 'd1' });
   const tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Effort:');
-  expect(tree).not.toContain('Routed Request:');
+  expect(tree).not.toContain('Requested Effort:');
   expect(tree).toContain('low');
   expect(tree).not.toContain('"high"');
   await ui.press({ key: 'back' });
   routed = true;
   await ui.press({ key: 'd1' });
   const routedTree = JSON.stringify(await ui.drawn());
-  expect(routedTree).toContain('Routed Request:');
+  expect(routedTree).toContain('Requested Effort:');
   expect(routedTree).toContain('low');
   await ui.unmount();
 });
@@ -1053,7 +1054,7 @@ test('a proposed effort without a spawn receipt is not presented as applied', { 
   await ui.press({ key: 'd1' });
   const tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Recorded prompt preview');
-  expect(tree).not.toContain('Routed Request:');
+  expect(tree).not.toContain('Requested Effort:');
   await ui.unmount();
 });
 
@@ -1085,7 +1086,7 @@ test('a receipt from another session cannot supply a decision effort', { options
   await ui.press({ key: 'd1' });
   const tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Recorded prompt preview');
-  expect(tree).not.toContain('Routed Request:');
+  expect(tree).not.toContain('Requested Effort:');
   await ui.unmount();
 });
 

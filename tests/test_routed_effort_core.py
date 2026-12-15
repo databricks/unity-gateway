@@ -35,9 +35,8 @@ def test_explicit_spawn_effort_wins(field):
 @pytest.mark.parametrize(
     ("model", "effort", "expected"),
     [
-        # The four routed review targets: gateway GPT models take the fallback
-        # levels, so `max` clamps to `high`; a claude model passes any level
-        # Claude's Agent input accepts, and Claude Code caps the child.
+        # The four routed review targets take the three fallback levels on the
+        # Claude route, so `max` clamps to `high`.
         ("gpt-6-luna", "high", "high"),
         ("gpt-6-luna", "max", "high"),
         ("gpt-6-1-terra", "high", "high"),
@@ -45,7 +44,7 @@ def test_explicit_spawn_effort_wins(field):
         ("gpt-6-2-sol", "high", "high"),
         ("gpt-6-2-sol", "max", "high"),
         ("claude-haiku-5-5", "high", "high"),
-        ("claude-haiku-5-5", "max", "max"),
+        ("claude-haiku-5-5", "max", "high"),
         # A custom UC service establishes no model, even one fronting Claude.
         ("custom.schema.claude-haiku-5-5", "high", None),
         # Clamping is by rank, never by catalog order: `xhigh` on a high-only
@@ -54,8 +53,11 @@ def test_explicit_spawn_effort_wins(field):
     ],
 )
 def test_routed_effort_gates_against_the_selected_model(model, effort, expected):
-    # The Claude route reads no catalog, so these are its family defaults.
-    assert routing.routed_effort_level(effort, model, read_catalog=False) == expected
+    # The Claude route reads no catalog and takes the claude family default.
+    assert (
+        routing.routed_effort_level(effort, model, read_catalog=False, claude_route=True)
+        == expected
+    )
 
 
 def test_codex_route_leaves_unlisted_claude_models_without_effort():
@@ -161,14 +163,17 @@ def test_claude_route_record_carries_the_gated_effort(monkeypatch, model, effort
         ("system.ai.gpt-6-1-terra", "high", "high"),
         ("system.ai.gpt-6-1-terra", "max", "high"),
         ("system.ai.claude-opus-5-5", "high", "high"),
-        ("system.ai.claude-opus-5-5", "max", "max"),
-        ("system.ai.claude-haiku-5-5", "max", "max"),
+        ("system.ai.claude-opus-5-5", "max", "high"),
+        ("system.ai.claude-haiku-5-5", "max", "high"),
     ],
 )
 def test_claude_route_gates_the_gateway_alias_claude_code_routes(model, effort, expected):
     # Claude Code routes by the gateway alias with its [1m] context suffix.
     alias = routing.encode_anthropic_gateway_model(model) + "[1m]"
-    assert routing.routed_effort_level(effort, alias, read_catalog=False) == expected
+    assert (
+        routing.routed_effort_level(effort, alias, read_catalog=False, claude_route=True)
+        == expected
+    )
 
 
 def test_claude_route_skips_the_codex_catalog(session_routing_catalog, monkeypatch):

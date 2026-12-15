@@ -211,12 +211,11 @@ class TestClaudeSubagentEffort:
         output = self._route(monkeypatch, "high", {"prompt": "task"}, hook_output=False)
         assert output["effort"] == "high"
 
-    def test_routed_max_reaches_the_spawn(self, monkeypatch):
-        # Claude owns model-specific effort capabilities and defaults (AGENTS.md),
-        # so the record passes the level Claude's Agent input accepts and Claude
-        # Code caps the child.
+    def test_routed_max_clamps_to_high_on_claude(self, monkeypatch):
+        # Claude Code's routed spawns are only proven on low, medium and high, so
+        # the record carries the clamped level the mod forwards.
         output = self._route(monkeypatch, "max", {"prompt": "task"}, hook_output=False)
-        assert output["effort"] == "max"
+        assert output["effort"] == "high"
 
     def test_plain_output_without_effort_is_unchanged(self, monkeypatch):
         output = self._route(monkeypatch, None, {"prompt": "task"}, hook_output=False)

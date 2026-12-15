@@ -967,9 +967,9 @@ that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 `subagent_orch_savings_v0_blind_subagent_model` preserves blinded subagent routing
 and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. Its revision
 `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` adds routed
-reasoning effort. On the Claude route, a Claude model's level is forwarded and
-capped by Claude Code, GPT and hosted models clamp to their listed levels, and
-custom endpoints get none. On the Codex route, the Codex catalog levels apply
+reasoning effort. On the Claude route, Claude models clamp to `low`, `medium` and
+`high`, GPT and hosted models clamp to their listed levels, and custom endpoints
+get none. On the Codex route, the Codex catalog levels apply
 first, an unlisted Claude model gets none, and catalog-listed model services keep
 their levels. Unlisted gateway GPT models get `low`, `medium` and `high` on both
 routes. Pre-reasoning `gpt-3` and `gpt-4` models get no routed level.

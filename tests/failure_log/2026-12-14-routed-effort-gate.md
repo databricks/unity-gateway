@@ -6,8 +6,8 @@
 Earlier routed-effort tests pinned the level being dropped at the route, the mod
 statically clamping `max` to `high`, inherited parent effort blocking the routed
 level, and a Codex dependency for level lookup. The router record now gates the
-level against the selected model's levels — any level Claude's Agent input accepts
-for Claude models, since Claude owns model-specific effort capabilities and
-defaults; low, medium and high for gateway GPT models; the hosted table for GLM,
+level against the selected model's levels — low, medium and high for Claude and
+gateway GPT models, Claude Code's routed spawns being proven only there; the
+hosted table for GLM,
 Kimi and DeepSeek; none for anything else — and the Claude route reads no Codex
 catalog. An explicit call effort wins.

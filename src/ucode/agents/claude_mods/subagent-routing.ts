@@ -814,7 +814,7 @@ export const registerSubagentRouting = (
           const root = routedDisplays.root ??= await $.env.get('UCODE_AGENT_LABELS_DIR')
           if (root) await $.fs.write(effortReceiptPath(root, sessionId, e.tool_use_id), JSON.stringify({
             session_id: sessionId, tool_use_id: e.tool_use_id, effort: route.spawned.effort,
-            requested: true, routed: true,
+            routed: true,
           }))
         } catch {
           $.ui.log('Could not save the subagent effort receipt.', { to: 'debug' })

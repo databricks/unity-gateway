@@ -1189,7 +1189,10 @@ def _route_claude_subagent(
             decision=replace(
                 route.decision,
                 reasoning_effort=routing.routed_effort_level(
-                    route.decision.reasoning_effort, route.routed_model, read_catalog=False
+                    route.decision.reasoning_effort,
+                    route.routed_model,
+                    read_catalog=False,
+                    claude_route=True,
                 ),
             ),
         )

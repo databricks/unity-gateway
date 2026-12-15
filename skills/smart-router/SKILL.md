@@ -126,9 +126,9 @@ For Claude launches with `ENABLE_SMART_ROUTING_SAVINGS=1`, off/on also disables/
 savings tracking and its usage pane. The savings presets are
 `subagent_orch_savings_v0_blind_subagent_model` for blinded subagent routing with orchestration,
 `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` for the same with the routed
-reasoning effort (the router proposes only `high` or `max`. On the Claude route, a Claude
-model's level is forwarded and capped by Claude Code, GPT and hosted models clamp to their
-listed levels, and custom endpoints get none; on the Codex route, the Codex catalog levels
+reasoning effort (the router proposes only `high` or `max`. On the Claude route, Claude
+models clamp to `low`, `medium` and `high`, GPT and hosted models clamp to their listed
+levels, and custom endpoints get none; on the Codex route, the Codex catalog levels
 apply first, an unlisted Claude model gets none, and catalog-listed model services keep their
 levels. Unlisted gateway GPT models get `low`, `medium` and `high` on both routes, and
 pre-reasoning `gpt-3` and `gpt-4` models get no routed level. Claude's legacy hook records the
