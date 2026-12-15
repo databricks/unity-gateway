@@ -5121,12 +5121,17 @@ def _launch_tool(
             provider = None
         codex_catalog_models = None
         codex_catalog_arg = []
-        if tool == AGENT_CODEX:
-            catalog_path, codex_catalog_models, codex_catalog_arg, ctx.args = (
-                codex_agent.caller_catalog_args(
-                    ctx.args, use_catalog=managed is None and not provider and not parent_schema
-                )
+        caller_owns_ug_catalog = False
+        catalog_disables_code_mode = False
+        if tool == AGENT_CODEX and (not provider or managed is not None):
+            caller_catalog = codex_agent.caller_catalog_args(
+                ctx.args, use_catalog=managed is None and not provider and not parent_schema
             )
+            codex_catalog_models = caller_catalog.models
+            codex_catalog_arg = caller_catalog.arg
+            ctx.args = caller_catalog.tool_args
+            caller_owns_ug_catalog = caller_catalog.owns_ug_catalog
+            catalog_disables_code_mode = caller_catalog.disables_code_mode
         # Managed smart routing overrides individual routing env vars, but not the flag or a known
         # version. Its version is applied right before launch, after the launch options below.
         managed_smart_routing_applies = (
@@ -5544,12 +5549,6 @@ def _launch_tool(
             if not ok and not codex_catalog_models:
                 detail = _availability_failure_detail(tool, state)
                 raise RuntimeError(f"Codex is not available on this workspace.{detail}")
-        caller_owns_ug_catalog = bool(
-            codex_catalog_models
-            and catalog_path
-            and Path(catalog_path).expanduser().resolve()
-            == codex_agent.CODEX_MODEL_CATALOG_PATH.resolve()
-        )
         with (
             managed_files.managed_write_batch([TOOL_SPECS[tool]["display"]])
             if first_codex_launch
@@ -5668,6 +5667,7 @@ def _launch_tool(
                 launch_options,
                 codex_catalog_models=codex_catalog_models,
                 codex_catalog_arg=codex_catalog_arg,
+                codex_catalog_disables_code_mode=catalog_disables_code_mode,
             )
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
         with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):

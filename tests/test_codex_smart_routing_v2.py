@@ -2040,6 +2040,7 @@ def test_caller_app_server_uses_catalog_default_without_rewriting(monkeypatch, t
             render_overlay=codex.render_overlay,
             available_models=["main.default.model"],
             caller_catalog_arg=catalog_arg,
+            caller_catalog_disables_code_mode=True,
         )
 
     assert launches[0][-len(tool_args) :] == tool_args

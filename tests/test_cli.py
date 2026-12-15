@@ -10556,6 +10556,19 @@ class _ModelServicesGateway:
             def do_GET(self):
                 parsed = urlsplit(self.path)
                 query = parse_qs(parsed.query)
+                if parsed.path == "/ai-gateway/codex/v1/models":
+                    gateway.requests.append(
+                        {
+                            "path": parsed.path,
+                            "provider": self.headers.get("Databricks-Model-Provider-Service"),
+                        }
+                    )
+                    body = json.dumps({"models": [{"slug": "provider-model"}]}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 kind = "listing" if "parent" in query else "probe"
                 gateway.requests.append(
                     {
@@ -11008,7 +11021,14 @@ class TestCodexCallerCatalog:
         assert 'model="main.default.model"' in launches[0]
 
     @pytest.mark.parametrize(
-        "contents", [None, "{", '{"models": []}', '{"models": [{"slug": "valid"}, null]}']
+        "contents",
+        [
+            None,
+            "{",
+            '{"models": []}',
+            '{"models": [{"slug": "valid"}, null]}',
+            '{"models": [], "n": ' + "1" * 5000 + "}",
+        ],
     )
     def test_invalid_catalog_falls_back_to_discovery(
         self, gateways, monkeypatch, tmp_path, contents
@@ -11025,9 +11045,9 @@ class TestCodexCallerCatalog:
         assert len(gateway.probes()) == 1
         assert len(gateway.requests) >= 2
         assert not any("model_catalog_json=" in arg for arg in launches[0])
-        assert "Ignoring the Codex model catalog" in result.output
+        assert "Ignoring the Codex model catalog because it is invalid" in result.output
 
-    @pytest.mark.parametrize("form", ["-c", "-cattached", "--config", "--config="])
+    @pytest.mark.parametrize("form", ["-c", "-cattached", "-c=", "--config", "--config="])
     def test_last_catalog_override_wins(self, gateways, monkeypatch, tmp_path, form):
         gateway = gateways()
         launches = self._setup(gateway, monkeypatch, tmp_path)
@@ -11075,7 +11095,7 @@ class TestCodexCallerCatalog:
         assert launches[0][-1] == f"model_catalog_json={catalog}"
         assert gateway.requests == []
 
-    @pytest.mark.parametrize("source", ["managed", "machine", "provider", "location"])
+    @pytest.mark.parametrize("source", ["managed", "managed-provider", "machine", "location"])
     @pytest.mark.parametrize("config_flag", ["-c", "-cattached"])
     def test_source_takes_precedence_over_caller_catalog(
         self, gateways, monkeypatch, tmp_path, source, config_flag
@@ -11085,23 +11105,24 @@ class TestCodexCallerCatalog:
         catalog = tmp_path / "catalog.json"
         catalog.write_text(json.dumps({"models": [{"slug": "caller-model"}]}))
         source_args = []
-        if source == "managed":
-            managed = {
-                "enabled_agents": {"codex": {"model_config": {"default_model": "admin-model"}}}
-            }
+        if source in {"managed", "managed-provider"}:
+            model_config = (
+                {"model_provider_service": "main.default.provider"}
+                if source == "managed-provider"
+                else {"default_model": "admin-model"}
+            )
+            managed = {"enabled_agents": {"codex": {"model_config": model_config}}}
             monkeypatch.setattr(
                 cli_mod, "_fetch_managed_config", lambda *_a, **_k: (managed, False)
+            )
+            monkeypatch.setattr(
+                cli_mod, "resolve_provider_models", lambda *_a, **_k: (None, None, False)
             )
         elif source == "machine":
             managed_path = tmp_path / "managed.toml"
             managed_path.write_text('model_catalog_json = "/admin/catalog.json"\n')
             monkeypatch.setattr(
                 cli_mod.codex_agent, "codex_managed_config_path", lambda: managed_path
-            )
-        elif source == "provider":
-            source_args = ["--provider", "main.default.provider"]
-            monkeypatch.setattr(
-                cli_mod, "resolve_provider_models", lambda *_a, **_k: (None, None, False)
             )
         else:
             source_args = ["--model-location", "main.default"]
@@ -11117,6 +11138,30 @@ class TestCodexCallerCatalog:
         assert result.exit_code == 0, result.output
         assert not any("model_catalog_json=" in arg for arg in launched[0][0][2])
         assert launched[0][1]["options"].codex_catalog_models is None
+        assert "another model source takes precedence" in " ".join(result.output.split())
+
+    def test_provider_launch_preserves_caller_catalog_after_discovery(
+        self, gateways, monkeypatch, tmp_path
+    ):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            cli_mod, "resolve_provider_models", lambda *_a, **_k: (None, None, False)
+        )
+        monkeypatch.setattr(cli_mod.codex_agent, "validate_codex_catalog", lambda *_a: None)
+        catalog = tmp_path / "caller.json"
+        catalog.write_text(json.dumps({"models": [{"slug": "caller-model"}]}))
+        args = ["-c", f"model_catalog_json={catalog}"]
+
+        result = runner.invoke(app, ["codex", "--provider", "main.default.provider", "--", *args])
+
+        assert result.exit_code == 0, result.output
+        assert {
+            "path": "/ai-gateway/codex/v1/models",
+            "provider": "main.default.provider",
+        } in gateway.requests
+        assert launches[0][-2:] == args
+        assert sum("model_catalog_json=" in arg for arg in launches[0]) == 2
 
     @pytest.mark.parametrize("attached", [False, True])
     def test_routing_receives_catalog_models_instead_of_saved_models(
@@ -11127,7 +11172,12 @@ class TestCodexCallerCatalog:
         catalog = tmp_path / "catalog.json"
         catalog.write_text(
             json.dumps(
-                {"models": [{"slug": "main.default.first"}, {"slug": "main.default.second"}]}
+                {
+                    "models": [
+                        {"slug": "main.default.first", "multi_agent_tools_in_code_mode": False},
+                        {"slug": "main.default.second"},
+                    ]
+                }
             )
         )
         captured = []
@@ -11146,6 +11196,7 @@ class TestCodexCallerCatalog:
         assert gateway.requests == []
         assert captured[0]["available_models"] == ["main.default.first", "main.default.second"]
         assert captured[0]["caller_catalog_arg"] == args
+        assert captured[0]["caller_catalog_disables_code_mode"] is True
         assert captured[0]["start_model"] == "main.default.first"
 
 

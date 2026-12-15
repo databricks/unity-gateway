@@ -2240,8 +2240,9 @@ def launch_codex(
     available_models: list[str] | None = None,
     configured_model: str | None = None,
     caller_catalog_arg: list[str] | None = None,
+    caller_catalog_disables_code_mode: bool = False,
 ) -> NoReturn:
-    from ucode.agents.args import codex_config_arg, explicit_model_arg_value, has_explicit_model_arg
+    from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
 
     workspace = state.get("workspace")
     if not workspace:
@@ -2339,17 +2340,11 @@ def launch_codex(
     )
     if caller_catalog_arg:
         overlay.pop("model_catalog_json", None)
-        catalog_path, _ = codex_config_arg(caller_catalog_arg, "model_catalog_json")
-        if catalog_path:
-            rows = read_json_safe(Path(catalog_path).expanduser()).get("models", [])
-            if isinstance(rows, list) and any(
-                isinstance(row, dict) and row.get("multi_agent_tools_in_code_mode") is False
-                for row in rows
-            ):
-                print_warning(
-                    "Some supplied Codex models disable code-mode collaboration; encrypted "
-                    "subagent assignments will keep their requested model."
-                )
+        if caller_catalog_disables_code_mode:
+            print_warning(
+                "Some supplied Codex models disable code-mode collaboration; encrypted "
+                "subagent assignments will keep their requested model."
+            )
     else:
         try:
             catalog_path = overlay.get("model_catalog_json") or custom_catalog_path()
