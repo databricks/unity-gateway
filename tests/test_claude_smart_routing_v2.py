@@ -5349,6 +5349,7 @@ def test_refresh_past_its_deadline_writes_the_stamp(monkeypatch, tmp_path):
         return [], None
 
     monkeypatch.setattr(v2, "fetch_endpoint_rates", hanging_fetch)
+    started_before = set(threading.enumerate())
     try:
         v2._start_savings_price_refresh(
             "workspace.example",
@@ -5362,7 +5363,7 @@ def test_refresh_past_its_deadline_writes_the_stamp(monkeypatch, tmp_path):
     finally:
         release.set()
         # Let the refresh finish before monkeypatch undoes its patches.
-        for thread in threading.enumerate():
+        for thread in set(threading.enumerate()) - started_before:
             if thread.name == "ug-savings-prices":
                 thread.join(5)
 
@@ -5381,6 +5382,7 @@ def test_answered_refresh_past_its_deadline_does_not_write_the_stamp(monkeypatch
         return original_copy(source, target)
 
     monkeypatch.setattr(v2.pricing, "copy_fresh_price_entries", slow_copy)
+    started_before = set(threading.enumerate())
     try:
         v2._start_savings_price_refresh(
             "workspace.example",
@@ -5393,7 +5395,7 @@ def test_answered_refresh_past_its_deadline_does_not_write_the_stamp(monkeypatch
         assert not persistent.with_suffix(".refresh-failed").exists()
     finally:
         release.set()
-        for thread in threading.enumerate():
+        for thread in set(threading.enumerate()) - started_before:
             if thread.name == "ug-savings-prices":
                 thread.join(5)
 
@@ -5412,6 +5414,7 @@ def test_answered_refresh_with_a_slow_session_write_does_not_write_the_stamp(mon
         return original_write(*args, **kwargs)
 
     monkeypatch.setattr(v2.pricing, "write_price_cache", slow_write)
+    started_before = set(threading.enumerate())
     try:
         v2._start_savings_price_refresh(
             "workspace.example",
@@ -5424,12 +5427,12 @@ def test_answered_refresh_with_a_slow_session_write_does_not_write_the_stamp(mon
         assert not persistent.with_suffix(".refresh-failed").exists()
     finally:
         release.set()
-        for thread in threading.enumerate():
+        for thread in set(threading.enumerate()) - started_before:
             if thread.name == "ug-savings-prices":
                 thread.join(5)
 
 
-def test_seeded_launch_still_refreshes_every_service(monkeypatch, tmp_path):
+def test_partly_seeded_launch_waits(monkeypatch, tmp_path):
     """A partly seeded launch waits; a fully seeded one skips the wait."""
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     monkeypatch.setattr(v2, "_prompt_route_launch", lambda _agent: True)

@@ -660,12 +660,27 @@ def _refresh_failed_recently(persistent: Path) -> bool:
     minutes of it skips the wait, so a failing rates API does not add its
     bound to every launch.
     """
-    stamp = persistent.with_suffix(".refresh-failed")
     try:
         # A future stamp (clock skew) must not suppress the wait.
-        return 0 <= time.time() - stamp.stat().st_mtime < _PRICE_REFRESH_FAILURE_SKIP_S
+        age = time.time() - _refresh_failed_stamp(persistent).stat().st_mtime
+        return 0 <= age < _PRICE_REFRESH_FAILURE_SKIP_S
     except OSError:
         return False
+
+
+def _refresh_failed_stamp(persistent: Path) -> Path:
+    return persistent.with_suffix(".refresh-failed")
+
+
+def _mark_refresh_failed(persistent: Path) -> None:
+    with suppress(OSError):
+        persistent.parent.mkdir(parents=True, exist_ok=True)
+        _refresh_failed_stamp(persistent).touch()
+
+
+def _clear_refresh_failed(persistent: Path) -> None:
+    with suppress(OSError):
+        _refresh_failed_stamp(persistent).unlink(missing_ok=True)
 
 
 def _start_savings_price_refresh(
@@ -696,8 +711,7 @@ def _start_savings_price_refresh(
             with stamp_lock:
                 answered.set()
                 if persistent_cache is not None:
-                    with suppress(OSError):
-                        persistent_cache.with_suffix(".refresh-failed").unlink(missing_ok=True)
+                    _clear_refresh_failed(persistent_cache)
 
         def refresh():
             refreshed = _refresh_savings_prices(
@@ -710,9 +724,7 @@ def _start_savings_price_refresh(
             )
             if persistent_cache is not None and refreshed is RefreshResult.API_FAILED:
                 # A recent failure means the next launch skips the wait.
-                with suppress(OSError):
-                    persistent_cache.parent.mkdir(parents=True, exist_ok=True)
-                    persistent_cache.with_suffix(".refresh-failed").touch()
+                _mark_refresh_failed(persistent_cache)
                 return
             if persistent_cache is not None and refreshed is RefreshResult.WROTE:
                 # Later launches of this workspace start warm: copy this
@@ -739,9 +751,7 @@ def _start_savings_price_refresh(
                 # completes clears the stamp.
                 with stamp_lock:
                     if not answered.is_set():
-                        with suppress(OSError):
-                            persistent_cache.parent.mkdir(parents=True, exist_ok=True)
-                            persistent_cache.with_suffix(".refresh-failed").touch()
+                        _mark_refresh_failed(persistent_cache)
             metrics.record(
                 metrics.SAVINGS_PRICE_REFRESH_DURATION_MS,
                 round((time.monotonic() - waited) * 1000, 1),
