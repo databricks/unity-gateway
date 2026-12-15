@@ -932,7 +932,9 @@ See the [Smart Router feedback coverage](../README.md) for bypass behavior and c
 
 Native routing-off component tests cover session/command binding,
 prepare/commit correlation, saved controls, duplicate events, collection failures,
-and preserved manual-picker behavior. The native Claude/real CLI cases also check
+and preserved manual-picker behavior. Native Claude cases check overlapping
+marked/unmarked off commands in both orders and a later independent transition.
+The native Claude/real CLI cases also check
 the subprocess-only prompt exemption in direct and Omni launches.
 
 Live acceptance requires an approved session running the matching UG and Isaac

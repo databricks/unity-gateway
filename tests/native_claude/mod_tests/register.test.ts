@@ -4,6 +4,7 @@ import { mergeExtraBody } from '../hooks/extra-body.ts';
 import { parseSmartRouterCommand, type RoutingOffObservation } from '../hooks/isaac-feedback.ts';
 import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
 import { cliOffReplies, observationContract } from './observation-contract.ts';
+import { ROUTING_CONTROL_KEYS } from '../hooks/constants.ts';
 import { formatElapsed, helperSummary } from '../hooks/smart-routing-status.ts';
 
 const CALLER_BODY = '{"caller_field":"keep"}';
@@ -616,6 +617,26 @@ test('concurrent off commits only the changed transition', { options: WITH_ISAAC
   expect(observations).toHaveLength(1);
 });
 
+for (const mode of ['direct', 'omni']) {
+  for (const commands of [['off', 'off --feedback-collected'], ['off --feedback-collected', 'off']]) {
+    test(`concurrent ${commands.join(' then ')} in ${mode} preserves the feedback marker`, { options: WITH_ISAAC }, async ($, on) => {
+      const { env, observations, panes } = feedbackSession(on, { environment: { ISAAC_LAUNCH_MODE: mode } });
+      const replies = await Promise.all(commands.map(args => $.command.run({ command: 'smart-router', args })));
+      expect(replies.map(reply => reply.text)).toEqual(['Smart Router is off', 'Smart Router is off']);
+      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+      expect(panes).toEqual([]);
+      const reports = mode === 'omni' ? 0 : 1;
+      expect(observations).toHaveLength(reports);
+
+      // A marker for the completed transition must not suppress a later one.
+      await $.command.run({ command: 'smart-router', args: 'on' });
+      await $.command.run({ command: 'smart-router', args: 'off' });
+      expect(observations).toHaveLength(reports + 1);
+      expect(new Set(observations.map(item => item.payload.feedback_id)).size).toBe(reports + 1);
+    });
+  }
+}
+
 test('an external off between preparation and the CLI write is not confirmed', { options: WITH_ISAAC }, async ($, on) => {
   const { env, observations, handoffs } = feedbackSession(on, { offAlreadyChanged: true });
   expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
@@ -625,19 +646,15 @@ test('an external off between preparation and the CLI write is not confirmed', {
 });
 
 test('off freezes routing context before clearing the environment', { options: WITH_ISAAC }, async ($, on) => {
-  const routingContext = {
-    ENABLE_SMART_ROUTING_SAVINGS: '1',
-    ENABLE_SMART_ROUTER_AUTO_MODE: '1',
-    ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1',
-    ENABLE_SMART_ROUTING_EFFORT: '1',
-    ROUTER_POLICIES_VERSION: 'router-policies-v1',
-  };
+  const routingContext = Object.fromEntries(ROUTING_CONTROL_KEYS.map(
+    key => [key, key === 'ROUTER_POLICIES_VERSION' ? 'router-policies-v1' : '1'],
+  ));
   const { env, observations } = feedbackSession(on, { environment: routingContext });
   await $.command.run({ command: 'smart-router', args: 'off' });
   expect(env.ENABLE_SMART_ROUTING_SAVINGS).toBe('0');
   expect(env.ENABLE_SMART_ROUTING_EFFORT).toBe('0');
   expect(observations).toHaveLength(1);
-  expect({ ...env, ...observations[0].env }).toMatchObject(routingContext);
+  expect(observations[0].env).toMatchObject(routingContext);
 });
 
 for (const savedRouting of ['0', '1']) {

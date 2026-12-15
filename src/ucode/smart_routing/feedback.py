@@ -125,6 +125,8 @@ def queue_routing_off_observation(
     env: Mapping[str, str],
 ) -> Callable[[], None] | None:
     """Queue the pre-switch boundary and return a nonblocking success confirmation."""
+    # Omni and SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING exempt the manual prompt.
+    # Automatic evidence still requires these gates and Isaac's collection permissions.
     if not env_bool(ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR, env) or env_bool(
         ISAAC_FEEDBACK_SAMPLING_DISABLED_ENV_VAR, env
     ):

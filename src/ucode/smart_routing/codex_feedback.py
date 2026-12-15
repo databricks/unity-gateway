@@ -322,7 +322,8 @@ class CodexSmartRouter:
                     )
                 if arguments.get("reason") is not None:
                     raise ValueError(
-                        "Automatic observations accept no reason. Use isaac feedback to send a comment. Routing is unchanged."
+                        "Automatic observations accept no reason. "
+                        "Run isaac feedback in a terminal to send a comment. Routing is unchanged."
                     )
             # Reporting can wait on the savings worker without changing router state.
             guard = (

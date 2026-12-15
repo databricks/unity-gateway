@@ -584,7 +584,7 @@ def test_native_prompt_exemptions_preserve_collection_permissions(
 ):
     import asyncio
 
-    controls, run, popen, _ = inline_feedback
+    controls, run, _, calls = inline_feedback
     monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", flag)
     monkeypatch.setenv("ISAAC_LAUNCH_MODE", mode)
     monkeypatch.setenv("SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING", skip)
@@ -606,7 +606,14 @@ def test_native_prompt_exemptions_preserve_collection_permissions(
     assert not router.pending_feedback
     assert not router.uploads
     run.assert_not_called()
-    assert popen.call_count == (4 if flag == "1" and disabled != "1" else 0)
+    stages_by_id: dict[str, list[str]] = {}
+    for args, options in calls:
+        assert "--automatic-observation" in args
+        payload = json.loads(options["input"])
+        assert payload["session_id"] == SESSION_ID
+        stages_by_id.setdefault(payload["feedback_id"], []).append(payload["stage"])
+    expected = [["prepare", "commit"], ["prepare", "commit"]]
+    assert list(stages_by_id.values()) == (expected if flag == "1" and disabled != "1" else [])
 
 
 # A fixed id keeps collection identical across pytest-xdist workers.

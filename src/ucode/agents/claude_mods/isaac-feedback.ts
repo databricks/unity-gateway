@@ -64,7 +64,7 @@ type FeedbackState = {
   routingOffPending?: () => boolean;
   paneId?: 'auto-main';
   openRoutingOff?: () => Promise<string | undefined>;
-  pendingOff?: Promise<{ text: string }>;
+  pendingOff?: { command: SmartRouterCommand; result: Promise<{ text: string }> };
 };
 
 export function createIsaacFeedbackState(): FeedbackState {
@@ -72,6 +72,7 @@ export function createIsaacFeedbackState(): FeedbackState {
 }
 
 async function feedbackEnvironment($: EngineInterface): Promise<Record<string, string>> {
+  // Claude's capability scanner requires literal names at each $.env.get call.
   const env: Record<string, string> = {
     CLAUDE_CODE_SESSION_ID: await $.session.id(),
     // A nested Claude launch can inherit another harness's identity markers.
@@ -277,8 +278,16 @@ async function turnRoutingOff(
   try {
     if (!disableRouting) throw new Error('Smart Router controls are unavailable.');
     const changed = await disableRouting([]);
-    // A concurrent off may have already replaced the session controls.
-    if (changed) observation?.confirm();
+    // A concurrent off may have replaced the controls or supplied Omni's collected marker.
+    if (changed && observation) {
+      try {
+        if (!(command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === OMNI_LAUNCH_MODE)) {
+          observation.confirm();
+        }
+      } catch {
+        // Optional capture must not change the outcome of a successful toggle.
+      }
+    }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return { text: `Could not update Smart Router. ${detail} Retry /smart-router off or restart through UG.` };
@@ -362,10 +371,13 @@ export function registerIsaacFeedback(
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
     if (command?.action !== 'off') return next(e);
-    if (state.pendingOff) return state.pendingOff;
-    state.pendingOff = turnRoutingOff($, state, isaacExecutable, command);
+    if (state.pendingOff) {
+      state.pendingOff.command.feedbackCollected ||= command.feedbackCollected;
+      return state.pendingOff.result;
+    }
+    state.pendingOff = { command, result: turnRoutingOff($, state, isaacExecutable, command) };
     try {
-      return await state.pendingOff;
+      return await state.pendingOff.result;
     } finally {
       state.pendingOff = undefined;
     }

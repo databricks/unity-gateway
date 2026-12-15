@@ -2004,7 +2004,9 @@ controlled transcript inspection and upload boundaries.
 `native_claude/mod_tests/register.test.ts` covers native off without a form,
 pending or failed collection, complete pre-off routing context, concurrent commands,
 already-off CLI replies, saved routing controls, resumed sessions, and preserved
-manual feedback. The native and Python handoffs share
+manual feedback. Overlapping marked and unmarked off commands honor Omni's
+already-collected marker in either order without suppressing a later transition.
+The context check covers every registered routing key. The native and Python handoffs share
 `fixtures/routing_off_observation.json`. The native tests consume changed and
 already-off replies from real Python CLI invocations, so a CLI reply change must
 still confirm actual transitions and suppress duplicate observations.
