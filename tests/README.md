@@ -2025,28 +2025,18 @@ monitor failure while checking model and effort preservation.
 Caller-owned tools remain untouched. These are component checks with
 controlled transcript inspection and upload boundaries.
 
-`native_claude/mod_tests/register.test.ts` covers already-off results, saved routing
-controls, resumed sessions, and preserved manual feedback. Saved-control validation covers all automatic-mode inputs and one
-valid and one invalid manual-mode input. Unbound controls prepare no evidence and can recover when bound.
-Control failures preserve the writer's intended error and permission guidance;
-warnings before the acknowledgement do not suppress capture or error guidance.
-Unreadable acknowledgements log to debug without undoing off or confirming capture.
-Raw subprocess diagnostics remain only in debug. Concurrent-command cases cover a
-direct launch ignoring the marker, an ordinary Omni duplicate, and both arrival
-orders of Omni's already-collected marker. Repeated off is inert and later transitions get new IDs.
-An off arriving after confirmation reports its own control result. The direct/Omni
-cases retain a null prior-task ID across a later prompt without a delayed capture.
-The context check covers every registered routing key, including savings, effort
-and policy. The native tests consume changed and already-off results from the real
-Python control writer, distinct from ordinary CLI command success.
+`native_claude/mod_tests/register.test.ts` covers saved controls, resumed sessions,
+manual feedback, collection gates and confirmed routing transitions. It checks
+duplicate suppression, Omni's already-collected marker, actionable control errors
+and frozen routing context.
 `native_claude/mod_tests/auto-validation.test.ts` submits the Auto feedback form
 against a failing control writer while upload is pending. It checks that Auto and
 routing remain enabled, the user gets retry guidance without an off-success reply,
 and feedback upload can still complete.
-`native_claude/test_mod.py` runs the pinned
-Claude binary with the real Python control writer in direct and Omni launch modes,
-with and without a launch prompt exemption, under quiet/narrow output. Off must update persisted/live routing
-without changing the parent session's feedback settings.
+`native_claude/test_mod.py` runs the pinned Claude binary with the real Python
+control writer for a direct launch and an Omni launch with a prompt exemption.
+Under quiet/narrow output, off must update persisted and live routing without
+changing the parent session's feedback settings.
 
 These checks make no model calls and do not establish live delivery or deployed
 analysis. Receiving-side fixture coverage belongs to Isaac's feedback pipeline.

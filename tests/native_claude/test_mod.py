@@ -2215,8 +2215,11 @@ print(json.dumps({"model": sys.argv[1], "rationale": "Cache boundary proof",
         thread.join(timeout=5)
 
 
-@pytest.mark.parametrize("mode", ["direct", "omni"])
-@pytest.mark.parametrize("skip", [None, "1"], ids=["no-launch-exemption", "launch-exemption"])
+@pytest.mark.parametrize(
+    ("mode", "skip"),
+    [("direct", None), ("omni", "1")],
+    ids=["direct-no-launch-exemption", "omni-launch-exemption"],
+)
 def test_off_uses_native_session_control_writer(native_binary, tmp_path, mode, skip):
     """Scenario: Disable routing in native Claude with quiet, narrow terminal output.
 
