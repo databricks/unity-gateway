@@ -31,12 +31,12 @@ from ucode.codex_config import (
     custom_catalog_models,
     custom_catalog_path,
     is_codex_app_server_launch,
+    managed_catalog_path,
     report_default_model,
 )
 from ucode.config_io import (
     APP_DIR,
     read_json_safe,
-    read_toml_safe,
     write_json_file,
     write_text_file,
 )
@@ -1823,15 +1823,9 @@ def _codex_routing_catalog(
 ) -> str:
     from ucode.agents.codex_catalog import prepare_codex_catalog
 
-    managed_path = codex_managed_config_path()
-    managed_catalog = None
-    if managed_path is not None:
-        reference = read_toml_safe(managed_path).get("model_catalog_json")
-        if isinstance(reference, str) and reference.strip():
-            managed_catalog = Path(reference).expanduser()
-            if not managed_catalog.is_absolute():
-                managed_catalog = managed_path.parent / managed_catalog
-            catalog_path = managed_catalog
+    managed_catalog = managed_catalog_path(codex_managed_config_path())
+    if managed_catalog is not None:
+        catalog_path = managed_catalog
     catalog = (
         read_json_safe(Path(catalog_path))
         if catalog_path

@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from ucode.codex_config import custom_catalog_path as _custom_catalog_path
 from ucode.constants import ENABLE_SMART_ROUTING_EFFORT_ENV_VAR
 from ucode.smart_routing import routing, session_env, v2
 
@@ -47,6 +48,12 @@ def test_explicit_spawn_effort_wins(field):
         ("claude-haiku-5-5", "max", "high"),
         # A custom UC service establishes no model, even one fronting Claude.
         ("custom.schema.claude-haiku-5-5", "high", None),
+        # So does an endpoint whose non-version dots name a service path.
+        ("gpt-team.schema.endpoint", "high", None),
+        ("gpt.prod.chat", "high", None),
+        ("claude-custom.prod.endpoint", "high", None),
+        # Version dots still name a gateway GPT model.
+        ("gpt-5.6-luna", "high", "high"),
         # Clamping is by rank, never by catalog order: `xhigh` on a high-only
         # hosted model becomes `high`.
         ("glm-5-2", "xhigh", "high"),
@@ -174,6 +181,51 @@ def test_claude_route_gates_the_gateway_alias_claude_code_routes(model, effort, 
         routing.routed_effort_level(effort, alias, read_catalog=False, claude_route=True)
         == expected
     )
+
+
+def test_exact_catalog_slug_wins_over_the_normalized_key(tmp_path, monkeypatch):
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(tmp_path / "env.json"))
+    # Both slugs normalize to `gpt-5-5`; only `gpt-5.5` matches exactly.
+    (tmp_path / "env.models.json").write_text(
+        json.dumps(
+            {
+                "models": [
+                    {"slug": "gpt-5-5", "supported_reasoning_levels": _levels("low")},
+                    {"slug": "gpt-5.5", "supported_reasoning_levels": _levels("low", "max")},
+                ]
+            },
+        ),
+        encoding="utf-8",
+    )
+    assert routing.codex_catalog_efforts("gpt-5.5") == ("low", "max")
+
+
+def test_relative_managed_catalog_resolves_beside_the_managed_config(tmp_path, monkeypatch):
+    import ucode.codex_config as codex_config
+
+    managed_dir = tmp_path / "managed"
+    managed_dir.mkdir()
+    managed = managed_dir / "managed_config.toml"
+    managed.write_text('model_catalog_json = "rel/catalog.json"\n', encoding="utf-8")
+    catalog = managed_dir / "rel" / "catalog.json"
+    catalog.parent.mkdir()
+    catalog.write_text(
+        json.dumps(
+            {
+                "models": [
+                    {"slug": "gpt-6-1-terra", "supported_reasoning_levels": _levels("low", "high")}
+                ]
+            },
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(codex_config, "codex_managed_config_path", lambda: managed)
+    monkeypatch.setattr(codex_config, "custom_catalog_path", _custom_catalog_path)
+    # The relative reference resolves against the managed config's own directory,
+    # for the launcher's helper and the gate's catalog lookup alike.
+    assert codex_config.managed_catalog_path(managed) == catalog
+    assert codex_config.custom_catalog_path() == catalog
+    assert routing.codex_catalog_efforts("gpt-6-1-terra") == ("low", "high")
 
 
 def test_claude_route_skips_the_codex_catalog(session_routing_catalog, monkeypatch):

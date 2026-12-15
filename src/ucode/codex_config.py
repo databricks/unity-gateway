@@ -79,8 +79,23 @@ def first_config_value(managed_path: Path | None, profile_path: Path, key: str) 
     return None
 
 
+def managed_catalog_path(managed_path: Path | None) -> Path | None:
+    """The managed config's `model_catalog_json`, a relative reference resolved
+    against the managed config's own directory, as the launcher resolves it."""
+    if managed_path is None:
+        return None
+    reference = read_toml_safe(managed_path).get("model_catalog_json")
+    if isinstance(reference, str) and reference.strip():
+        catalog = Path(reference).expanduser()
+        return catalog if catalog.is_absolute() else managed_path.parent / catalog
+    return None
+
+
 def custom_catalog_path() -> Path | None:
     """Resolve the configured model catalog using Codex config precedence."""
+    managed = managed_catalog_path(codex_managed_config_path())
+    if managed is not None:
+        return managed
     catalog_ref = first_config_value(
         codex_managed_config_path(), DEFAULT_CODEX_CONFIG_PATH, "model_catalog_json"
     )

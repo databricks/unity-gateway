@@ -27,6 +27,7 @@ from typing import Any
 
 from ucode import metrics
 from ucode.constants import (
+    _NON_VERSION_DOT_RE,
     CODEX_HOSTED_MODEL_EFFORTS,
     GPT_FALLBACK_EFFORTS,
     MODEL_PROVIDER_SERVICE_HEADER,
@@ -106,6 +107,11 @@ def _model_effort_levels(model: str, *, read_catalog: bool, claude_route: bool) 
     levels = match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS)
     if levels is not None:
         return levels
+    # A custom endpoint named like a family model is no family model: dots that
+    # are not version separators, as in `gpt.prod.chat`, name a service path.
+    stripped = model.removeprefix("system.ai.").removeprefix("databricks-")
+    if _NON_VERSION_DOT_RE.search(stripped):
+        return ()
     key = codex_model_key(model)
     # Gateway GPT models take Codex's three fallback levels, so a routed `xhigh` or
     # `max` clamps to `high`. A claude model on the Claude route takes the same
@@ -146,13 +152,17 @@ def codex_catalog_efforts(model: str) -> tuple[str, ...] | None:
         if not isinstance(entries, list):
             continue
         key = codex_model_key(model)
-        entry = next(
+        # An exact slug wins; the normalized key is the fallback for prefixed ids.
+        by_slug = {
+            candidate["slug"]: candidate
+            for candidate in entries
+            if isinstance(candidate, dict) and isinstance(candidate.get("slug"), str)
+        }
+        entry = by_slug.get(model) or next(
             (
                 candidate
-                for candidate in entries
-                if isinstance(candidate, dict)
-                and isinstance(candidate.get("slug"), str)
-                and (candidate["slug"] == model or codex_model_key(candidate["slug"]) == key)
+                for slug, candidate in by_slug.items()
+                if slug != model and codex_model_key(slug) == key
             ),
             None,
         )
