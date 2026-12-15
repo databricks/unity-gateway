@@ -1692,12 +1692,12 @@ def _reconcile_system_catalog(catalog: dict | None) -> bool:
         return False
 
     def unusable(detail: str, exc: Exception | None = None) -> None:
-        """Report an unusable admin file: raise for an explicit run, warn for a launch."""
+        """Report an unusable admin file: raise only when an explicit run has a catalog to write."""
         message = (
             f"Cannot safely update Codex system settings at {path}: {detail}. ucode did not "
             "modify the file. Repair it or contact your administrator."
         )
-        if _explicit_configure or machine_wide_only():
+        if catalog is not None and (_explicit_configure or machine_wide_only()):
             raise RuntimeError(message) from exc
         print_warning_err(message)
 
@@ -2357,7 +2357,7 @@ def _catalog_supplied_below_launch(tool_args: list[str]) -> bool:
             arg_value = tool_args[index + 1]
         elif arg.startswith("--config=") or arg.startswith("-c="):
             arg_value = arg.partition("=")[2]
-        if arg_value is not None and arg_value.partition("=")[0] == "model_catalog_json":
+        if arg_value is not None and arg_value.partition("=")[0].strip() == "model_catalog_json":
             return True
     user_value = read_toml_safe(user_mcp_config_path()).get("model_catalog_json")
     if user_value and not _is_ug_owned_catalog_reference(user_value):

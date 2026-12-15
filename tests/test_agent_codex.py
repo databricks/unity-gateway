@@ -1447,20 +1447,20 @@ class TestCodexLaunch:
 
         assert (f"model_catalog_json={json.dumps(str(app_catalog))}" in launches[0]) is stale
 
-    @pytest.mark.parametrize("reason", ["relay", "stale-machine"])
+    @pytest.mark.parametrize("reason", ["relay", "stale-machine", "spaced-key"])
     def test_caller_flag_wins_over_relay_and_stale_machine_catalog(
         self, tmp_path, monkeypatch, reason
     ):
         """An explicit `-c model_catalog_json=...` on the command line always wins, even when
-        `~/.codex/config.toml` names the Desktop relay catalog or the system config.toml names a
-        stale machine catalog."""
+        `~/.codex/config.toml` names the Desktop relay catalog, the system config.toml names a
+        stale machine catalog, or the caller includes spaces around `=`."""
         launches, app_catalog = self._launch_with_static_catalog(tmp_path, monkeypatch)
         if reason == "relay":
             relay_catalog = app_catalog.with_name("codex-model-catalog-desktop-relay.json")
             codex.user_mcp_config_path().write_text(
                 f"model_catalog_json = {json.dumps(str(relay_catalog))}\n", encoding="utf-8"
             )
-        else:
+        elif reason == "stale-machine":
             machine_catalog = tmp_path / "etc-codex" / "ug-model-catalog.json"
             machine_catalog.parent.mkdir()
             machine_catalog.write_text(
@@ -1471,14 +1471,15 @@ class TestCodexLaunch:
                 f"model_catalog_json = {json.dumps(str(machine_catalog))}\n", encoding="utf-8"
             )
 
-        codex.launch(
-            {"workspace": WS},
-            ["-c", 'model_catalog_json="/tmp/caller.json"'],
-            options=LaunchOptions(),
+        flag = (
+            'model_catalog_json = "/tmp/caller.json"'
+            if reason == "spaced-key"
+            else 'model_catalog_json="/tmp/caller.json"'
         )
+        codex.launch({"workspace": WS}, ["-c", flag], options=LaunchOptions())
 
         assert f"model_catalog_json={json.dumps(str(app_catalog))}" not in launches[0]
-        assert 'model_catalog_json="/tmp/caller.json"' in launches[0]
+        assert flag in launches[0]
 
     def test_provider_discovery_uses_authoritative_catalog(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
@@ -2779,6 +2780,10 @@ class TestCodexManagedConfig:
         )
 
         monkeypatch.setattr(codex, "_explicit_configure", True)
+        # Without a static list to write, an explicit configure warns instead of failing on a
+        # broken admin file it doesn't need to touch.
+        codex.write_tool_config({"workspace": WS})
+        assert "Cannot safely update Codex system settings" in capsys.readouterr().err
         with pytest.raises(RuntimeError, match="Cannot safely update Codex system settings"):
             codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
@@ -2799,6 +2804,10 @@ class TestCodexManagedConfig:
         )
 
         monkeypatch.setattr(codex, "_explicit_configure", True)
+        # Without a static list to write, an explicit configure warns instead of failing on a
+        # broken admin file it doesn't need to touch.
+        codex.write_tool_config({"workspace": WS})
+        assert "Cannot safely update Codex system settings" in capsys.readouterr().err
         with pytest.raises(RuntimeError, match="Cannot safely update Codex system settings"):
             codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
@@ -2826,6 +2835,10 @@ class TestCodexManagedConfig:
         assert catalog_path.exists()
 
         monkeypatch.setattr(codex, "_explicit_configure", True)
+        # Without a static list to write, an explicit configure warns instead of failing on a
+        # broken admin file it doesn't need to touch.
+        codex.write_tool_config({"workspace": WS})
+        assert "Cannot safely update Codex system settings" in capsys.readouterr().err
         with pytest.raises(RuntimeError, match="Cannot safely update Codex system settings"):
             codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
