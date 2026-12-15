@@ -1999,10 +1999,14 @@ Codex version tests cover one longer probe after an inconclusive cached result. 
 versions can pass that probe; old, unparseable, or repeatedly timed-out versions still fail
 the smart-routing gate. Plain launches retain their existing version rules.
 
+<a id="routing-off-feedback"></a>
+
 `test_smart_router.py` covers session controls and the unchanged CLI reason,
 Omni and prompt-skip rules, plus competing process writes and structured native-off
 results under quiet/narrow output, including structured errors for invalid controls.
 A busy lock asks the user to retry without requesting approval or changing the controls.
+Shared-writer checks require one confirmed transition across competing processes;
+older writers that do not take the shared lock are not covered.
 Unchanged controls work with read-only access,
 while a real change still requires write permission. An already-off state with different ancillary
 overrides must not count as a new routing transition. `test_smart_router_feedback.py` covers native command

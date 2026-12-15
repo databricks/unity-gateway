@@ -492,45 +492,50 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
   // tier, and ug's managed recipe mod owns it at the policy tier instead.
 }
 
-// Python serializes session-control writes across the native and CLI entry points.
-async function writeSessionControls(
-  $: EngineInterface,
-  enabled: boolean,
-  syncSessionControls: 'automatic' | 'manual' | 'native-off',
-  sessionControlArgs: readonly string[],
-): Promise<RoutingControlResult> {
+async function sessionControlPython($: EngineInterface): Promise<string> {
   // Claude's capability scanner requires literal environment-variable names.
   const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON');
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (!python || !sessionFile) {
     throw new Error('Smart Router session controls are unavailable for this session.');
   }
+  return python;
+}
+
+// Python serializes session-control writes across the native and CLI entry points.
+async function writeSessionControls(
+  $: EngineInterface,
+  enabled: boolean,
+  syncSessionControls: 'automatic' | 'manual',
+  sessionControlArgs: readonly string[],
+): Promise<RoutingControlResult> {
+  const python = await sessionControlPython($);
   const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
-  const nativeOff = syncSessionControls === 'native-off';
-  const args = nativeOff
-    ? [python, '-m', SESSION_ENV_MODULE, DISABLE_ROUTING_FLAG]
-    : [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
+  const args = [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
   const env = syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK:'0'} : undefined;
   const result = await $.process.run(args, env ? {env} : undefined);
-  if (!nativeOff && result.exitCode === 0) return { kind: 'command-success' };
+  if (result.exitCode !== 0) {
+    throw new Error(`Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`);
+  }
+  return { kind: 'command-success' };
+}
+
+async function writeNativeOffControls($: EngineInterface): Promise<RoutingControlResult> {
+  const python = await sessionControlPython($);
+  const result = await $.process.run([python, '-m', SESSION_ENV_MODULE, DISABLE_ROUTING_FLAG]);
+  let reply: { changed?: unknown; error?: unknown } | undefined;
+  try { reply = JSON.parse(result.stdout?.trim().split('\n').pop() ?? ''); } catch {}
   if (result.exitCode !== 0) {
     const diagnostics = `Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`;
-    if (nativeOff) {
-      const reply = result.stdout?.trim().split('\n').pop() ?? '';
-      let userMessage: unknown;
-      try { userMessage = JSON.parse(reply)?.error; } catch {}
-      if (typeof userMessage === 'string' && userMessage.trim()) {
-        throw new RoutingControlError(userMessage.trim(), diagnostics);
-      }
+    const userMessage = reply?.error;
+    if (typeof userMessage === 'string' && userMessage.trim()) {
+      throw new RoutingControlError(userMessage.trim(), diagnostics);
     }
     throw new Error(diagnostics);
   }
-  const reply = result.stdout?.trim().split('\n').pop() ?? '';
+  const changed = reply?.changed;
+  if (typeof changed === 'boolean') return { kind: 'transition', changed };
   // A missing acknowledgement cannot confirm capture or undo a successful off.
-  try {
-    const changed = JSON.parse(reply)?.changed;
-    if (typeof changed === 'boolean') return { kind: 'transition', changed };
-  } catch {}
   try {
     $.ui.log('Smart Router control acknowledgement is missing or invalid; automatic capture was not confirmed.', { to: 'debug' });
   } catch {}
@@ -541,8 +546,23 @@ async function setRouting(
   $: EngineInterface,
   options: PluginOptions,
   enabled: boolean,
-  syncSessionControls: 'automatic' | 'manual' | 'native-off' | false,
+  syncSessionControls: 'automatic' | 'manual' | false,
   sessionControlArgs: readonly string[] = [],
+): Promise<RoutingControlResult> {
+  return applyRouting($, options, enabled, syncSessionControls
+    ? () => writeSessionControls($, enabled, syncSessionControls, sessionControlArgs)
+    : undefined);
+}
+
+async function setNativeRoutingOff($: EngineInterface, options: PluginOptions): Promise<RoutingControlResult> {
+  return applyRouting($, options, false, () => writeNativeOffControls($));
+}
+
+async function applyRouting(
+  $: EngineInterface,
+  options: PluginOptions,
+  enabled: boolean,
+  writeControls?: () => Promise<RoutingControlResult>,
 ): Promise<RoutingControlResult> {
   const original = (key: string): string | undefined =>
     (options.unset as readonly string[]).includes(key) ? undefined : options[key] as string;
@@ -563,8 +583,8 @@ async function setRouting(
     await writeEnvironment($, environment);
     // An explicit toggle must also replace the CLI/skill's saved session overrides,
     // which the routing hooks apply on top of the environment and would otherwise win.
-    const result: RoutingControlResult = syncSessionControls
-      ? await writeSessionControls($, enabled, syncSessionControls, sessionControlArgs)
+    const result: RoutingControlResult = writeControls
+      ? await writeControls()
       : { kind: 'transition', changed: isRoutingEnabled(previous) !== enabled };
     savingsControlRevision += 1;
     setSavingsActive($, environment.ENABLE_SMART_ROUTING_SAVINGS === '1');
@@ -1623,7 +1643,7 @@ export function register(on: On, options: PluginOptions): void {
     if (command.action === 'off') {
       feedback.readRoutingEnabled = async () => isRoutingEnabled(await readSessionEnvironment($));
       feedback.disableRouting = async () => {
-        const result = await setRouting($, options, false, 'native-off');
+        const result = await setNativeRoutingOff($, options);
         showStatusBand();
         $.ui.invalidate('ui.render');
         return result;

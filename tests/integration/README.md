@@ -928,35 +928,11 @@ The Claude mod entry point has separate native component checks in
 `../native_claude/test_mod.py`. Claude 2.1.290 validates the module and runs its
 TypeScript event-forwarding and launch-option tests in a dedicated CI job. The
 existing Claude skill-toggle journeys check the live recipe payload field (launch recipe at launch and after off/on, DISABLED after off).
-See the [Smart Router feedback coverage](../README.md) for bypass behavior and component-test limits.
+See the [routing-off feedback coverage](../README.md#routing-off-feedback) for the
+native component-test matrix, bypass behavior, and coverage limits.
 The Auto form component scenario installs the bundled Smart Router skill and checks the
 command's `/model` guidance before completing manual selection; command errors fail with their
 saved diagnostic. It uses fixture Messages responses, not live inference.
-
-Native routing-off component tests cover session/command binding,
-read-only no-op controls, serialized competing writes, and busy-lock retry guidance,
-prepare/commit correlation (including a failed preparation followed by a successful
-commit with the same ID and frozen context), saved controls, duplicate events, collection failures,
-and preserved manual-picker behavior. The saved-controls matrix retains all automatic-mode
-inputs and valid/invalid manual representatives. Codex handoffs retain every pre-off routing key,
-including savings, effort and policy, and exclude inherited Claude session identity.
-Boolean spelling coverage stays in parser tests, with a normalized opt-out checked through
-each native command path. Failed native Claude controls show the writer's structured
-error and permission guidance while keeping raw diagnostics out of the transcript.
-Warnings before the acknowledgement preserve capture and error guidance; malformed
-acknowledgements log to debug without confirming capture or undoing off.
-Native Claude cases check overlapping off commands with and without markers,
-both marker orders, and a later independent transition. Ordinary CLI command success
-is distinct from a confirmed routing transition.
-An off arriving after confirmation reports its own control result; a later prompt
-cannot retarget an already-captured session with no known prior task.
-Manual-input disclosure, empty/cancelled answers and trimmed Unicode length have
-direct collector/router coverage, including upload-start and control-write failures.
-Delivery outcomes share one component picker journey; cancellation uses the selector cleanup cases.
-The native Claude/real control-writer cases also check prompt-free off under quiet/narrow
-output in direct and Omni launches, preserving the parent session's feedback settings.
-Shared-writer component tests require one successful transition across competing
-processes. These checks do not cover older writers that do not take the shared lock.
 
 Live acceptance requires an approved session running the matching UG and Isaac
 changes. Trigger off, open its feedback ID on the receiving side, and verify the
