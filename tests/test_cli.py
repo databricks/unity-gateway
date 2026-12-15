@@ -1885,6 +1885,51 @@ class TestSubcommandRouting:
         assert kwargs["provider"] == "c.s.svc"
         assert kwargs["model"] == "gemini-3.8-flash"
 
+    @pytest.mark.parametrize("command", ["antigravity", "agy"])
+    @pytest.mark.parametrize("workspace_option", ["separate", "equals"])
+    def test_antigravity_commands_consume_workspace_option(self, command, workspace_option):
+        workspace = "https://example.cloud.databricks.com/"
+        workspace_args = (
+            ["--workspace", workspace]
+            if workspace_option == "separate"
+            else [f"--workspace={workspace}"]
+        )
+        with patch("ucode.cli._launch_tool") as mock_launch:
+            result = runner.invoke(
+                app,
+                [
+                    command,
+                    *workspace_args,
+                    "--provider",
+                    "c.s.svc",
+                    "--model",
+                    "gemini-3.8-flash",
+                    "--",
+                    "-p",
+                    "hi",
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        args, kwargs = mock_launch.call_args
+        assert args[0] == "antigravity"
+        assert args[1].args == ["-p", "hi"]
+        assert kwargs["workspace_url"] == workspace
+        assert kwargs["provider"] == "c.s.svc"
+        assert kwargs["model"] == "gemini-3.8-flash"
+
+    @pytest.mark.parametrize("command", ["antigravity", "agy"])
+    def test_antigravity_workspace_after_separator_is_forwarded(self, command):
+        agent_args = ["--workspace", "agent-workspace", "-p", "hi"]
+        with patch("ucode.cli._launch_tool") as mock_launch:
+            result = runner.invoke(app, [command, "--", *agent_args])
+
+        assert result.exit_code == 0, result.output
+        args, kwargs = mock_launch.call_args
+        assert args[0] == "antigravity"
+        assert args[1].args == agent_args
+        assert kwargs.get("workspace_url") is None
+
     def test_agy_alias_is_hidden_from_help(self):
         result = runner.invoke(app, ["--help"])
 

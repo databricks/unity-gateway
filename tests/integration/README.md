@@ -1247,8 +1247,9 @@ with gateway authentication, and no Databricks credential on disk. UG passes its
 default model explicitly to Antigravity on bare launches. Every headless launch saves
 `antigravity-requests.json`, including nonzero exits and timeouts. The explicit-model case picks
 a second discovered `system.ai.gemini-*` model and requires every request to name its
-Antigravity name (`gemini-3.8-flash`), launched through the `ug agy` alias; that is the agent's
-request, not the gateway's destination. Two journeys use the Gemini Enterprise MPS below: one
+Antigravity name (`gemini-3.8-flash`), not the gateway's destination. The launch uses
+`ug agy --workspace URL`, checking that ug consumes the workspace option rather than forwarding
+it to the agent. Two journeys use the Gemini Enterprise MPS below: one
 launches `--provider` with `--model` for each listed target and requires that launch's requests to
 name it; the other picks External Models in `ug configure`, answers the start-model prompt an
 allow-all service gets (it declares no targets), and completes a bare launch on that model.

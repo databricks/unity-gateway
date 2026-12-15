@@ -873,10 +873,13 @@ nonzero exit, Ctrl-C). `test_gateway_proxy_integration.py` runs the Antigravity 
 real local HTTP (model path rewrite, `includeThoughts` body fix, provider header, Gemini-only
 route). `test_agents_init.py`, `test_mcp.py`, `test_cli.py` (including `ug revert` keeping
 skills.json entries added after configure) and `test_agents_commands.py` cover dispatch, the
-native installer, `agy mcp list` parsing, `ug antigravity`/`ug agy`, and
+native installer, `agy mcp list` parsing, `ug antigravity`/`ug agy` consuming
+`--workspace URL` and `--workspace=URL` before `--` while preserving native arguments after
+the separator (including `--workspace`), and
 `ug agents add antigravity`. These are unit/component checks. Automated live coverage is the
 eight journeys in `integration/` (blocking Linux CI lane, Databricks Hosted and the Gemini
-Enterprise MPS; see `integration/README.md`). The MCP journey uses `system.ai.web_search`
+Enterprise MPS; see `integration/README.md`). The explicit-model journey passes the workspace
+through `ug agy --workspace URL`. The MCP journey uses `system.ai.web_search`
 on pinned Gemini 3.8 Flash instead of SQL. It requires a completed call to the exact server,
 tool and query, and an official Databricks URL present in both its result and the final answer.
 Native file-reader guidance avoids shell-based tool discovery; permissions remain scoped to

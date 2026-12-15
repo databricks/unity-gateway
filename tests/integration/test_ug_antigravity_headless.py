@@ -110,7 +110,7 @@ def test_ug_antigravity_headless_accepts_early_stream_headers(live_session, work
 
 def test_ug_antigravity_headless_explicit_model(live_session, workspace):
     """Scenario: launch a headless task on a specific discovered Gemini model with `--model`,
-    through the `ug agy` alias.
+    through the `ug agy` alias with an explicit `--workspace`.
 
     Expected: ug accepts the Databricks model id, Antigravity runs on that model (every request
     names its Antigravity name, e.g. `gemini-3.8-flash` for `system.ai.gemini-3-8-flash`), and
@@ -138,7 +138,7 @@ def test_ug_antigravity_headless_explicit_model(live_session, workspace):
     expected = re.sub(r"(?<=\d)-(?=\d)", ".", model.removeprefix("system.ai."))
     session.record("model.json", {"model": model, "antigravity_name": expected})
 
-    result = _ask(session, task.prompt, "--model", model, command="agy")
+    result = _ask(session, task.prompt, "--workspace", workspace, "--model", model, command="agy")
 
     task.assert_headless_answer("antigravity", result)
     assert antigravity.requested_models(session) == {expected}
