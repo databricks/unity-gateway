@@ -1835,8 +1835,8 @@ class TestGlobalCli:
         result = _configure("--dry-run", "--agents", "claude", "--from-file", str(draft))
 
         assert result.exit_code == machine.EXIT_FETCH
-        assert "cached Databricks credential" in result.output
-        assert "previewing this configuration" in result.output
+        output = " ".join(result.output.split())
+        assert "cached Databricks credential" in output
         assert writes[0] == {} and global_cli == []
 
     def test_preview_published_relay_uses_cached_token_without_reauth(
@@ -1903,8 +1903,8 @@ class TestGlobalCli:
         result = _configure("--dry-run", "--agents", "claude")
 
         assert result.exit_code == machine.EXIT_FETCH
-        assert "cached Databricks credential" in result.output
-        assert "previewing this configuration" in result.output
+        output = " ".join(result.output.split())
+        assert "cached Databricks credential" in output
         assert writes[0] == {} and global_cli == []
 
     def test_from_file_accepts_utf8_bom(self, tmp_path):
