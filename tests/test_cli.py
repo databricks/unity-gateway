@@ -2204,17 +2204,26 @@ class TestSubcommandRouting:
         mock_request.assert_not_called()
 
     @pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY routing is POSIX-only")
-    def test_unanswered_hold_returns_standing_context(self, tmp_path, monkeypatch):
-        """An unanswered hold returns the standing context without another route."""
+    @pytest.mark.parametrize("orchestrated", [True, False])
+    def test_unanswered_hold_emits_nothing(self, tmp_path, monkeypatch, orchestrated):
+        """A hold that never answers emits nothing, with or without orchestration.
+
+        With the orchestrator on, the module hook registered by orchestrator.sync_hooks
+        delivers the standing context on this same event; with it off, the session never
+        enabled orchestration and must not receive delegation restrictions.
+        """
         import socket
 
-        from tests.test_codex_owner_contract import _assert_standing
         from ucode.smart_routing import claude_hooks, config, session_env
-        from ucode.smart_routing.orchestrator import AGENT_CLAUDE
 
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
-        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0)
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1" if orchestrated else "0")
+        monkeypatch.setenv(
+            "SMART_ROUTER_CONFIG_VERSION",
+            config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0
+            if orchestrated
+            else config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
+        )
         controls: dict[str, str] = {}
         session_env.start_session(controls)
         for key, value in controls.items():
@@ -2222,32 +2231,41 @@ class TestSubcommandRouting:
         socket_path = tmp_path / "first.sock"
         monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
         served = threading.Event()
+        stop = threading.Event()
 
         def accept_and_close_without_answer() -> None:
-            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            server.bind(str(socket_path))
-            server.listen(1)
-            served.set()
-            conn, _ = server.accept()
-            conn.recv(4096)
-            conn.close()
-            # The listener stays open: the hold is alive but never answers.
-            server.accept()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+                server.bind(str(socket_path))
+                server.listen(1)
+                server.settimeout(0.5)
+                served.set()
+                while not stop.is_set():
+                    try:
+                        conn, _ = server.accept()
+                    except TimeoutError:
+                        continue
+                    with conn:
+                        conn.recv(4096)
+                    # The listener stays open: the hold is alive but never answers.
 
         listener = threading.Thread(target=accept_and_close_without_answer, daemon=True)
         listener.start()
         assert served.wait(5)
-        payload = json.dumps(
-            {"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "fix it"}
-        )
-        result = runner.invoke(
-            app,
-            ["claude-router-hook", "route-first-prompt", "--socket", str(socket_path)],
-            input=payload,
-        )
+        try:
+            payload = json.dumps(
+                {"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "fix it"}
+            )
+            result = runner.invoke(
+                app,
+                ["claude-router-hook", "route-first-prompt", "--socket", str(socket_path)],
+                input=payload,
+            )
+        finally:
+            stop.set()
+            listener.join(5)
+            assert not listener.is_alive()
         assert result.exit_code == 0, result.output
-        output = json.loads(result.output)
-        _assert_standing(output, json.loads(payload), agent=AGENT_CLAUDE)
+        assert result.output == ""
 
     @staticmethod
     def _invoke_codex_subagent_hook(token_env):

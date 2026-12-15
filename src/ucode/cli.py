@@ -4019,26 +4019,6 @@ def smart_router_logs_cmd(
     )
 
 
-def _hold_failed_to_claim(payload: dict, response: dict | None) -> bool:
-    """Whether the first-prompt hold failed a claimable prompt it still reads as owning.
-
-    An allowed response failed after its selection; an absent one means the hold could
-    not be reached before this hook's own timeout. The replay of a claimed prompt is
-    also allowed, but its released record answers False; only a hold that never wrote
-    its record still reads as owned.
-    """
-    from ucode.smart_routing.claude_hooks import first_prompt_hold_owns
-
-    prompt = payload.get("prompt")
-    return (
-        (response is None or response.get("action") == "allow")
-        and isinstance(prompt, str)
-        and bool(prompt.strip())
-        and not prompt.lstrip().startswith("/")
-        and first_prompt_hold_owns(prompt)
-    )
-
-
 @app.command("claude-router-hook", hidden=True)
 def claude_router_hook_cmd(
     event: str,
@@ -4094,13 +4074,9 @@ def claude_router_hook_cmd(
         output = first_prompt_hook_output(response)
         if output is not None:
             sys.stdout.write(json.dumps(output))
-        elif _hold_failed_to_claim(payload, response):
-            from ucode.smart_routing import orchestrator
-
-            # The failed route receives the same standing context as the module hook.
-            fallback = orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
-            if fallback is not None:
-                sys.stdout.write(json.dumps(fallback))
+        # An unanswered hold emits nothing: with the orchestrator on, the module hook
+        # registered by orchestrator.sync_hooks already delivers the standing context
+        # on this same event, and with it off the session must not receive one.
         return
     if event == "session-start":
         record_session_start(payload)
