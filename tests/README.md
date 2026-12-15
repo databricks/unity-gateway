@@ -1,8 +1,9 @@
 # Test suites and user journeys
 
-`test_genie_launch.py` covers native argument forwarding, a missing executable, and
-inherited agent attribution for `ug genie`. It does not exercise Genie authentication
-or live inference.
+`test_genie_launch.py` and `test_agent_genie.py` cover native argument forwarding,
+workspace/profile matching, configuration scopes, MCP and skill preservation, and
+revert. `integration/test_genie_inference.py` is an opt-in live inference check that
+requires an explicitly selected OAuth profile and completed Genie onboarding.
 
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
 then requires current-launch readiness before every actual test prompt. MCP tasks also

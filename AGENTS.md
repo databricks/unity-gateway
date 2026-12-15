@@ -589,6 +589,23 @@ the generator inserts connector names and bounds each description.
 See `docs/claude-desktop.md` for native validation limits and revert behavior.
 
 <details>
+<summary>Genie Code CLI</summary>
+
+Fields live in `~/.genie/config.toml` or `$GENIE_HOME/config.toml`. Genie is a user-only
+integration. Explicit `ug configure --agents genie` writes the selected Databricks OAuth profile,
+registers workspace MCP servers through `ug mcp-proxy`, and makes downloaded home skills available
+in Genie's user skills directory. Project downloads use `.agents/skills`. `--global` skips Genie.
+Genie selects its own models and may require onboarding or OAuth sign-in.
+
+| Field | Behavior | Notes |
+|-------|----------|-------|
+| `databricks_profile` | Create/replace | Explicit configure selects the saved UG profile. Revert restores the previous value unless the user changed it. |
+| `mcp_servers` | Merge | Add and remove only UG's entries, preserving other servers and settings. |
+| `skills` directory | Merge | Copy tracked home downloads when no same-named Genie skill exists. Their existing download records include the copy so skill removal cleans it up. User-authored skills are preserved. |
+
+</details>
+
+<details>
 <summary>Codex</summary>
 
 Fields live in `~/.codex/ucode.config.toml` and `/etc/codex/managed_config.toml`. On Windows the managed file is `C:\ProgramData\OpenAI\Codex\requirements.toml`, which omits `model` and `mcp_servers` and adds `env_http_headers` for the launch-scoped headers.

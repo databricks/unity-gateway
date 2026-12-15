@@ -19,7 +19,7 @@ import questionary
 from rich.markup import escape
 from rich.table import Table
 
-from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, kilo, opencode
+from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, genie, kilo, opencode
 from ucode.config_io import read_json_safe, read_toml_safe
 from ucode.constants import MCP_CLEANUP_SCOPES, MCP_USER_SCOPE
 from ucode.databricks import (
@@ -146,6 +146,11 @@ MCP_CLIENTS = {
         "display": "Cursor",
         "list_command": "cursor-agent mcp list",
     },
+    "genie": {
+        "binary": "genie",
+        "display": "Genie Code CLI",
+        "list_command": "genie mcp list",
+    },
     "antigravity": {
         "binary": "agy",
         "display": "Antigravity CLI",
@@ -158,13 +163,14 @@ MCP_CLIENTS = {
 CONFIG_WRITABLE_MCP_CLIENTS: dict[str, Callable[[], Path]] = {
     "claude": lambda: claude.claude_code_config_path(),
     "codex": lambda: codex.user_mcp_config_path(),
+    "genie": lambda: genie.config_path(),
 }
 SKILLS_MCP_KIND = "skills"
 SKILLS_MCP_SERVER_NAME = "databricks-skill-registry"
 SKILL_LOCATIONS_BY_CLIENT_KEY = "skill_locations_by_client"
 # MCP-only clients ucode never launches for model routing, so they never land in
 # `available_tools`; they're eligible for MCP config purely on being installed.
-MCP_ONLY_CLIENTS = ("cursor",)
+MCP_ONLY_CLIENTS = ("cursor", "genie")
 EXTERNAL_MCP_SELECTION_PREFIX = "external:"
 SQL_MCP_VALUE = "managed:sql"
 GENIE_SPACE_SELECTION_PREFIX = "genie-space:"
@@ -546,6 +552,9 @@ def configure_client_mcp_server(
     if client == "cursor":
         removed = cursor.write_mcp_server_config(name, argv)
         return [MCP_USER_SCOPE] if removed else []
+    if client == "genie":
+        removed = genie.write_user_mcp_servers({name: genie.build_mcp_server_entry(argv)}, {name})
+        return [MCP_USER_SCOPE] if removed else []
     if client == "antigravity":
         removed = antigravity.write_mcp_server_config(name, argv)
         return [MCP_USER_SCOPE] if removed else []
@@ -572,6 +581,8 @@ def remove_client_mcp_server(client: str, name: str) -> list[str]:
         return [MCP_USER_SCOPE] if copilot.remove_mcp_server_config(name) else []
     if client == "cursor":
         return [MCP_USER_SCOPE] if cursor.remove_mcp_server_config(name) else []
+    if client == "genie":
+        return [MCP_USER_SCOPE] if genie.write_user_mcp_servers({}, {name}) else []
     if client == "antigravity":
         return [MCP_USER_SCOPE] if antigravity.remove_mcp_server_config(name) else []
     raise RuntimeError(f"Unsupported MCP client '{client}'.")
@@ -1955,6 +1966,7 @@ _MCP_CLIENT_MODULES = {
     "gemini": gemini,
     "copilot": copilot,
     "cursor": cursor,
+    "genie": genie,
     "opencode": opencode,
     "kilo": kilo,
     "antigravity": antigravity,
@@ -1998,6 +2010,8 @@ def _managed_mcp_entry(
         return codex.managed_mcp_entry(argv)
     if client == "cursor":
         return cursor.build_mcp_server_entry(argv)
+    if client == "genie":
+        return genie.build_mcp_server_entry(argv)
     if client == "gemini":
         return gemini.build_mcp_server_entry(argv)
     if client == "copilot":

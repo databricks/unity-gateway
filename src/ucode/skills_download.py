@@ -83,7 +83,76 @@ def skill_dir_roots(project_dir: str | None) -> list[Path]:
             raise ValueError(f"--path must be an absolute path, got `{project_dir}`.")
         if not base.is_dir():
             raise ValueError(f"--path directory does not exist: `{project_dir}`.")
-    return [base / name for name in SKILL_BASE_DIR_NAMES]
+    roots = [base / name for name in SKILL_BASE_DIR_NAMES]
+    if project_dir is None:
+        from ucode.agents import genie
+
+        if genie.profile_managed():
+            roots.append(genie.config_path().parent / "skills")
+    return roots
+
+
+def sync_genie_downloaded_skills(state: dict) -> None:
+    """Copy tracked home downloads to Genie without replacing existing native skills."""
+    from ucode.agents import genie
+
+    if not genie.profile_managed():
+        return
+    target_root = genie.config_path().parent / "skills"
+    home = Path.home()
+    for record in list_downloaded():
+        name = record.get("bundle_name")
+        fqn = record.get("fqn")
+        workspace = record.get("workspace")
+        dirs = record.get("dirs")
+        if (
+            record.get("scope") not in {"managed", "user"}
+            or record.get("base") != str(home)
+            or workspace != state.get("workspace")
+            or not isinstance(workspace, str)
+            or not isinstance(name, str)
+            or not name
+            or name in {".", ".."}
+            or Path(name).name != name
+            or not isinstance(fqn, str)
+            or not isinstance(dirs, list)
+            or any(not isinstance(directory, str) for directory in dirs)
+        ):
+            continue
+        if state.get("workspace_id") and record.get("workspace_id") != state["workspace_id"]:
+            continue
+        target = target_root / name
+        if target.exists() or target.is_symlink():
+            continue
+        source = home / ".agents" / "skills" / name
+        if not source.is_dir() or source.is_symlink() or str(source) not in dirs:
+            continue
+        target_root.mkdir(parents=True, exist_ok=True)
+        try:
+            target.mkdir()
+        except FileExistsError:
+            continue
+        try:
+            shutil.copytree(source, target, symlinks=True, dirs_exist_ok=True)
+            record_downloads(
+                [
+                    SkillInstall(
+                        fqn=fqn,
+                        bundle_name=name,
+                        workspace=workspace,
+                        scope=record["scope"],
+                        base=str(home),
+                        dirs=(*dirs, str(target)),
+                        metastore_id=record.get("metastore_id"),
+                        workspace_id=record.get("workspace_id"),
+                        skill_id=record.get("skill_id"),
+                        uc_update_time=record.get("uc_update_time"),
+                    )
+                ]
+            )
+        except (OSError, RuntimeError):
+            shutil.rmtree(target, ignore_errors=True)
+            raise
 
 
 def _safe_relative_path(relative_path: str) -> Path | None:
