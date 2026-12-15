@@ -686,8 +686,8 @@ Managed smart routing and `--enable-smart-routing` select `subagent_orch_savings
 With the Auto version and managed Claude smart routing, configure keeps
 `replaceBuiltInOptions=true` on the UG-owned static catalog and serves Auto from
 one row inside it, listed first after Claude's native Default row. The row uses the
-default variant's alias, with its `modelOverrides` mapping and aliases and targets
-in `availableModels`. With the Auto version but no managed routing, configure exposes
+default variant's alias, with its `modelOverrides` mapping and (when an admin sets
+`availableModels`) aliases and targets in `availableModels`. With the Auto version but no managed routing, configure exposes
 Auto through the native custom-model slot. With an explicitly selected non-Auto version,
 configure keeps the ordinary replacement picker.
 
@@ -1264,3 +1264,7 @@ authentication and UC permissions, add this step to your workflow:
 The [setup guide](actions/publish-skills/README.md) includes complete OIDC and OAuth
 workflows, custom folder mappings, sharing permissions, and verification steps.
 Use `@main` for automatic updates or pin a reviewed commit for reproducible runs.
+
+### Cloud Agents (preview)
+
+Run `ug cloud` (Claude by default), `ug cloud claude` or `ug cloud codex` to run the agent in a new Databricks Sandbox while you use your local terminal. Requires Databricks CLI 1.29.0 or newer and OpenSSH; Linux and macOS only. Use `ug cloud resume claude` or `ug cloud resume codex` to return to the last conversation without a picker. See [commands, lifecycle and limits](docs/cloud.md).

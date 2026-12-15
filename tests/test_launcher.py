@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -20,6 +21,18 @@ class TestExecOrSpawn:
             launcher.exec_or_spawn(["claude", "--settings", "x"])
         execvp.assert_called_once_with("claude", ["claude", "--settings", "x"])
         popen.assert_not_called()
+
+    def test_quiet_startup_is_not_inherited_by_the_agent(self, monkeypatch):
+        # Quiet startup hides ug's own status output only; the agent (and any ug it runs)
+        # must print normally.
+        monkeypatch.setenv("UCODE_QUIET_STARTUP", "1")
+        with (
+            patch.object(launcher.os, "name", "posix"),
+            patch.object(launcher.os, "execvp") as execvp,
+        ):
+            launcher.exec_or_spawn(["claude"])
+        execvp.assert_called_once()
+        assert "UCODE_QUIET_STARTUP" not in os.environ
 
     def test_windows_spawns_and_waits(self):
         # On Windows there is no real exec; we must spawn + wait so the parent

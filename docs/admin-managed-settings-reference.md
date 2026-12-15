@@ -46,7 +46,7 @@ agent configuration instead of fetching it.
 | Field | Claude Code | Codex |
 | --- | --- | --- |
 | `default_models` | Each family pin becomes `env.ANTHROPIC_DEFAULT_<FAMILY>_MODEL` | `default_model` becomes `model` in `config.toml` |
-| `models.sources`, `models.model_services` | Becomes `availableModels`, `enforceAvailableModels`, and `modelPicker`. A family with no pin gets the newest model of that family in the list | Becomes `ug-model-catalog.json`, which `config.toml` names as the machine-wide default; developers can override it with `~/.codex/config.toml` or `-c model_catalog_json=...` |
+| `models.sources`, `models.model_services` | Becomes `modelPicker` (`availableModels` and `enforceAvailableModels` are not set by default and may be set via native settings). A family with no pin gets the newest model of that family in the list | Becomes `ug-model-catalog.json`, which `config.toml` names as the machine-wide default; developers can override it with `~/.codex/config.toml` or `-c model_catalog_json=...` |
 | `models.unity_catalog_location` | Adds the `Databricks-Model-Service-Parent-Schema` header. Models are resolved per developer by `ug claude` | Resolved per developer by `ug codex` |
 | `models.model_provider_service` | Adds the `Databricks-Model-Provider-Service` header. Family pins become `env.ANTHROPIC_DEFAULT_<FAMILY>_MODEL` | Resolved per developer by `ug codex` |
 | `http_headers` | Added to `env.ANTHROPIC_CUSTOM_HEADERS` | Added to the provider's `http_headers` |
@@ -209,8 +209,6 @@ Check the tables for the `ug` version that your fleet runs.
 | `env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` | Reserved |  | No |  | It would turn off 1-hour prompt caching. |
 | `env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY` | Reserved |  | No |  | `ug claude` sets it per launch when the developer opts in. |
 | `env.ANTHROPIC_MODEL` | Reserved while a feature is on | `smart_routing` | No |  | `ug claude` sets it per launch while smart routing is on. |
-| `availableModels` | Reserved while a feature is on | `models` | Yes |  | Use `models`. Unity Gateway writes it when `models.sources` or `models.model_services` lists the models. |
-| `enforceAvailableModels` | Reserved while a feature is on | `models` | Yes |  | Use `models`. Unity Gateway writes it when `models.sources` or `models.model_services` lists the models. |
 | `modelPicker` | Reserved while a feature is on | `models` | Yes |  | Use `models`. Unity Gateway writes it when `models.sources` or `models.model_services` lists the models. |
 | `env.CLAUDE_CODE_ENABLE_TELEMETRY` | Reserved while a feature is on | `tracing` | Yes |  | Unity Gateway tracing and your own OTEL export can't run together. |
 | `env.CLAUDE_CODE_ENHANCED_TELEMETRY_BETA` | Reserved while a feature is on | `tracing` | Yes |  | Unity Gateway tracing and your own OTEL export can't run together. |

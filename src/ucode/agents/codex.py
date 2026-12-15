@@ -1679,26 +1679,25 @@ def _named_managed_catalog(doc: dict) -> Path | None:
     return ours if ours is not None and doc.get("model_catalog_json") == str(ours) else None
 
 
-def _file_names_managed_catalog(path: Path | None) -> bool:
-    """Whether ``path`` is a readable TOML file naming ug's machine-wide catalog."""
+def _managed_toml_matches(path: Path | None, predicate: Callable[[dict], bool]) -> bool:
+    """Whether ``path`` is a readable TOML file whose parsed document satisfies ``predicate``."""
     if path is None or path.is_symlink():
         return False
     try:
         text = read_managed_file(path)
-        return text is not None and _named_managed_catalog(_parse_managed_config(text)) is not None
+        return text is not None and predicate(_parse_managed_config(text))
     except (RuntimeError, ValueError):
         return False
+
+
+def _file_names_managed_catalog(path: Path | None) -> bool:
+    """Whether ``path`` is a readable TOML file naming ug's machine-wide catalog."""
+    return _managed_toml_matches(path, lambda doc: _named_managed_catalog(doc) is not None)
 
 
 def _system_config_names_catalog(path: Path | None) -> bool:
     """Whether the system ``config.toml`` is readable and sets any ``model_catalog_json``."""
-    if path is None or path.is_symlink():
-        return False
-    try:
-        text = read_managed_file(path)
-        return text is not None and bool(_parse_managed_config(text).get("model_catalog_json"))
-    except (RuntimeError, ValueError):
-        return False
+    return _managed_toml_matches(path, lambda doc: bool(doc.get("model_catalog_json")))
 
 
 def _remove_managed_catalog() -> None:

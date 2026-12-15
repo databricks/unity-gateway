@@ -75,9 +75,8 @@ from ucode.workspace import activate, pin, resolve_workspace, split_workspace_ke
 
 MANAGED_AGENTS = ("claude", "codex")
 MARKER_VERSION = 1
-# Codex's highest-precedence config, which an earlier Unity Gateway wrote and this run removes: a
-# value there outranks every user's own settings, so the model catalog it used to enforce now ships
-# in the overridable system config.toml instead (see codex_machine_catalog_path).
+# Legacy highest-precedence Codex config; its values outrank user settings, so ug only removes
+# copies it previously wrote.
 CODEX_MANAGED_CONFIG_PATH = Path("/etc/codex/managed_config.toml")
 
 
