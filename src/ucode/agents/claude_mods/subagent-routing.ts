@@ -785,7 +785,9 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
-    // Claude Code applies an agent definition's effort over the spawn input, so the routed level only replaces an inherited one.
+    // The routed level is added when the spawn carries no effort of its own and
+    // replaces an inherited one; an agent definition that pins a level still wins,
+    // because Claude Code applies it over the spawn input.
     const routedEffort = route?.effort !== undefined && typeof e.parentModel === 'string'
       && launchedSelected(route.model, e.parentModel, route.exactLaunch) ? route.effort : undefined
     const effort = routedEffort ? { effort: routedEffort } : {}
@@ -803,14 +805,16 @@ export const registerSubagentRouting = (
         effort: effort.effort,
       }
       routedModels.started(route)
-      // The decision predates the spawn; persist only the effort passed to it.
+      // The decision predates the spawn. The receipt records the level the mod
+      // requested on the spawn input: an agent definition may override it, which
+      // the mod cannot see.
       if (effort.effort && route.sessionId) {
         try {
           const sessionId = route.sessionId
           const root = routedDisplays.root ??= await $.env.get('UCODE_AGENT_LABELS_DIR')
           if (root) await $.fs.write(effortReceiptPath(root, sessionId, e.tool_use_id), JSON.stringify({
             session_id: sessionId, tool_use_id: e.tool_use_id, effort: route.spawned.effort,
-            routed: true,
+            requested: true, routed: true,
           }))
         } catch {
           $.ui.log('Could not save the subagent effort receipt.', { to: 'debug' })

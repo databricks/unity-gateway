@@ -507,7 +507,9 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         children.push(labeledRow(labelWidth, 'Prompt preview: ', Text({ children: [detail.preview ?? '(prompt not recorded)'] })));
         if (detail.subagent) children.push(labeledRow(labelWidth, 'Agent type: ', Text({ children: [detail.subagent] })));
         children.push(labeledRow(labelWidth, 'Selected: ', Text({ color: 'green', bold: true, children: [shortModel(detail.selected, detail.selectedDisplayName)] })));
-        if (detail.routedEffort) children.push(labeledRow(labelWidth, detail.effortWasRouted ? 'Routed Effort: ' : 'Effort: ', Text({ children: [detail.routedEffort] })));
+        // A routed row names the level requested on the spawn, which an agent
+        // definition may have overridden on the child.
+        if (detail.routedEffort) children.push(labeledRow(labelWidth, detail.effortWasRouted ? 'Routed Request: ' : 'Effort: ', Text({ children: [detail.routedEffort] })));
         children.push(labeledRow(labelWidth, 'Routing Time: ', Text({ children: [`${(detail.routing_ms / 1000).toFixed(1)}s`] })));
         children.push(labeledRow(labelWidth, 'Rationale: ', Text({ children: [detail.rationale?.trim() || 'No rationale returned.'] })));
         children.push(Text({ dimColor: true, children: ['Candidates'] }));
