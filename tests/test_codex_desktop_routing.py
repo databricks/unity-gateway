@@ -29,6 +29,8 @@ CHILD = "system.ai.kimi-k3-1-pro"
 def managed_device(device, monkeypatch):
     requirements = device.root / "requirements.toml"
     monkeypatch.setattr(managed_files, "CODEX_SYSTEM_REQUIREMENTS_PATH", requirements)
+    if managed_files.current_os() is managed_files.OS.WINDOWS:
+        monkeypatch.setattr(desktop, "codex_managed_config_path", lambda: requirements)
     monkeypatch.setattr(config_io, "APP_DIR", device.root / "ug-user")
     monkeypatch.setattr(
         desktop.workspace, "workspace_id_args", lambda host: ["--workspace-id", "123"]
@@ -40,6 +42,24 @@ def managed_device(device, monkeypatch):
         return group
 
     return device, install
+
+
+@pytest.mark.parametrize("platform", [managed_files.OS.LINUX, managed_files.OS.WINDOWS])
+def test_managed_hook_uses_platform_requirements_not_user_hooks(device, monkeypatch, platform):
+    requirements = device.root / "requirements.toml"
+    group = desktop.managed_group(WS)
+    requirements.write_text(tomlkit.dumps({"hooks": {"PreToolUse": [group]}}))
+    monkeypatch.setattr(managed_files, "current_os", lambda: platform)
+    monkeypatch.setattr(managed_files, "CODEX_SYSTEM_REQUIREMENTS_PATH", requirements)
+    monkeypatch.setattr(
+        desktop,
+        "codex_managed_config_path",
+        lambda: requirements if platform is managed_files.OS.WINDOWS else None,
+    )
+    assert desktop.installed_group() == group
+    requirements.unlink()
+    desktop.hooks_path().write_text(json.dumps({"hooks": {"PreToolUse": [group]}}))
+    assert desktop.managed_binding() is None
 
 
 def test_managed_on_off_preserves_policy_and_never_requests_approval(managed_device, monkeypatch):
