@@ -95,6 +95,7 @@ from ucode.smart_routing import (
     routing,
     session_log,
 )
+from ucode.smart_routing.attachment_context import routing_payload
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
     ROUTE_SUBAGENT_MOD_EVENT,
@@ -1045,6 +1046,7 @@ def request_claude_routing_decision(
     attribution_headers: Mapping[str, str] | None = None,
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
+    attachment_context: dict | None = None,
     accept_subagent_effort: bool = False,
     timeout: float = CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
 ) -> tuple[routing.RoutingDecision | None, str | None]:
@@ -1072,6 +1074,7 @@ def request_claude_routing_decision(
         attribution_headers=attribution_headers,
         policy_version=policy_version,
         latest_user_instruction=latest_user_instruction,
+        attachment_context=attachment_context,
     )
 
 
@@ -1100,6 +1103,9 @@ def _route_claude_prompt(
         # The first prompt is the human's latest message; subagent spawns read the transcript.
         policy_version=routing.configured_policy_version(),
         latest_user_instruction=prompt,
+        # Headless and PTY-launch first prompts run before a Claude session
+        # exists, so the payload is resolved without a session id.
+        attachment_context=routing_payload(prompt),
     )
     if decision is None:
         raise RuntimeError(error or "router returned no Claude model selection")
@@ -1270,6 +1276,9 @@ def _route_claude_subagent(
             selected_decision = pinned
             return pinned, None
         routing_attempted = True
+        # The spawn's own task text drives the attachment payload; the child's
+        # session id does not exist yet, so the parent's session supplies the
+        # inherited items.
         decision, routing_failure = request_claude_routing_decision(
             workspace,
             token,
@@ -1279,6 +1288,7 @@ def _route_claude_subagent(
             attribution_headers=attribution,
             policy_version=policy_version,
             latest_user_instruction=user_instruction,
+            attachment_context=routing_payload(task, None, payload.get("session_id")),
             accept_subagent_effort=True,
         )
         selected_decision = decision

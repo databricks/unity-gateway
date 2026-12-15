@@ -18,6 +18,7 @@ from websockets.asyncio.server import serve
 
 from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
 from ucode.smart_routing import codex_routing, codex_savings, routing, session_env
+from ucode.smart_routing.attachment_context import routing_payload
 from ucode.smart_routing.codex_auto import CodexAutoPicker
 from ucode.smart_routing.codex_feedback import (
     CodexFeedbackInput,
@@ -703,6 +704,9 @@ def _first_turn_route_decision(
             log=log,
             policy_version=routing.configured_policy_version(),
             latest_user_instruction=prompt,
+            # The interposer routes the first turn before Codex opens its
+            # session, so the payload is resolved without a session id.
+            attachment_context=routing_payload(prompt),
             **({"provider": provider} if provider else {}),
         )
 

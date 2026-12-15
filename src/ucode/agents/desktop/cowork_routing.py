@@ -34,6 +34,7 @@ from ucode.smart_routing import (
     routing,
     session_log,
 )
+from ucode.smart_routing.attachment_context import routing_payload
 from ucode.smart_routing.config import resolve_environment
 from ucode.state_file import read_state_file
 from ucode.workspace import state_workspace_key, workspace_id_args, workspace_key
@@ -446,6 +447,10 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
             latest_user_instruction=(
                 claude_routing.latest_user_instruction(payload) if policy_version else None
             ),
+            # The child's task text drives the attachment payload; the child's
+            # session id is not known at spawn time, so the payload's session id
+            # is the parent the child inherits items from.
+            attachment_context=routing_payload(task, None, payload.get("session_id")),
         )
         return decision, selection_error
 

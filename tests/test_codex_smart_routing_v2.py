@@ -3022,7 +3022,7 @@ def test_routing_request_uses_models_prompt_and_same_token(monkeypatch):
     logged = []
 
     def select_route(
-        workspace, token, task, route_options, *, router_name, timeout, attribution_headers
+        workspace, token, task, route_options, *, router_name, timeout, attribution_headers, **_
     ):
         captured.update(
             workspace=workspace,
@@ -3090,7 +3090,7 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
     captured = {}
 
     def select_route(
-        workspace, token, task, route_options, *, router_name, timeout, attribution_headers
+        workspace, token, task, route_options, *, router_name, timeout, attribution_headers, **_
     ):
         captured["route_options"] = list(route_options)
         return None, "not selected"

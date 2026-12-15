@@ -704,6 +704,7 @@ def route_selector(
     *,
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
+    attachment_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the ``route_selector`` request field.
 
@@ -711,14 +712,21 @@ def route_selector(
     passing ``policy_version``; every other request keeps today's selector shape.
     ``latest_user_instruction`` is the human's most recent message — never subagent
     task text — and is user content, so callers must not log it unredacted.
+    ``attachment_context`` is the resolver hook's payload and rides on every
+    first-prompt and spawn call regardless of ``policy_version``; it is user
+    content too and must never be logged.
     """
     selector: dict[str, Any] = {"router_name": router_name}
-    if policy_version:
-        smart_router: dict[str, str] = {"policy_version": policy_version}
-        if isinstance(latest_user_instruction, str) and latest_user_instruction.strip():
-            smart_router["latest_user_instruction"] = capped_user_instruction(
-                latest_user_instruction
-            )
+    if policy_version or attachment_context is not None:
+        smart_router: dict[str, Any] = {}
+        if policy_version:
+            smart_router["policy_version"] = policy_version
+            if isinstance(latest_user_instruction, str) and latest_user_instruction.strip():
+                smart_router["latest_user_instruction"] = capped_user_instruction(
+                    latest_user_instruction
+                )
+        if attachment_context is not None:
+            smart_router["attachment_context"] = attachment_context
         selector["config"] = {"smart_router": smart_router}
     return selector
 
@@ -797,6 +805,7 @@ def select_route(
     attribution_headers: Mapping[str, str] | None = None,
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
+    attachment_context: dict[str, Any] | None = None,
     accept_reasoning_effort: bool = False,
 ) -> tuple[RoutingDecision | None, str | None]:
     """POST one ``routes:select`` request and return the router's pick.
@@ -817,6 +826,7 @@ def select_route(
             router_name,
             policy_version=policy_version,
             latest_user_instruction=latest_user_instruction,
+            attachment_context=attachment_context,
         ),
     }
     request = urllib.request.Request(

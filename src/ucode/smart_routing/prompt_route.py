@@ -211,10 +211,14 @@ def prompt_route_decision(
     if remaining <= 0:
         return None
     from ucode.smart_routing import routing, v2
+    from ucode.smart_routing.attachment_context import routing_payload
 
     # This prompt is the human's latest message, so it is the policy layer's instruction too.
     policy_version = routing.configured_policy_version()
     latest_user_instruction = prompt if policy_version else None
+    # The first prompt's own session resolves its attachments; there is no
+    # parent session to inherit items from.
+    attachments = routing_payload(prompt, payload.get("session_id"))
     if agent == AGENT_CLAUDE:
         decision, _ = v2.request_claude_routing_decision(
             host,
@@ -224,6 +228,7 @@ def prompt_route_decision(
             provider,
             policy_version=policy_version,
             latest_user_instruction=latest_user_instruction,
+            attachment_context=attachments,
             timeout=min(ROUTE_SELECTION_TIMEOUT_S, remaining),
         )
         return decision
@@ -237,6 +242,7 @@ def prompt_route_decision(
         **({"provider": provider} if provider else {}),
         policy_version=policy_version,
         latest_user_instruction=latest_user_instruction,
+        attachment_context=attachments,
         timeout=min(ROUTE_SELECTION_TIMEOUT_S, remaining),
     )
     return decision

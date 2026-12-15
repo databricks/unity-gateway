@@ -29,6 +29,7 @@ from ucode.smart_routing import (
     session_env,
     session_log,
 )
+from ucode.smart_routing.attachment_context import routing_payload
 from ucode.smart_routing.routing import RoutingDecision
 
 ROUTER_NAME = routing.ROUTER_NAME
@@ -90,6 +91,7 @@ def request_routing_decision(
     provider: str | None = None,
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
+    attachment_context: dict | None = None,
 ) -> tuple[RoutingDecision | None, str | None]:
     """Ask the router for a servable Codex model."""
     route_options = codex_route_options(available_models)
@@ -102,6 +104,7 @@ def request_routing_decision(
     router_name = routing.configured_router_name()
     if log is not None:
         # latest_user_instruction is user content, so it stays out of the logged body.
+        # attachment_context is user content too and stays out of the logged body.
         payload = {
             "route_options": [
                 {"model": model, "harness": harness} for model, harness in route_options
@@ -123,6 +126,7 @@ def request_routing_decision(
         router_name=router_name,
         timeout=timeout,
         attribution_headers=attribution_headers,
+        attachment_context=attachment_context,
         **({"accept_reasoning_effort": True} if effort_enabled else {}),
         **({"provider": provider} if provider else {}),
         **(
@@ -225,6 +229,10 @@ def route_pre_tool_use(
                 attribution_headers=attribution,
                 policy_version=policy_version,
                 latest_user_instruction=user_instruction,
+                # The spawn's own task text drives the attachment payload; the
+                # child's Codex session is not born yet, so the routing hook's
+                # session id is the parent the child inherits items from.
+                attachment_context=routing_payload(task, None, payload.get("session_id")),
                 **({"provider": provider} if provider else {}),
             )
         )
