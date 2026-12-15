@@ -572,8 +572,9 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                         request
                         for request in requests
                         if request.path == ROUTING_PATH
-                        and hashlib.sha256(request.payload["task"]["prompt"].encode()).hexdigest()
-                        == decision["task_sha256"]
+                        and isinstance(task_payload := request.payload.get("task"), dict)
+                        and isinstance(prompt := task_payload.get("prompt"), str)
+                        and hashlib.sha256(prompt.encode()).hexdigest() == decision["task_sha256"]
                     ]
                     assert routes, decision
                     for request in routes:
