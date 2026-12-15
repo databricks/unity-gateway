@@ -130,12 +130,14 @@ def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
     path = config_path()
     doc = _read_config(path)
     table = doc.get("mcp_servers")
+    if table is not None and not isinstance(table, dict):
+        raise RuntimeError(f"Invalid mcp_servers in Genie configuration at {path}.")
+    removed = {name for name in remove if table is not None and name in table}
+    if not add and not removed:
+        return removed
     if table is None:
         table = tomlkit.table()
         doc["mcp_servers"] = table
-    if not isinstance(table, dict):
-        raise RuntimeError(f"Invalid mcp_servers in Genie configuration at {path}.")
-    removed = {name for name in remove if name in table}
     for name in remove:
         table.pop(name, None)
     for name, entry in add.items():

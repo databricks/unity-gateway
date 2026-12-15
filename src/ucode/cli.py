@@ -6775,6 +6775,11 @@ def configure(
             requested = [a.strip().lower() for a in agents.split(",") if a.strip()]
             wants_cursor = "cursor" in requested
             wants_genie = "genie" in requested
+            if wants_genie and use_pat:
+                raise RuntimeError(
+                    "Genie Code CLI requires a Databricks OAuth user profile. "
+                    "Run `ug configure --agents genie --profile <oauth-profile>`."
+                )
             model_agent_names = ",".join(a for a in requested if a not in {"cursor", "genie"})
             mcp_states = None
             if model_agent_names:
@@ -6809,11 +6814,6 @@ def configure(
                 from ucode.agents import genie
 
                 state = load_state()
-                if use_pat:
-                    raise RuntimeError(
-                        "Genie Code CLI requires a Databricks OAuth user profile. "
-                        "Run `ug configure --agents genie --profile <oauth-profile>`."
-                    )
                 profile_name = genie.validate_workspace_profile(state)
                 managed, _ = _refresh_configured_policy(state, previous_workspace)
                 refuse_user_scope_over_managed_config(state.get("workspace"), managed)
@@ -6825,7 +6825,10 @@ def configure(
                     _configure_managed_skills(managed)
                     from ucode.skills_download import sync_genie_downloaded_skills
 
-                    sync_genie_downloaded_skills(state)
+                    try:
+                        sync_genie_downloaded_skills(state)
+                    except (OSError, RuntimeError) as exc:
+                        print_warning(f"Could not copy downloaded skills to Genie: {exc}")
         elif mcp is not None:
             # MCP-only: `--mcp` without --agent(s) (e.g. Cursor, which isn't a
             # model agent, or adding MCP servers to an already-configured setup).

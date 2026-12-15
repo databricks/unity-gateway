@@ -104,6 +104,20 @@ def test_genie_skill_roots_only_for_managed_home(monkeypatch, tmp_path, genie_ho
     assert genie_home / "skills" not in skill_dir_roots(str(tmp_path))
 
 
+def test_genie_skill_roots_skip_unreadable_profile_backup(monkeypatch, tmp_path, genie_home):
+    from ucode.skills_download import skill_dir_roots
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    genie.PROFILE_STATE_PATH.parent.mkdir(parents=True)
+    genie.PROFILE_STATE_PATH.write_text("{not json", encoding="utf-8")
+    assert genie_home / "skills" not in skill_dir_roots(None)
+
+
+def test_removing_absent_mcp_server_leaves_config_untouched(genie_home):
+    assert genie.write_user_mcp_servers({}, {"workspace-data"}) == set()
+    assert not genie.config_path().exists()
+
+
 def test_sync_keeps_foreign_skill_with_same_name(monkeypatch, tmp_path, genie_home):
     from ucode import config_io, skills_download, skills_state
 

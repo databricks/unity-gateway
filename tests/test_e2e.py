@@ -464,11 +464,6 @@ class TestConfigureSubset:
         assert install_calls == [], "no tool binaries should be installed when nothing is picked"
 
 
-# ---------------------------------------------------------------------------
-# Agent launch tests — one test per (agent, model)
-# ---------------------------------------------------------------------------
-
-
 class TestGenieConfigureLaunch:
     def test_configure_and_launch_with_workspace_mcp_and_skill(self, tmp_path, monkeypatch):
         """Configure and launch Genie with isolated, simulated Databricks dependencies.
@@ -568,6 +563,9 @@ class TestGenieConfigureLaunch:
         assert mcp_args[mcp_args.index("--profile") + 1] == profile
 
 
+# ---------------------------------------------------------------------------
+# Agent launch tests — one test per (agent, model)
+# ---------------------------------------------------------------------------
 #
 # Each test:
 #   1. Writes the agent config for the specific model

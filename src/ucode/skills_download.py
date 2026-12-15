@@ -87,7 +87,14 @@ def skill_dir_roots(project_dir: str | None) -> list[Path]:
     if project_dir is None:
         from ucode.agents import genie
 
-        if genie.profile_managed():
+        try:
+            managed = genie.profile_managed()
+        except RuntimeError as exc:
+            from ucode.ui import print_warning
+
+            print_warning(f"Skipping Genie skills directory: {exc}")
+            managed = False
+        if managed:
             roots.append(genie.config_path().parent / "skills")
     return roots
 
