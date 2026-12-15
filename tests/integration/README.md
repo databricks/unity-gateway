@@ -385,6 +385,8 @@ destination metadata or fall back to the service metadata. Tests cover primary/e
 order, inactive/non-system exclusions, visible/first-service precedence, independent copies,
 and bundled menu retention without duplicates. Alias-based tool search has no new live
 Codex inference coverage; configure-scope write behavior is unchanged.
+Dotted Bedrock GPT IDs and provider-qualified targets are included in those component checks,
+with native context/reasoning metadata and unchanged request IDs. Live Bedrock validation is pending.
 
 `../test_agent_codex.py::TestCodexManagedConfig` covers managed catalog backup and rollback with
 real backup/revert logic and temporary-file privileged writers: a second user's configure/revert,
