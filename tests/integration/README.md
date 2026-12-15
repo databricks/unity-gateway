@@ -3111,8 +3111,37 @@ environment; the real `code.cmd` and `ug.exe` chain on Windows remains a manual 
 `test_ug_copilot_plugin_isolation.py` (plain `copilot` marker) installs ug's desktop-app plugin into
 the Copilot home with the step configure runs once it finds the app, turns Copilot's experimental
 features on, and shows a `ug copilot` session still completes on its Databricks model while the
-plugin's extension records that it was not under the app. None of these drive the real desktop app,
-which needs a signed-in GitHub account.
+plugin's extension records that it was not under the app. None of these drive the real desktop app.
+
+`test_ug_copilot_app.py` (marker `copilot_app`) drives the real GitHub Copilot desktop app on Linux
+in its own non-blocking lane, **Full journeys · Copilot app · Linux**. `scripts/run_integration.py`
+collects it only with `--desktop-app`, because it installs the app system-wide. The fixture
+installs the pinned 1.7.0 `.deb` (checked against its SHA-256 and cached under that digest in
+`UG_INTEGRATION_COPILOT_APP_CACHE`, or the run directory), then starts a private Xvfb display,
+openbox, a D-Bus session and a gnome-keyring unlocked with an empty password. It signs the app in
+by restoring a dedicated test GitHub account's login from `UG_INTEGRATION_COPILOT_APP_LOGIN`
+(the runner passes the `COPILOT_APP_LOGIN` repository secret): JSON with `token`, `account_id`,
+`login`, `host`, `client_id` and `scope`. The restore adds only the app's Secret Service item
+(`service=github-copilot-app`, `username=<account_id>`) and a minimal `accounts` row in the
+`data.db` that the app created on a first, signed-out launch; onboarding is not seeded. A missing
+or malformed login fails the test. To capture a login, sign the app in once with a device code in a
+fresh home, then read the keyring item and the `accounts` row; a UI sign-out does not revoke the
+token at GitHub.
+
+The journey presses "Continue as" and then Skip on "Connect your work", runs
+`ug configure --agents copilot` with a saved token profile in the home's own `~/.databrickscfg`
+(ug's app restart does not forward `DATABRICKS_CONFIG_FILE`), quits and reopens the app, and waits
+for ug's plugin to restart it once (its `app-restart.log` and the app's pid). It asserts the
+running app is the pinned package, `ug status` reports the models registered, and the picker's
+Model submenu lists the Databricks rows. It then chats on the Claude test model and the GPT test
+model: each reply carries a random marker, every gateway request of the turn reaches the model's
+route through the request recorder, and the app's `session-state/<id>/events.jsonl` records the
+turn on that model with an API call id. Finally `ug revert` runs with the app open, the reopened
+picker lists no Databricks row, and no file under the home holds the Databricks bearer (outside
+`~/.databrickscfg`) or the GitHub token. Input is AT-SPI actions (trusted presses, role and name
+selectors) and xdotool keys; a failing step records the accessibility tree and a screenshot.
+Screenshots start only after onboarding, so none shows the account. Not covered: the GitHub
+sign-in itself, macOS and Windows, a Copilot seat, provider services, MCP and tracing in the app.
 Native Windows global deployment validation (separate test branch):
 [run 42948740241](https://github.com/databricks/unity-gateway/actions/runs/42948740241)
 passed public configure/reconfigure, standard-user read/execute and write denial,
