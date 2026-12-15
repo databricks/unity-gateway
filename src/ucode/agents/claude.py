@@ -19,7 +19,7 @@ import traceback
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlparse
@@ -3862,13 +3862,9 @@ def _write_launch_marker(tool_args: list[str]) -> None:
         try:
             if stat.S_ISREG(os.fstat(fd).st_mode):
                 timestamp = (
-                    datetime.now(timezone.utc)
-                    .isoformat(timespec="milliseconds")
-                    .replace("+00:00", "Z")
+                    datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
                 )
-                os.write(
-                    fd, f"{timestamp} [DEBUG] Launching Claude with Unity Gateway\n".encode("utf-8")
-                )
+                os.write(fd, f"{timestamp} [DEBUG] Launching Claude with Unity Gateway\n".encode())
         finally:
             os.close(fd)
     except OSError:
