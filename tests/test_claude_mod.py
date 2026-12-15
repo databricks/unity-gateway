@@ -38,13 +38,18 @@ def test_plugin_contains_mod_entry_point(tmp_path):
         assert (tmp_path / "hooks" / name).read_bytes() == (mods / name).read_bytes()
     setters = set(re.findall(r"\$\.env\.set\('([^']+)'", (mods / "register.ts").read_text()))
     assert set(SMART_ROUTING_ENV_KEYS) <= setters
+    constants_source = (mods / "constants.ts").read_text()
+    definitions = dict(re.findall(r"export const (\w+) = '([^']*)';", constants_source))
     control_keys = re.search(
         r"export const ROUTING_CONTROL_KEYS[^=]*=\s*\[(.*?)\];",
-        (mods / "constants.ts").read_text(),
+        constants_source,
         re.DOTALL,
     )
     assert control_keys is not None
-    assert set(re.findall(r"'([^']+)'", control_keys[1])) == set(SMART_ROUTING_ENV_KEYS)
+    keys = [key.strip() for key in control_keys[1].split(",") if key.strip()]
+    assert {key[1:-1] if key.startswith("'") else definitions[key] for key in keys} == set(
+        SMART_ROUTING_ENV_KEYS
+    )
     assert {path.name for path in (tmp_path / "hooks").iterdir()} == {*filenames, "hooks.json"}
     settings = json.loads((tmp_path / "settings.json").read_text())
     assert settings == {

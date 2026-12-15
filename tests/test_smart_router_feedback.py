@@ -490,16 +490,34 @@ def test_native_off_handoffs_freeze_evidence_before_disabling(native_router, inl
     assert all(options["env"][session_env.SESSION_ENV_VAR] == "" for _, options in calls)
 
 
-@pytest.mark.parametrize("exit_code,delivery", [(0, "submitted"), (1, "unconfirmed")])
+@pytest.mark.parametrize(
+    "outcome", ["submitted", "unconfirmed", "upload_start_failure", "control_write_failure"]
+)
 def test_manual_feedback_submits_evidence_and_reports_delivery(
-    native_router, inline_feedback, exit_code, delivery
+    native_router, inline_feedback, monkeypatch, outcome
 ):
     import asyncio
 
     controls, run, popen, calls = inline_feedback
     assert native_call(native_router, "off", manual_model_selection=True) == {"needs_reason": True}
     assert native_router.pending_feedback[SESSION_ID] == TASK_ID
+    if outcome == "upload_start_failure":
+        popen.side_effect = OSError("cannot start")
+    elif outcome == "control_write_failure":
+        monkeypatch.setattr(
+            session_env, "atomic_write_json", Mock(side_effect=PermissionError("denied"))
+        )
     result = native_call(native_router, "off", manual_model_selection=True, reason=REASON)
+    run.assert_called_once()
+    popen.assert_called_once()
+    assert not native_router.pending_feedback
+    assert session_env.session_routing_enabled(controls) is (outcome == "control_write_failure")
+    if outcome == "upload_start_failure":
+        assert result["delivery"] == "unconfirmed"
+        assert "could not start" in result["message"]
+        assert "is off" in result["message"]
+        assert not native_router.uploads
+        return
     report_id = result["feedback_id"]
     args, options = calls[-1]
     assert args == [
@@ -521,16 +539,16 @@ def test_manual_feedback_submits_evidence_and_reports_delivery(
     assert options["env"]["CODEX_THREAD_ID"] == SESSION_ID
     assert options["env"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1"
     assert options["env"][session_env.SESSION_ENV_VAR] == ""
-    assert not session_env.session_routing_enabled(controls)
-    assert not native_router.pending_feedback
     assert result["delivery"] == "pending"
     process = native_router.uploads[report_id]
-    process.poll.return_value = exit_code
+    if outcome == "control_write_failure":
+        assert "Could not turn Smart Router off" in result["message"]
+        assert "Routing is unchanged" in result["message"]
+        process.kill.assert_not_called()
+    process.poll.return_value = int(outcome == "unconfirmed")
     completed = asyncio.run(native_router.delivery(report_id, process))
-    assert completed["delivery"] == delivery
+    assert completed["delivery"] == ("unconfirmed" if outcome == "unconfirmed" else "submitted")
     assert report_id in completed["message"]
-    run.assert_called_once()
-    popen.assert_called_once()
 
 
 def test_native_cancel_clears_pending_without_upload(native_router, inline_feedback):

@@ -78,6 +78,25 @@ class FeedbackUpload(Protocol):
     def kill(self) -> None: ...
 
 
+def _start_feedback(args: list[str], env: Mapping[str, str], body: str) -> FeedbackUpload:
+    options = (
+        {"creationflags": subprocess.CREATE_NO_WINDOW}
+        if sys.platform == "win32"
+        else {"start_new_session": True}
+    )
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdin:
+        stdin.write(body)
+        stdin.seek(0)
+        return subprocess_cross_os.popen(
+            args,
+            stdin=stdin,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            **options,
+        )
+
+
 def submit_codex_feedback(
     feedback_id: str,
     env: Mapping[str, str],
@@ -103,22 +122,7 @@ def submit_codex_feedback(
     ]
     environment = effective_environment(env, agent="codex", strict=True)
     environment[SESSION_ENV_VAR] = ""
-    options = (
-        {"creationflags": subprocess.CREATE_NO_WINDOW}
-        if sys.platform == "win32"
-        else {"start_new_session": True}
-    )
-    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdin:
-        stdin.write(reason)
-        stdin.seek(0)
-        return subprocess_cross_os.popen(
-            args,
-            stdin=stdin,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=environment,
-            **options,
-        )
+    return _start_feedback(args, environment, reason)
 
 
 def queue_routing_off_observation(
@@ -162,25 +166,14 @@ def queue_routing_off_observation(
         # Isaac selects the prior task from the captured transcript, excluding
         # routing commands. An off command's turn ID is not that task's ID.
         executable = _isaac()
-        options = (
-            {"creationflags": subprocess.CREATE_NO_WINDOW}
-            if sys.platform == "win32"
-            else {"start_new_session": True}
-        )
 
         def send(stage: str) -> None:
             try:
-                with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdin:
-                    json.dump({**payload, "stage": stage}, stdin)
-                    stdin.seek(0)
-                    subprocess_cross_os.popen(
-                        [executable, "feedback", "--automatic-observation"],
-                        stdin=stdin,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        env=environment,
-                        **options,
-                    )
+                _start_feedback(
+                    [executable, "feedback", "--automatic-observation"],
+                    environment,
+                    json.dumps({**payload, "stage": stage}),
+                )
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
                 pass
 

@@ -1,5 +1,7 @@
 import type { EngineInterface, On } from 'claude-code';
-import { envBool, OMNI_LAUNCH_MODE, ROUTING_CONTROL_KEYS, SMART_ROUTER_OFF_REPLY } from './constants.ts';
+import {
+  envBool, OMNI_LAUNCH_MODE, ROUTER_POLICIES_VERSION_KEY, ROUTING_CONTROL_KEYS, SMART_ROUTER_OFF_REPLY,
+} from './constants.ts';
 
 const FEEDBACK_PANE = 'smart-router-feedback';
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -98,7 +100,7 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
       const overrides = JSON.parse(await $.fs.read(controls));
       if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)
           || Object.entries(overrides).some(([key, value]) => !ROUTING_CONTROL_KEYS.includes(key) || typeof value !== 'string'
-            || (key !== 'ROUTER_POLICIES_VERSION' && value !== '0' && value !== '1'))) {
+            || (key !== ROUTER_POLICIES_VERSION_KEY && value !== '0' && value !== '1'))) {
         throw new Error('Invalid routing controls.');
       }
       Object.assign(env, overrides);

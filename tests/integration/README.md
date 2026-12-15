@@ -935,7 +935,8 @@ prepare/commit correlation, saved controls, duplicate events, collection failure
 and preserved manual-picker behavior. Native Claude cases check overlapping
 marked/unmarked off commands in both orders and a later independent transition.
 Manual-input disclosure, empty/cancelled answers and trimmed Unicode length have
-direct collector/router coverage; delivery outcomes share one component picker journey.
+direct collector/router coverage, including upload-start and control-write failures.
+Delivery outcomes share one component picker journey; cancellation uses the selector cleanup cases.
 The native Claude/real CLI cases also check
 the subprocess-only prompt exemption in direct and Omni launches.
 

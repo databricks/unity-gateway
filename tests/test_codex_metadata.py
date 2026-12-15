@@ -1190,6 +1190,8 @@ def test_native_selector_replies_stay_local_and_cancel_cleanly(
     monkeypatch.setattr(feedback, "prepare_codex_feedback", Mock(return_value=None))
     submit = Mock()
     monkeypatch.setattr(feedback, "submit_codex_feedback", submit)
+    delivery = AsyncMock()
+    monkeypatch.setattr(feedback, "wait_for_feedback", delivery)
     invalid_answers = {
         "invalid_choice": ["unknown"],
         "invalid_note": ["Provide a reason", "invented text"],
@@ -1215,6 +1217,7 @@ def test_native_selector_replies_stay_local_and_cancel_cleanly(
                 tui.incoming.put_nowait(None)
                 await asyncio.wait_for(task, 2)
                 submit.assert_not_called()
+                delivery.assert_not_called()
                 assert json.loads(controls.read_text()) == {}
                 assert upstream.outgoing.empty()
                 return
@@ -1275,6 +1278,7 @@ def test_native_selector_replies_stay_local_and_cancel_cleanly(
             assert updated["params"]["threadSettings"]["model"] == AUTO_MODEL
             assert updated["params"]["threadSettings"]["effort"] == "medium"
             submit.assert_not_called()
+            delivery.assert_not_called()
             assert json.loads(controls.read_text()) == {}
             tui.incoming.put_nowait({"id": prompt["id"], "result": {"answers": {}}})
             sentinel = {"id": "after-stale", "method": "ping"}
@@ -1894,7 +1898,7 @@ def test_auto_effort_selection_applies_and_saves_or_rolls_back(running_interpose
 
 @pytest.mark.parametrize(
     "outcome,entry",
-    [("cancel", "inline"), ("submitted", "inline"), ("unconfirmed", "text"), ("error", "inline")],
+    [("submitted", "inline"), ("unconfirmed", "text"), ("error", "inline")],
 )
 def test_auto_manual_selection_feedback_preserves_effort_and_monitors_delivery(
     running_interposer, monkeypatch, outcome, entry
@@ -1934,19 +1938,9 @@ def test_auto_manual_selection_feedback_preserves_effort_and_monitors_delivery(
                 upstream,
                 tui,
                 prompt,
-                ["Cancel"]
-                if outcome == "cancel"
-                else (["Provide a reason"] if entry == "inline" else [])
+                (["Provide a reason"] if entry == "inline" else [])
                 + ["user_note: I want a fixed manual model."],
             )
-            if outcome == "cancel":
-                updated = await asyncio.wait_for(tui.outgoing.get(), 2)
-                assert updated["params"]["threadSettings"]["effort"] == "medium"
-                assert json.loads(controls.read_text()) == {}
-                submit.assert_not_called()
-                delivery.assert_not_called()
-                assert upstream.outgoing.empty()
-                return
             update = await asyncio.wait_for(upstream.outgoing.get(), 2)
             assert update["params"] == {"threadId": thread_id, "model": "gpt-two", "effort": "high"}
             upstream.incoming.put_nowait({"id": update["id"], "result": {}})
