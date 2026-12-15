@@ -21,6 +21,7 @@ from auto_validation import AUTO_VALIDATION_CASES, check_auto_validation_case
 from session import Session, install_header_mod
 from test_credentials import _STREAM
 
+from tests.native_claude.command_diagnostics import run_native_mod_command
 from tests.native_claude.messages_api import messages_api
 from ucode.agents import claude
 from ucode.agents.claude import _enable_header_mod
@@ -72,6 +73,12 @@ def _recorded_usage(path: Path, entry_count: int, *, output_tokens: int = 0) -> 
 _MOD_TEST_ROOT = Path(__file__).with_name("mod_tests")
 
 
+# savings.test.ts alone needs ~24s of CPU locally and ~30s+ on loaded 4-core CI
+# runners, so the native plugin commands get a generous ceiling; 120s still
+# detects hangs well inside the job's 10-minute budget.
+NATIVE_PLUGIN_COMMAND_TIMEOUT = 120
+
+
 @pytest.mark.parametrize("case", AUTO_VALIDATION_CASES)
 def test_auto_validation_native_confirmations(native_binary, tmp_path, case):
     """Exercise Auto validation and feedback through native model confirmations."""
@@ -100,34 +107,18 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
     test_path = path / "tests" / test_file.relative_to(_MOD_TEST_ROOT)
     test_path.parent.mkdir(parents=True)
     shutil.copyfile(test_file, test_path)
+    diagnostics = os.environ.get("UCODE_NATIVE_MOD_DIAGNOSTICS")
     for command in ("validate", "test"):
-        started = time.monotonic()
         try:
-            result = subprocess.run(
+            result = run_native_mod_command(
                 [native_binary, "plugin", command, str(path)],
-                capture_output=True,
-                text=True,
-                timeout=30,
+                command=command,
+                test_name=str(test_file.relative_to(_MOD_TEST_ROOT)),
+                timeout=NATIVE_PLUGIN_COMMAND_TIMEOUT,
+                diagnostics_dir=Path(diagnostics) if diagnostics else None,
             )
         except subprocess.TimeoutExpired as exc:
             # Pytest's exception repr truncates output needed to locate a slow native case.
-            try:
-                affinity = sorted(os.sched_getaffinity(0))
-            except (AttributeError, OSError):
-                affinity = None
-            print(
-                json.dumps(
-                    {
-                        "native_mod_command": command,
-                        "native_mod_test_file": str(test_file.relative_to(_MOD_TEST_ROOT)),
-                        "elapsed_seconds": time.monotonic() - started,
-                        "worker": os.environ.get("PYTEST_XDIST_WORKER"),
-                        "worker_count": os.environ.get("PYTEST_XDIST_WORKER_COUNT"),
-                        "cpu_count": os.cpu_count(),
-                        "affinity": affinity,
-                    }
-                )
-            )
             for output in (exc.stdout, exc.stderr):
                 if output:
                     print(
@@ -152,7 +143,7 @@ def test_header_mod_validation_and_merge(native_binary, tmp_path):
             [native_binary, "plugin", command, str(plugin)],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=NATIVE_PLUGIN_COMMAND_TIMEOUT,
         )
         assert result.returncode == 0, result.stdout + result.stderr
         if command == "validate":
@@ -324,7 +315,7 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
             [native_binary, "plugin", command, str(plugin)],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=NATIVE_PLUGIN_COMMAND_TIMEOUT,
         )
         assert result.returncode == 0, result.stdout + result.stderr
         if command == "validate":

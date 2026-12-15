@@ -562,6 +562,13 @@ Native Claude registration component checks distinguish the Agent model enum fro
 Smart Router catalog, preserve the host description in routing-only mode, append the same
 receipt-based guidance after orchestrator instructions and Usage notes, and leave the
 description unchanged when routing is off.
+Python component tests gate the routed level against the selected model's levels
+and cover both router opt-in states. Native component tests cover the routed level
+the mod applies: the proven levels only, inherited-effort replacement including an
+omitted subagent_type and GPT targets, an explicit call effort winning, a record
+without effort leaving the spawn untouched, and a fallback launch model or missing
+parent keeping the spawn's own effort.
+These tests use controlled router responses, not live model requests.
 Native routing components check the streamed parent reply on both sides of the fallback
 gate: with Claude's local auto-mode fallback check on, parallel Agent calls are routed once
 and only their `description` becomes `<animal> · <model> · <task>` while other arguments,
@@ -1779,11 +1786,11 @@ external discovery and the Claude CLI; they do not establish live search coverag
 including blank/non-string names, whitespace normalization, and an entirely invalid list.
 
 `test_metrics.py` covers interactive prompt labels on nested configuration/dependency timings
-and startup handoff/finish, non-interactive input, terminal/nonterminal sudo, and unmarked
-root/dry-run sudo paths. `test_interactive_picker.py` drives the real Questionary checkbox
-with space/Enter input and checks startup/configuration wait labels, nonterminal input,
-and unmarked construction/skipped questions. These component checks do not verify live
-telemetry uploads.
+and startup handoff/finish, non-interactive input, terminal sudo with and without a password,
+and unmarked nonterminal, root, and dry-run sudo paths. `test_interactive_picker.py` drives the
+real Questionary checkbox with space/Enter input and checks startup/configuration wait labels,
+nonterminal input, and unmarked construction/skipped questions. These component checks do not
+verify live telemetry uploads.
 
 `test_agent_claude.py`, `test_agent_codex.py`, and `test_managed_files.py` cover headless repair of
 conflicting managed settings, compatible/absent no-ops, policy and backup preservation, denied

@@ -16,11 +16,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-from ucode import custom_oauth
+from ucode import background_service, custom_oauth
 from ucode.agents import copilot, model_sources
 from ucode.databricks import (
     AnthropicModelCatalog,
-    DatabricksLoginRequiredError,
     ModelServiceEntry,
 )
 from ucode.telemetry import client_platform
@@ -31,6 +30,8 @@ SONNET = "system.ai.claude-sonnet-5-5"
 GPT = "system.ai.gpt-5-4"
 SONNET_REF = "databricks/claude-sonnet-5-5"
 GPT_REF = "databricks-responses/gpt-5-4"
+
+_PROBE = background_service.probe
 
 
 def catalog(*ids: str) -> list[copilot.CopilotModel]:
@@ -2283,6 +2284,48 @@ SEAT_MPS = "main.ai.copilot_seats"
 SEAT_SERVICE = {"provider_type": "github_copilot", "targets": ["gpt-5.5"], "relayed": True}
 
 
+@contextlib.contextmanager
+def _seat_relay(monkeypatch, workspace: str = STATE["workspace"]):
+    """ug's seat relay served by the real background-service router on a free port, as `ug configure`
+    sets it up, minting the fake Databricks token ``dbx-token``."""
+    import socket
+    from dataclasses import asdict
+
+    from ucode import copilot_seat_relay
+
+    monkeypatch.setattr(background_service, "probe", _PROBE)
+    config = copilot_seat_relay.new_config(workspace, None, SEAT_MPS)
+    with socket.socket() as probe_socket:
+        probe_socket.bind(("127.0.0.1", 0))
+        port = probe_socket.getsockname()[1]
+    background_service._save(
+        {"port": port, "key": "k3y", "listeners": {"copilot-seat-relay": asdict(config.listener())}}
+    )
+
+    def route(entry, chosen):
+        server, _cache, _client = copilot_seat_relay.start(
+            config,
+            lambda force: "dbx-token",
+            chosen,
+            headers=copilot.proxy_headers({"workspace": workspace}, user_agent=False),
+            request_headers_adder=copilot.seat_runtime_headers(),
+        )
+        return server
+
+    monkeypatch.setattr(background_service, "_start_route", route)
+    host = background_service.start(
+        [config.listener()], port, "k3y", caller_allowed=lambda *_: True
+    )
+    import threading
+
+    threading.Thread(target=host.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{port}/copilot-seat-relay"
+    finally:
+        host.shutdown()
+        host.server_close()
+
+
 def _stub_seat_launch(monkeypatch, *, returncode=0, host="api.business.githubcopilot.com"):
     from ucode import copilot_relay
 
@@ -2301,26 +2344,30 @@ def _stub_seat_launch(monkeypatch, *, returncode=0, host="api.business.githubcop
 
 
 class TestSeatRelay:
+    @pytest.fixture(autouse=True)
+    def relay(self, monkeypatch):
+        with _seat_relay(monkeypatch) as url:
+            yield url
+
     def test_env_signs_copilot_in_and_sends_its_calls_to_the_relay(self, monkeypatch):
         for key in ("COPILOT_OFFLINE", "COPILOT_MODEL", "COPILOT_PROVIDERS_CONFIG"):
             monkeypatch.setenv(key, "x")
         monkeypatch.setenv("COPILOT_PROVIDER_API_KEY", "byok")
         monkeypatch.setenv("GITHUB_MCP_URL_OVERRIDE", "https://elsewhere/mcp")
 
-        env = copilot.seat_relay_env("http://127.0.0.1:9/s", mcp_host="api.githubcopilot.com")
+        env = copilot.seat_relay_env("http://127.0.0.1:9/s")
 
         assert env["COPILOT_API_URL"] == "http://127.0.0.1:9/s"
         assert env["COPILOT_CLI_DISABLE_WEBSOCKET_RESPONSES"] == "true"
-        assert env["GITHUB_MCP_URL_OVERRIDE"] == "https://api.githubcopilot.com/mcp/readonly"
+        assert env["GITHUB_MCP_URL_OVERRIDE"] == "http://127.0.0.1:9/s/github-mcp/"
         for key in ("COPILOT_OFFLINE", "COPILOT_MODEL", "COPILOT_PROVIDERS_CONFIG"):
             assert key not in env
         assert "COPILOT_PROVIDER_API_KEY" not in env
-        assert "GITHUB_MCP_URL_OVERRIDE" not in copilot.seat_relay_env("u", mcp_host=None)
 
     def test_env_keeps_a_proxy_away_from_the_loopback_relay(self, monkeypatch):
         monkeypatch.delenv("NO_PROXY", raising=False)
         monkeypatch.delenv("no_proxy", raising=False)
-        env = copilot.seat_relay_env("http://127.0.0.1:9/s", mcp_host=None)
+        env = copilot.seat_relay_env("http://127.0.0.1:9/s")
         assert env["NO_PROXY"] == env["no_proxy"] == "127.0.0.1,localhost"
 
         monkeypatch.setenv("NO_PROXY", "internal.example, .corp.example")
@@ -2329,7 +2376,7 @@ class TestSeatRelay:
             # Windows has one case-insensitive variable, so this would replace NO_PROXY.
             monkeypatch.setenv("no_proxy", "localhost")
             expected = "internal.example,.corp.example,localhost,127.0.0.1"
-        env = copilot.seat_relay_env("http://127.0.0.1:9/s", mcp_host=None)
+        env = copilot.seat_relay_env("http://127.0.0.1:9/s")
         assert env["NO_PROXY"] == env["no_proxy"] == expected
 
     def test_a_service_lookup_error_is_raised_not_read_as_no_seat_relay(self, monkeypatch):
@@ -2353,9 +2400,7 @@ class TestSeatRelay:
         env = seen["env"]
         assert env["COPILOT_API_URL"].startswith("http://127.0.0.1:")
         assert "COPILOT_OFFLINE" not in env and "COPILOT_PROVIDERS_CONFIG" not in env
-        assert (
-            env["GITHUB_MCP_URL_OVERRIDE"] == "https://api.business.githubcopilot.com/mcp/readonly"
-        )
+        assert env["GITHUB_MCP_URL_OVERRIDE"] == f"{env['COPILOT_API_URL']}/github-mcp/"
         assert "dbx-token" not in env.values()
         assert seen["argv"][:2] == [copilot.SPEC["binary"], *copilot.MCP_LAUNCH_ARGS]
         assert seen["argv"][2] == "--session-id"
@@ -2368,8 +2413,8 @@ class TestSeatRelay:
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer other")
         monkeypatch.setenv("COPILOT_OTEL_FILE_EXPORTER_PATH", "/tmp/spans")
 
-        traced = copilot.seat_relay_env("http://127.0.0.1:9/s", mcp_host=None, tracing=True)
-        untraced = copilot.seat_relay_env("http://127.0.0.1:9/s", mcp_host=None)
+        traced = copilot.seat_relay_env("http://127.0.0.1:9/s", tracing=True)
+        untraced = copilot.seat_relay_env("http://127.0.0.1:9/s")
 
         assert traced["COPILOT_OTEL_ENABLED"] == "true"
         assert traced["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://127.0.0.1:9/s/ai-gateway/otel"
@@ -2382,7 +2427,7 @@ class TestSeatRelay:
 
     def test_keep_inherited_otel_is_exclusive_with_tracing(self):
         with pytest.raises(ValueError):
-            copilot.seat_relay_env("u", mcp_host=None, tracing=True, keep_inherited_otel=True)
+            copilot.seat_relay_env("u", tracing=True, keep_inherited_otel=True)
 
     def test_relay_serves_copilots_otel_path(self):
         from ucode import copilot_relay
@@ -2538,31 +2583,15 @@ class TestSeatRelay:
 
         copilot._stop_with_wrapper(object())
 
-    def test_vscode_runtime_relay_labels_each_call_and_lets_admin_headers_win(
-        self, tmp_path, monkeypatch
+    def test_vscode_runtime_sends_every_call_to_the_shared_relay(
+        self, tmp_path, monkeypatch, relay
     ):
         isolate_copilot_config_paths(monkeypatch, tmp_path)
-        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **_: "dbx-token")
-        monkeypatch.setattr(copilot, "ug_version", lambda: "0.9.0")
-        _stub_seat_launch(monkeypatch)
-        started: dict = {}
-        start = copilot.start_seat_relay
+        seen = _stub_seat_launch(monkeypatch)
 
-        def start_seat_relay(*args, **kwargs):
-            started.update(kwargs)
-            return start(*args, **kwargs)
+        assert copilot.run_seat_runtime(dict(STATE), SEAT_MPS, "/vscode/copilot-runtime", []) == 0
 
-        monkeypatch.setattr(copilot, "start_seat_relay", start_seat_relay)
-        state = {**STATE, "copilot_http_headers": {"session-id": "admin-session"}}
-
-        assert copilot.run_seat_runtime(state, SEAT_MPS, "/vscode/copilot-runtime", []) == 0
-
-        assert "user-agent" not in {name.casefold() for name in started["headers"]}
-        assert started["headers"]["session-id"] == "admin-session"
-        added = started["request_headers_adder"](
-            {"User-Agent": VSCODE_RUNTIME_UA, "x-client-session-id": SESSION}, b"{}"
-        )
-        assert added["User-Agent"].startswith("ucode/0.9.0 copilot/1.0.111-0 ")
+        assert seen["env"]["COPILOT_API_URL"] == relay
 
     def test_vscode_runtime_that_cant_start_reports_it_on_stderr(
         self, tmp_path, monkeypatch, capsys
@@ -2580,23 +2609,18 @@ class TestSeatRelay:
         assert captured.out == ""
         assert "Couldn't start the Copilot runtime /missing" in captured.err
 
-    @pytest.mark.parametrize(
-        "failure",
-        [
-            DatabricksLoginRequiredError("no cached credentials for https://ws.example"),
-            FileNotFoundError("databricks"),
-        ],
-        ids=["lapsed-login", "missing-cli"],
-    )
-    def test_vscode_runtime_with_no_databricks_token_prints_the_hint_instead_of_a_traceback(
-        self, tmp_path, monkeypatch, capsys, failure
+    def test_vscode_runtime_that_cant_set_up_the_seat_relay_says_why_on_stderr(
+        self, tmp_path, monkeypatch, capsys
     ):
+        from ucode import background_service
+
         isolate_copilot_config_paths(monkeypatch, tmp_path)
+        background_service.config_path().unlink()
 
-        def mint(state, workspace, **_):
-            raise failure
+        def enable(entry, **_):
+            raise RuntimeError("no systemd user manager")
 
-        monkeypatch.setattr(copilot, "launch_token", mint)
+        monkeypatch.setattr(background_service, "enable", enable)
         started = []
         monkeypatch.setattr(
             copilot.subprocess_cross_os, "popen", lambda argv, *, env: started.append(argv)
@@ -2605,9 +2629,29 @@ class TestSeatRelay:
         assert copilot.run_seat_runtime(dict(STATE), SEAT_MPS, "/vscode/copilot-runtime", []) == 1
         captured = capsys.readouterr()
         assert captured.out == ""
-        assert "Couldn't start the seat relay for VS Code's Copilot" in captured.err
-        assert str(failure) in captured.err
-        assert "Run `ug configure --agents copilot`, then restart VS Code." in captured.err
+        assert "couldn't set up" in captured.err and "no systemd user manager" in captured.err
+        assert "Run `ug configure --agents copilot`." in captured.err
+        assert started == []
+
+    def test_launch_refuses_while_another_program_holds_the_port(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from ucode import background_service
+
+        isolate_copilot_config_paths(monkeypatch, tmp_path)
+        _stub_provider_service(monkeypatch, SEAT_SERVICE)
+        monkeypatch.setattr(background_service, "probe", lambda **_: ("other", frozenset()))
+        started = []
+        monkeypatch.setattr(
+            copilot.subprocess_cross_os, "popen", lambda argv, *, env: started.append(argv)
+        )
+        state = {**STATE, copilot.LAUNCH_PROVIDER_SERVICE_KEY: SEAT_MPS}
+
+        with pytest.raises(SystemExit) as exit_info:
+            copilot.launch(state, [], options=copilot.LaunchOptions())
+
+        assert exit_info.value.code == 1
+        assert "Another program holds" in " ".join(capsys.readouterr().err.split())
         assert started == []
 
 
@@ -2666,7 +2710,7 @@ class TestSeatRelayJourney:
         state = dict(STATE, workspace=gateway.base_url)
         state[copilot.LAUNCH_PROVIDER_SERVICE_KEY] = SEAT_MPS
         try:
-            with pytest.raises(SystemExit) as exit_info:
+            with _seat_relay(monkeypatch, gateway.base_url), pytest.raises(SystemExit) as exit_info:
                 copilot.launch(state, [], options=copilot.LaunchOptions())
         finally:
             gateway.close()

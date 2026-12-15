@@ -1423,6 +1423,24 @@ def test_configuring_copilot_alone_sets_up_vscode_only_from_configure(monkeypatc
     assert configured == [{"provider": None, "location": None}]
 
 
+def test_a_launch_that_configures_copilot_sets_up_the_seat_relay(monkeypatch):
+    from ucode import copilot_seat_relay
+    from ucode.agents import copilot
+
+    configured = _stub_copilot_setup(monkeypatch)
+    relays = []
+    monkeypatch.setattr(copilot, "uses_seat_relay", lambda state, provider: True)
+    monkeypatch.setattr(
+        copilot_seat_relay, "configure", lambda state, provider: relays.append(provider)
+    )
+
+    # The first-run auto-configure of `ug copilot`, which leaves VS Code alone.
+    agents_mod.configure_single_tool("copilot", dict(STATE), provider="main.ai.copilot_seats")
+
+    assert relays == ["main.ai.copilot_seats"]
+    assert configured == []
+
+
 @pytest.mark.parametrize("skip", ["no_vscode", "dry_run"])
 def test_no_vscode_and_a_dry_run_leave_vscode_alone(monkeypatch, capsys, skip):
     # `--dry-run` sets a module-wide flag; this puts it back so later tests write files again.

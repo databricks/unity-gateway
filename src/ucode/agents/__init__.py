@@ -806,6 +806,36 @@ def _remove_vscode_for_managed_config(state: dict) -> None:
     )
 
 
+def configure_copilot_seat_relay(state: dict, *, provider: str | None) -> None:
+    """Set up ug's GitHub Copilot seat relay in its background service when ``provider`` relays a
+    GitHub Copilot seat: the Copilot CLI, VS Code and the app all send their calls there. Any other
+    provider takes it out, after the app's managed ``copilotInferenceUrl``."""
+    from ucode import copilot_seat_relay
+
+    if is_dry_run():
+        return
+    try:
+        seat = provider is not None and copilot.uses_seat_relay(state, provider)
+    except (OSError, RuntimeError) as exc:
+        print_warning(f"Skipped ug's GitHub Copilot seat relay: {exc}")
+        return
+    if provider is not None and seat:
+        if problem := copilot_seat_relay.configure(state, provider):
+            print_warning(
+                f"ug's GitHub Copilot seat relay isn't serving {provider}: {problem}. GitHub "
+                "Copilot sessions through it won't start until `ug configure --agents copilot` "
+                "succeeds."
+            )
+        return
+    if copilot_seat_relay.load_config() is None:
+        return
+    from ucode.agents.desktop import copilot_inference_url
+
+    if copilot_inference_url.remove().startswith("failed"):
+        return
+    copilot_seat_relay.remove()
+
+
 def configure_copilot_app(state: dict, *, provider: str | None, parent_schema: str | None) -> None:
     """Install ug's plugin in the GitHub Copilot desktop app when it is installed."""
     from ucode.agents.desktop import setup as desktop_setup
@@ -840,6 +870,9 @@ def configure_single_tool(
             )
     with managed_write_batch(_managed_settings_displays([tool])):
         state = _configure_one(tool, state, provider, parent_schema=parent_schema)
+    if tool == AGENT_COPILOT:
+        # Every Copilot launch through a seat relay needs it, the first-run auto-configure too.
+        configure_copilot_seat_relay(state, provider=provider)
     if with_vscode and tool == AGENT_COPILOT:
         configure_vscode(state, provider=provider, parent_schema=parent_schema)
         configure_copilot_app(state, provider=provider, parent_schema=parent_schema)
@@ -947,6 +980,7 @@ def configure_selected_tools(
             configured.append(tool)
             # `ug configure` sets up Copilot Chat in VS Code along with the Copilot CLI.
             if tool == AGENT_COPILOT:
+                configure_copilot_seat_relay(state, provider=provider)
                 configure_vscode(state, provider=provider, parent_schema=parent_schema)
                 configure_copilot_app(state, provider=provider, parent_schema=parent_schema)
 

@@ -30,6 +30,7 @@ CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR = "UCODE_CLAUDE_ORCHESTRATOR_EPOCH"
 ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR = "ENABLE_SMART_ROUTER_AUTO_MODE"
 ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR = "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI"
 ENABLE_SMART_ROUTING_EFFORT_ENV_VAR = "ENABLE_SMART_ROUTING_EFFORT"
+ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR = "ENABLE_SMART_ROUTER_PROMPT_ROUTE"
 # Internal routing policy layer for routes:select, set only by the
 # SMART_ROUTER_CONFIG_VERSION preset resolver — never a user-facing knob.
 ROUTER_POLICIES_VERSION_ENV_VAR = "ROUTER_POLICIES_VERSION"
@@ -53,6 +54,11 @@ SMART_ROUTING_ENV_KEYS = (
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ROUTER_POLICIES_VERSION_ENV_VAR,
 )
+# Every key a smart-routing version may set: the session-visible flags plus the
+# per-prompt-route revision flag, which version validation, session overrides,
+# restoration, and the native mod's setters must all carry while the routing-off
+# toggle's wholesale clear keeps writing exactly the eight session-visible keys.
+SMART_ROUTING_CONFIG_KEYS = (*SMART_ROUTING_ENV_KEYS, ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR)
 # The orchestrator's root model and price cache stay out of SMART_ROUTING_ENV_KEYS:
 # they are launch-scoped values the launcher derives per session (never presets, and
 # never inherited by a child agent's launch, which derives its own), so each launch
@@ -71,7 +77,17 @@ CODEX_HOSTED_MODEL_EFFORTS = {
     "deepseek-v4-1-flash": ("low", "high", "xhigh", "max"),
 }
 
+# Fallback reasoning efforts for gateway GPT models no catalog lists natively;
+# pre-reasoning GPT-3/GPT-4 models accept none (see agents/codex_catalog.py).
+GPT_FALLBACK_EFFORTS = ("low", "medium", "high")
+PRE_REASONING_GPT_PREFIXES = ("gpt-3", "gpt-4")
+
 _NON_VERSION_DOT_RE = re.compile(r"(?<!\d)\.|\.(?!\d)")
+
+
+def has_non_version_dot(model: str) -> bool:
+    """Whether a dot in ``model`` names a service path rather than a version."""
+    return bool(_NON_VERSION_DOT_RE.search(model))
 
 
 def match_codex_hosted_model[T](model: str, table: Mapping[str, T]) -> T | None:

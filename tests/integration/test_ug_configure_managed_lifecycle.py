@@ -45,7 +45,12 @@ def _configure_unmanaged(session, workspace, agent):
 
 def _claude_picker(session):
     settings = json.loads((session.home / ".claude" / "ucode-settings.json").read_text())
-    return settings.get("availableModels")
+    assert "availableModels" not in settings, settings
+    assert "enforceAvailableModels" not in settings, settings
+    picker = settings.get("modelPicker")
+    if not isinstance(picker, dict):
+        return None
+    return [option.get("model") for option in picker.get("options", [])]
 
 
 def _codex_listed(session):

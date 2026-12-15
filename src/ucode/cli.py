@@ -2270,6 +2270,10 @@ def status() -> int:
 
         if pending := copilot_app_unconfigured_status():
             _print_status_panel("GitHub Copilot app", [("Status", pending)])
+    from ucode import background_service
+
+    if service_rows := background_service.describe():
+        _print_status_panel("Background service", service_rows)
     if not configured_tools:
         print_note("No coding agents are configured.")
     return 0
@@ -3673,19 +3677,14 @@ def otel_proxy_cmd(
         int | None, typer.Option("--model-service-relay-port", min=1, max=65535)
     ] = None,
 ) -> None:
-    """Run the Codex Desktop trace exporter and optional ChatGPT relay."""
-    from ucode import databricks, gateway_proxy
+    """Run the Codex Desktop trace exporter and optional ChatGPT relay for a service an earlier
+    ug installed; the next configure or launch moves them to ug's background service."""
+    from ucode import gateway_proxy
 
     try:
         if relay_port and model_service_relay_port:
             raise RuntimeError("Select one Codex Desktop relay mode.")
-        key = workspace_key(host, workspace_id)
-        state = load_full_state().get("workspaces", {}).get(key)
-        if workspace_id:
-            pin(host, workspace_id)
-        if not state:
-            raise RuntimeError(f"No saved configuration for {host}. Run `ug configure` first.")
-        apply_pat_environment(state)
+        state = codex_agent._saved_service_state(host, workspace_id)
         token_provider = codex_agent._otel_token_provider(state, host)
         server, _cache, _client = gateway_proxy.start_otel_proxy(host, token_provider, port=port)
         selected_relay_port = relay_port or model_service_relay_port
@@ -3697,19 +3696,27 @@ def otel_proxy_cmd(
                 agent=AGENT_CODEX,
                 fallback_on_bind_error=False,
                 routes_to_subscription_relay=(
-                    None
-                    if relay_port
-                    else lambda model, token: (
-                        databricks.codex_model_service_relay_lookup(
-                            host, token, model, use_cache=True
-                        )
-                        is databricks.RelayLookup.RELAYED
-                    )
+                    None if relay_port else codex_agent._model_service_relay_routes(host)
                 ),
             )
             threading.Thread(target=relay.serve_forever, daemon=True).start()
         # systemd stops this with SIGTERM, which exits without cleanup, and nothing needs it.
         server.serve_forever()
+    except (OSError, RuntimeError) as exc:
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+
+
+# `login-service` is what a service installed by an earlier ug runs until it is moved.
+@app.command("login-service", hidden=True)
+@app.command("background-service", hidden=True)
+def background_service_cmd() -> None:
+    """Run ug's always-on loopback listeners. The OS starts this at login; `ug configure` sets up
+    what it runs."""
+    from ucode import background_service
+
+    try:
+        background_service.serve()
     except (OSError, RuntimeError) as exc:
         print_err(str(exc))
         raise typer.Exit(1) from None
