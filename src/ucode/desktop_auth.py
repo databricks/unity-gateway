@@ -49,6 +49,8 @@ _TOKEN_TIMEOUT_SECONDS = 15
 _TOKEN_EXPIRY_MARGIN_SECONDS = 60
 _MIN_TOKEN_REMAINING_SECONDS = CLAUDE_DESKTOP_AUTH_TTL_SECONDS + _TOKEN_EXPIRY_MARGIN_SECONDS
 _HELPER_BUDGET_SECONDS = 270
+# A proactive refresh still holds a usable token, so it must not stall behind a browser sign-in.
+_PROACTIVE_REFRESH_LOCK_WAIT_SECONDS = 5
 _AUTH_LOCK_PATH = APP_DIR / "claude-desktop-auth.lock"
 _CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials"
 _CLAUDE_CREDENTIALS_FILENAME = ".credentials.json"
@@ -236,14 +238,14 @@ def _run_login(
 
 
 @contextmanager
-def _auth_lock(deadline: float) -> Iterator[None]:
+def _auth_lock(deadline: float, *, max_wait: float = _HELPER_BUDGET_SECONDS) -> Iterator[None]:
     try:
         _AUTH_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
         with _AUTH_LOCK_PATH.open("a+b") as lock_file:
             try:
                 acquire_exclusive_file_lock(
                     lock_file,
-                    timeout=_remaining_budget(deadline, _HELPER_BUDGET_SECONDS),
+                    timeout=_remaining_budget(deadline, max_wait),
                 )
             except TimeoutError as exc:
                 raise ClaudeDesktopAuthError(
@@ -289,7 +291,8 @@ def _refresh_expiring_token(
     # Serialize forced refreshes so concurrent helpers don't race single-use refresh tokens.
     best_token, best_expires_at = token, expires_at
     try:
-        with _auth_lock(deadline):
+        lock_wait = min(_PROACTIVE_REFRESH_LOCK_WAIT_SECONDS, max(0.0, expires_at - time.time()))
+        with _auth_lock(deadline, max_wait=lock_wait):
             rechecked_token, rechecked_expires_at = _fetch_token(
                 cli_path,
                 host,

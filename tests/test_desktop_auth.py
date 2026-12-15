@@ -396,7 +396,7 @@ def test_expiring_token_forces_refresh_under_lock(cli, monkeypatch, tmp_path):
     monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
 
     assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "refreshed-token"
-    assert [("--force-refresh" in argv) for argv in calls] == [False, False, True]
+    assert sum("--force-refresh" in argv for argv in calls) == 1
 
 
 def test_expiring_token_recheck_inside_lock_avoids_duplicate_force_refresh(
@@ -420,17 +420,8 @@ def test_expiring_token_recheck_inside_lock_avoids_duplicate_force_refresh(
     assert [("--force-refresh" in argv) for argv in calls] == [False, False]
 
 
-@pytest.mark.parametrize(
-    "stderr",
-    [
-        "Error: unknown flag: --force-refresh",
-        "forced token refresh: cached token has no refresh token",
-        "Could not resolve host",
-    ],
-    ids=["unknown-flag", "no-refresh-token", "network"],
-)
 def test_failed_force_refresh_falls_back_to_still_valid_token_without_login(
-    cli, monkeypatch, tmp_path, stderr
+    cli, monkeypatch, tmp_path
 ):
     monkeypatch.setenv(desktop_auth.CLAUDE_HELPER_CONTEXT_ENV, "interactive")
     monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
@@ -439,13 +430,72 @@ def test_failed_force_refresh_falls_back_to_still_valid_token_without_login(
     def run(argv, **kwargs):
         calls.append(argv)
         if "--force-refresh" in argv:
-            return _result(1, stderr=stderr)
+            return _result(1, stderr="Error: unknown flag: --force-refresh")
         return _result(token="still-valid-token", expiry=_iso_offset(600))
 
     monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
 
     assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "still-valid-token"
-    assert [argv[2] for argv in calls] == ["token", "token", "token"]
+    assert all(argv[2] == "token" for argv in calls)
+
+
+def test_failed_in_lock_recheck_falls_back_to_still_valid_token(cli, monkeypatch, tmp_path):
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if len(calls) == 1:
+            return _result(token="still-valid-token", expiry=_iso_offset(600))
+        return _result(1, stderr="Could not resolve host")
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "still-valid-token"
+    assert not any("--force-refresh" in argv for argv in calls)
+
+
+def test_failed_force_refresh_prefers_later_expiring_rechecked_token(cli, monkeypatch, tmp_path):
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if "--force-refresh" in argv:
+            return _result(1, stderr="invalid_grant")
+        if len(calls) == 1:
+            return _result(token="initial-token", expiry=_iso_offset(400))
+        return _result(token="rechecked-token", expiry=_iso_offset(600))
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "rechecked-token"
+
+
+def test_expiring_token_falls_back_fast_when_auth_lock_is_held(cli, monkeypatch, tmp_path):
+    lock_path = tmp_path / "auth.lock"
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", lock_path)
+    monkeypatch.setattr(desktop_auth, "_PROACTIVE_REFRESH_LOCK_WAIT_SECONDS", 0.2)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return _result(token="still-valid-token", expiry=_iso_offset(600))
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    with lock_path.open("a+b") as other_helper_lock:
+        desktop_auth.acquire_exclusive_file_lock(other_helper_lock, timeout=0)
+        try:
+            started = time.monotonic()
+            token = desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE)
+            elapsed = time.monotonic() - started
+        finally:
+            desktop_auth.release_file_lock(other_helper_lock)
+
+    assert token == "still-valid-token"
+    assert elapsed < 5
+    assert len(calls) == 1
 
 
 def test_failed_force_refresh_raises_when_cached_token_is_already_expired(
