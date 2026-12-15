@@ -1156,10 +1156,13 @@ def _route_claude_subagent(
     if not decline:
         candidate = replace(
             route.decision,
-            reasoning_effort=(
+            reasoning_effort=routing.routed_effort_level(
                 selected_decision.reasoning_effort
                 if selected_decision is not None
-                else route.decision.reasoning_effort
+                else route.decision.reasoning_effort,
+                route.routed_model,
+                read_catalog=False,
+                claude_route=True,
             ),
         )
         pinned = orchestrator.record_owner_pick(

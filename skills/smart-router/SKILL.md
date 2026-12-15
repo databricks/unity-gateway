@@ -128,11 +128,11 @@ savings tracking and its usage pane. The savings presets are
 `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` for the same with the routed
 reasoning effort applied on Codex (Claude's legacy hook only records it; for versioned Claude
 model IDs, the native mod replaces an existing native effort only when the routed model matches
-the resolved parent model and the routed level is `low`, `medium`, or `high`. The router
-currently proposes only `high` or `max`, so only `high` can apply. A routed `xhigh` or `max`,
-an unset native effort, or a different or non-Claude model leaves native effort unchanged;
-Codex checks the routed level against the selected model's levels, clamping to the nearest one it
-lists, and custom endpoints get none; Cowork never applies it),
+the resolved parent model. The router proposes only `high` or `max`; each level is checked
+against the selected model's levels first, and on the Claude route it clamps to `low`,
+`medium` or `high`, so `max` arrives as `high`. A custom endpoint gets none. An unset native
+effort, or a different or non-Claude model, leaves native effort unchanged; Cowork never
+applies it),
 `subagent_orch_savings_v1_blind_subagent_model` for the same with the router policy layer (the default),
 `subagent_auto_savings_v0` for Claude and Codex Auto,
 and `subagent_auto_savings_v0_claude_only` for Claude Auto only. Other presets disable savings.

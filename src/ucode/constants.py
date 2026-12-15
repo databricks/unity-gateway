@@ -79,6 +79,11 @@ PRE_REASONING_GPT_PREFIXES = ("gpt-3", "gpt-4")
 _NON_VERSION_DOT_RE = re.compile(r"(?<!\d)\.|\.(?!\d)")
 
 
+def has_non_version_dot(model: str) -> bool:
+    """Whether a dot in ``model`` names a service path rather than a version."""
+    return bool(_NON_VERSION_DOT_RE.search(model))
+
+
 def match_codex_hosted_model[T](model: str, table: Mapping[str, T]) -> T | None:
     """Resolve a hosted Codex model slug by exact key or longest hyphen-bounded prefix."""
     stripped = model.removeprefix("system.ai.").removeprefix("databricks-")

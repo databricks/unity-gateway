@@ -27,12 +27,12 @@ from typing import Any
 
 from ucode import metrics
 from ucode.constants import (
-    _NON_VERSION_DOT_RE,
     CODEX_HOSTED_MODEL_EFFORTS,
     GPT_FALLBACK_EFFORTS,
     MODEL_PROVIDER_SERVICE_HEADER,
     PRE_REASONING_GPT_PREFIXES,
     ROUTER_POLICIES_VERSION_ENV_VAR,
+    has_non_version_dot,
     match_codex_hosted_model,
 )
 from ucode.smart_routing.rationale import format_rationale
@@ -115,13 +115,10 @@ def _model_effort_levels(model: str, *, read_catalog: bool, claude_route: bool) 
     # A custom endpoint named like a family model is no family model: dots that
     # are not version separators, as in `gpt.prod.chat`, name a service path.
     stripped = model.removeprefix("system.ai.").removeprefix("databricks-")
-    if _NON_VERSION_DOT_RE.search(stripped):
+    if has_non_version_dot(stripped):
         return ()
     key = codex_model_key(model)
-    # Gateway GPT models take Codex's three fallback levels, so a routed `xhigh` or
-    # `max` clamps to `high`. A claude model on the Claude route takes the same
-    # three — Claude Code's routed spawns are only proven on `low`, `medium` and
-    # `high` — and the Codex route keeps giving an unlisted claude model no effort.
+    # Claude Code's routed spawns are only proven on `low`, `medium` and `high`.
     if key.startswith("gpt-") and not key.startswith(PRE_REASONING_GPT_PREFIXES):
         return GPT_FALLBACK_EFFORTS
     if key.startswith("claude-") and claude_route:
