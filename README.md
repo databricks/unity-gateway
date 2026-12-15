@@ -1015,6 +1015,17 @@ or `ug claude`.
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.
 
+`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=1` opts into the attachment-context resolver. Every
+version preset sets it to `0`, so with a version selected it is turned on through the session
+controls (session overrides apply after the version); with no version selector an inherited
+`1` turns it on. With the flag on and a resolver at `~/.local/share/attachment-context/resolver.py` (or in
+`ATTACHMENT_CONTEXT_DIR`), each first-prompt and subagent `routes:select` call carries the
+resolver's metadata for the prompt's links and files as
+`route_selector.config.smart_router.attachment_context`. The resolver runs inside ug's
+routing hooks and receives the prompt text, so only install one you trust. It gets at
+most 2.5 s per call, taken out of the routing request's own timeout; a slow, failing or
+silent resolver just leaves the field out. Without the flag, no resolver code runs.
+
 For Auto with savings
 on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use
 `subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
