@@ -556,6 +556,28 @@ def test_native_off_returns_only_actual_routing_transitions(tmp_path):
         assert not session_env.session_routing_enabled(controls)
 
 
+def test_native_off_reports_invalid_controls_as_a_structured_error(tmp_path):
+    controls = tmp_path / "env.json"
+    controls.write_text("[]")
+    result = subprocess.run(
+        [sys.executable, "-m", "ucode.smart_routing.session_env", "--disable-smart-routing"],
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(__file__).parents[1] / "src"),
+            session_env.SESSION_ENV_VAR: str(controls),
+        },
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    message = json.loads(result.stdout)["error"]
+    assert message == result.stderr.strip()
+    assert str(controls) in message and "invalid" in message
+    assert controls.read_text() == "[]"
+
+
 def test_subagent_router_failure_reports_safe_http_status(caplog):
     from ucode.smart_routing import routing
 

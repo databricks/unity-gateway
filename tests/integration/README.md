@@ -939,8 +939,9 @@ prepare/commit correlation, saved controls, duplicate events, collection failure
 and preserved manual-picker behavior. Codex handoffs retain every pre-off routing key,
 including savings, effort and policy, and exclude inherited Claude session identity.
 Boolean spelling coverage stays in parser tests, with a normalized opt-out checked through
-each native command path. Failed native Claude controls keep raw diagnostics
-out of the transcript. Native Claude cases check overlapping
+each native command path. Failed native Claude controls show the writer's structured
+error and permission guidance while keeping raw diagnostics out of the transcript.
+Native Claude cases check overlapping
 marked/unmarked off commands in both orders and a later independent transition.
 An off arriving after confirmation reports its own control result; a later prompt
 cannot retarget an already-captured session with no known prior task.

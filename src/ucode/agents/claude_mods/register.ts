@@ -31,7 +31,7 @@ import {
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
-import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
+import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError } from './isaac-feedback.ts';
 import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled } from './routing-state.ts';
 import {
   AUTO_RETRY_HINT,
@@ -516,7 +516,15 @@ async function writeSessionControls(
   const env = syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK:'0'} : undefined;
   const result = await $.process.run(args, env ? {env} : undefined);
   if (result.exitCode !== 0) {
-    throw new Error(`Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`);
+    const diagnostics = `Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`;
+    if (nativeOff) {
+      let userMessage: unknown;
+      try { userMessage = JSON.parse(result.stdout)?.error; } catch {}
+      if (typeof userMessage === 'string' && userMessage.trim()) {
+        throw new RoutingControlError(userMessage.trim(), diagnostics);
+      }
+    }
+    throw new Error(diagnostics);
   }
   if (!nativeOff) return true;
   // A missing acknowledgement cannot confirm capture or undo a successful off.

@@ -489,7 +489,8 @@ function feedbackSession(
     if (e.argv.includes('--enable-smart-routing')) {
       for (const key of Object.keys(controls)) delete controls[key];
     }
-    return { value: { exitCode, stdout: e.argv.includes('--inspect-target') ? '{"message_id":"m1"}' : '',
+    return { value: { exitCode, stdout: e.argv.includes('--disable-smart-routing') ? offReply ?? ''
+      : e.argv.includes('--inspect-target') ? '{"message_id":"m1"}' : '',
       stderr: e.argv.includes('--disable-smart-routing') ? offStderr : '' } };
   });
   on('ui.log', ($, e) => {
@@ -807,6 +808,21 @@ for (const failed of [false, true]) {
     expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
   });
 }
+
+test('native off preserves actionable control errors without raw diagnostics', { options: WITH_ISAAC }, async ($, on) => {
+  const userMessage = 'Could not lock Smart Router session controls at /session/env.json. Request native command approval to retry this command.';
+  const offStderr = 'Traceback (most recent call last):\nRuntimeError: internal control diagnostics';
+  const { env, observations, debugLogs } = feedbackSession(on, {
+    offExitCode: 1, offReply: JSON.stringify({ error: userMessage }), offStderr,
+  });
+
+  const result = await $.command.run({ command: 'smart-router', args: 'off' });
+  expect(result.text).toContain(userMessage);
+  expect(result.text).not.toContain(offStderr);
+  expect(debugLogs.at(-1)).toContain(offStderr);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+  expect(observations).toEqual([]);
+});
 
 test('failed controls do not commit or reuse an observation', { options: WITH_ISAAC }, async ($, on) => {
   const offStderr = 'Traceback (most recent call last):\nRuntimeError: synthetic session-control failure';

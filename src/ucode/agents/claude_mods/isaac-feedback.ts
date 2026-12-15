@@ -11,6 +11,12 @@ type FeedbackCategory = 'smart-routing' | 'other';
 
 type SmartRouterCommand = { action: 'on' | 'off'; feedbackCollected: boolean };
 
+export class RoutingControlError extends Error {
+  constructor(readonly userMessage: string, diagnostics: string) {
+    super(diagnostics);
+  }
+}
+
 export type RoutingOffObservation = {
   schema_version: 1;
   feedback_id: string;
@@ -297,7 +303,8 @@ async function turnRoutingOff(
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     try { $.ui.log(`Could not update Smart Router: ${detail}`, { to: 'debug' }); } catch {}
-    return { text: 'Could not update Smart Router. Retry /smart-router off or restart through UG.' };
+    return { text: error instanceof RoutingControlError ? error.userMessage
+      : 'Could not update Smart Router. Retry /smart-router off or restart through UG.' };
   } finally {
     // Later commands cannot amend an observation once confirmation is dispatched.
     state.pendingOff = undefined;

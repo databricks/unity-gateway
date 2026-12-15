@@ -384,6 +384,7 @@ def main() -> int:
     try:
         changed = disable_session_routing()
     except RuntimeError as exc:
+        print(json.dumps({"error": str(exc)}))
         print(str(exc), file=sys.stderr)
         return 1
     print(json.dumps({"changed": changed}))
