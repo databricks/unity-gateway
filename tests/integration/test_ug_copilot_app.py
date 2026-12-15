@@ -89,12 +89,12 @@ def test_ug_configure_copilot_app_adds_databricks_models(
     session = live_session
     desktop = copilot_app
     bearer = session.env["DATABRICKS_BEARER"]
-    profile = configure_databricks_token_profile(session, workspace, "copilot-app-ci")
 
     desktop.launch()
     finish_onboarding(desktop)
 
     with TuiRequestRecorder(workspace) as recorder:
+        profile = configure_databricks_token_profile(session, recorder.url, "copilot-app-ci")
         configured = session.run(
             "configure",
             "--agents",
