@@ -85,7 +85,9 @@ The CLI fallback does not collect automatic observations.
 The default is `0`; unset or any value other than exactly `1` keeps the existing
 feedback flow. Let the native tool or CLI apply this setting. Do not change it yourself.
 If off succeeds without requesting feedback, relay the result and stop.
-Omnigent launches (`ISAAC_LAUNCH_MODE=omni`) are exempt from this feedback flow.
+Omnigent launches (`ISAAC_LAUNCH_MODE=omni`) are exempt from the CLI fallback's
+manual-reason requirement. Native automatic observations still use the collection
+permissions, audience and limits above.
 
 In Claude's skill fallback, if the off result requires feedback, routing is still
 on. Ask why the user is turning Smart Router off and explain that their reason and

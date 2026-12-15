@@ -2005,7 +2005,10 @@ controlled transcript inspection and upload boundaries.
 pending or failed collection, complete pre-off routing context, concurrent commands,
 already-off CLI replies, saved routing controls, resumed sessions, and preserved
 manual feedback. The native and Python handoffs share
-`fixtures/routing_off_observation.json`. `native_claude/test_mod.py` runs the pinned
+`fixtures/routing_off_observation.json`. The native tests consume changed and
+already-off replies from real Python CLI invocations, so a CLI reply change must
+still confirm actual transitions and suppress duplicate observations.
+`native_claude/test_mod.py` runs the pinned
 Claude binary with the real, unchanged Python CLI in direct and Omni launch modes,
 with and without a launch prompt exemption. Off must update persisted/live routing
 without changing the parent session's feedback settings.

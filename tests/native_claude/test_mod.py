@@ -104,8 +104,37 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
     if test_file.name == "register.test.ts":
         # Both native and Python handoffs use this wire contract fixture.
         contract = Path(__file__).parents[1] / "fixtures" / "routing_off_observation.json"
+        cli_env = {
+            **{
+                key: os.environ[key]
+                for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP")
+                if key in os.environ
+            },
+            "HOME": str(tmp_path),
+            "USERPROFILE": str(tmp_path),
+            "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+            "ISAAC_SMART_ROUTER_FEEDBACK": "1",
+            "SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING": "1",
+        }
+        controls = session_env.start_session(cli_env, directory=tmp_path / "cli-session")
+        cli_off_replies = {}
+        # Exercise the producer too: copied reply strings cannot catch CLI drift.
+        for state in ("changed", "unchanged"):
+            result = subprocess.run(
+                [sys.executable, "-m", "ucode.cli", "claude", "--disable-smart-routing"],
+                env=cli_env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert result.returncode == 0, result.stdout + result.stderr
+            assert not session_env.session_routing_enabled(controls)
+            cli_off_replies[state] = result.stdout
         (test_path.parent / "observation-contract.ts").write_text(
             "export const observationContract = " + contract.read_text().strip() + ";\n"
+            "export const cliOffReplies = " + json.dumps(cli_off_replies) + ";\n"
         )
     diagnostics = os.environ.get("UCODE_NATIVE_MOD_DIAGNOSTICS")
     for command in ("validate", "test"):

@@ -3,7 +3,7 @@ import { expect, mock, test } from 'claude-code/testing';
 import { mergeExtraBody } from '../hooks/extra-body.ts';
 import { parseSmartRouterCommand, type RoutingOffObservation } from '../hooks/isaac-feedback.ts';
 import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
-import { observationContract } from './observation-contract.ts';
+import { cliOffReplies, observationContract } from './observation-contract.ts';
 import { formatElapsed, helperSummary } from '../hooks/smart-routing-status.ts';
 
 const CALLER_BODY = '{"caller_field":"keep"}';
@@ -485,7 +485,7 @@ function feedbackSession(
         && controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '0');
       controls.ENABLE_SMART_ROUTING_V2 = '0';
       controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = '0';
-      return { value: { exitCode, stdout: `Smart Router is ${unchanged ? 'already ' : ''}off for this session\n`, stderr: '' } };
+      return { value: { exitCode, stdout: cliOffReplies[unchanged ? 'unchanged' : 'changed'], stderr: '' } };
     }
     if (e.argv.includes('--enable-smart-routing')) {
       for (const key of Object.keys(controls)) delete controls[key];

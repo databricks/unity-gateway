@@ -856,9 +856,12 @@ for this opt-out, ignoring case and surrounding whitespace.
 
 The model picker and direct CLI retain their existing feedback rules.
 `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips their feedback requirement;
-unset or any other value preserves it. Launches using this prompt exemption now
-also collect permitted automatic observations on native off; use the sampling
-opt-out above to suppress them. The prompt exemption does not disable manual
+unset or any other value preserves it. On rollout, launches using this prompt
+exemption can also collect automatic observations on native off when the gates
+above permit collection. Updating UG does not expand Isaac's sampling audience
+or grant launch opt-in. Set `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` before launch if
+the session must not be sampled; the prompt exemption alone does not opt out.
+The prompt exemption does not disable manual
 `/isaac-feedback`. Feedback settings remain independent of
 routing presets and on/off flags. In Omnigent, Codex's CLI still requires the
 menu-state marker. Claude's native off uses `--feedback-collected` to suppress
