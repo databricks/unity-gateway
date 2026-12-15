@@ -489,9 +489,10 @@ function feedbackSession(
     if (e.argv.includes('--enable-smart-routing')) {
       for (const key of Object.keys(controls)) delete controls[key];
     }
-    return { value: { exitCode, stdout: e.argv.includes('--disable-smart-routing') ? offReply ?? ''
-      : e.argv.includes('--inspect-target') ? '{"message_id":"m1"}' : '',
-      stderr: e.argv.includes('--disable-smart-routing') ? offStderr : '' } };
+    if (e.argv.includes('--disable-smart-routing')) {
+      return { value: { exitCode, stdout: offReply ?? '', stderr: offStderr } };
+    }
+    return { value: { exitCode, stdout: e.argv.includes('--inspect-target') ? '{"message_id":"m1"}' : '', stderr: '' } };
   });
   on('ui.log', ($, e) => {
     logs.push(e.text);

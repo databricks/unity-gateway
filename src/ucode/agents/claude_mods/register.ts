@@ -507,9 +507,6 @@ async function writeSessionControls(
   }
   const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
   const nativeOff = syncSessionControls === 'native-off';
-  if (nativeOff && sessionControlArgs.length) {
-    throw new Error('Native routing off does not accept feedback arguments.');
-  }
   const args = nativeOff
     ? [python, '-m', SESSION_ENV_MODULE, DISABLE_ROUTING_FLAG]
     : [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
@@ -1617,8 +1614,8 @@ export function register(on: On, options: PluginOptions): void {
     if (!launchedEnabled) return {text: 'Smart Router was not enabled for this session.'};
     if (command.action === 'off') {
       feedback.readRoutingEnabled = async () => isRoutingEnabled(await readSessionEnvironment($));
-      feedback.disableRouting = async (sessionControlArgs) => {
-        const changed = await setRouting($, options, false, 'native-off', sessionControlArgs);
+      feedback.disableRouting = async () => {
+        const changed = await setRouting($, options, false, 'native-off');
         showStatusBand();
         $.ui.invalidate('ui.render');
         return changed;
