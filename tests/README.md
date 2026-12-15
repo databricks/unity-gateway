@@ -431,6 +431,22 @@ covers Node older than 22, http workspace URLs, non-root runs and missing argume
 architectures, an alias block with no END line, and token parsing that ignores modules in the
 working directory. It does not establish a Linux MDM integration pass.
 
+`test_mdm_uninstall.py` and `test_linux_uninstall.py` run the standalone macOS and Linux uninstall
+scripts in a sandbox with redirected system paths, stubbed privilege switching (`sudo` on macOS,
+`runuser` on Linux), and mocked account databases; they never run as root. Automated coverage:
+CLI parsing and exit codes (including runner positional prefixes), user selection (`--user`,
+`--all-users`, `SUDO_USER` defaults, symlinked homes and linked parent paths), machine revert behind
+trusted-directory/binary checks with ownership-aware fallback that preserves shared policy and
+recovery state, `--purge-agent-settings` removing fully-owned but preserving mixed machine policy
+files, managed-backup retention on failed revert, rc alias-block stripping including malformed and
+linked files, Node and npm companion preservation vs `--remove-mdm-tools` (Linux keeps Node when
+unrelated global npm packages remain, preserves foreign Node symlinks and the standalone Databricks
+CLI, and records a follow-up witness when companions stay), and path-constant alignment with
+`ucode`'s managed files, TOOL_SPECS, MCP clients, skill roots, and background services. The Linux
+suite also exercises the real `runuser` handoff through a mock that records its arguments. These
+checks do not execute a real `ug revert`, an MDM runner, or an end-to-end uninstall on a provisioned
+device.
+
 `test_security_scan_request.py` verifies the default-branch Security Scan's request
 validation, GitHub-sourced policy metadata, main policy checkout and isolated hosted scan.
 The resolver uses the event's run ID to fetch current CI metadata through the authenticated

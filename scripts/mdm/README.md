@@ -28,7 +28,7 @@ MCP servers and skills as well. Use a dedicated OAuth secret with the `ai-gatewa
 | Platform | Provisioning script | Uninstall script | Deployment instructions |
 | --- | --- | --- | --- |
 | macOS | [macos-provision.sh](macos-provision.sh) | [macos-uninstall.sh](../uninstall/macos-uninstall.sh) | [Jamf Pro setup](macos-setup.md) |
-| Linux | [linux-provision.sh](linux-provision.sh) | — | [Linux](#linux) below |
+| Linux | [linux-provision.sh](linux-provision.sh) | [linux-uninstall.sh](../uninstall/linux-uninstall.sh) | [Linux](#linux) below |
 | Windows | [windows-provision.ps1](windows-provision.ps1) | [windows-uninstall.ps1](../uninstall/windows-uninstall.ps1) | [Intune Win32 setup](windows-setup.md) |
 
 For Windows, follow the numbered Intune guide in order: prepare the package, create a one-device
@@ -138,12 +138,20 @@ The client secret is visible to other local users in the process list while the 
 with any tool that passes it as an argument. The service principal setup in
 [macos-setup.md](macos-setup.md) applies unchanged.
 
+[linux-uninstall.sh](../uninstall/linux-uninstall.sh) removes what this script installs: the alias
+blocks from the four rc files, the machine-wide settings under `/etc/unitygateway/`, `/etc/claude-code/`
+and `/etc/codex/`, and the `ug` runtime under `/usr/local/unity-gateway`. With `--remove-mdm-tools` it
+also uninstalls the npm-installed Claude Code and Codex plus the shared Node.js under
+`/usr/local/unity-gateway/node` (only when no unrelated global npm packages remain under
+`/usr/local/lib/node_modules`). The standalone Databricks CLI is never removed.
+
 ## Uninstall
 
 Remove the device from the MDM provisioning policy's scope first so a later check-in does not
 reinstall `ug`, then run the standalone uninstall script in [scripts/uninstall/](../uninstall/README.md):
 
 - macOS (Jamf / `root`): [scripts/uninstall/macos-uninstall.sh](../uninstall/macos-uninstall.sh)
+- Linux (MDM / configuration management / `root`): [scripts/uninstall/linux-uninstall.sh](../uninstall/linux-uninstall.sh)
 - Windows (Intune `SYSTEM` / Administrator): [scripts/uninstall/windows-uninstall.ps1](../uninstall/windows-uninstall.ps1) (or the bundled `windows-provision.ps1 -Uninstall` command)
 
 See [scripts/uninstall/README.md](../uninstall/README.md) for all options (`--dry-run`,
