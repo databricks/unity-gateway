@@ -256,7 +256,16 @@ def test_enabled_windows_hook_routes_through_generated_command(windows_hook):
         assert json.loads(probe.stdout)["eligible"], probe.stdout
         direct = run_python(windows_hook, *direct_args, input_text=json.dumps(windows_hook.payload))
         assert direct.returncode == 0, direct.stderr
-        assert direct.stdout, {"stderr": direct.stderr, "requests": requests}
+        if not direct.stdout:
+            trace = run_python(
+                windows_hook,
+                "-c",
+                "import logging,runpy,sys; logging.basicConfig(level=logging.DEBUG); "
+                "sys.argv=['ucode.cli',*sys.argv[1:]]; runpy.run_module('ucode.cli',run_name='__main__')",
+                *direct_args[2:],
+                input_text=json.dumps(windows_hook.payload),
+            )
+            pytest.fail(f"Dispatcher produced no output: {trace.stderr}; requests={requests}")
         assert json.loads(direct.stdout)["hookSpecificOutput"]["updatedInput"]["model"] == MODEL
         assert len(requests) == 1
         requests.clear()
