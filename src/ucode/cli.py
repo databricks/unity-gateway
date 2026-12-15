@@ -4196,7 +4196,7 @@ def _first_run_workspace(
         workspace,
         profile=profile,
         tools=[tool],
-        skip_model_discovery=skip_model_discovery,
+        **({"skip_model_discovery": True} if skip_model_discovery else {}),
         **configure_kwargs,
     )
 
