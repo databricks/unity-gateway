@@ -3,4 +3,4 @@
 - kind: test bug
 - PR: #2414
 
-The opt-in Genie test was marked for the CI live lanes even though Genie is not a CI agent. Its separate Genie marker keeps it opt-in.
+The opt-in Genie test was marked for the CI live lanes even though Genie is not a CI agent. The test was later replaced by isolated configure-and-launch coverage in `tests/test_e2e.py`.

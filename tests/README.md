@@ -2,8 +2,8 @@
 
 `test_genie_launch.py` and `test_agent_genie.py` cover native argument forwarding,
 workspace/profile matching, configuration scopes, MCP and skill preservation, and
-revert. `integration/test_genie_inference.py` is an opt-in live inference check that
-requires an explicitly selected OAuth profile and completed Genie onboarding.
+revert. `test_e2e.py::TestGenieConfigureLaunch` exercises the CLI configure and
+launch journey with isolated configuration and simulated external dependencies.
 
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
 then requires current-launch readiness before every actual test prompt. MCP tasks also

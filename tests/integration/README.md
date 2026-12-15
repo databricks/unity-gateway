@@ -1,14 +1,5 @@
 # Integration tests
 
-`test_genie_inference.py` is an opt-in Genie Code CLI inference test. Install the
-version under test of UG and Genie, authenticate an OAuth user-to-machine Databricks
-CLI profile, complete Genie onboarding, and configure UG and Genie for that same
-workspace. Set `UG_INTEGRATION_BIN`, `UG_INTEGRATION_AGENTS=genie`,
-`UG_GENIE_TEST_PROFILE`, `UG_GENIE_TEST_HOME`, and `UCODE_TEST_WORKSPACE` explicitly.
-Run `uv run pytest -c tests/integration/pytest.ini --confcutdir=tests/integration
--o addopts=--strict-markers tests/integration/test_genie_inference.py`.
-The test checks the profile's host and a completed native response through `ug genie`.
-
 Headless inactivity-policy and savings-accounting component coverage is described
 in [the test index](../README.md). No live waiting-policy CI journey is claimed.
 

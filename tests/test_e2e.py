@@ -1,11 +1,11 @@
-"""End-to-end integration tests that require a live Databricks workspace.
+"""End-to-end integration tests, including workspace-backed agent journeys.
 
 Run with:
     UCODE_TEST_WORKSPACE=https://your-workspace.databricks.com uv run pytest tests/test_e2e.py -v
 
-All tests in this file are skipped automatically when the env var is not set.
-The agent-launch tests are also skipped per-agent/model when the binary is not
-installed or no models are available.
+Workspace-backed tests skip when the env var is not set. The Genie configure and
+launch journey also runs offline with simulated external dependencies. Agent-launch
+tests skip per-agent/model when the binary is not installed or no models are available.
 """
 
 from __future__ import annotations
@@ -25,8 +25,9 @@ from urllib import error as urllib_error
 from urllib import request as urllib_request
 
 import pytest
+from typer.testing import CliRunner
 
-from tests.conftest import e2e_state_for
+from tests.conftest import e2e_state_for, write_fake_executable
 from tests.e2e_diagnostics import sanitize
 from tests.opencode_diagnostics import opencode_succeeded, run_opencode
 from tests.pi_timeout_diagnostics import run_pi_validation
@@ -466,6 +467,107 @@ class TestConfigureSubset:
 # ---------------------------------------------------------------------------
 # Agent launch tests — one test per (agent, model)
 # ---------------------------------------------------------------------------
+
+
+class TestGenieConfigureLaunch:
+    def test_configure_and_launch_with_workspace_mcp_and_skill(self, tmp_path, monkeypatch):
+        """Configure and launch Genie with isolated, simulated Databricks dependencies.
+
+        The real UG CLI writes its profile, MCP registration and downloaded skill. A
+        fake Genie executable reads those files and reports its received launch args.
+        This does not exercise Genie inference or a live workspace.
+        """
+        import ucode.cli as cli_mod
+        import ucode.launcher as launcher
+        import ucode.mcp as mcp
+        import ucode.skills_download as skills
+        from ucode.agents import genie
+        from ucode.skills_api import SkillRef
+
+        workspace = "https://workspace.example.com"
+        profile = "test-oauth"
+        home = tmp_path / "home"
+        home.mkdir()
+        genie_home = home / ".genie"
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        write_fake_executable(
+            bin_dir,
+            "genie",
+            "import tomllib\n"
+            'home = Path(os.environ["GENIE_HOME"])\n'
+            'config = tomllib.loads((home / "config.toml").read_text())\n'
+            'print(json.dumps({"profile": config["databricks_profile"], '
+            '"mcp": config["mcp_servers"]["workspace-data"], '
+            '"skill": (home / "skills" / "sample" / "SKILL.md").read_text(), '
+            '"args": sys.argv[1:]}))\n',
+        )
+        monkeypatch.setattr(Path, "home", lambda: home)
+        monkeypatch.setenv("GENIE_HOME", str(genie_home))
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+        monkeypatch.setattr(genie, "PROFILE_STATE_PATH", tmp_path / ".ucode" / "genie-profile.json")
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(cli_mod, "resolve_workspace", lambda value: value)
+        monkeypatch.setattr(
+            cli_mod, "_parse_profile_option", lambda *args, **kwargs: [(workspace, profile)]
+        )
+        monkeypatch.setattr(
+            cli_mod,
+            "_configure_shared_workspace_states",
+            lambda entries, **kwargs: [
+                cli_mod.configure_shared_state(
+                    workspace, profile=profile, tools=[], skip_preflight=True
+                )
+            ],
+        )
+        monkeypatch.setattr(
+            genie,
+            "list_profile_entries",
+            lambda **kwargs: [{"name": profile, "host": workspace, "auth_type": "databricks-cli"}],
+        )
+        managed = {"mcp_servers": {"enabled": True}, "skills": {"enabled": True}}
+        monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda *args: (managed, False))
+        monkeypatch.setattr(mcp, "ensure_databricks_auth", lambda *args, **kwargs: None)
+        monkeypatch.setattr(
+            mcp,
+            "_resolve_managed_mcp_servers",
+            lambda selector, host, selected_profile, clients: [
+                {"name": "workspace-data", "url": f"{host}/mcp", "clients": clients}
+            ],
+        )
+        ref = SkillRef("main", "default", "sample", "sample")
+        monkeypatch.setattr(skills, "get_databricks_token", lambda *args: "test-token")
+        monkeypatch.setattr(skills, "_resolve_managed_skills", lambda *args: ([ref], {ref.fqn}))
+        monkeypatch.setattr(
+            skills,
+            "_fetch_bundles",
+            lambda *args, **kwargs: {ref.fqn: ({"SKILL.md": b"sample skill"}, None)},
+        )
+        monkeypatch.setattr(skills, "report_skill_usage_in_background", lambda *args: None)
+        launches = []
+        monkeypatch.setattr(
+            launcher, "exec_or_spawn", lambda argv: launches.append(_run_agent(argv))
+        )
+
+        runner = CliRunner()
+        configured = runner.invoke(
+            cli_mod.app, ["configure", "--agents", "genie", "--profile", profile]
+        )
+        assert configured.exit_code == 0, configured.output
+        launched = runner.invoke(cli_mod.app, ["genie", "resume", "--last"])
+        assert launched.exit_code == 0, launched.output
+        assert len(launches) == 1
+        assert launches[0].returncode == 0, launches[0].stderr
+        observed = json.loads(launches[0].stdout)
+        assert observed["profile"] == profile
+        assert observed["args"] == ["resume", "--last"]
+        assert observed["skill"] == "sample skill"
+        mcp_args = observed["mcp"]["args"]
+        assert mcp_args[mcp_args.index("--host") + 1] == workspace
+        assert mcp_args[mcp_args.index("--profile") + 1] == profile
+
+
 #
 # Each test:
 #   1. Writes the agent config for the specific model
