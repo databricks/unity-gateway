@@ -512,7 +512,9 @@ async function writeSessionControls(
     : [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
   const env = syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK:'0'} : undefined;
   const result = await $.process.run(args, env ? {env} : undefined);
-  const reply = result.stdout.trim().split('\n').pop() ?? '';
+  // CLI callers get command success only; automatic capture uses the native transition result.
+  if (!nativeOff && result.exitCode === 0) return true;
+  const reply = result.stdout?.trim().split('\n').pop() ?? '';
   if (result.exitCode !== 0) {
     const diagnostics = `Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`;
     if (nativeOff) {
@@ -524,8 +526,6 @@ async function writeSessionControls(
     }
     throw new Error(diagnostics);
   }
-  // CLI callers get command success only; automatic capture uses the native transition result.
-  if (!nativeOff) return true;
   // A missing acknowledgement cannot confirm capture or undo a successful off.
   try {
     const changed = JSON.parse(reply)?.changed;

@@ -1,6 +1,10 @@
 - date: 2026-12-15
 - test: `tests/native_claude/test_mod.py::test_mod_validation_and_event_forwarding[orchestrator-root.test.ts]`
-- kind: test bug
+- kind: caught regression
 - PR: #2289
 
-An intermediate implementation read stdout while enabling routing. The process stub returned only an exit code, so the stalled-model case threw before reaching the model lookup it awaited. The final implementation reads structured output only for native off; enabling routing returns before parsing stdout. The original stub is retained, along with the stalled-operation and prompt-deadline assertions.
+Reading stdout before checking the command mode broke successful CLI toggles whose
+process result contained only an exit code. The stalled-model case never reached
+the model lookup it awaited. Return ordinary CLI success before reading the native
+acknowledgement, and treat absent native output as an unconfirmed transition.
+The original process stub and prompt-deadline assertions remain unchanged.
