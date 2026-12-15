@@ -5427,7 +5427,7 @@ def test_answered_refresh_with_a_slow_session_write_does_not_write_the_stamp(mon
 
 
 def test_seeded_launch_still_refreshes_every_service(monkeypatch, tmp_path):
-    """A partly seeded launch waits and refetches all services; a fully seeded one skips the wait."""
+    """A partly seeded launch waits; a fully seeded one skips the wait."""
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     monkeypatch.setattr(v2, "_prompt_route_launch", lambda _agent: True)
     monkeypatch.setattr(v2, "_price_refresh_join_timeout", lambda *_: 8.0)
@@ -5437,18 +5437,18 @@ def test_seeded_launch_still_refreshes_every_service(monkeypatch, tmp_path):
         persistent, {"claude-opus-5-5": pricing.ModelPrice(input="1", output="2")}
     )
 
-    fetched, wait, _ = v2._prepare_launch_price_refresh(
+    wait, _ = v2._prepare_launch_price_refresh(
         config.AGENT_CLAUDE, "workspace.example", services, tmp_path / "partial.json"
     )
-    assert (fetched, wait) == (services, 8.0)
+    assert wait == 8.0
 
     pricing.write_price_cache(
         persistent, {"claude-sonnet-5-5": pricing.ModelPrice(input="1", output="2")}
     )
-    fetched, wait, _ = v2._prepare_launch_price_refresh(
+    wait, _ = v2._prepare_launch_price_refresh(
         config.AGENT_CLAUDE, "workspace.example", services, tmp_path / "full.json"
     )
-    assert (fetched, wait) == (services, None)
+    assert wait is None
 
 
 def test_future_stamp_does_not_skip_the_wait(tmp_path):

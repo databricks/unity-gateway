@@ -620,18 +620,18 @@ def _prompt_route_launch(agent: str) -> bool:
 
 def _prepare_launch_price_refresh(
     agent: str, workspace: str, services: list[str], price_cache: Path
-) -> tuple[list[str], float | None, Path | None]:
+) -> tuple[float | None, Path | None]:
     """Seed a prompt-route launch's cache and plan its price refresh.
 
-    Returns the services to fetch, the bounded wait (None for no wait) and the
+    Returns the bounded wait (None for no wait) and the
     workspace's persistent cache (None outside the prompt-route revision). A
     warm workspace seeds the launch's cache first, so its newer rates are never
     overwritten and a fully seeded launch skips the wait.
     """
-    if not _prompt_route_launch(agent):
-        return services, None, None
-    persistent = pricing.price_cache_path(APP_DIR / "price-cache", workspace)
     join_timeout = _price_refresh_join_timeout(agent, workspace, services)
+    if not _prompt_route_launch(agent):
+        return None, None
+    persistent = pricing.price_cache_path(APP_DIR / "price-cache", workspace)
     seeded = pricing.copy_fresh_price_entries(persistent, price_cache)
     if not seeded and join_timeout is None and not _refresh_failed_recently(persistent):
         # The copy failed, so the launch cannot assume warm rates.
@@ -642,7 +642,7 @@ def _prepare_launch_price_refresh(
         # a seed that covers them all means the launch need not wait.
         if all(pricing.model_key(service) in cached for service in services):
             join_timeout = None
-    return services, join_timeout, persistent
+    return join_timeout, persistent
 
 
 _PRICE_REFRESH_FAILURE_SKIP_S = 10 * 60
@@ -834,8 +834,9 @@ def _codex_savings_launch(
         services = {service for model in models if (service := _savings_model_service(model))}
         if interactive:
             # A prompt-route session prices its first turn, so it waits for missing rates.
-            codex_services, codex_join_timeout, codex_persistent = _prepare_launch_price_refresh(
-                AGENT_CODEX, workspace, sorted(services), price_cache
+            codex_services = sorted(services)
+            codex_join_timeout, codex_persistent = _prepare_launch_price_refresh(
+                AGENT_CODEX, workspace, codex_services, price_cache
             )
             _start_savings_price_refresh(
                 workspace,
@@ -1907,15 +1908,13 @@ def launch_claude(
                 )
                 # A prompt-route launch prices its first turn, so it waits for missing rates.
                 claude_workspace = state_workspace_key(state) or workspace
-                claude_services, claude_join_timeout, claude_persistent = (
-                    _prepare_launch_price_refresh(
-                        AGENT_CLAUDE, claude_workspace, model_services, price_cache
-                    )
+                claude_join_timeout, claude_persistent = _prepare_launch_price_refresh(
+                    AGENT_CLAUDE, claude_workspace, model_services, price_cache
                 )
                 _start_savings_price_refresh(
                     claude_workspace,
                     token,
-                    claude_services,
+                    model_services,
                     price_cache,
                     file_writes=file_writes,
                     join_timeout=claude_join_timeout,
