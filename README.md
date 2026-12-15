@@ -17,13 +17,26 @@ package is still named `ucode` for compatibility.
 ## Install
 
 ```bash
-uv tool install git+https://github.com/databricks/unity-gateway
+uv tool install unity-gateway
 ug --version
 ug --help
 ```
 
-Behind a TLS-inspection proxy, add `--system-certs` (`--native-tls` on older uv) so uv trusts the
-operating system's certificates; see
+Upgrade later with `ug upgrade` or `uv tool install --reinstall unity-gateway`. If you
+installed from `main` and want to keep tracking it, use `ug upgrade --from-git`;
+plain `ug upgrade` switches the installation to the latest PyPI release — which can be older
+than a `main` build, and behind a cooldown proxy may lag the newest PyPI release.
+
+New releases can take some time to reach environments behind a PyPI proxy with a release
+cooldown (for example Databricks' internal PyPI proxy). To install the newest build from
+`main` instead:
+
+```bash
+uv tool install git+https://github.com/databricks/unity-gateway
+```
+
+Behind a TLS-inspection proxy, add `--system-certs` (`--native-tls` on older uv) to either
+command so uv trusts the operating system's certificates; see
 [TLS certificates behind an inspection proxy](#tls-certificates-behind-an-inspection-proxy).
 
 `--version` reports installed package metadata without loading the CLI. Use
@@ -37,7 +50,7 @@ Reinstall under the new distribution name:
 
 ```bash
 uv tool uninstall ucode
-uv tool install git+https://github.com/databricks/unity-gateway
+uv tool install unity-gateway
 ug --version
 ucode --version
 ug --help
@@ -367,7 +380,7 @@ certificate to list the server-authentication usage); `python` is the way out.
 
 With `os` in effect, `ug upgrade` also has uv read the OS trust store (`UV_SYSTEM_CERTS=1`, and
 `UV_NATIVE_TLS=1` for older uv). The first install runs before `ug` exists, so behind an inspection
-proxy pass it yourself: `uv tool install --system-certs git+https://github.com/databricks/unity-gateway`
+proxy pass it yourself: `uv tool install --system-certs unity-gateway`
 (`--native-tls` on older uv).
 
 Agents and the Databricks CLI are separate programs with their own trust settings. An agent built
@@ -1248,3 +1261,7 @@ authentication and UC permissions, add this step to your workflow:
 The [setup guide](actions/publish-skills/README.md) includes complete OIDC and OAuth
 workflows, custom folder mappings, sharing permissions, and verification steps.
 Use `@main` for automatic updates or pin a reviewed commit for reproducible runs.
+
+### Cloud Agents (preview)
+
+Run `ug cloud` (Claude by default), `ug cloud claude` or `ug cloud codex` to run the agent in a new Databricks Sandbox while you use your local terminal. Requires Databricks CLI 1.29.0 or newer and OpenSSH; Linux and macOS only. Use `ug cloud resume claude` or `ug cloud resume codex` to return to the last conversation without a picker. See [commands, lifecycle and limits](docs/cloud.md).

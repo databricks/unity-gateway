@@ -1,0 +1,1566 @@
+"""Databricks Sandbox launch transport. Harness arguments remain harness-owned."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import queue
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import uuid
+from collections import deque
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import typer
+from rich.panel import Panel
+from typer import _click
+from typer.core import TyperCommand, TyperGroup
+
+from ucode import cloud_compat, cloud_probe, ui
+from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
+from ucode.custom_oauth import state_cli_profile
+from ucode.databricks import databricks_cli_path, list_profile_entries
+from ucode.launcher import exec_or_spawn
+from ucode.managed_config import load_managed_state
+from ucode.managed_files import OS, current_os
+from ucode.managed_resolve import managed_enabled_tools, recommended_agent
+from ucode.os_compatibility.subprocess_cross_os import popen, run
+from ucode.state import load_state
+from ucode.workspace import resolve_workspace, split_workspace_key
+
+AGENT_ARGUMENTS_HINT = 'Put agent arguments after the agent name: ug cloud claude -p "task"'
+
+
+class _CloudGroup(TyperGroup):
+    """`ug cloud` alone launches an agent, so an option it does not know is an agent argument."""
+
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        try:
+            return super().parse_args(ctx, args)
+        except _click.exceptions.NoSuchOption as exc:
+            raise _click.exceptions.UsageError(
+                f"No such option: {exc.option_name}. {AGENT_ARGUMENTS_HINT}", ctx=ctx
+            ) from None
+
+
+app = typer.Typer(
+    cls=_CloudGroup,
+    help="Cloud Agents: run coding agents in a Databricks Sandbox (preview).",
+    epilog=(
+        "ug cloud alone starts the default agent (Claude unless your workspace's agent "
+        "configuration names Codex). Options before the agent name belong to ug cloud; "
+        "everything after it goes to the agent."
+    ),
+    invoke_without_command=True,
+)
+
+SANDBOX_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+# First Databricks CLI whose `sandbox` commands use the public SDK schema (`name`, `display_name`)
+# and no longer have the `sandbox register` step this launcher used to run.
+MIN_CLI_VERSION = (1, 29, 0)
+SANDBOX_NAME_PREFIX = "ug-cloud"
+CREATE_TIMEOUT_SECONDS = 300
+DEFAULT_DIRECTORY = "/home/sandbox-agent/project"
+HOST_KEY_GUIDANCE = (
+    "The Sandbox's SSH host key does not match the key the Databricks CLI just pinned in "
+    "{known_hosts} for {alias}. The CLI re-pins the workspace-published key before every "
+    "connection, so a mismatch is a real warning sign, not a stale pin: do not remove the key. "
+    "ug keeps host-key checking strict and did not connect. Create a new Sandbox, and report "
+    "the mismatch if it persists."
+)
+# Flags that would start a detached or nested cloud launch. Only the options before `--` count.
+_NESTED_LAUNCH_FLAGS = frozenset({"--bg", "--background", "--cloud", "--remote"})
+_OPTIONS_KEY = "ug_cloud_options"
+_checked_clis: set[str] = set()
+_warned_deprecations: set[str] = set()
+
+
+def _deprecated(key: str, message: str) -> None:
+    if key not in _warned_deprecations:
+        _warned_deprecations.add(key)
+        typer.echo(f"Warning: {message}", err=True)
+
+
+class _Terminated(BaseException):
+    """SIGTERM or SIGHUP, delivered through the same cleanup path as Ctrl-C."""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(signum)
+        self.signum = signum
+
+
+@dataclass
+class Target:
+    host: str
+    profile: str | None
+    sandbox: str | None
+    directory: str
+    resume: bool = False
+
+    @property
+    def key(self) -> str:
+        """Normalized workspace key; saved state and hints compare this, never the raw string."""
+        return resolve_workspace(self.host)
+
+    def cli(self, *args: str) -> list[str]:
+        return [
+            databricks_cli_path(),
+            "sandbox",
+            *args,
+            *(["-p", self.profile] if self.profile else []),
+        ]
+
+    def env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        if self.profile:
+            for key in (
+                "DATABRICKS_TOKEN",
+                "DATABRICKS_CLIENT_ID",
+                "DATABRICKS_CLIENT_SECRET",
+                "DATABRICKS_AUTH_TYPE",
+            ):
+                env.pop(key, None)
+            env["DATABRICKS_CONFIG_PROFILE"] = self.profile
+        else:
+            env.pop("DATABRICKS_CONFIG_PROFILE", None)
+        env["DATABRICKS_HOST"] = self.host
+        return env
+
+
+def _saved_workspace_key(state: dict) -> str | None:
+    raw = state.get("workspace")
+    if not isinstance(raw, str) or not raw:
+        return None
+    workspace_id = state.get("workspace_id")
+    return resolve_workspace(
+        raw, workspace_id if isinstance(workspace_id, str) else None, explicit_id=False
+    )
+
+
+def target(
+    workspace: str | None,
+    profile: str | None,
+    sandbox: str | None,
+    directory: str,
+    resume: bool = False,
+) -> Target:
+    if resume and sandbox:
+        raise RuntimeError(
+            "Use ug cloud resume for the last conversation, or --id <sandbox-id> to select an "
+            "environment, not both."
+        )
+    if current_os() is OS.WINDOWS:
+        raise RuntimeError(
+            "ug cloud is not supported on Windows yet. Run it from Linux or macOS, or use ug claude locally."
+        )
+    if not shutil.which("ssh"):
+        raise RuntimeError("Install OpenSSH client before running ug cloud.")
+    state = load_state()
+    if profile:
+        entry = next((p for p in list_profile_entries() if p.get("name") == profile), None)
+        if not entry:
+            raise RuntimeError(
+                f"Databricks profile {profile!r} not found. Run databricks auth login first."
+            )
+        profile_host = resolve_workspace(
+            entry["host"],
+            str(entry["workspace_id"]) if entry.get("workspace_id") else None,
+            explicit_id=False,
+        )
+        if workspace and resolve_workspace(workspace) != profile_host:
+            raise RuntimeError("--workspace does not match --profile. Select a matching profile.")
+        workspace = workspace or profile_host
+    else:
+        workspace = workspace or os.environ.get("UG_WORKSPACE") or state.get("workspace")
+        saved = state.get("workspace")
+        # Compare normalized URLs: a saved "host/" or a bare host must still select its profile.
+        if (
+            workspace
+            and isinstance(saved, str)
+            and saved
+            and resolve_workspace(saved) == resolve_workspace(workspace)
+        ):
+            profile = state_cli_profile(state)
+            workspace = _saved_workspace_key(state)
+    if not workspace:
+        raise RuntimeError(
+            "Choose --workspace or --profile before the agent name, or configure ug first."
+        )
+    host, workspace_id = split_workspace_key(resolve_workspace(workspace))
+    if workspace_id:
+        raise RuntimeError(
+            "Cloud preview requires a workspace-specific hostname; shared-host workspace selection is not supported yet."
+        )
+    if sandbox and not SANDBOX_ID_RE.fullmatch(sandbox):
+        raise RuntimeError("Invalid Sandbox ID.")
+    if not directory.startswith("/") or "\x00" in directory or "\n" in directory:
+        raise RuntimeError("--directory must be an absolute remote Linux path.")
+    return Target(host, profile, sandbox, directory, resume)
+
+
+def apply_environment(t: Target) -> None:
+    env = t.env()
+    for key in (
+        "DATABRICKS_TOKEN",
+        "DATABRICKS_CLIENT_ID",
+        "DATABRICKS_CLIENT_SECRET",
+        "DATABRICKS_AUTH_TYPE",
+    ):
+        if key not in env:
+            os.environ.pop(key, None)
+    if "DATABRICKS_CONFIG_PROFILE" not in env:
+        os.environ.pop("DATABRICKS_CONFIG_PROFILE", None)
+    os.environ.update(env)
+
+
+# Keys like `client_secret=…`, `DATABRICKS_TOKEN=…` or `"access_token": "…"`. `\b` never
+# matches after an underscore and a JSON key is quoted, so match the whole identifier ending
+# in the secret word (with optional quotes) and stop the value at its closing quote.
+_SECRET_KEY_VALUE = re.compile(
+    r"""(?ix)
+    ( ["']? [\w.-]* (?:token|secret|password|session) ["']? \s* [:=] \s* )
+    ( " [^"\r\n]* " | ' [^'\r\n]* ' | \S+ )
+    """
+)
+
+
+def _redact_key_value(match: re.Match[str]) -> str:
+    key, value = match[1], match[2]
+    if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0]:
+        return f"{key}{value[0]}<redacted>{value[0]}"
+    return f"{key}<redacted>"
+
+
+def redact(text: str) -> str:
+    """Remove credentials from CLI or remote output before it is shown."""
+    text = re.sub(r"(?i)(authorization\s*[:=]\s*)[^\r\n]*", r"\1<redacted>", text)
+    text = re.sub(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+", "Bearer <redacted>", text)
+    text = re.sub(r"\bdapi[0-9a-f]{20,}\b", "<redacted>", text)
+    text = re.sub(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "<redacted>", text)
+    return _SECRET_KEY_VALUE.sub(_redact_key_value, text)
+
+
+def checked(t: Target, args: list[str]) -> str:
+    result = run(
+        args, env=t.env(), capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL
+    )
+    if result.returncode:
+        raise RuntimeError(
+            redact((result.stderr or result.stdout or "Databricks CLI failed.").strip())
+        )
+    return result.stdout
+
+
+def _cli_upgrade_hint() -> str:
+    if current_os() is OS.MACOS:
+        how = "brew upgrade databricks  (or: brew tap databricks/tap && brew install databricks)"
+    else:
+        how = (
+            "curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh"
+        )
+    return (
+        f"Upgrade with: {how}\n"
+        "If the version does not change, `which -a databricks` may list an older copy earlier on "
+        "your PATH; remove it or put the upgraded one first."
+    )
+
+
+def ensure_cli() -> None:
+    """Fail before any Sandbox call when the Databricks CLI cannot run `sandbox`."""
+    path = databricks_cli_path()
+    if path in _checked_clis:
+        return
+    minimum = ".".join(map(str, MIN_CLI_VERSION))
+    version = run(
+        [path, "--version"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL
+    )
+    match = (
+        re.search(r"(\d+)\.(\d+)\.(\d+)", version.stdout or "") if version.returncode == 0 else None
+    )
+    if match:
+        found = tuple(int(part) for part in match.groups())
+        if found < MIN_CLI_VERSION:
+            raise RuntimeError(
+                f"Databricks CLI {'.'.join(map(str, found))} at {path} cannot run ug cloud. "
+                f"Upgrade it to {minimum} or newer, then retry.\n{_cli_upgrade_hint()}"
+            )
+    else:
+        probe = run(
+            [path, "sandbox", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            stdin=subprocess.DEVNULL,
+        )
+        if probe.returncode:
+            raise RuntimeError(
+                f"The Databricks CLI at {path} does not support sandboxes. Upgrade it to "
+                f"{minimum} or newer.\n{_cli_upgrade_hint()}"
+            )
+    _checked_clis.add(path)
+
+
+class CreateTimedOut(RuntimeError):
+    """The create call outlived its wait; the Sandbox may still exist under its unique name."""
+
+
+def _quota_rejection(line: str) -> str | None:
+    """Recognize the quota rejection the Databricks CLI logs while it retries a create.
+
+    Coupled to the CLI's --debug log format: the service text must appear on a single line.
+    """
+    if "Cannot create sandboxes" not in line or "configured limit" not in line:
+        return None
+    match = re.search(r"configured limit of (\d+)", line)
+    limit = f" (configured limit: {match[1]})" if match else ""
+    return (
+        "Sandbox creation rejected: quota exceeded"
+        + limit
+        + ". The service returned RESOURCE_EXHAUSTED. "
+        "Stopped the Databricks CLI's retries. Reuse an existing Sandbox "
+        "with --id <id>, or ask your administrator to free capacity "
+        "or increase the limit."
+    )
+
+
+def _create_failure(recent: deque[str], returncode: int) -> str:
+    """Show the CLI's own `Error:` line. Debug text stays in memory, because it can hold secrets."""
+    errors = [line.strip() for line in recent if line.startswith("Error:")]
+    if errors:
+        return redact(errors[-1])
+    return (
+        f"Databricks Sandbox creation failed (exit {returncode}). Run "
+        "databricks sandbox create --debug with the same profile to inspect the error."
+    )
+
+
+def create_sandbox(t: Target, name: str) -> str:
+    """Create a Sandbox named `name` and return the CLI's JSON."""
+    events: queue.Queue[str | None] = queue.Queue()
+    recent: deque[str] = deque(maxlen=200)
+    with tempfile.TemporaryFile(mode="w+") as output:
+        process = popen(
+            t.cli("create", "--name", name, "--json", "--debug"),
+            env=t.env(),
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        stderr = process.stderr
+        assert stderr is not None
+
+        def inspect_errors() -> None:
+            try:
+                for line in stderr:
+                    quota = _quota_rejection(line)
+                    if quota:
+                        events.put(quota)
+                        return
+                    recent.append(line)
+            finally:
+                events.put(None)
+
+        reader = threading.Thread(target=inspect_errors, daemon=True)
+        reader.start()
+        try:
+            try:
+                error = events.get(timeout=CREATE_TIMEOUT_SECONDS)
+            except queue.Empty:
+                raise CreateTimedOut(
+                    f"Sandbox creation timed out after {CREATE_TIMEOUT_SECONDS} seconds."
+                ) from None
+            if error:
+                raise RuntimeError(error)
+            returncode = process.wait(timeout=30)
+            if returncode:
+                raise RuntimeError(_create_failure(recent, returncode))
+            output.seek(0)
+            return output.read()
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            reader.join(timeout=5)
+            stderr.close()
+
+
+def sandbox_id(row: Any) -> str | None:
+    """The short ID from a Sandbox object: the SDK's `name` is `sandboxes/<id>`."""
+    if not isinstance(row, dict):
+        return None
+    name = row.get("name")
+    if not isinstance(name, str) or not name.startswith("sandboxes/"):
+        return None
+    value = name.removeprefix("sandboxes/")
+    return value if SANDBOX_ID_RE.fullmatch(value) else None
+
+
+def list_sandboxes(t: Target) -> list[dict]:
+    rows = json.loads(checked(t, t.cli("list", "--json")))
+    if rows is None:
+        return []  # The CLI serializes an empty Sandbox list as null.
+    if not isinstance(rows, list):
+        raise RuntimeError("Cannot list Sandboxes: unexpected sandbox list response.")
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def sandbox_named(t: Target, name: str) -> str | None:
+    """Find a Sandbox by the unique display name this launcher gave it."""
+    for row in list_sandboxes(t):
+        if row.get("display_name") == name:
+            return sandbox_id(row)
+    return None
+
+
+class _ForwardCommand(TyperCommand):
+    """Record the options region of a forwarded command before Click removes a leading `--`."""
+
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        # A leading `--` only marks passthrough; a later one ends the agent's options.
+        raw = args[1:] if args[:1] == ["--"] else args
+        region = raw[: raw.index("--")] if "--" in raw else raw
+        ctx.meta[_OPTIONS_KEY] = tuple(region)
+        return super().parse_args(ctx, args)
+
+
+@app.callback(cls=_CloudGroup, invoke_without_command=True)
+def options(
+    ctx: typer.Context,
+    workspace: str | None = typer.Option(None, help="Databricks workspace URL."),
+    profile: str | None = typer.Option(None, help="Databricks CLI authentication profile."),
+    sandbox: str | None = typer.Option(
+        None, "--id", help="Reuse an existing Sandbox ID; otherwise create one."
+    ),
+    legacy_sandbox: str | None = typer.Option(None, "--sandbox", hidden=True),
+    directory: str = typer.Option(
+        DEFAULT_DIRECTORY,
+        help="Remote working directory. Local files are not uploaded.",
+    ),
+    legacy_resume: bool = typer.Option(False, "--resume", hidden=True),
+) -> None:
+    _experimental_warning()
+    if legacy_sandbox:
+        _deprecated("--sandbox", "ug cloud --sandbox is deprecated; use --id.")
+        if sandbox and sandbox != legacy_sandbox:
+            raise typer.BadParameter("Use --id once; --sandbox is its deprecated spelling.")
+        sandbox = legacy_sandbox
+    if legacy_resume:
+        if ctx.invoked_subcommand not in {"claude", "codex"}:
+            raise typer.BadParameter("--resume is only supported with claude or codex.")
+        _deprecated(
+            "--resume",
+            f"ug cloud --resume is deprecated; use ug cloud resume {ctx.invoked_subcommand}.",
+        )
+    # Resolve only when executing, so all help paths work offline.
+    ctx.obj = (workspace, profile, sandbox, directory, legacy_resume)
+    if ctx.invoked_subcommand is None:
+        _launch_default_agent(ctx)
+
+
+EXPERIMENTAL_WARNING = (
+    "EXPERIMENTAL: ug cloud (Cloud Agents preview) is a work in progress. Commands, flags and "
+    "behaviour can change or break without notice."
+)
+
+
+def _experimental_warning() -> None:
+    # stderr: a headless run's stdout belongs to the agent's output alone.
+    ui.err_console.print(Panel(f"⚠  {EXPERIMENTAL_WARNING}", style="bold yellow", expand=False))
+
+
+def _launch_default_agent(ctx: typer.Context) -> None:
+    """Bare `ug cloud`: the same launch as `ug cloud <agent>` with no agent arguments."""
+    if not _terminal_attached():
+        # Scripts and CI get the help, not a Sandbox they cannot talk to.
+        typer.echo(ctx.get_help())
+        raise typer.Exit()
+    t = resolve(ctx)
+    launch(ctx, _default_agent(t), t)
+
+
+def resolve(ctx: typer.Context) -> Target:
+    try:
+        t = target(*ctx.obj)
+        ensure_cli()
+        return t
+    except (RuntimeError, OSError) as exc:
+        typer.echo(_error_line(str(exc)), err=True)
+        raise typer.Exit(1) from None
+
+
+@dataclass(frozen=True)
+class SSHEndpoint:
+    """OpenSSH settings for one Sandbox, taken from the CLI's own `ssh -G` configuration.
+
+    The CLI reaches the Sandbox through a ProxyCommand over workspace port forwarding, and pins
+    its host key under a private alias. Dropping either would make the alias unresolvable or the
+    host-key check weaker, so both are passed through unchanged.
+    """
+
+    ssh: str
+    user: str
+    hostname: str
+    port: str
+    identity: str
+    options: tuple[tuple[str, str], ...]
+
+    def argv(self, command: str | None, *, tty: bool) -> list[str]:
+        """Direct OpenSSH argv. `command` is one string, which OpenSSH sends to the remote shell."""
+        args = [
+            self.ssh,
+            "-tt" if tty else "-T",
+            "-p",
+            self.port,
+            "-i",
+            self.identity,
+            "-o",
+            "IdentitiesOnly=yes",
+            # ug owns this connection: never reuse or leave a user's SSH multiplexing master.
+            # `ssh -G` prints no controlpath once the CLI sets ControlPath=none, so it cannot be
+            # read back from the CLI's configuration.
+            "-o",
+            "ControlPath=none",
+            "-o",
+            "ControlMaster=no",
+        ]
+        for key, value in self.options:
+            args += ["-o", f"{key}={value}"]
+        args.append(f"{self.user}@{self.hostname}")
+        if command is not None:
+            args.append(command)
+        return args
+
+    @property
+    def settings(self) -> dict[str, str]:
+        return dict(self.options)
+
+
+# `ssh -G` keys that carry the CLI's routing and host-key policy, under OpenSSH's option names.
+# Other keys keep OpenSSH defaults. StrictHostKeyChecking is always forced to yes, and
+# multiplexing always disabled, in SSHEndpoint.argv.
+_PASSTHROUGH_SSH_OPTIONS = {
+    "hostkeyalias": "HostKeyAlias",
+    "userknownhostsfile": "UserKnownHostsFile",
+    "proxycommand": "ProxyCommand",
+    "proxyjump": "ProxyJump",
+    "connecttimeout": "ConnectTimeout",
+}
+
+# The CLI's own config must supply all three, or ug cannot reach the Sandbox without weakening
+# its host-key check; a missing one fails closed instead.
+_REQUIRED_SSH_OPTIONS = ("ProxyCommand", "HostKeyAlias", "UserKnownHostsFile")
+
+
+def ssh_endpoint(t: Target, sid: str) -> SSHEndpoint:
+    raw = checked(t, [*t.cli("ssh", sid), "--", "-G"])
+    config: dict[str, str] = {}
+    for line in raw.splitlines():
+        key, _, value = line.partition(" ")
+        config.setdefault(key, value.strip())
+    hostname = config.get("hostname", "")
+    port = config.get("port", "")
+    identity = config.get("identityfile", "")
+    user = config.get("user", "")
+    if (
+        not re.fullmatch(r"[A-Za-z0-9.-]+", hostname)
+        or not port.isdigit()
+        or not Path(identity).is_absolute()
+        or not re.fullmatch(r"[A-Za-z0-9._-]+", user)
+    ):
+        raise RuntimeError(
+            "Could not resolve Sandbox SSH settings. Check databricks sandbox ssh ID -- -G."
+        )
+    passthrough = []
+    for key, name in _PASSTHROUGH_SSH_OPTIONS.items():
+        value = config.get(key, "")
+        # -G prints values unquoted and space-separates a multi-file UserKnownHostsFile; the
+        # argv below is never joined through a shell, so spaces survive as the CLI set them.
+        if value and not any(ch in value for ch in "\r\n\x00"):
+            passthrough.append((name, value))
+    missing = [name for name in _REQUIRED_SSH_OPTIONS if name not in dict(passthrough)]
+    if missing:
+        raise RuntimeError(
+            "The Databricks CLI's SSH settings for this Sandbox are missing "
+            f"{', '.join(missing)}. ug keeps host-key checking strict and did not connect. "
+            "Upgrade the Databricks CLI, or inspect its settings with databricks sandbox ssh "
+            "ID -- -G."
+        )
+    return SSHEndpoint(
+        ssh=shutil.which("ssh") or "ssh",
+        user=user,
+        hostname=hostname,
+        port=port,
+        identity=identity,
+        options=(
+            ("PreferredAuthentications", "publickey"),
+            ("ServerAliveInterval", "30"),
+            ("StrictHostKeyChecking", "yes"),
+            *passthrough,
+        ),
+    )
+
+
+def login_shell(script: str) -> str:
+    """One remote command string that loads the image's login PATH, then runs `script`."""
+    return shlex.join(["bash", "-lc", script])
+
+
+def remote_run(t: Target, endpoint: SSHEndpoint, command: str, *, timeout: int = 300):
+    return run(
+        endpoint.argv(command, tty=False),
+        env=t.env(),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        stdin=subprocess.DEVNULL,
+    )
+
+
+def remote_checked(t: Target, endpoint: SSHEndpoint, command: str) -> str:
+    result = remote_run(t, endpoint, command)
+    if result.returncode:
+        output = redact((result.stderr or result.stdout or "").strip())
+        if "REMOTE HOST IDENTIFICATION HAS CHANGED" in output or (
+            "Host key verification failed" in output
+        ):
+            raise RuntimeError(
+                HOST_KEY_GUIDANCE.format(
+                    known_hosts=endpoint.settings.get("UserKnownHostsFile", "the CLI known_hosts"),
+                    alias=endpoint.settings.get("HostKeyAlias", endpoint.hostname),
+                )
+            )
+        raise RuntimeError(output or "Sandbox command failed.")
+    return result.stdout
+
+
+def modern_launch_argv(agent: str, args: list[str], host: str, executable: str) -> list[str]:
+    return [
+        "env",
+        "_UCODE_DISPATCH_ACTIVE=1",
+        f"{ui.QUIET_STARTUP_ENV}=1",
+        executable,
+        agent,
+        "--workspace",
+        host,
+        *args,
+    ]
+
+
+def remote_command(t: Target, launch_argv: list[str], *, tty: bool = False) -> str:
+    """The single remote command: enter the directory, then exec the launch argv.
+
+    The Sandbox image's agent wrappers would dispatch back into ug and configure twice, so the
+    launch argv carries _UCODE_DISPATCH_ACTIVE=1 as the image's own recursion guard.
+    """
+    launch = shlex.join(launch_argv)
+    if tty:
+        # Sandbox SSH supplies pipes (isatty=False). util-linux script allocates a PTY inside.
+        columns, rows = shutil.get_terminal_size((120, 40))
+        inner = f"stty rows {rows} cols {columns}; exec {launch}"
+        launch = shlex.join(
+            [
+                "env",
+                f"TERM={os.environ.get('TERM') or 'xterm-256color'}",
+                *[
+                    f"{key}={os.environ[key]}"
+                    for key in ("COLORTERM", "COLORFGBG", "TERM_PROGRAM", "TERM_PROGRAM_VERSION")
+                    if os.environ.get(key)
+                ],
+                "script",
+                "-q",
+                "-e",
+                "-c",
+                inner,
+                "/dev/null",
+            ]
+        )
+    directory = shlex.quote(t.directory)
+    return login_shell(f"mkdir -p -- {directory} && cd -- {directory} && exec {launch}")
+
+
+SESSION_DIR = APP_DIR / "cloud-sessions"
+
+
+def session_path(t: Target, agent: str) -> Path:
+    # Separate profiles can identify different users on the same workspace.
+    key = json.dumps([t.key, t.profile, agent, t.directory])
+    return SESSION_DIR / (hashlib.sha256(key.encode()).hexdigest() + ".json")
+
+
+def codex_command(args: list[str]) -> str | None:
+    """Locate a command after known ug/Codex options without scanning prompt text.
+
+    Keep argv unchanged for the remote launcher. Unknown options are ambiguous
+    (they may consume the next token), so do not infer a command past them.
+    """
+    value_options = {
+        "--model",
+        "-m",
+        "--config",
+        "-c",
+        "--profile",
+        "-p",
+        "--sandbox",
+        "-s",
+        "--ask-for-approval",
+        "-a",
+        "--cd",
+        "-C",
+        "--image",
+        "-i",
+        "--add-dir",
+        "--enable",
+        "--disable",
+        "--local-provider",
+        "--remote-auth-token-env",
+        # Options consumed by ug before forwarding to native Codex.
+        "--provider",
+        "--model-location",
+        "--client-id",
+        "--redirect-url",
+        "--scopes",
+        "--smart-router-feedback",
+    }
+    switches = {
+        "--search",
+        "--oss",
+        "--full-auto",
+        "--approve-for-me",
+        "--strict-config",
+        "--no-alt-screen",
+        "--no-daemon",
+        "--worktree",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--dangerously-bypass-hook-trust",
+        "--refresh",
+        "--skip-preflight",
+        "--enable-smart-routing",
+        "--disable-smart-routing",
+    }
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            return None  # All remaining tokens are positional prompt text.
+        if not arg.startswith("-"):
+            return arg
+        flag, separator, _ = arg.partition("=")
+        if flag in value_options:
+            index += 1 if separator else 2
+        elif arg in switches:
+            index += 1
+        elif not arg.startswith("--") and len(arg) > 2 and arg[:2] in value_options:
+            index += 1  # Attached short option, e.g. -mMODEL or -cKEY=VALUE.
+        else:
+            return None
+    return None
+
+
+def native_session_requested(agent: str, region: list[str]) -> bool:
+    if agent == "codex":
+        return codex_command(region) in {"resume", "fork"}
+    return any(
+        a.split("=", 1)[0]
+        in {"-r", "--resume", "-c", "--continue", "--session-id", "--fork-session"}
+        for a in region
+    )
+
+
+def _forks_session(agent: str, region: list[str]) -> bool:
+    return agent == "claude" and any(a.split("=", 1)[0] == "--fork-session" for a in region)
+
+
+def choose_previous(
+    t: Target, agent: str, args: list[str], region: list[str]
+) -> tuple[str | None, list[str], str | None]:
+    """Reuse a saved launch only with explicit --resume; never prompt for a session."""
+    if t.sandbox:
+        session = None
+        if agent == "claude":
+            for index, arg in enumerate(region):
+                flag, _, value = arg.partition("=")
+                if flag in {"--resume", "-r", "--session-id"}:
+                    value = value or (region[index + 1] if index + 1 < len(region) else "")
+                    try:
+                        session = str(uuid.UUID(value))
+                    except ValueError:
+                        pass
+        return t.sandbox, args, session
+    if native_session_requested(agent, region):
+        raise RuntimeError(
+            "Select --id <sandbox-id> before the agent when resuming an explicit session."
+        )
+    if not t.resume:
+        return None, args, None
+    saved = read_json_safe(session_path(t, agent))
+    sid = saved.get("sandbox")
+    if not isinstance(sid, str) or not SANDBOX_ID_RE.fullmatch(sid):
+        raise RuntimeError(
+            f"No previous {agent} Sandbox is saved for this workspace, profile and directory. "
+            f"Run {ug_cloud_command(t, *_directory_scope(t), agent)} to start a new one."
+        )
+    if not any(sandbox_id(row) == sid for row in list_sandboxes(t)):
+        session_path(t, agent).unlink(missing_ok=True)
+        raise RuntimeError(
+            f"Previous Sandbox {sid} no longer exists. Run "
+            f"{ug_cloud_command(t, *_directory_scope(t), agent)} to start a new one."
+        )
+    session = saved.get("session")
+    try:
+        session = str(uuid.UUID(session)) if isinstance(session, str) else None
+    except ValueError:
+        session = None
+    resume_args = (
+        (["--resume", session] if session else ["--continue"])
+        if agent == "claude"
+        else ["resume", "--last"]
+    )
+    return sid, [*resume_args, *args], session
+
+
+def _require_saved_transcript(t: Target, endpoint: SSHEndpoint, sid: str, session: str) -> None:
+    """A launch can end during onboarding, before Claude writes a conversation."""
+    found = remote_checked(
+        t,
+        endpoint,
+        login_shell(
+            f'find "$HOME/.claude/projects" -type f -name {shlex.quote(session + ".jsonl")} -print -quit 2>/dev/null || true'
+        ),
+    )
+    if not found.strip():
+        raise RuntimeError(
+            "No saved Claude conversation was found. Start a new conversation with "
+            f"{ug_cloud_command(t, '--id', sid, *_directory_scope(t), 'claude')}."
+        )
+
+
+def _cloud_selection(t: Target) -> list[str]:
+    """Workspace and profile flags a `ug cloud` hint needs on this machine."""
+    state = load_state()
+    saved = state.get("workspace")
+    if (
+        isinstance(saved, str)
+        and saved
+        and resolve_workspace(saved) == t.key
+        and state_cli_profile(state) == t.profile
+    ):
+        return []
+    return ["--profile", t.profile] if t.profile else ["--workspace", t.host]
+
+
+def ug_cloud_command(t: Target, *args: str) -> str:
+    """Shell-quoted `ug cloud` command for a hint, selecting this launch's workspace and profile."""
+    return shlex.join(["ug", "cloud", *_cloud_selection(t), *args])
+
+
+def sandbox_retained_hint(t: Target, sid: str) -> str:
+    return (
+        f"Sandbox retained: {sid}\n"
+        f"Shell: {ug_cloud_command(t, 'shell', sid)}\n"
+        f"Delete: {ug_cloud_command(t, 'delete', sid)}"
+    )
+
+
+def _directory_scope(t: Target) -> list[str]:
+    """`--directory` flags a hint needs when the launch did not use the default directory."""
+    return [] if t.directory == DEFAULT_DIRECTORY else ["--directory", t.directory]
+
+
+def resume_instructions(
+    t: Target, sid: str, agent: str, session: str | None, *, shortcut: bool = True
+) -> str:
+    resume = (
+        (["--resume", session] if session else ["--continue"])
+        if agent == "claude"
+        else ["resume", "--last"]
+    )
+    command = (
+        ug_cloud_command(t, *_directory_scope(t), "resume", agent)
+        if shortcut
+        else ug_cloud_command(t, "--id", sid, *_directory_scope(t), agent, *resume)
+    )
+    return (
+        f"Sandbox retained: {sid}\nResume: {command}\n"
+        f"Shell: {ug_cloud_command(t, 'shell', sid)}\nDelete: {ug_cloud_command(t, 'delete', sid)}"
+    )
+
+
+def _save_terminal() -> Any | None:
+    """Terminal attributes to restore after a session leaves the tty in raw mode.
+
+    A remote TUI that dies mid-session (or an abnormal disconnect) can leave the local tty in
+    raw mode, which garbles the next prompt; ug restores what it saved.
+    """
+    if not _terminal_attached():
+        return None
+    try:
+        import termios
+    except ImportError:  # Windows: ug cloud rejects that host before any session runs.
+        return None
+    try:
+        return termios.tcgetattr(0)
+    except (termios.error, OSError, ValueError):
+        return None
+
+
+def _restore_terminal(attrs: Any) -> None:
+    if attrs is None:
+        return
+    try:
+        import termios
+    except ImportError:
+        return
+    try:
+        termios.tcsetattr(0, termios.TCSADRAIN, attrs)
+    except (termios.error, OSError, ValueError):
+        pass
+
+
+@contextlib.contextmanager
+def _session_terminal() -> Iterator[None]:
+    """Give the ssh child exclusive control of the terminal while it runs.
+
+    The parent ignores Ctrl-C (the session gets it and handles it), and the tty state is
+    restored afterwards so ug's hints and the next prompt are usable.
+    """
+    attrs = _save_terminal()
+    previous: Any = None
+    try:
+        try:
+            previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        except (ValueError, OSError):  # Not the main thread, or the platform refuses.
+            pass
+        yield
+    finally:
+        if previous is not None:
+            try:
+                signal.signal(signal.SIGINT, previous)
+            except (ValueError, OSError):
+                pass
+        _restore_terminal(attrs)
+
+
+@dataclass(frozen=True)
+class RemoteStatus:
+    """What the Sandbox's ug reports about its startup and workspace authentication."""
+
+    protocol: int
+    credential_available: bool
+    configured: bool
+    workspace: str | None
+    profile: str | None
+    executable: str
+
+
+def _probe_command(host: str) -> str:
+    probe = shlex.join(["ug", "cloud-probe", host])
+    return login_shell(
+        "command -v ug >/dev/null || { echo 'Sandbox image must provide ug on PATH.' >&2; exit 127; }; "
+        f"exec {probe}"
+    )
+
+
+def remote_status(t: Target, endpoint: SSHEndpoint) -> RemoteStatus:
+    """Read the Sandbox's ug probe; an image whose ug predates it uses the compatibility path.
+
+    Prints nothing so the launcher can end its spinner before any warning about what it found.
+    """
+    result = remote_run(t, endpoint, _probe_command(t.host))
+    if result.returncode == 0:
+        payload = _parse_probe(result.stdout)
+        if payload is None:
+            raise RuntimeError(
+                "The Sandbox's ug returned an unreadable startup status. Upgrade ug in the "
+                "Sandbox image to match this ug, then retry."
+            )
+        return _status(payload)
+    if cloud_compat.is_legacy_image(result.stderr or ""):
+        payload = _parse_probe(
+            remote_checked(
+                t, endpoint, login_shell(shlex.join(cloud_compat.legacy_probe_argv(t.host)))
+            )
+        )
+        if payload is None:
+            raise RuntimeError("The Sandbox's compatibility startup check returned no status.")
+        return _status(payload, default_protocol=cloud_compat.LEGACY_PROTOCOL)
+    raise RuntimeError(redact((result.stderr or result.stdout or "Sandbox probe failed.").strip()))
+
+
+def _parse_probe(text: str) -> dict | None:
+    try:
+        payload = json.loads(text.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _status(payload: dict, *, default_protocol: int = cloud_probe.PROBE_PROTOCOL) -> RemoteStatus:
+    protocol = payload.get("protocol")
+    workspace = payload.get("workspace")
+    profile = payload.get("profile")
+    executable = payload.get("executable")
+    return RemoteStatus(
+        protocol=protocol if isinstance(protocol, int) else default_protocol,
+        credential_available=payload.get("credential_available") is True,
+        configured=payload.get("configured") is True,
+        workspace=workspace if isinstance(workspace, str) and workspace else None,
+        profile=profile if isinstance(profile, str) else None,
+        executable=executable
+        if isinstance(executable, str) and executable.startswith("/")
+        else "ug",
+    )
+
+
+def ensure_remote_auth(t: Target, endpoint: SSHEndpoint, agent: str, status: RemoteStatus) -> None:
+    """Use the image's service-mounted credential. Repair only an unconfigured Sandbox."""
+    if not status.credential_available:
+        raise RuntimeError(
+            "Sandbox-provided Databricks authentication is missing or belongs to a different "
+            "workspace. Remote browser login will not be started. Reconnect to the Sandbox "
+            "to refresh its service-mounted credentials, or contact the Sandbox administrator."
+        )
+    if status.configured:
+        return
+    if status.workspace is not None:
+        if ui.normalize_workspace_url(status.workspace) != ui.normalize_workspace_url(t.host):
+            raise RuntimeError(
+                f"Sandbox ug is saved for {status.workspace}, not {t.host}. ug cloud will not "
+                "overwrite another workspace's configuration. Use a Sandbox configured for this "
+                "workspace, or reconfigure ug inside that Sandbox."
+            )
+        # Launching under another profile or mode could start a remote browser login, which
+        # ug cloud never starts. Fail closed with guidance instead of warn-and-continue.
+        raise RuntimeError(
+            "Sandbox ug uses a different profile or authentication mode on this workspace. "
+            "ug cloud will not overwrite it and will not launch into a possible remote browser "
+            "login. Open the Sandbox with ug cloud shell <sandbox-id> and reconfigure ug inside "
+            "it, or use a Sandbox configured with its service-mounted credential."
+        )
+    configure = login_shell(
+        shlex.join(
+            [
+                "env",
+                "_UCODE_DISPATCH_ACTIVE=1",
+                "ug",
+                "configure",
+                "--profile",
+                "DEFAULT",
+                "--agents",
+                agent,
+                "--use-pat",
+                "--skip-upgrade",
+            ]
+        )
+    )
+    remote_checked(t, endpoint, configure)
+    if not remote_status(t, endpoint).configured:
+        raise RuntimeError(
+            "Remote ug did not save the Sandbox authentication configuration. "
+            "Stopped before launching the agent to avoid an unusable browser login."
+        )
+
+
+def _status_spinner(message: str, enabled: bool):
+    # Headless stdout carries the agent's JSON, so progress is shown only in a terminal session.
+    return ui.spinner(message) if enabled else contextlib.nullcontext()
+
+
+def _say(message: str) -> None:
+    """Best-effort cleanup output: after a terminal hangup even writing to stderr raises."""
+    try:
+        typer.echo(message, err=True)
+    except OSError:
+        pass
+
+
+def _stderr_attached() -> bool:
+    """Whether stderr is a terminal. A single seam so tests can run the terminal-only path."""
+    return sys.stderr.isatty()
+
+
+def _start_hints() -> None:
+    """Move to a clean line after a remote TUI, which can leave the cursor mid-screen.
+
+    Only on a terminal: a redirected stderr must not collect control characters.
+    """
+    if _stderr_attached():
+        with contextlib.suppress(OSError):
+            sys.stderr.write("\r\n")
+            sys.stderr.flush()
+
+
+def _error_line(message: str) -> str:
+    """One `Error:` prefix even when the CLI's own message already starts with one."""
+    return "Error: " + re.sub(r"(?i)^error:\s*", "", str(message).strip())
+
+
+def _brief(exc: BaseException) -> str:
+    """A TimeoutExpired's str carries the whole command line, ProxyCommand included."""
+    if isinstance(exc, subprocess.TimeoutExpired):
+        seconds = f" after {exc.timeout} seconds" if exc.timeout else ""
+        return f"timed out{seconds}"
+    return str(exc)
+
+
+@contextlib.contextmanager
+def _cleanup_signals() -> Iterator[None]:
+    """Shield cleanup from a second signal: a delete or ownership lookup must not be aborted.
+
+    The first signal's exit code was already recorded; these handlers are ignored, not
+    recorded, so a later signal cannot override it.
+    """
+    ignored: dict[int, Any] = {}
+    for signum in (
+        getattr(signal, "SIGINT", None),
+        getattr(signal, "SIGTERM", None),
+        getattr(signal, "SIGHUP", None),
+    ):
+        if signum is None:
+            continue
+        try:
+            ignored[signum] = signal.signal(signum, signal.SIG_IGN)
+        except (ValueError, OSError):  # Not the main thread, or the platform refuses.
+            pass
+    try:
+        yield
+    finally:
+        for signum, handler in ignored.items():
+            try:
+                signal.signal(signum, handler if handler is not None else signal.SIG_DFL)
+            except (ValueError, OSError):
+                pass
+
+
+@contextlib.contextmanager
+def _termination_signals() -> Iterator[None]:
+    """Route SIGTERM and SIGHUP through the same cleanup as Ctrl-C, then restore the handlers."""
+
+    def raise_terminated(signum: int, _frame: object) -> None:
+        raise _Terminated(signum)
+
+    previous: dict[int, Any] = {}
+    signals = [s for s in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None)) if s]
+    try:
+        for signum in signals:
+            previous[signum] = signal.signal(signum, raise_terminated)
+    except ValueError:  # Only the main thread can install signal handlers.
+        previous = {}
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler if handler is not None else signal.SIG_DFL)
+
+
+def _terminal_attached() -> bool:
+    """Whether stdin is a terminal. A single seam so tests can run the interactive path in-process."""
+    return sys.stdin.isatty()
+
+
+def _options_region(ctx: typer.Context, args: list[str]) -> list[str]:
+    """Arguments before `--`: the agent's options, never prompt text after the separator."""
+    meta = getattr(ctx, "meta", None)
+    region = meta.get(_OPTIONS_KEY) if isinstance(meta, dict) else None
+    if isinstance(region, tuple):
+        return list(region)
+    return args[: args.index("--")] if "--" in args else list(args)
+
+
+def _terminal_hint(agent: str, region: list[str]) -> str:
+    if agent == "claude":
+        return 'Interactive launch needs a terminal. For headless work add -p: ug cloud claude -p "task".'
+    if codex_command(region) is None and any(a.startswith("-") for a in region):
+        return (
+            "Interactive launch needs a terminal. For headless Codex work, put the command right "
+            'after codex, for example: ug cloud codex exec "task". ug cannot tell whether an '
+            "unknown option before the command takes a value."
+        )
+    return 'Interactive launch needs a terminal. For headless Codex work use: ug cloud codex exec "task".'
+
+
+def launch(ctx: typer.Context, agent: str, t: Target | None = None) -> None:
+    t = t or resolve(ctx)
+    args = list(ctx.args)
+    if args[:1] == ["--"]:
+        args.pop(0)
+    region = _options_region(ctx, args)
+    if any(a == "--workspace" or a.startswith("--workspace=") for a in region):
+        raise typer.BadParameter(
+            "Put --workspace before the agent: ug cloud --workspace URL " + agent
+        )
+    if any(a.split("=", 1)[0] in _NESTED_LAUNCH_FLAGS for a in region):
+        raise typer.BadParameter(
+            "Detached and nested cloud launches are not supported by ug cloud yet."
+        )
+    headless = (
+        agent == "claude"
+        and any(a in ("-p", "--print") or a.startswith("--print=") for a in region)
+    ) or (agent == "codex" and codex_command(region) in {"exec", "e", "review"})
+    if t.resume and headless:
+        raise typer.BadParameter(
+            "ug cloud resume is for interactive conversations. Use --id <sandbox-id> for a "
+            "headless job in an existing Sandbox."
+        )
+    if not headless and not _terminal_attached():
+        raise typer.BadParameter(_terminal_hint(agent, region))
+    with _termination_signals():
+        _run(t, agent, args, region, headless=headless)
+
+
+def _reconcile_created(t: Target, name: str) -> str | None:
+    """After a failed or interrupted create, look for the Sandbox under its unique name.
+
+    A second signal here would drop ownership of a Sandbox this run may have created, so the
+    lookup runs shielded.
+    """
+    with _cleanup_signals():
+        try:
+            return sandbox_named(t, name)
+        except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            _say(
+                f"Could not check whether a Sandbox named {name} was created: {_brief(exc)}. "
+                f"Check {ug_cloud_command(t, 'list')} before retrying."
+            )
+            return None
+
+
+def _delete_owned(t: Target, sid: str) -> bool:
+    """Delete first, then report: after a terminal hangup even a stderr write can raise."""
+    try:
+        checked(t, t.cli("delete", sid, "--auto-approve"))
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+        _say(
+            f"Cleanup failed: {_brief(exc)}\nSandbox {sid} may still exist.\n"
+            f"{sandbox_retained_hint(t, sid)}"
+        )
+        return False
+    _say(f"Deleted Sandbox {sid}.")
+    return True
+
+
+def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless: bool) -> None:
+    sid: str | None = t.sandbox
+    session: str | None = None
+    resumed = False
+    created_name: str | None = None
+    owned: str | None = None  # Created by this run: deleted unless handed to the agent.
+    handed_off = False
+    reached = False  # The Sandbox was contacted, so its shell/delete hints are meaningful.
+    session_hints = False  # An interactive session already printed its own hints.
+    exit_code = 0
+    show_progress = not headless and _terminal_attached()
+    try:
+        if not headless:
+            sid, args, session = choose_previous(t, agent, args, region)
+            resumed = t.resume and sid is not None and not t.sandbox
+            if agent == "claude" and not resumed and not native_session_requested(agent, region):
+                # A new conversation gets a fixed ID so resume can point back at it. A resumed
+                # one keeps the saved ID: claude rejects --session-id with --resume/--continue.
+                session = str(uuid.uuid4())
+                args = ["--session-id", session, *args]
+        destination = f"Sandbox {sid}" if sid else "a new Sandbox"
+        typer.echo(f"Starting {agent.title()} in {destination}...", err=True)
+        if not sid:
+            created_name = f"{SANDBOX_NAME_PREFIX}-{agent}-{uuid.uuid4().hex[:8]}"
+            try:
+                with _status_spinner("Creating Sandbox...", show_progress):
+                    data = json.loads(create_sandbox(t, created_name))
+            except BaseException as exc:
+                # Any failure after the create request may still have made a Sandbox.
+                owned = _reconcile_created(t, created_name)
+                if owned is None and isinstance(exc, CreateTimedOut):
+                    # It may still be finishing server-side; only the unique name can find it.
+                    raise CreateTimedOut(
+                        f"Sandbox creation timed out after {CREATE_TIMEOUT_SECONDS} seconds and "
+                        f"no Sandbox named {created_name} is visible yet. It may still appear; "
+                        f"check {ug_cloud_command(t, 'list')} and delete it by ID if it shows up."
+                    ) from None
+                raise
+            sid = sandbox_id(data)
+            if not sid:
+                owned = _reconcile_created(t, created_name)
+                raise RuntimeError(
+                    "Sandbox create returned no valid Sandbox name. Inspect databricks sandbox list."
+                )
+            owned = sid
+            typer.echo(f"Sandbox: {sid}", err=True)
+        endpoint = ssh_endpoint(t, sid)
+        with _status_spinner("Checking Sandbox...", show_progress):
+            status = remote_status(t, endpoint)
+        reached = True
+        if status.protocol <= cloud_compat.LEGACY_PROTOCOL:
+            # stderr: a headless run's stdout belongs to the agent's output alone.
+            ui.print_warning_err(
+                "This Sandbox image's ug predates ug cloud-probe. Using the compatibility "
+                "startup; upgrade ug in the image to remove this warning."
+            )
+        ensure_remote_auth(t, endpoint, agent, status)
+        if resumed and agent == "claude" and session:
+            _require_saved_transcript(t, endpoint, sid, session)
+        if status.protocol > cloud_probe.PROBE_PROTOCOL:
+            ui.print_warning_err(
+                "The Sandbox's ug speaks a newer cloud protocol than this ug. Upgrade ug locally "
+                "if the launch fails."
+            )
+        # The CLI reads the selected workspace from the environment for list, delete and ssh.
+        apply_environment(t)
+        if status.protocol >= cloud_probe.PROBE_PROTOCOL:
+            remote = remote_command(
+                t,
+                modern_launch_argv(agent, args, t.host, status.executable),
+                tty=not headless,
+            )
+        else:
+            remote = remote_command(
+                t, cloud_compat.legacy_launch_argv(agent, args, t.host), tty=not headless
+            )
+        if headless:
+            handed_off = True
+            # Stay alive to clean up after the child exits; interactive launches run a session.
+            # A terminal's stdin has nothing to forward, and Claude waits seconds for piped
+            # input before warning; real piped input is the agent's and stays forwarded.
+            exit_code = run(
+                endpoint.argv(remote, tty=False),
+                env=t.env(),
+                stdin=subprocess.DEVNULL if _terminal_attached() else None,
+            ).returncode
+        else:
+            forked = _forks_session(agent, region)
+            # A forked conversation has its own ID, which the launcher cannot read back, so the
+            # saved pointer keeps the earlier conversation instead of pointing at the wrong one.
+            instructions = resume_instructions(
+                t, sid, agent, None if forked else session, shortcut=not forked
+            )
+            if not forked:
+                try:
+                    atomic_write_json(
+                        session_path(t, agent),
+                        {
+                            "sandbox": sid,
+                            "session": session,
+                            "opened_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                        },
+                    )
+                except (RuntimeError, OSError) as exc:
+                    _say(f"Could not save the resume shortcut: {exc}")
+                    instructions = resume_instructions(t, sid, agent, session, shortcut=False)
+            # Spawn the session instead of exec-ing into it, so the hints can print locally
+            # after it ends — on a normal exit and on a lost connection alike — without
+            # wrapping on a narrow terminal (a remote printf inherits the TUI's columns).
+            with _session_terminal():
+                try:
+                    session_process = popen(endpoint.argv(remote, tty=True))
+                except OSError:
+                    # The session never started; the terminal was never handed over, so this
+                    # run still owns the Sandbox it created.
+                    handed_off = False
+                    raise
+                handed_off = True
+                try:
+                    wait_code = session_process.wait()
+                except _Terminated as exc:
+                    # The parent is going away; stop the session and keep the signal's code.
+                    with contextlib.suppress(OSError):
+                        session_process.terminate()
+                    wait_code = session_process.wait()
+                    exit_code = 128 + exc.signum
+                else:
+                    exit_code = 128 - wait_code if wait_code < 0 else wait_code
+            _start_hints()
+            if wait_code == 255 or wait_code < 0:
+                _say("The connection to the Sandbox was lost; the Sandbox keeps running.")
+            # The agent prints its own resume hint with remote-only paths; ours is the one
+            # that works from this machine.
+            _say("To continue from this machine:")
+            _say(instructions)
+            session_hints = True
+    except subprocess.TimeoutExpired as exc:
+        # A TimeoutExpired's str carries the whole ssh argv, ProxyCommand included.
+        _say(_error_line(f"Sandbox command {_brief(exc)}."))
+        exit_code = 1
+    except (RuntimeError, OSError, ValueError) as exc:
+        _say(_error_line(str(exc)))
+        exit_code = 1
+    except (KeyboardInterrupt, _Terminated) as exc:
+        exit_code = 130 if isinstance(exc, KeyboardInterrupt) else 128 + exc.signum
+    finally:
+        # A second signal must not abort the delete or the Sandbox hints.
+        with _cleanup_signals():
+            if owned and (headless or not handed_off):
+                deleted = _delete_owned(t, owned)
+                exit_code = exit_code or (0 if deleted else 1)
+            elif sid and sid != owned and not session_hints:
+                if reached:
+                    _say(sandbox_retained_hint(t, sid))
+                else:
+                    _say(f"Could not reach Sandbox {sid}; nothing was created or deleted.")
+    if exit_code:
+        raise typer.Exit(exit_code)
+
+
+def _agent_help(command: str, display: str) -> str:
+    """One string per paragraph, so Rich wraps it to the terminal instead of breaking lines."""
+    return (
+        f"Launch {display}. Remaining arguments are forwarded to the Sandbox's ug {command}.\n\n"
+        "Shared options (--profile, --workspace, --id, --directory) go before the agent name; "
+        "see `ug cloud --help`.\n\n"
+        f"Everything after the agent name, or after `--`, goes to the Sandbox's ug {command}. "
+        f"`ug cloud {command} -- --help` therefore prints that ug command's help, not "
+        f"{display}'s own."
+    )
+
+
+_FORWARD = {
+    "allow_extra_args": True,
+    "ignore_unknown_options": True,
+    "allow_interspersed_args": False,
+}
+
+
+@app.command(cls=_ForwardCommand, context_settings=_FORWARD, help=_agent_help("claude", "Claude"))
+def claude(ctx: typer.Context) -> None:
+    launch(ctx, "claude")
+
+
+@app.command(cls=_ForwardCommand, context_settings=_FORWARD, help=_agent_help("codex", "Codex"))
+def codex(ctx: typer.Context) -> None:
+    launch(ctx, "codex")
+
+
+_AGENTS = ("claude", "codex")
+
+
+def _default_agent(t: Target) -> str:
+    """The agent bare `ug cloud` starts: what plain `ug` would pick, when `ug cloud` runs it.
+
+    Plain `ug` launches the managed config's `default_agent`, else its first enabled agent (a
+    budget tier can override both, which needs a local token fetch that `ug cloud` does not make).
+    Without a saved config for this workspace, or when it names an agent `ug cloud` cannot run,
+    the answer is Claude.
+    """
+    managed = load_managed_state(t.key) or {}
+    agent = recommended_agent(None, managed) or next(iter(managed_enabled_tools(managed)), None)
+    return agent if agent in _AGENTS else "claude"
+
+
+def _most_recent_agent(t: Target) -> str:
+    """The agent whose saved conversation for this workspace, profile and directory is newest.
+
+    A pointer whose Sandbox no longer exists is skipped (and dropped, like `choose_previous`
+    does), so resume falls back to the other agent instead of failing on a stale pointer.
+    """
+    existing = {sandbox_id(row) for row in list_sandboxes(t)}
+    newest: tuple[str, str] | None = None
+    for agent in _AGENTS:
+        saved = read_json_safe(session_path(t, agent))
+        sid = saved.get("sandbox")
+        if not isinstance(sid, str):
+            continue
+        if sid not in existing:
+            session_path(t, agent).unlink(missing_ok=True)
+            continue
+        opened = str(saved.get("opened_at") or "")
+        if newest is None or opened > newest[0]:
+            newest = (opened, agent)
+    if newest is None:
+        raise RuntimeError(
+            "No previous cloud conversation is saved for this workspace, profile and directory. "
+            "Run ug cloud claude or ug cloud codex to start one."
+        )
+    return newest[1]
+
+
+@app.command(
+    cls=_ForwardCommand,
+    context_settings=_FORWARD,
+    help=(
+        "Resume the last interactive conversation. Name claude or codex, or omit it for the "
+        "latest.\n\n"
+        "Shared options (--profile, --workspace, --directory) go before the agent name; see "
+        "`ug cloud --help`. Arguments after the agent name, or after `--`, go to the Sandbox's "
+        "ug command for that agent."
+    ),
+)
+def resume(ctx: typer.Context) -> None:
+    args = list(ctx.args)
+    if args[:1] in (["claude"], ["codex"]):
+        agent = args.pop(0)
+        region = list(ctx.meta.get(_OPTIONS_KEY, ()))
+        ctx.meta[_OPTIONS_KEY] = tuple(region[1:] if region[:1] == [agent] else region)
+        ctx.args = args
+    else:
+        try:
+            agent = _most_recent_agent(target(*ctx.obj[:4]))
+        except (RuntimeError, OSError) as exc:
+            typer.echo(_error_line(str(exc)), err=True)
+            raise typer.Exit(1) from None
+    ctx.obj = (*ctx.obj[:4], True)
+    launch(ctx, agent)
+
+
+@app.command("list")
+def list_command(ctx: typer.Context) -> None:
+    """List Sandboxes in the selected workspace."""
+    t = resolve(ctx)
+    apply_environment(t)
+    exec_or_spawn(t.cli("list"))
+
+
+@app.command()
+def shell(ctx: typer.Context, sandbox_id: str) -> None:
+    """Open a login shell in an existing Sandbox, in the agent's working directory."""
+    t = resolve(ctx)
+    if not SANDBOX_ID_RE.fullmatch(sandbox_id):
+        raise typer.BadParameter("Invalid Sandbox ID.")
+    apply_environment(t)
+    endpoint = ssh_endpoint(t, sandbox_id)
+    # Land where the agent's files are, falling back to the home directory when the
+    # project directory does not exist yet.
+    directory = shlex.quote(t.directory)
+    command = login_shell(
+        f'cd -- {directory} 2>/dev/null || cd --; exec "${{SHELL:-/bin/bash}}" -l'
+    )
+    exec_or_spawn(endpoint.argv(command, tty=True))
+
+
+@app.command("ssh", hidden=True)
+def ssh(ctx: typer.Context, sandbox_id: str) -> None:
+    """Deprecated spelling of ug cloud shell."""
+    _deprecated("ssh", "ug cloud ssh is deprecated; use ug cloud shell.")
+    shell(ctx, sandbox_id)
+
+
+@app.command()
+def delete(
+    ctx: typer.Context,
+    sandbox_id: str,
+    yes: bool = typer.Option(False, "--yes", help="Skip ug's deletion confirmation."),
+) -> None:
+    """Delete a Sandbox and its files. ug asks for confirmation; --yes skips it."""
+    t = resolve(ctx)
+    if not SANDBOX_ID_RE.fullmatch(sandbox_id):
+        raise typer.BadParameter("Invalid Sandbox ID.")
+    # ug asks itself: a Databricks CLI prompt after a remote TUI session can sit on a tty
+    # left in raw mode, and --auto-approve keeps the CLI side unattended either way.
+    if not yes and not typer.confirm(f"Delete Sandbox {sandbox_id} and its files?"):
+        _say("Not deleted.")
+        raise typer.Exit()
+    apply_environment(t)
+    exec_or_spawn(t.cli("delete", sandbox_id, "--auto-approve"))

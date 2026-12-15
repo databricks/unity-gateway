@@ -34,7 +34,7 @@ from ucode import metrics
 from ucode.config_io import APP_DIR, is_dry_run
 from ucode.env import env_bool
 from ucode.os_compatibility import subprocess_cross_os, system_cross_os
-from ucode.ui import console, print_note, print_success, print_warning
+from ucode.ui import console, print_important, print_success, print_warning
 
 # Absolute path so a stripped PATH (desktop/GUI launchers) still finds it.
 _SUDO = "/usr/bin/sudo"
@@ -573,8 +573,8 @@ _sudo_needs_password_cache: bool | None = None
 def _sudo_needs_password() -> bool:
     """False when sudo is passwordless, so the "Enter password" note would be misleading.
 
-    Only informs that note; whether and how writes happen is unchanged. Skips the probe (and
-    assumes a prompt) on Windows and in dry-run mode, where no sudo is run."""
+    Informs that note and interactive-wait metrics; whether and how writes happen is unchanged.
+    Skips the probe (and assumes a prompt) on Windows and in dry-run mode, where no sudo is run."""
     global _sudo_needs_password_cache
     if current_os() is OS.WINDOWS or is_dry_run():
         return True
@@ -591,7 +591,8 @@ def _sudo_needs_password() -> bool:
 
 def _print_password_note(message: str) -> None:
     if _sudo_needs_password():
-        print_note(message)
+        # print_important, not print_note: a headless Sandbox run must still see the prompt.
+        print_important(message)
 
 
 def request_explicit_managed_writes(command: str | None = "ug configure") -> None:
@@ -2360,6 +2361,6 @@ def _sudo_command(*args: str) -> list[str]:
     when no terminal is available."""
     if _running_as_root():
         return list(args)
-    if _sudo_may_prompt() and not is_dry_run():
+    if _sudo_may_prompt() and not is_dry_run() and _sudo_needs_password():
         metrics.mark_interactive_wait()
     return [_SUDO, *([] if _sudo_may_prompt() else ["-n"]), *args]
