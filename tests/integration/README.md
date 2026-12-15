@@ -1,7 +1,8 @@
 # Integration tests
 
-Headless inactivity-policy and savings-accounting component coverage, including app-server
-launch bounds for trickling metadata and rates, is described in [the test index](../README.md).
+Headless inactivity-policy and savings-accounting component coverage is described in
+[the test index](../README.md), including app-server bounds for trickling responses and
+price-refresh budget propagation through app-server and interactive prompt-route launches.
 The same component coverage distinguishes disabled usage from lost model metadata,
 definitive service errors from outages, and completed evidence from unfinished requests.
 No live waiting-policy CI journey is claimed.

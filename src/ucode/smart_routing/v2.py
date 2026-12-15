@@ -645,7 +645,7 @@ def _refresh_savings_prices(
     fetched = False
     try:
         deadline = time.monotonic() + request_timeout if request_timeout is not None else None
-        # App-server startup has one allowance for both phases. Reserve at least
+        # Bounded launches have one allowance for both phases. Reserve at least
         # half for hosted rates even when a custom service lookup times out.
         aliases, unavailable = _savings_billing_models(
             workspace,
@@ -841,6 +841,7 @@ def _start_savings_price_refresh(
                 model_services,
                 price_cache,
                 file_writes,
+                request_timeout=join_timeout,
                 on_answered=mark_answered,
             )
             if persistent_cache is not None and refreshed is RefreshResult.API_FAILED:

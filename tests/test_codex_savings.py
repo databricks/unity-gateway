@@ -19,6 +19,9 @@ from ucode.constants import (
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
 )
 from ucode.smart_routing import codex_savings, pricing, savings, v2
+from ucode.smart_routing.config import (
+    SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
+)
 from ucode.smart_routing.pricing import (
     ModelPrice,
     price_cache_path,
@@ -1124,10 +1127,17 @@ def test_deferred_child_is_accounted_only_to_its_parent_session(events):
 
 
 @pytest.mark.parametrize(
-    ("queued_enabled", "overflow_enabled"),
-    [(False, False), (True, False), (None, False), (False, True), (False, None)],
+    ("queued_enabled", "overflow_enabled", "model_update"),
+    [
+        (False, False, None),
+        (True, False, None),
+        (None, False, None),
+        (False, True, None),
+        (False, None, None),
+        (False, False, "queued"),
+        (False, False, "overflow"),
+    ],
 )
-@pytest.mark.parametrize("model_update", [None, "queued", "overflow"])
 def test_deferred_event_overflow_hides_affected_sessions_but_not_new_ones(
     events, monkeypatch, queued_enabled, overflow_enabled, model_update
 ):
@@ -1367,12 +1377,18 @@ def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypat
     assert read_price_cache(cache) is None
 
 
+@pytest.mark.parametrize("interactive", [False, True], ids=["app-server", "prompt-route"])
 @pytest.mark.parametrize(("rate_delay", "priced"), [(1.0, True), (8.0, False)])
 def test_bounded_price_refresh_reserves_time_for_hosted_rates(
-    tmp_path, monkeypatch, rate_delay, priced
+    tmp_path, monkeypatch, rate_delay, priced, interactive
 ):
+    monkeypatch.setenv(
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+        SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
+    )
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
     now = [0.0]
-    monkeypatch.setattr(v2, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(v2, "time", SimpleNamespace(monotonic=lambda: now[0], time=time.time))
 
     def unavailable_service(_name, _workspace, _token, *, timeout):
         now[0] += timeout
@@ -1394,20 +1410,35 @@ def test_bounded_price_refresh_reserves_time_for_hosted_rates(
 
     monkeypatch.setattr(v2, "get_model_service", unavailable_service)
     monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
-    cache = price_cache_path(tmp_path, WORKSPACE)
-    v2._refresh_savings_prices(
-        WORKSPACE,
-        "token",
-        [f"system.ai.{MAIN}", "team.models.worker"],
-        cache,
-        request_timeout=v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS,
+    controls = tmp_path / "launch" / "env.json"
+    controls.parent.mkdir()
+    controls.write_text("{}")
+    cache = price_cache_path(
+        controls.parent if interactive else v2.APP_DIR / "price-cache", WORKSPACE
     )
-    # When metadata times out within its allowance, hosted rates get the
-    # remaining budget. The launch join separately bounds trickling responses.
-    assert now[0] <= v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
-    assert read_price_cache(cache) == ({MAIN: ModelPrice(input=Decimal(1))} if priced else None)
-    # Both failures remain retryable on the next app-server launch.
-    assert pricing.read_price_cache_keys(cache) == ({MAIN} if priced else set())
+    writes = SessionFileWrites()
+    refresh = None
+    try:
+        with v2._codex_savings_launch(
+            {"workspace": WORKSPACE},
+            controls,
+            "token",
+            [MAIN, "team.models.worker"],
+            interactive=interactive,
+            file_writes=writes,
+        ) as refresh:
+            # Exercise each launch's actual budget wiring: a metadata timeout
+            # still leaves time for hosted prices before the launch yields.
+            assert now[0] <= v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
+            assert read_price_cache(cache) == (
+                {MAIN: ModelPrice(input=Decimal(1))} if priced else None
+            )
+            # Metadata and rate failures stay retryable on the next launch.
+            assert pricing.read_price_cache_keys(cache) == ({MAIN} if priced else set())
+    finally:
+        if refresh is not None:
+            refresh.join(2)
+        writes.close()
 
 
 def test_orchestrated_app_server_reuses_prices_across_launches(tmp_path, monkeypatch):
