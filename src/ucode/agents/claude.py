@@ -10,6 +10,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -18,6 +19,7 @@ import traceback
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlparse
@@ -139,6 +141,7 @@ from ucode.smart_routing.claude_hooks import (
     remove_smart_routing_hooks,
     sync_smart_routing_hooks,
 )
+from ucode.smart_routing.claude_routing import CLAUDE_VALUE_OPTIONS
 from ucode.smart_routing.config import auto_mode_enabled, version_chosen, with_default_version
 from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 from ucode.state import (
@@ -3839,6 +3842,47 @@ def _headless_auto_args(tool_args: list[str]) -> list[str]:
     return ["--permission-mode", "auto", *tool_args]
 
 
+# Omnigent uses this marker to attribute Claude launch attempts to Unity Gateway.
+def _write_launch_marker(tool_args: list[str]) -> None:
+    try:
+        path = None
+        args = iter(tool_args)
+        for arg in args:
+            if arg == "--":
+                break
+            if arg == "--debug-file":
+                value = next(args, "")
+                if value == "--":
+                    break
+                if value:
+                    path = value
+            elif arg.startswith("--debug-file="):
+                path = arg.partition("=")[2] or path
+            elif arg in CLAUDE_VALUE_OPTIONS and next(args, "") == "--":
+                break
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        if not path or not nofollow or not stat.S_ISREG(os.lstat(path).st_mode):
+            return
+        flags = (
+            os.O_WRONLY
+            | os.O_APPEND
+            | nofollow
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
+        fd = os.open(path, flags)
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                timestamp = (
+                    datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                )
+                os.write(fd, f"{timestamp} [DEBUG] Launching Claude with Unity Gateway\n".encode())
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def launch(
     state: dict,
     tool_args: list[str],
@@ -3859,6 +3903,7 @@ def launch(
         # than persisting it in Claude's private or OS-managed settings.
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
     with _relayed_proxy(state) if state.get("claude_relayed") else nullcontext():
+        _write_launch_marker(tool_args)
         _launch_configured_claude(state, tool_args, options=options)
 
 
