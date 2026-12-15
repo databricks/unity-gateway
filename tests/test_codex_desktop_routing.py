@@ -195,6 +195,26 @@ def test_configure_prepares_catalog_without_enabling_routing(device, static):
     assert catalog.read_bytes() == before
 
 
+@pytest.mark.parametrize("static", [False, True])
+def test_configure_reports_metadata_only_for_managed_lists_and_one_needed_restart(
+    device, capsys, static
+):
+    names = [PARENT, CHILD, "system.ai.gpt-5-5-pro", "system.ai.gpt-oss-120b"]
+    device.state["codex_models"] = names
+    if static:
+        device.state["codex_static_models"] = names
+    capsys.readouterr()
+    codex.write_tool_config(copy.deepcopy(device.state))
+    captured = capsys.readouterr()
+    output = " ".join((captured.out + captured.err).split())
+    assert ("missing metadata for managed GPT" in output) is static
+    assert "managed GPT model 'system.ai.gpt-oss-120b'" not in output
+    assert output.count("Codex catalog updated.") == 1
+    codex.write_tool_config(copy.deepcopy(device.state))
+    captured = capsys.readouterr()
+    assert "Codex catalog updated." not in captured.out + captured.err
+
+
 def test_on_off_preserve_all_configuration_and_other_hooks(device):
     path = desktop.hooks_path()
     other = {"matcher": "Bash", "hooks": []}
@@ -210,6 +230,17 @@ def test_on_off_preserve_all_configuration_and_other_hooks(device):
     assert read_hooks() == {"hooks": {"PreToolUse": [other], "SessionStart": []}}
     assert [file.read_bytes() for file in files] == before
     assert desktop.status() == (False, False)
+
+
+def test_on_and_status_offer_native_user_approval_without_changing_trust(device):
+    path = device.home / "config.toml"
+    before = path.read_bytes()
+    for result in (command("on"), command("status")):
+        output = " ".join(result.stdout.split())
+        assert result.exit_code == 0
+        assert "Review hooks" in output and "Settings > Hooks" in output
+        assert "UG's PreToolUse handler" in output and "codex://settings" in output
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -241,6 +272,9 @@ def test_native_route_preserves_task_and_parent(device, routed, parent, version,
     assert {option["model"] for option in routed[0]["route_options"]} == {PARENT, CHILD}
     decision = json.loads(routing.DECISIONS_PATH.read_text())
     assert decision["requested_model"] == CHILD and decision["rationale"] == "selected"
+    catalog = json.loads(codex._desktop_catalog_path().read_bytes())
+    child = next(model for model in catalog["models"] if model["slug"] == CHILD)
+    assert child["display_name"] == "Kimi K3.1 Pro"
 
 
 @pytest.mark.parametrize("kind", ["explicit", "encrypted", "malformed", "oversized", "off"])

@@ -662,6 +662,7 @@ def write_tool_config(
                     workspace=workspace,
                     get_token=lambda: launch_token(state, workspace),
                     include_bundled=True,
+                    warn_missing_metadata=False,
                 )
             except RuntimeError as exc:
                 print_warning_err(f"Desktop routing catalog unavailable: {exc}")
@@ -753,14 +754,15 @@ def write_tool_config(
     # `ug configure --global` writes only the machine-wide file below.
     if not machine_wide_only():
         if catalog is not None:
-            if _explicit_configure and desktop_model_service_relay:
+            if _explicit_configure and (desktop_model_service_relay or desktop_gateway):
                 # Desktop owns a separate catalog so later CLI discovery cannot replace its picker.
                 if catalog_path:
                     _write_model_catalog(CODEX_MODEL_CATALOG_PATH, catalog)
             else:
                 sync_app_model_catalog(catalog)
         elif not is_dry_run():
-            detach_app_model_catalog()
+            if not (_explicit_configure and desktop_gateway and desktop_catalog is not None):
+                detach_app_model_catalog()
             if CODEX_MODEL_CATALOG_PATH.exists():
                 CODEX_MODEL_CATALOG_PATH.unlink()
 
@@ -2260,11 +2262,8 @@ def _print_app_catalog_restart_notice() -> None:
     # A desktop reconnect can reuse a daemon whose model manager still holds
     # the startup catalog. Never restart it here: it may be running tasks.
     print_warning_err(
-        "Codex App model catalog changed. Existing app servers keep their startup "
-        "model list. After active tasks finish, restart the app server on the connected "
-        "host, then reconnect. For a Codex standalone daemon, run "
-        "`codex app-server daemon restart`; otherwise restart the process or application "
-        "that owns the app server. Reconnecting alone does not reload the catalog."
+        "Codex catalog updated. After active tasks finish, restart Codex Desktop. "
+        "For remote sessions, restart the connected app-server, then reconnect."
     )
 
 

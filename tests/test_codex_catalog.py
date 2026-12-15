@@ -77,6 +77,48 @@ def test_hosted_services_get_readable_labels_and_keep_full_slugs(bundled):
     ]
 
 
+@pytest.mark.parametrize(
+    "name,label",
+    [
+        ("system.ai.kimi-k3-1-pro", "Kimi K3.1 Pro"),
+        ("system.ai.glm-5-3-flash", "GLM 5.3 Flash"),
+        ("system.ai.deepseek-v4-1-flash", "DeepSeek V4.1 Flash"),
+    ],
+)
+def test_raw_native_hosted_labels_use_shared_names_without_changing_metadata(bundled, name, label):
+    native = {**bundled[0], "slug": name, "display_name": name}
+    original = copy.deepcopy(native)
+    model = catalog.build_codex_catalog([*bundled, native], [name])["models"][0]
+    assert model["slug"] == name and model["display_name"] == label
+    assert model["base_instructions"] == original["base_instructions"]
+    assert model["tool_mode"] == original["tool_mode"]
+    assert native == original
+
+
+@pytest.mark.parametrize("label", ["system.ai.kimi-k3-1-pro", "Moonshot Kimi"])
+def test_retained_bundled_hosted_model_has_readable_label(monkeypatch, bundled, label):
+    name = "system.ai.kimi-k3-1-pro"
+    native = {**bundled[0], "slug": name, "display_name": label}
+    monkeypatch.setattr(
+        catalog,
+        "_run_catalog_command",
+        lambda *args: subprocess.CompletedProcess(
+            [], 0, json.dumps({"models": [*bundled, native]})
+        ),
+    )
+    result = catalog.prepare_codex_catalog("codex", [name], include_bundled=True)
+    model = next(model for model in result["models"] if model["slug"] == name)
+    assert model["display_name"] == ("Kimi K3.1 Pro" if label == name else label)
+
+
+@pytest.mark.parametrize("name", ["system.ai.gpt-oss-20b", "system.ai.gpt-oss-120b"])
+def test_gpt_oss_fallback_is_not_reported_as_missing_managed_gpt_metadata(bundled, name):
+    warnings = []
+    model = catalog.build_codex_catalog(bundled, [name], warn=warnings.append)["models"][0]
+    assert model["slug"] == name
+    assert warnings == []
+
+
 def test_duplicate_labels_fall_back_to_full_ids_but_not_hidden_aliases(bundled):
     names = ["system.ai.kimi-k3", "main.team.kimi-k3", "system.ai.other", "system.ai.gpt-6-astra"]
     models = catalog.build_codex_catalog(bundled, names)["models"]
@@ -763,7 +805,10 @@ def test_validate_discovered_catalog_failure_is_actionable_without_payload(monke
     assert "catalog secret" not in str(raised.value)
 
 
-def test_missing_gpt_warning_is_printed_after_validation(monkeypatch, bundled):
+@pytest.mark.parametrize("warn_missing_metadata", [True, False])
+def test_missing_gpt_warning_is_printed_after_validation(
+    monkeypatch, bundled, warn_missing_metadata
+):
     calls = []
     warnings = []
 
@@ -777,13 +822,19 @@ def test_missing_gpt_warning_is_printed_after_validation(monkeypatch, bundled):
     monkeypatch.setattr(catalog.subprocess, "run", run)
     monkeypatch.setattr(catalog, "print_warning", warnings.append)
 
-    result = catalog.prepare_codex_catalog("codex", ["system.ai.gpt-99"])
+    result = catalog.prepare_codex_catalog(
+        "codex", ["system.ai.gpt-99"], warn_missing_metadata=warn_missing_metadata
+    )
 
     assert result["models"][0]["slug"] == "system.ai.gpt-99"
-    assert warnings == [
-        "Codex is missing metadata for managed GPT model 'system.ai.gpt-99', so UG is "
-        "falling back to default metadata. Try updating Codex with `ug codex update`."
-    ]
+    assert warnings == (
+        [
+            "Codex is missing metadata for managed GPT model 'system.ai.gpt-99', so UG is "
+            "falling back to default metadata. Try updating Codex with `ug codex update`."
+        ]
+        if warn_missing_metadata
+        else []
+    )
 
 
 @pytest.mark.parametrize(

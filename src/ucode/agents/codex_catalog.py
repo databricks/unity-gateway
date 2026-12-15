@@ -105,12 +105,19 @@ def _reasoning_levels(efforts) -> list[dict]:
     ]
 
 
+def _normalize_hosted_label(model: dict) -> None:
+    slug = model["slug"]
+    key = _model_key(slug)
+    if key in _HOSTED_CAPABILITIES and model.get("display_name") in {None, slug, key}:
+        model["display_name"] = model_picker_label(key)
+
+
 def _fallback_metadata(
     name: str, model_id: str, bundled_models: list[dict], warn: Callable[[str], None] | None
 ) -> dict:
     key = _model_key(model_id)
     missing_gpt = key.startswith("gpt-")
-    if missing_gpt and warn is not None:
+    if missing_gpt and not key.startswith("gpt-oss-") and warn is not None:
         warn(
             f"Codex is missing metadata for managed GPT model '{model_id}', so UG is "
             "falling back to default metadata. Try updating Codex with `ug codex update`."
@@ -253,6 +260,7 @@ def build_codex_catalog(
             supported_in_api=True,
             priority=len(models),
         )
+        _normalize_hosted_label(model)
         models.append(model)
     labels = [model["display_name"] for model in models]
     for model in models:
@@ -357,6 +365,7 @@ def prepare_codex_catalog(
     workspace: str | None = None,
     get_token: Callable[[], str] | None = None,
     include_bundled: bool = False,
+    warn_missing_metadata: bool = True,
 ) -> dict:
     """Resolve custom services' destinations, then extract and validate native metadata.
 
@@ -380,12 +389,17 @@ def prepare_codex_catalog(
                 )
             ):
                 raise ValueError("invalid bundled model catalog")
+            for model in bundled:
+                _normalize_hosted_label(model)
             if include_bundled:
                 native_keys = {_model_key(model["slug"]) for model in bundled}
                 names = [name for name in names if _model_key(name) not in native_keys]
             fallback_warnings: list[str] = []
             catalog = build_codex_catalog(
-                bundled, names, warn=fallback_warnings.append, model_ids=model_ids
+                bundled,
+                names,
+                warn=fallback_warnings.append if warn_missing_metadata else None,
+                model_ids=model_ids,
             )
             if include_bundled:
                 priority = max(model.get("priority", 0) for model in bundled) + 1
@@ -400,6 +414,6 @@ def prepare_codex_catalog(
             "`codex debug models --bundled` works, then retry. "
             "Gateway discovery was not used."
         ) from None
-    for message in fallback_warnings:
+    for message in dict.fromkeys(fallback_warnings):
         print_warning(message)
     return catalog

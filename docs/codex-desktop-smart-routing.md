@@ -25,8 +25,11 @@ unchanged opt-in catalog edits while its backup still applies. Then run configur
 as above. If already upgraded, use the old build's off command, or remove only its old
 UG hook manually; manual removal does not restore catalogs.
 
-On installs one user-level `PreToolUse` hook. Approve only that handler in Desktop,
-restart Desktop, and start a fresh conversation. If Desktop has no hook approval UI,
+On installs one user-level `PreToolUse` hook. Choose **Review hooks** in the composer
+when offered, or **Settings > Hooks**, and allow only UG's `PreToolUse` handler.
+The CLI offers a user-initiated `codex://settings` link to general Codex settings;
+it does not launch the app, approve hooks, or link directly to the Hooks page.
+Restart Desktop and start a fresh conversation. If Desktop has no hook approval UI,
 launch its bundled Codex CLI and type `/hooks` interactively. The usual macOS path is
 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`.
 

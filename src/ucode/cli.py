@@ -3439,6 +3439,11 @@ def codex_desktop_smart_routing_cmd(
     if action != "status" and (root_dry_run or is_dry_run() or machine_wide_only()):
         print_note("Codex Desktop routing unchanged: user hooks are not written in this scope.")
         return
+    approval_guidance = (
+        "If approval is requested, choose Review hooks or Settings > Hooks in Codex Desktop "
+        "and allow only UG's PreToolUse handler. "
+        "[link=codex://settings]Open Codex Settings[/link] (codex://settings)."
+    )
     try:
         if action == "status":
             status = codex_routing.status()
@@ -3447,12 +3452,14 @@ def codex_desktop_smart_routing_cmd(
                 f"Owned hook: {'installed' if status.hook_installed else 'absent or edited'}. "
                 "Native approval is not checked."
             )
+            if status.hook_installed:
+                print_note(approval_guidance)
         elif action == "on":
             codex_routing.configure(load_state())
             print_success(
-                "Codex Desktop subagent routing enabled. Approve only the UG PreToolUse handler "
-                "in Desktop's hook settings, then quit and reopen Desktop. If hooks are missing "
-                "there, launch the bundled CLI and type /hooks interactively. Start a fresh conversation."
+                "Codex Desktop routing hook installed. "
+                + approval_guidance
+                + " Restart Desktop and start a fresh conversation."
             )
         else:
             if codex_routing.remove():
