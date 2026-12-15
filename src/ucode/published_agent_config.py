@@ -1307,11 +1307,9 @@ def run(
                 claude_agent.cleanup_auto_configuration()
             except RuntimeError as exc:
                 raise ManagedRunError(EXIT_WRITE, str(exc)) from exc
-            if (
-                claude_cleanup_path is not None
-                and actions.get(claude_cleanup_path, UNCHANGED) == UNCHANGED
-                and read_managed_file(claude_cleanup_path) != snapshot.get(claude_cleanup_path)
-            ):
+            if claude_cleanup_path is not None and read_managed_file(
+                claude_cleanup_path
+            ) != snapshot.get(claude_cleanup_path):
                 actions[claude_cleanup_path] = REPLACE
         try:
             save_managed_state(key, raw, allow_sudo=True, sets_machine_workspace=True)
