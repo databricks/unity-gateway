@@ -108,7 +108,7 @@ to use it.
 
 | Value | Sandbox ug |
 |---|---|
-| `auto` (default) | The image's own ug when it can report its config; otherwise this machine's build, exactly as `local` below, including the install cache and marker. The fallback's local build is resolved only when needed, so no wheel is built for an image whose ug needs none. |
+| `auto` (default) | The image's own ug when it can report its config; otherwise this machine's build, exactly as `local` below, including the install cache and marker — an image whose ug cannot run the probe at all (no ug on PATH, or a python3 without ucode) also falls back. The fallback's local build is resolved only when needed, so no wheel is built for an image whose ug needs none. |
 | `local` | Your build, always installed — for testing unreleased code. A clean checkout or `ug upgrade` install whose commit is on GitHub installs that exact commit from `github.com/databricks/unity-gateway`. A plain release installed from a package index (`uv tool install unity-gateway`, see PYPI.md) installs that release's tag from GitHub. A checkout with uncommitted or unpushed changes, or an install from a file, is built locally with `uv build --wheel` and streamed to the Sandbox over SSH. |
 | `image` | The Sandbox image's ug only. An image whose ug predates `ug cloud-probe` uses the compatibility startup, and a launch is refused when this machine applies a config the image's ug cannot report. A reused Sandbox that got a managed ug earlier still runs the image's: `ug cloud` removes `~/.local/bin` from the PATH of its own probe, configure and launch commands. |
 | `0.2.1` | Exactly that release (tag `v0.2.1`) from GitHub. |
@@ -125,9 +125,9 @@ checks the version the Sandbox's ug reports and refuses the launch if it differs
 Each launch prints one line to stderr (never stdout), for example
 `Sandbox ug 0.2.1 (from image)`, `Sandbox ug 0.2.1+577.g43750186 (installed: the image's ug 0.2.0
 predates ug cloud)`, or `Sandbox ug 0.2.1+577.g43750186 (installed to match your local ug)`. The
-line ends with `from image`, `installed: the image's ug <version> predates ug cloud` (the `auto`
-fallback), `already matched`, `installed 0.2.1` (or `installed git:main`), or `installed to match
-your local ug`.
+line ends with `from image`, `installed: the image's ug <version> predates ug cloud` or
+`already matched: the image's ug <version> predates ug cloud` (the `auto` fallback), `already
+matched`, `installed 0.2.1` (or `installed git:main`), or `installed to match your local ug`.
 
 Timing: a first install takes about 10 seconds from GitHub (about 7 for a release) and a wheel
 install about 2 seconds plus the local build; a warm install is faster, and an already matching ug

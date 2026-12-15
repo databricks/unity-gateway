@@ -114,7 +114,7 @@ class Target:
     sandbox: str | None
     directory: str
     resume: bool = False
-    ug_version: cloud_version.UgVersionSpec = cloud_version.UgVersionSpec("auto")
+    ug_version: cloud_version.UgVersionSpec = cloud_version.parse_spec(cloud_version.AUTO_SPEC)
 
     @property
     def key(self) -> str:
@@ -1198,6 +1198,15 @@ def _probe_command(host: str, *, managed: bool = False) -> str:
     )
 
 
+class ImageUgUnusable(RuntimeError):
+    """The Sandbox image's own ug cannot run the startup probe: absent from PATH, or its python3
+    cannot import ucode.
+
+    `--ug-version auto` treats this as the oldest image there is and falls back to installing
+    this machine's build; an explicit `--ug-version image` still refuses with the message.
+    """
+
+
 def remote_status(t: Target, endpoint: SSHEndpoint, *, managed: bool = False) -> RemoteStatus:
     """Read the Sandbox's ug probe; an image whose ug predates it uses the compatibility path.
 
@@ -1223,7 +1232,7 @@ def remote_status(t: Target, endpoint: SSHEndpoint, *, managed: bool = False) ->
             ),
         )
         if legacy.returncode and cloud_compat.lacks_ucode(legacy.stderr or ""):
-            raise RuntimeError(
+            raise ImageUgUnusable(
                 "The Sandbox image's python3 cannot import ucode, so its ug cannot report its "
                 "status. Use --ug-version local to install a matching ug, then retry."
             )
@@ -1231,6 +1240,14 @@ def remote_status(t: Target, endpoint: SSHEndpoint, *, managed: bool = False) ->
         if payload is None:
             raise RuntimeError("The Sandbox's compatibility startup check returned no status.")
         return _status(payload, default_protocol=cloud_compat.LEGACY_PROTOCOL)
+    if result.returncode == 127:
+        # The image-mode probe's own guard exits 127 when the image has no ug on PATH.
+        raise ImageUgUnusable(
+            _with_log_excerpt(
+                endpoint,
+                redact((result.stderr or result.stdout or "Sandbox probe failed.").strip()),
+            )
+        )
     raise RuntimeError(
         _with_log_excerpt(
             endpoint, redact((result.stderr or result.stdout or "Sandbox probe failed.").strip())
@@ -1796,29 +1813,37 @@ def _run(
             typer.echo(f"Sandbox ug {remote_ug.version} ({how})", err=True)
         elif t.ug_version.kind == "auto":
             # `auto` probes the image's own ug first (with ~/.local/bin off its PATH) and installs
-            # nothing when that ug can report its config; an image too old for that falls back to
-            # this machine's build, resolved only now so no wheel is built for an image that needs
-            # none.
+            # nothing when that ug can report its config. An image too old for that — including one
+            # whose ug cannot run the probe at all — falls back to this machine's build, resolved
+            # only now so no wheel is built for an image that needs none.
+            image_status: RemoteStatus | None = None
             with timer.phase("probe"), _status_spinner("Checking Sandbox...", show_progress):
-                status = remote_status(t, endpoint)
+                try:
+                    image_status = remote_status(t, endpoint)
+                except ImageUgUnusable:
+                    pass  # No runnable image ug: the oldest image there is; install ours.
             reached = True
-            if status.protocol < cloud_probe.CAC_PROTOCOL:
+            if image_status is not None and image_status.protocol >= cloud_probe.CAC_PROTOCOL:
+                status = image_status
+            else:
                 with (
                     timer.phase("ug-install"),
                     _status_spinner("Matching Sandbox ug to yours...", show_progress),
                 ):
                     try:
                         ug_plan = cloud_version.resolve_plan(
-                            cloud_version.UgVersionSpec("local"), cleanup
+                            cloud_version.parse_spec(cloud_version.LOCAL_SPEC), cleanup
                         )
                     except cloud_version.VersionSpecError as exc:
                         raise RuntimeError(str(exc)) from None
                     assert ug_plan is not None  # Only `image` resolves to no plan.
                     remote_ug = cloud_version.ensure_remote_ug(run_in_sandbox, ug_plan)
                 managed = True
+                image_version = image_status.version if image_status is not None else None
+                how = "already matched" if remote_ug.how == "matched" else "installed"
                 typer.echo(
-                    f"Sandbox ug {remote_ug.version} (installed: the image's ug "
-                    f"{status.version or 'unknown'} predates ug cloud)",
+                    f"Sandbox ug {remote_ug.version} ({how}: the image's ug "
+                    f"{image_version or 'unknown'} predates ug cloud)",
                     err=True,
                 )
                 status = None  # The managed ug, not the image's, must be probed below.

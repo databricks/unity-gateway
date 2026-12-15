@@ -73,8 +73,8 @@ class VersionSpecError(ValueError):
 @dataclass(frozen=True)
 class UgVersionSpec:
     kind: str  # "auto" | "local" | "image" | "release" | "git"
-    ref: str | None = None  # release tag or git ref
-    text: str = AUTO_SPEC  # as the user wrote it, normalized
+    ref: str | None  # release tag or git ref
+    text: str  # as the user wrote it, normalized
 
     def __str__(self) -> str:
         return self.text
@@ -94,11 +94,11 @@ def parse_spec(raw: str | None) -> UgVersionSpec:
     """Parse and validate. Everything accepted here may be placed in a remote command."""
     text = (raw or "").strip()
     if not text or text.lower() == AUTO_SPEC:
-        return UgVersionSpec("auto")
+        return UgVersionSpec("auto", None, AUTO_SPEC)
     if text.lower() == LOCAL_SPEC:
-        return UgVersionSpec("local", text=LOCAL_SPEC)
+        return UgVersionSpec("local", None, LOCAL_SPEC)
     if text.lower() == IMAGE_SPEC:
-        return UgVersionSpec("image", text=IMAGE_SPEC)
+        return UgVersionSpec("image", None, IMAGE_SPEC)
     if text.lower().startswith("git:"):
         ref = text[4:]
         if not _valid_ref(ref):
@@ -380,11 +380,13 @@ def _plan_from_local(stack: contextlib.ExitStack) -> InstallPlan:
 def resolve_plan(spec: UgVersionSpec, stack: contextlib.ExitStack) -> InstallPlan | None:
     """What to install for ``spec``, or None to keep the image's ug.
 
-    `auto` never reaches here: the launcher resolves its fallback plan (a `local` spec) itself,
-    only after probing the Sandbox image's ug, so no local wheel is built for an image whose ug
-    needs none. A wheel built from the local checkout lives in a temp directory that ``stack``
-    removes. Raises VersionSpecError when this machine's ug build cannot be identified.
+    `auto` raises here: the launcher resolves its fallback plan (a `local` spec) itself, only
+    after probing the Sandbox image's ug, so no local wheel is built for an image whose ug needs
+    none. A wheel built from the local checkout lives in a temp directory that ``stack`` removes.
+    Raises VersionSpecError when this machine's ug build cannot be identified.
     """
+    if spec.kind == "auto":
+        raise ValueError("auto must be resolved by the launcher after probing the image's ug")
     if spec.kind == "image":
         return None
     if spec.kind == "release":

@@ -113,6 +113,7 @@ class FakeCloud:
         self.probe = dict(MODERN_PAYLOAD)
         self.probe_after_configure: dict | None = None
         self.legacy_image = False
+        self.image_ug_missing = False
         self.child_returncode = 0
         self.child_stdin = "not run"
         self.on_child = None
@@ -290,6 +291,9 @@ class FakeCloud:
             )
             payload["credential_available"] = not self.credentials_missing
             return _ok(json.dumps(payload))
+        if self.image_ug_missing and "cloud-probe" in command:
+            # The image-mode probe's own guard: no ug on the image's PATH.
+            return _ok(returncode=127, stderr="Sandbox image must provide ug on PATH.\n")
         if self.legacy_image and "cloud-probe" in command:
             return _ok(returncode=2, stderr="Error: No such command 'cloud-probe'.\n")
         if self.legacy_image:
@@ -2509,10 +2513,11 @@ def test_receipts_fall_back_to_the_hash_when_the_revision_is_missing(fake):
     fake.local_listing = [raw]
     _sandbox_reports(fake, cac=remote_receipt(update_time=None, sha=receipt_for(raw)["sha"]))
     assert invoke("--profile", "test", "claude", "-p", "hi").exit_code == 0
+    launched = len(fake.child_commands)  # The FakeCloud records across both invocations.
     _sandbox_reports(fake, cac=remote_receipt(update_time=None, sha="0123456789ab"))
     result = invoke("--profile", "test", "claude", "-p", "hi")
     assert result.exit_code == 1, result.output
-    assert fake.child_commands == []
+    assert len(fake.child_commands) == launched
 
 
 def test_mismatched_configs_refuse_before_the_agent_and_delete_the_owned_sandbox(fake):
@@ -3115,6 +3120,52 @@ def test_auto_fallback_when_the_local_ug_cannot_be_identified_fails_with_guidanc
     assert fake.deleted == ["test-sbx"]
 
 
+def test_auto_falls_back_when_the_image_has_no_ug_at_all(fake, local_ug, headless_launch):
+    """Scenario: the default `auto` on an image whose PATH provides no ug. Expected: the launch
+    falls back to this machine's build instead of refusing, as the old default did, and the line
+    names the image's ug as unknown."""
+    fake.image_ug_missing = True
+    result = headless()
+    assert result.exit_code == 0, result.output
+    assert fake.install_commands
+    assert MANAGED_UG in remote_argv(fake.child_commands[0])
+    assert ug_line(result).endswith("(installed: the image's ug unknown predates ug cloud)")
+
+
+def test_auto_falls_back_when_the_legacy_images_python3_lacks_ucode(
+    fake, local_ug, headless_launch, monkeypatch
+):
+    """Scenario: a legacy image whose python3 cannot import ucode, so its ug can report nothing.
+    Expected: the default falls back to this machine's build instead of refusing."""
+    fake.legacy_image = True
+    real_run = fake.run
+
+    def run(args, **kwargs):
+        if args[0] == SSH and "python3 -c" in args[-1] and "cloud-probe" not in args[-1]:
+            return _ok(returncode=1, stderr="ModuleNotFoundError: No module named 'ucode'\n")
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(cloud, "run", run)
+    result = headless()
+    assert result.exit_code == 0, result.output
+    assert fake.install_commands and MANAGED_UG in remote_argv(fake.child_commands[0])
+    assert ug_line(result).endswith("(installed: the image's ug unknown predates ug cloud)")
+
+
+def test_auto_fallback_with_a_failed_local_build_deletes_the_sandbox(
+    fake, local_ug, headless_launch
+):
+    """Scenario: the default `auto` falls back for an old image, and the local wheel build fails.
+    Expected: a clear error, no install, and the Sandbox this run created is deleted."""
+    local_ug.dirty = " M src/ucode/cloud.py\n"
+    local_ug.build_returncode = 1
+    result = headless()
+    assert result.exit_code == 1
+    assert "Could not build this machine's ug" in plain(result.stderr)
+    assert fake.install_commands == [] and fake.child_commands == []
+    assert fake.deleted == ["test-sbx"]
+
+
 def test_local_still_always_installs_this_machines_build(fake, local_ug, headless_launch):
     """Scenario: `--ug-version local` on an image whose ug is new enough for `auto` to keep.
     Expected: the local build is installed anyway; local is opt-in for testing unreleased code."""
@@ -3360,7 +3411,7 @@ def test_local_wheel_is_reused_only_for_identical_contents(fake, local_ug, headl
     result = headless("--id", "existing")
     assert len(fake.install_commands) == 1
     assert ug_line(result) == (
-        "Sandbox ug 0.2.1+577.g43750186 (installed: the image's ug 0.2.1 predates ug cloud)"
+        "Sandbox ug 0.2.1+577.g43750186 (already matched: the image's ug 0.2.1 predates ug cloud)"
     )
     local_ug.wheel_bytes = b"PK-different-contents"
     headless("--id", "existing")
