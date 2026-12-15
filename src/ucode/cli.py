@@ -4095,6 +4095,7 @@ def claude_router_hook_cmd(
         output = first_prompt_hook_output(response)
         if output is not None:
             sys.stdout.write(json.dumps(output))
+        # An unanswered hold emits nothing; the orchestrator's own hook covers this event.
         return
     if event == "session-start":
         record_session_start(payload)
