@@ -1388,38 +1388,30 @@ class TestCodexLaunch:
         )
         return launches, app_catalog
 
-    def test_desktop_relay_catalog_keeps_the_cli_static_reference(self, tmp_path, monkeypatch):
-        """ug writes the Desktop relay's catalog into the developer's own config.toml; it serves
-        the app's relay launches, so the CLI launch must keep its static-list `-c`."""
-        launches, app_catalog = self._launch_with_static_catalog(tmp_path, monkeypatch)
-        relay_catalog = app_catalog.with_name("codex-model-catalog-desktop-relay.json")
-        codex.user_mcp_config_path().write_text(
-            f"model_catalog_json = {json.dumps(str(relay_catalog))}\n", encoding="utf-8"
-        )
-
-        codex.launch({"workspace": WS}, [], options=LaunchOptions())
-
-        assert f"model_catalog_json={json.dumps(str(app_catalog))}" in launches[0]
-
-    def test_desktop_relay_catalog_beats_the_machine_default_for_the_drop(
-        self, tmp_path, monkeypatch
+    @pytest.mark.parametrize(
+        "with_machine_default", [False, True], ids=["relay-only", "with-machine-default"]
+    )
+    def test_desktop_relay_catalog_keeps_the_cli_static_reference(
+        self, tmp_path, monkeypatch, with_machine_default
     ):
-        """The developer's config.toml outranks the system config.toml, so with the Desktop
-        relay catalog there AND a matching machine catalog in the system config.toml, dropping
-        the `-c` would run the CLI on the relay catalog; the `-c` must stay and win."""
+        """ug writes the Desktop relay's catalog into the developer's own config.toml; it serves
+        the app's relay launches and outranks system config.toml, so the CLI launch must keep its
+        static-list `-c` whether or not a matching machine catalog exists."""
         launches, app_catalog = self._launch_with_static_catalog(tmp_path, monkeypatch)
         relay_catalog = app_catalog.with_name("codex-model-catalog-desktop-relay.json")
         codex.user_mcp_config_path().write_text(
             f"model_catalog_json = {json.dumps(str(relay_catalog))}\n", encoding="utf-8"
         )
-        machine_catalog = tmp_path / "etc-codex" / "ug-model-catalog.json"
-        machine_catalog.parent.mkdir()
-        machine_catalog.write_text(
-            json.dumps({"models": [{"slug": "gpt-5", "visibility": "list"}]}), encoding="utf-8"
-        )
-        (tmp_path / "etc-codex" / "config.toml").write_text(
-            f"model_catalog_json = {json.dumps(str(machine_catalog))}\n", encoding="utf-8"
-        )
+        if with_machine_default:
+            machine_catalog = tmp_path / "etc-codex" / "ug-model-catalog.json"
+            machine_catalog.parent.mkdir()
+            machine_catalog.write_text(
+                json.dumps({"models": [{"slug": "gpt-5", "visibility": "list"}]}),
+                encoding="utf-8",
+            )
+            (tmp_path / "etc-codex" / "config.toml").write_text(
+                f"model_catalog_json = {json.dumps(str(machine_catalog))}\n", encoding="utf-8"
+            )
 
         codex.launch({"workspace": WS}, [], options=LaunchOptions())
 
@@ -2623,16 +2615,31 @@ class TestCodexManagedConfig:
         _, managed_path = self._patch(tmp_path, monkeypatch)
         self._patch_catalog(tmp_path, monkeypatch, managed_path)
         catalog_path = self._managed_catalog(managed_path)
+        system_path = self._system_config_path(managed_path)
         # An older ug named its catalog in the managed lock file, where nothing could override it.
         managed_path.parent.mkdir(parents=True, exist_ok=True)
         managed_path.write_text(f"model_catalog_json = {json.dumps(str(catalog_path))}\n")
+        catalog_path.write_text(json.dumps(self.CATALOG), encoding="utf-8")
+
+        # If system config.toml publication is denied during explicit configure, the legacy lock
+        # reference and original catalog must remain intact and usable.
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        with monkeypatch.context() as failing:
+            failing.setattr(
+                managed_files,
+                "_privileged_replace",
+                lambda path, text: (_ for _ in ()).throw(PermissionError("denied")),
+            )
+            with pytest.raises(managed_files.ManagedFileWriteUnavailable):
+                codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        assert read_toml_safe(managed_path)["model_catalog_json"] == str(catalog_path)
+        assert json.loads(catalog_path.read_text(encoding="utf-8")) == self.CATALOG
+        assert not system_path.exists()
 
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
         assert "model_catalog_json" not in read_toml_safe(managed_path)
-        assert read_toml_safe(self._system_config_path(managed_path))["model_catalog_json"] == str(
-            catalog_path
-        )
+        assert read_toml_safe(system_path)["model_catalog_json"] == str(catalog_path)
 
     def _managed_catalog(self, managed_path):
         """ug's machine-wide catalog beside the system config.toml this class reconciles."""
@@ -2676,6 +2683,19 @@ class TestCodexManagedConfig:
         assert read_toml_safe(managed_path)["model_catalog_json"] == str(catalog_path)
         assert catalog_path.exists()
         assert not system_path.exists()
+
+        # Even if system config.toml already exists with unrelated keys, an unchanged headless
+        # launch with denied privileged writes keeps the legacy lock instead of failing.
+        system_path.write_text('approval_policy = "on-request"\n', encoding="utf-8")
+        with monkeypatch.context() as denied:
+            denied.setattr(
+                managed_files,
+                "_privileged_replace",
+                lambda path, text: (_ for _ in ()).throw(PermissionError("sudo -n denied")),
+            )
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        assert read_toml_safe(managed_path)["model_catalog_json"] == str(catalog_path)
+        assert "model_catalog_json" not in read_toml_safe(system_path)
 
         # An interactive configure migrates the reference into the system config.toml.
         monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
@@ -2906,15 +2926,27 @@ class TestCodexManagedConfig:
             codex.CODEX_MODEL_CATALOG_PATH
         )
 
+    @pytest.mark.parametrize("starting_state", ["system-config", "legacy-lock"])
     @pytest.mark.parametrize("replacement", [None, {"models": [{"slug": "gpt-6"}]}])
     def test_second_user_revert_restores_catalog_before_reference(
-        self, tmp_path, monkeypatch, replacement
+        self, tmp_path, monkeypatch, starting_state, replacement
     ):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
         system_path = self._system_config_path(managed_path)
-        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
-        original_toml = system_path.read_text()
+        if starting_state == "legacy-lock":
+            # Seed a legacy ug deployment where managed_config.toml names the catalog directly.
+            codex.write_tool_config({"workspace": WS})
+            managed_doc = read_toml_safe(managed_path)
+            managed_doc["model_catalog_json"] = str(catalog_path)
+            managed_path.write_text(tomlkit.dumps(managed_doc), encoding="utf-8")
+            catalog_path.write_text(json.dumps(self.CATALOG, indent=2) + "\n", encoding="utf-8")
+            original_managed = managed_path.read_text()
+            original_toml = None
+        else:
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+            original_managed = managed_path.read_text()
+            original_toml = system_path.read_text()
         original_catalog = catalog_path.read_text()
         # A second user starts with their own empty backup history.
         backups = tmp_path / "second-user" / "managed-backups"
@@ -2937,9 +2969,94 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(managed_files, "_privileged_replace", restore_toml)
         codex.revert_managed_config()
 
-        assert system_path.read_text() == original_toml
+        assert managed_path.read_text() == original_managed
+        if original_toml is None:
+            assert not system_path.exists()
+        else:
+            assert system_path.read_text() == original_toml
         assert catalog_path.read_text() == original_catalog
         assert json.loads((backups / "manifest.json").read_text())["files"] == {}
+
+    def test_windows_unelevated_compatible_configure_and_stale_launch_withdrawal(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """On Windows without elevation: (a) a compatible `ug configure` rerun whose requirements
+        file already matches degrades catalog publication to a warning instead of failing, while
+        first-time setup still requires elevation; (b) an unelevated launch withdrawing a stale
+        system catalog reference warns instead of raising RuntimeError."""
+        from ucode.os_compatibility import system_cross_os
+
+        config_path, managed_dir = self._patch(tmp_path, monkeypatch)
+        req_path = managed_dir.with_name("requirements.toml")
+        system_path = managed_dir.with_name("config.toml")
+        catalog_path = managed_dir.with_name(codex.MANAGED_MODEL_CATALOG_NAME)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: req_path)
+        monkeypatch.setattr(codex, "codex_system_config_path", lambda: system_path)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.WINDOWS)
+        monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.WINDOWS)
+        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **kw: self.CATALOG)
+
+        def write_file(path, text):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+        monkeypatch.setattr(managed_files, "_windows_replace", write_file)
+        monkeypatch.setattr(managed_files, "_privileged_replace", write_file)
+        monkeypatch.setattr(
+            managed_files, "_privileged_remove", lambda path: path.unlink(missing_ok=True)
+        )
+
+        # Seed a compatible requirements.toml as an elevated first-time configure would.
+        monkeypatch.setattr(system_cross_os, "is_admin", lambda: True)
+        codex.write_tool_config({"workspace": WS})
+        assert req_path.exists()
+        assert not system_path.exists()
+
+        # Now run unelevated: denied ProgramData writes raise PermissionError as _windows_replace does.
+        def deny_windows(path, text):
+            raise PermissionError("administrator rights are required")
+
+        monkeypatch.setattr(system_cross_os, "is_admin", lambda: False)
+        monkeypatch.setattr(managed_files, "_windows_replace", deny_windows)
+        monkeypatch.setattr(managed_files, "_privileged_replace", deny_windows)
+        monkeypatch.setattr(
+            managed_files, "managed_writes_allowed", managed_files.managed_writes_allowed
+        )
+        monkeypatch.setattr(codex, "managed_writes_allowed", managed_files.managed_writes_allowed)
+
+        # (a) Compatible unelevated explicit configure rerun succeeds with a warning.
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        managed_files.request_explicit_managed_writes("ug configure")
+        try:
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+            err = capsys.readouterr().err
+            assert "could not be updated" in err
+            assert read_toml_safe(config_path)["model_catalog_json"] == str(
+                codex.CODEX_MODEL_CATALOG_PATH
+            )
+
+            # First-time setup (missing requirements.toml) still requires elevation.
+            req_path.unlink()
+            with pytest.raises(managed_files.ManagedFileWriteUnavailable):
+                codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        finally:
+            managed_files.request_explicit_managed_writes(None)
+
+        # (b) Unelevated launch with compatible requirements and a stale system catalog reference
+        # warns instead of raising plain RuntimeError.
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        monkeypatch.setattr(system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(
+            managed_files, "_privileged_replace", lambda path, text: path.write_text(text)
+        )
+        codex.write_tool_config({"workspace": WS})
+        system_path.write_text(f"model_catalog_json = {json.dumps(str(catalog_path))}\n")
+        catalog_path.write_text(json.dumps(self.CATALOG), encoding="utf-8")
+
+        monkeypatch.setattr(system_cross_os, "is_admin", lambda: False)
+        monkeypatch.setattr(managed_files, "_privileged_replace", deny_windows)
+        codex.write_tool_config({"workspace": WS})
+        assert "could not be updated" in capsys.readouterr().err
 
     @pytest.mark.parametrize(
         "error", [PermissionError("denied"), RuntimeError("verification failed")]

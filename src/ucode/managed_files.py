@@ -1315,6 +1315,7 @@ def revert_managed_file(
     parser: ManagedParser,
     dumper: ManagedDumper,
     companion_reference: tuple[str, Path] | None = None,
+    companion_referenced_elsewhere: bool = False,
 ) -> str:
     """Restore one managed file from its baseline while preserving later external edits."""
     manifest = _load_manifest()
@@ -1375,7 +1376,7 @@ def revert_managed_file(
             # Preserve a later writer's catalog, just as we preserve their TOML edits.
             if fingerprint == snapshot.get("last_applied_sha256"):
                 desired_doc = parser(desired_text) if desired_text is not None else {}
-                if desired_doc.get(key) == str(companion_path):
+                if desired_doc.get(key) == str(companion_path) or companion_referenced_elsewhere:
                     original = _original_text(snapshot)
                     if original is not None:
                         companion = (companion_path, original)
