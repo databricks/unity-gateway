@@ -215,6 +215,8 @@ def _isolate_attachment_resolver(monkeypatch, tmp_path):
 
     monkeypatch.setattr(attachment_context, "_loaded", None)
     monkeypatch.setattr(attachment_context, "_active", None)
+    monkeypatch.delitem(sys.modules, attachment_context.RESOLVER_MODULE, raising=False)
+    monkeypatch.delenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", raising=False)
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(tmp_path / "resolver-absent"))
 
 

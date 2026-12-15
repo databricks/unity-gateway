@@ -3,7 +3,8 @@
 The user's machine may run an attachment resolver hook that fetches and
 caches link and file metadata. This module loads that resolver and asks it for
 the payload the Smart Router reads as routing features; ucode treats the
-payload as an opaque JSON object. The resolver is user-owned code that routing
+payload as an opaque JSON object. The resolver is opt-in: it runs, and sees the
+prompt, only when ``ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=1`` is set. The resolver is user-owned code that routing
 must never depend on: a missing file, an exception, a resolver that outlives
 its budget, or a payload that is not plain JSON within the size cap each yield
 ``None``, and the request goes out without the payload. Nothing here ever logs
@@ -21,6 +22,9 @@ import types
 from pathlib import Path
 from typing import Any
 
+from ucode import metrics
+from ucode.constants import ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, TRUE_ENV_VALUES
+
 # The routing budget the resolver contract gives itself. Loading and calling the
 # resolver both run inside it, so a stuck import or call delays one routing call
 # by at most this much and its daemon thread dies with the process.
@@ -37,14 +41,10 @@ _RESOLVER_THREAD = "attachment-context-resolver"
 # import is not retried until the file changes, and a resolver installed or
 # edited while this process runs is picked up by the next routing call.
 _loaded: tuple[tuple[str, int], Any] | None = None
-# Resolver file versions whose import is still running. The import runs outside
-# the lock, so one that never returns leaves its version here and later calls
-# skip it instead of waiting on the lock or importing it again.
-_loading: set[tuple[str, int]] = set()
 _load_lock = threading.Lock()
-# The resolver thread of the latest call. While it is still running (a
-# ``routing_context`` that never returns), later calls skip the resolver instead
-# of leaking another stuck thread each.
+# The resolver thread of the latest call. While it is still running (an import
+# or ``routing_context`` that never returns), later calls skip the resolver
+# instead of waiting on it or leaking another stuck thread each.
 _active: threading.Thread | None = None
 
 
@@ -101,9 +101,6 @@ def _load_resolver(path: Path) -> Any:
     with _load_lock:
         if _loaded is not None and _loaded[0] == key:
             return _loaded[1]
-        if key in _loading:
-            return None
-        _loading.add(key)
     module: Any = None
     try:
         # Compiled from source, never from a cached .pyc, so an edit is always the
@@ -116,14 +113,19 @@ def _load_resolver(path: Path) -> Any:
         exec(code, module.__dict__)
     except Exception:
         module = None
-    if module is None:
-        sys.modules.pop(RESOLVER_MODULE, None)
     if module is not None and not callable(getattr(module, "routing_context", None)):
         module = None
+    if module is None:
+        sys.modules.pop(RESOLVER_MODULE, None)
     with _load_lock:
-        _loading.discard(key)
         _loaded = (key, module)
     return module
+
+
+def enabled() -> bool:
+    """Whether the user opted into the attachment resolver."""
+    value = os.environ.get(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "")
+    return value.strip().lower() in TRUE_ENV_VALUES
 
 
 def _is_file(path: Path) -> bool:
@@ -166,7 +168,7 @@ def routing_payload(
     A resolver that hangs past the join is abandoned and routing continues
     without the payload.
     """
-    if budget is not None and budget <= 0:
+    if not enabled() or (budget is not None and budget <= 0):
         return None
     path = _resolver_path()
     if not _is_file(path):
@@ -188,16 +190,27 @@ def routing_payload(
     global _active
     wait = RESOLVER_JOIN_S if budget is None else min(RESOLVER_JOIN_S, budget)
     with _load_lock:
-        if _active is not None and _active.is_alive():
-            return None
-        _silence_resolver_output()
-        thread = threading.Thread(target=resolve, daemon=True, name=_RESOLVER_THREAD)
-        _active = thread
-        thread.start()
+        busy = _active is not None and _active.is_alive()
+        if not busy:
+            _silence_resolver_output()
+            thread = threading.Thread(target=resolve, daemon=True, name=_RESOLVER_THREAD)
+            _active = thread
+            thread.start()
+    if busy:
+        _record_fallback("an earlier resolver call is still running")
+        return None
     thread.join(wait)
     if thread.is_alive():
+        _record_fallback("the resolver did not answer within its budget")
         return None
     return result.get("payload")
+
+
+def _record_fallback(reason: str) -> None:
+    # The reason is fixed text: the prompt and payload never reach metrics.
+    metrics.failure(
+        metrics.ATTACHMENT_CONTEXT_RESOLVE_OPERATION, reason, continued_with_fallback=True
+    )
 
 
 def routing_payload_within(
@@ -209,7 +222,7 @@ def routing_payload_within(
     of the routing request's own timeout instead of adding to it. Without a
     resolver the timeout is returned unchanged.
     """
-    if not _is_file(_resolver_path()):
+    if not enabled() or not _is_file(_resolver_path()):
         return None, timeout
     started = time.monotonic()
     payload = routing_payload(prompt, session_id, parent_session_id)

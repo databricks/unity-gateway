@@ -19,13 +19,29 @@ import pytest
 
 from ucode import state
 from ucode.agents.desktop import cowork_routing
-from ucode.constants import AGENT_CLAUDE, AGENT_CODEX
+from ucode.constants import (
+    AGENT_CLAUDE,
+    AGENT_CODEX,
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
+)
 from ucode.smart_routing import attachment_context, codex_routing, prompt_route, routing, v2
 
 WS = "https://example.databricks.com"
 CLAUDE_MODELS = ["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"]
 CODEX_MODELS = ["system.ai.gpt-5-6-luna", "system.ai.gpt-5-6-sol"]
 COWORK_MODEL = "system.ai.claude-sonnet-4-6"
+COWORK_CONFIG = {
+    "version": 1,
+    "workspace": WS,
+    "workspace_id": None,
+    "profile": "chosen",
+    "use_pat": False,
+    "models": [COWORK_MODEL],
+    "model_display_names": {},
+    "headers": {},
+    "router_name": routing.ROUTER_NAME,
+    "policy_version": "",
+}
 MARKER = "attachment-payload-marker"
 PAYLOAD = {
     "v": 4,
@@ -61,6 +77,7 @@ def install_resolver(monkeypatch, tmp_path, body: str) -> None:
     body = body.replace("CALLS_PATH", calls).replace("RELEASE_PATH", release)
     (directory / "resolver.py").write_text(body, encoding="utf-8")
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
+    monkeypatch.setenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "1")
 
 
 CALL_RECORDING_RESOLVER = f"""
@@ -273,18 +290,7 @@ class TestPayloadTransport:
                 cowork_routing.ENABLED_STATE_KEY: True,
             }
         )
-        config = {
-            "version": 1,
-            "workspace": WS,
-            "workspace_id": None,
-            "profile": "chosen",
-            "use_pat": False,
-            "models": [COWORK_MODEL],
-            "model_display_names": {},
-            "headers": {},
-            "router_name": routing.ROUTER_NAME,
-            "policy_version": "",
-        }
+        config = dict(COWORK_CONFIG)
         monkeypatch.setattr(cowork_routing, "get_databricks_token", lambda *a: "token")
         captured = capture_select(monkeypatch, "claude")
 
@@ -330,6 +336,15 @@ def claude_first_prompt(monkeypatch):
 
 
 class TestPayloadDegradation:
+    def test_installed_resolver_stays_off_without_the_opt_in(self, monkeypatch, tmp_path):
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        monkeypatch.delenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR)
+
+        body = claude_first_prompt(monkeypatch)
+
+        assert body["route_selector"] == {"router_name": routing.ROUTER_NAME}
+        assert recorded_calls(tmp_path) == []
+
     def test_absent_resolver_leaves_the_body_unchanged(self, monkeypatch):
         body = claude_first_prompt(monkeypatch)
 
@@ -355,24 +370,11 @@ class TestPayloadDegradation:
         # The resolver is still blocked, so routing did not wait for it to finish.
         assert any(t.name == "attachment-context-resolver" for t in threading.enumerate())
 
-    def test_hung_import_does_not_block_later_calls(self, monkeypatch, tmp_path):
-        install_resolver(monkeypatch, tmp_path, SLOW_IMPORT_RESOLVER)
-        monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.1)
-
-        assert attachment_context.routing_payload("first") is None
-        assert attachment_context.routing_payload("second") is None
-
-        # Only the hung import's thread stays alive; the second call skipped that import.
-        def alive():
-            return [t for t in threading.enumerate() if t.name == "attachment-context-resolver"]
-
-        deadline = time.monotonic() + 5
-        while len(alive()) > 1 and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert len(alive()) == 1
-
-    def test_hung_call_does_not_stack_resolver_threads(self, monkeypatch, tmp_path):
-        install_resolver(monkeypatch, tmp_path, SLEEPING_RESOLVER)
+    @pytest.mark.parametrize(
+        "resolver", [SLEEPING_RESOLVER, SLOW_IMPORT_RESOLVER], ids=["hung-call", "hung-import"]
+    )
+    def test_hung_resolver_does_not_stack_threads(self, monkeypatch, tmp_path, resolver):
+        install_resolver(monkeypatch, tmp_path, resolver)
         monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.1)
 
         assert attachment_context.routing_payload("first") is None
@@ -481,18 +483,7 @@ class TestSpawnTimeouts:
                     "prompt": "Read report.txt and return its value.",
                 },
             },
-            {
-                "version": 1,
-                "workspace": WS,
-                "workspace_id": None,
-                "profile": "chosen",
-                "use_pat": False,
-                "models": [COWORK_MODEL],
-                "model_display_names": {},
-                "headers": {},
-                "router_name": routing.ROUTER_NAME,
-                "policy_version": "",
-            },
+            dict(COWORK_CONFIG),
         )
         return captured, cowork_routing.ROUTE_TIMEOUT_SECONDS
 
