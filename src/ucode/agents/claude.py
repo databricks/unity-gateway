@@ -2854,7 +2854,12 @@ def _raise_if_managed_relayed_conflicts(path: Path, *, skipped: bool) -> None:
     if not conflicts:
         return
     revert_hint = (
-        "If ug wrote them, an administrator can remove them with `sudo ug revert`."
+        (
+            "If ug wrote them, an administrator can remove them with `ug revert` from an "
+            "elevated terminal (Run as administrator)."
+            if current_os() is OS.WINDOWS
+            else "If ug wrote them, an administrator can remove them with `sudo ug revert`."
+        )
         if skipped
         else "If ucode previously created them, run `ug revert` first."
     )

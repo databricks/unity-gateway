@@ -1062,11 +1062,19 @@ class TestRelayBlockingManagedSettings:
             encoding="utf-8",
         )
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
+        monkeypatch.setattr(claude, "current_os", lambda: managed_files.OS.LINUX)
         self._enable_skip(monkeypatch, skip_mode)
         assert claude.managed_settings_skipped() is True
         with pytest.raises(
             RuntimeError,
             match=r"Claude subscription relay cannot start.*apiKeyHelper.*sudo ug revert",
+        ):
+            claude._reconcile_managed_settings({}, lambda base: base, [], True, [])
+
+        monkeypatch.setattr(claude, "current_os", lambda: managed_files.OS.WINDOWS)
+        with pytest.raises(
+            RuntimeError,
+            match=r"Claude subscription relay cannot start.*ug revert.*elevated terminal",
         ):
             claude._reconcile_managed_settings({}, lambda base: base, [], True, [])
 

@@ -1230,7 +1230,7 @@ def run(
     if token is not None or not dry_run:
         _reject_relayed_services(manifest, enabled_agents, host, get_token, dry_run=dry_run)
     else:
-        _warn_unverified_provider_services(manifest, enabled_agents, source=source)
+        _warn_unverified_provider_services(manifest, enabled_agents)
     mcp_entries: dict[str, dict[str, dict]] = {"claude": {}, "codex": {}}
     claude_mcp_names: set[str] = set()
     if any(agent in enabled for agent in agents):
@@ -1251,12 +1251,6 @@ def run(
                 )
             except RuntimeError as exc:
                 raise ManagedRunError(EXIT_FETCH, str(exc)) from exc
-
-    if not dry_run and not claude_agent.auto_configuration_enabled():
-        try:
-            claude_agent.cleanup_auto_configuration()
-        except RuntimeError as exc:
-            raise ManagedRunError(EXIT_WRITE, str(exc)) from exc
 
     try:
         plans = plan_agents(
@@ -1292,8 +1286,25 @@ def run(
     # Each file is replaced atomically. Keep the previous contents so that a failure partway
     # through restores every file, and the machine never mixes two runs' files.
     snapshot = _snapshot(actions)
+    clean_claude_auto = not claude_agent.auto_configuration_enabled()
+    if clean_claude_auto:
+        claude_path = claude_agent.managed_settings_path()
+        if claude_path is not None and claude_path not in snapshot:
+            try:
+                claude_text = read_managed_file(claude_path)
+            except RuntimeError as exc:
+                raise ManagedRunError(
+                    EXIT_WRITE, f"Could not back up {claude_path}: {exc}"
+                ) from exc
+            if claude_text is not None:
+                snapshot[claude_path] = claude_text
     try:
         _write_files(plans)
+        if clean_claude_auto:
+            try:
+                claude_agent.cleanup_auto_configuration()
+            except RuntimeError as exc:
+                raise ManagedRunError(EXIT_WRITE, str(exc)) from exc
         try:
             save_managed_state(key, raw, allow_sudo=True, sets_machine_workspace=True)
             reconcile_privileged_files({marker_path: marker_text}, display="Unity Gateway")
@@ -1365,22 +1376,16 @@ def _reject_relayed_services(
             )
 
 
-def _warn_unverified_provider_services(
-    manifest: dict,
-    agents: list[str],
-    *,
-    source: str | None,
-) -> None:
-    """Warn on unauthenticated previews that name a provider service."""
+def _warn_unverified_provider_services(manifest: dict, agents: list[str]) -> None:
+    """Warn on unauthenticated `--from-file` previews that name a provider service."""
     seen: set[str] = set()
     for agent in agents:
         service_name = managed_provider_service(manifest, agent)
         if not service_name or service_name in seen:
             continue
         seen.add(service_name)
-        origin = "`--from-file`" if source else "This dry run"
         print_warning(
-            f"{origin} doesn't sign in, so it can't check whether model provider service "
+            f"`--from-file` doesn't sign in, so it can't check whether model provider service "
             f"'{service_name}' relays a subscription. A real `ug configure --global` refuses "
             "relayed or unreadable services."
         )
