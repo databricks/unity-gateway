@@ -291,11 +291,12 @@ writes native defaults to `/etc/codex/config.toml` and native requirements to
 `/etc/codex/requirements.toml` using the same ownership rules as `--global` (omitting the provider
 lock for relayed and tracing setups). On Windows, Codex writes native requirements to
 `C:\ProgramData\OpenAI\Codex\requirements.toml` and merges native defaults into
-`~/.codex/config.toml` without overwriting keys the user already configured. On Linux and macOS,
-Kilo Code merges `agent_native_config.kilo.managed_config` into its machine-wide managed config
-(`/etc/kilo/kilo.json`, or `/Library/Application Support/kilo/kilo.json` on macOS), which Kilo
-applies over user and project config; ug keeps its own providers and model out of that file.
-Reconfigure refreshes
+`~/.codex/config.toml` without overwriting keys the user already configured. Kilo Code merges
+`agent_native_config.kilo.managed_config` into its machine-wide managed config
+(`/etc/kilo/kilo.json`, `/Library/Application Support/kilo/kilo.json` on macOS, or
+`C:\ProgramData\kilo\kilo.json` on Windows), which Kilo applies over user and project config; ug
+keeps its own providers and model out of that file, and removes its keys once the workspace stops
+enabling Kilo. `ug configure --global` writes that file too. Reconfigure refreshes
 these settings, preserves unrelated settings, and drops values the admin removed; `ug revert`
 removes them. Machines already provisioned with `--global` continue to use their installed policy;
 an administrator updates those machines with `--global`.
@@ -1237,7 +1238,7 @@ preferences are ignored and their files are left untouched. See the bundled
 | Claude Code | `~/.claude/ucode-settings.json`, `~/.claude.json`, `/etc/claude-code/managed-settings.json` (Linux), `/Library/Application Support/ClaudeCode/managed-settings.json` (macOS), `C:\Program Files\ClaudeCode\managed-settings.json` (Windows, written only from an elevated terminal) |
 | Gemini CLI | `~/.gemini/ucode.env`, `~/.ucode/.gemini-home/.gemini/settings.json` |
 | OpenCode | `~/.ucode/opencode-xdg/opencode/opencode.json`, `~/.ucode/opencode-xdg/opencode/plugin/ucode-auth.js` |
-| Kilo | `~/.ucode/kilo-xdg/kilo/kilo.json`, `~/.ucode/kilo-xdg/kilo/plugin/ucode-auth.js`, admin keys merged into `/etc/kilo/kilo.json` (Linux) or `/Library/Application Support/kilo/kilo.json` (macOS) |
+| Kilo | `~/.ucode/kilo-xdg/kilo/kilo.json`, `~/.ucode/kilo-xdg/kilo/plugin/ucode-auth.js`, admin keys merged into `/etc/kilo/kilo.json` (Linux), `/Library/Application Support/kilo/kilo.json` (macOS), or `C:\ProgramData\kilo\kilo.json` (Windows, written only from an elevated terminal) |
 | GitHub Copilot CLI | `~/.copilot/ucode.env`, `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`) |
 | Pi | `~/.ucode/pi-home/.pi/agent/models.json`, `~/.ucode/pi-home/.pi/agent/settings.json` |
 | Antigravity CLI | `~/.gemini/config/skills.json` (adds `~/.agents/skills`), `~/.gemini/config/mcp_config.json` (ug's MCP servers only); the gateway is set per launch through `AGY_LLM_GATEWAY_*` variables |

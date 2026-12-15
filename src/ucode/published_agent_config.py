@@ -78,7 +78,8 @@ from ucode.telemetry import agent_version, ug_version
 from ucode.ui import console, normalize_workspace_url, print_note, print_success, print_warning
 from ucode.workspace import activate, pin, resolve_workspace, split_workspace_key
 
-MANAGED_AGENTS = ("claude", "codex")
+MANAGED_AGENTS = ("claude", "codex", "kilo")
+_AGENT_DISPLAY = {"claude": "Claude Code", "codex": "Codex", "kilo": "Kilo Code"}
 MARKER_VERSION = 1
 # Legacy highest-precedence Codex config; its values outrank user settings, so ug only removes
 # copies it previously wrote.
@@ -726,14 +727,14 @@ def reconcile_kilo_native_config(state: dict, *, announce: bool = True) -> bool:
             print_warning(f"Skipped managed Kilo Code setting {item.path}: {item.note}")
     native = composed.doc
     _prune_empty_dicts(native)
+    snapshots = managed_files.managed_file_snapshots(
+        KILO_NATIVE_CONFIG_TOOL, _parse_kilo_managed_config
+    )
+    plan = managed_files.plan_settings_passthrough(native, reserved_paths=[])
+    if not plan.leaves and not snapshots.settings_passthrough:
+        return False
     wrote = False
     with managed_files.managed_write_session():
-        snapshots = managed_files.managed_file_snapshots(
-            KILO_NATIVE_CONFIG_TOOL, _parse_kilo_managed_config
-        )
-        plan = managed_files.plan_settings_passthrough(native, reserved_paths=[])
-        if not plan.leaves and not snapshots.settings_passthrough:
-            return False
         text = read_managed_file(path)
         base = _parse_kilo_managed_config(text) if text is not None else {}
         desired = managed_files.apply_settings_passthrough(
@@ -902,6 +903,9 @@ def agent_paths(agent: str) -> list[Path]:
     if agent == "claude":
         path = claude_agent.managed_settings_path()
         return [path] if path is not None else []
+    if agent == "kilo":
+        path = managed_files.kilo_system_config_path()
+        return [path] if path is not None else []
     if managed_files.current_os() is managed_files.OS.WINDOWS:
         return [
             managed_files.windows_codex_managed_settings_path(),
@@ -914,6 +918,9 @@ def _recorded_paths(previous_state: dict | None, agent: str) -> list[Path]:
     """The files the marker says a managed run wrote for ``agent``."""
     info = ((previous_state or {}).get("agents") or {}).get(agent) or {}
     recorded = [Path(raw) for raw in info.get("paths") or [] if isinstance(raw, str)]
+    if agent == "kilo":
+        # Kilo's managed file may be the administrator's own, so remove it only if ug wrote it.
+        return recorded
     return recorded or agent_paths(agent)
 
 
@@ -952,7 +959,7 @@ def plan_agents(
     enabled = manifest.get("enabled_agents") or {}
     plans: list[AgentPlan] = []
     for agent in agents:
-        display = "Claude Code" if agent == "claude" else "Codex"
+        display = _AGENT_DISPLAY[agent]
         if agent not in enabled:
             if agent in previously_written:
                 plan = AgentPlan(agent, display, "dropped")
@@ -962,6 +969,22 @@ def plan_agents(
             plans.append(plan)
             continue
         plan = AgentPlan(agent, display, "written")
+        if agent == "kilo":
+            # Only the admin's native config is machine-wide; developers launch Kilo with `ug kilo`,
+            # which keeps ug's providers in its isolated config.
+            path = next(iter(agent_paths("kilo")), None)
+            if path is None:
+                raise ManagedRunError(
+                    EXIT_USAGE, "This platform has no machine-wide Kilo Code config file."
+                )
+            composed = compose_kilo_native(manifest)
+            if composed.doc:
+                plan.files[path] = _dump_kilo_managed_config(composed.doc)
+                plan.reports.append((path, composed))
+            elif path in _recorded_paths(previous_state, "kilo"):
+                plan.files[path] = None
+            plans.append(plan)
+            continue
         if agent == "claude":
             if not agent_paths("claude"):
                 raise ManagedRunError(
@@ -1087,6 +1110,9 @@ def parse_agents(raw: str | None) -> list[str]:
         "claude-code": "claude",
         "claude_code": "claude",
         "codex": "codex",
+        "kilo": "kilo",
+        "kilo-code": "kilo",
+        "kilo_code": "kilo",
     }
     unknown = [name for name in names if name not in aliases]
     if unknown or not names:
@@ -1370,8 +1396,11 @@ def run(
             agents = list(MANAGED_AGENTS)
 
     enabled = manifest.get("enabled_agents") or {}
+    # Kilo's machine-wide file carries no provider, so only Claude Code and Codex can relay.
     provider_agents = [
-        agent for agent in agents if agent in enabled and managed_provider_service(manifest, agent)
+        agent
+        for agent in agents
+        if agent in enabled and agent != "kilo" and managed_provider_service(manifest, agent)
     ]
     if token is None and provider_agents and (not dry_run or "claude" in provider_agents):
         token = sign_in(host, profile, require_existing=dry_run)

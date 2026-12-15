@@ -1245,8 +1245,9 @@ class TestRun:
             machine.check_privileges()
         assert exc.value.code == machine.EXIT_PRIVILEGES
 
-    def test_agents_default_to_both_and_reject_others(self):
-        assert machine.parse_agents(None) == ["claude", "codex"]
+    def test_agents_default_to_every_managed_agent_and_reject_others(self):
+        assert machine.parse_agents(None) == ["claude", "codex", "kilo"]
+        assert machine.parse_agents("kilo-code") == ["kilo"]
         with pytest.raises(machine.ManagedRunError) as exc:
             machine.parse_agents("gemini")
         assert exc.value.code == machine.EXIT_USAGE
@@ -2348,10 +2349,26 @@ class TestOrdinaryKiloNativeConfig:
         machine.reconcile_kilo_native_config({"workspace": WS})
         assert not self.path().exists()
 
-    def test_windows_writes_nothing(self, monkeypatch):
+    def test_windows_writes_program_data(self, monkeypatch, tmp_path):
         monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS)
-        assert machine.reconcile_kilo_native_config(self.state({"share": "disabled"})) is False
+        monkeypatch.setattr(
+            managed_files_mod.system_cross_os, "windows_program_data_dir", lambda: tmp_path / "pd"
+        )
+        machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
+        written = tmp_path / "pd" / "kilo" / "kilo.json"
+        assert json.loads(written.read_text()) == {"share": "disabled"}
         assert not self.path().exists()
+
+    def test_configure_withdraws_keys_once_kilo_is_no_longer_enabled(self):
+        machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
+        cli_mod._withdraw_kilo_native_config()
+        assert not self.path().exists()
+
+    def test_configure_leaves_the_file_to_a_managed_run(self, monkeypatch):
+        machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
+        monkeypatch.setattr(cli_mod, "published_agent_config_used", lambda: True)
+        cli_mod._withdraw_kilo_native_config()
+        assert json.loads(self.path().read_text()) == {"share": "disabled"}
 
     @pytest.mark.parametrize("explicit", [True, False], ids=["configure", "launch"])
     def test_only_an_explicit_configure_writes_the_machine_file(
@@ -2373,6 +2390,42 @@ class TestOrdinaryKiloNativeConfig:
         }
         kilo.write_tool_config(state, "claude-sonnet", token="tok")
         assert self.path().exists() is explicit
+
+
+class TestGlobalKilo:
+    @staticmethod
+    def path() -> Path:
+        return managed_files_mod.KILO_SYSTEM_CONFIG_PATHS[managed_files_mod.OS.LINUX]
+
+    @pytest.fixture(autouse=True)
+    def linux(self, monkeypatch):
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+
+    def plan(self, manifest: dict, previous: dict | None = None) -> machine.AgentPlan:
+        (plan,) = machine.plan_agents(manifest, WS, ["kilo"], {}, previous)
+        return plan
+
+    def test_writes_only_the_admin_keys(self):
+        plan = self.plan(_kilo_manifest({"share": "disabled", "model": "anthropic/claude"}))
+        assert plan.outcome == "written"
+        assert json.loads(plan.files[self.path()]) == {"share": "disabled"}
+        ((_, composed),) = plan.reports
+        assert (ownership.SKIPPED, "model") in [(i.outcome, i.path) for i in composed.items]
+
+    def test_nothing_to_write_records_no_path(self):
+        plan = self.plan(_kilo_manifest({}))
+        assert plan.files == {}
+        assert machine._next_state(WS, [plan], None)["agents"]["kilo"] == {"paths": []}
+
+    def test_dropping_kilo_removes_only_a_file_ug_wrote(self):
+        previous = {"agents": {"kilo": {"paths": [str(self.path())]}}}
+        assert self.plan({"enabled_agents": {}}, previous).files == {self.path(): None}
+        assert self.plan(_kilo_manifest({}), previous).files == {self.path(): None}
+        unrecorded = {"agents": {"kilo": {"paths": []}}}
+        assert self.plan({"enabled_agents": {}}, unrecorded).files == {}
+
+    def test_cli_global_agent_list_matches_the_managed_run(self):
+        assert cli_mod.GLOBAL_RUN_TOOLS == machine.MANAGED_AGENTS
 
 
 class TestOrdinaryCodexNativeConfig:

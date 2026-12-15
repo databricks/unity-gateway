@@ -26,6 +26,7 @@ denied, the agent does not launch.
 | --- | --- | --- |
 | Claude Code | `~/.claude/ucode-settings.json` | Linux: `/etc/claude-code/managed-settings.json`; macOS: `/Library/Application Support/ClaudeCode/managed-settings.json`; Windows: `C:\Program Files\ClaudeCode\managed-settings.json` |
 | Codex | `~/.codex/ucode.config.toml` | Linux and macOS: `/etc/codex/managed_config.toml`; Windows: `C:\ProgramData\OpenAI\Codex\requirements.toml` |
+| Kilo Code | `~/.ucode/kilo-xdg/kilo/kilo.json` | Admin keys only. Linux: `/etc/kilo/kilo.json`; macOS: `/Library/Application Support/kilo/kilo.json`; Windows: `C:\ProgramData\kilo\kilo.json` |
 
 The local file is always written. The OS-managed file is additionally reconciled during interactive
 configuration, except for Claude subscription relay.

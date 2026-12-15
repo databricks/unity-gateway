@@ -1735,6 +1735,8 @@ def _configure_workspace_command(
         genie.register_setup()
         state["mcp_clients"] = sorted(set(state.get("mcp_clients") or []) | {AGENT_GENIE})
         save_state(state)
+    if "kilo" not in managed_tools:
+        _withdraw_kilo_native_config()
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
         if selected_tools is not None:
@@ -7269,6 +7271,10 @@ def _configure_global_from_agent_config(
 
 # Only these agents have machine-wide settings; every other agent is configured per user.
 MACHINE_WIDE_TOOLS = ("claude", "codex")
+# The agents a `ug configure --global` managed run writes files for: Kilo's only machine-wide file
+# is the admin's native config, so it isn't in MACHINE_WIDE_TOOLS. Matches
+# `published_agent_config.MANAGED_AGENTS`, which can't be imported at module load here.
+GLOBAL_RUN_TOOLS = (*MACHINE_WIDE_TOOLS, "kilo")
 
 
 def _check_machine_wide_only_request(
@@ -7331,7 +7337,7 @@ def _require_shared_installation() -> None:
 
 # Agents ug configures only through per-user settings, by any name `--agent`/`--agents` accept.
 _PER_USER_AGENT_NAMES = {
-    *(name for name, tool in TOOL_ALIASES.items() if tool not in MACHINE_WIDE_TOOLS),
+    *(name for name, tool in TOOL_ALIASES.items() if tool not in GLOBAL_RUN_TOOLS),
     "cursor",
     AGENT_GENIE,
     "vscode",
@@ -7363,6 +7369,22 @@ def _drop_per_user_agents(agent: str | None, agents: str | None) -> tuple[str | 
     if agent is not None:
         return (agent, None) if kept else (None, "")
     return None, ",".join(kept)
+
+
+def _withdraw_kilo_native_config() -> None:
+    """Remove the admin keys an earlier configure merged into Kilo's machine-wide ``kilo.json``.
+
+    Kilo's writer applies and refreshes them, but it doesn't run once the workspace stops enabling
+    Kilo, so configure withdraws them itself. A no-op when ug never wrote any.
+    """
+    if is_dry_run() or published_agent_config_used():
+        return
+    from ucode.published_agent_config import reconcile_kilo_native_config
+
+    try:
+        reconcile_kilo_native_config({}, announce=False)
+    except RuntimeError as exc:
+        print_warning(f"Could not remove managed Kilo Code settings: {exc}")
 
 
 def _machine_wide_tools(tools: list[str]) -> list[str]:
