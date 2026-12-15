@@ -452,6 +452,31 @@ def test_session_controls_reply_with_the_session_state(tmp_path, agent):
     ]
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_unchanged_session_controls_need_only_read_access(tmp_path, monkeypatch, enabled):
+    controls = tmp_path / "env.json"
+    current = {} if enabled else dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
+    controls.write_text(json.dumps(current))
+    before = controls.read_bytes()
+    env = {session_env.SESSION_ENV_VAR: str(controls)}
+    open_path = Path.open
+
+    def deny_control_writes(path, mode="r", *args, **kwargs):
+        # Model a sandbox that allows control reads but denies creating or opening a writer.
+        if path.parent == tmp_path and any(flag in mode for flag in "wax+"):
+            raise PermissionError("The sandbox permits only reads.")
+        return open_path(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", deny_control_writes)
+    assert session_env.set_session_environment(current, env=env) is False
+    if not enabled:
+        assert session_env.disable_session_routing(env=env) is False
+    changed = dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if enabled else {}
+    with pytest.raises(RuntimeError, match="controls"):
+        session_env.set_session_environment(changed, env=env)
+    assert controls.read_bytes() == before
+
+
 def _write_overlapping_session_controls(env, ready, release, results):
     with pytest.MonkeyPatch.context() as patch:
         if release is not None:

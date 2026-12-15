@@ -238,7 +238,7 @@ async function prepareRoutingOffObservation(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string,
   command: SmartRouterCommand | undefined,
 ): Promise<{ confirm: () => void } | undefined> {
-  if (command?.action !== 'off') return;
+  if (command?.action !== 'off' || !state.disableRouting) return;
   try {
     if (hasCollectedOmniFeedback(command, await $.env.get('ISAAC_LAUNCH_MODE'))) return;
     if (isaacExecutable && envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))

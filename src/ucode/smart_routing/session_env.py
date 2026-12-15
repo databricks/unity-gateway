@@ -327,6 +327,21 @@ def _replace_session_environment(
         if env is None
         else "Check that the launcher can access this session's controls."
     )
+
+    def read_current() -> dict[str, str]:
+        try:
+            return _read_with_retry(path)
+        except PermissionError as exc:
+            raise RuntimeError(
+                f"Permission denied reading Smart Router session controls at {path}. {permission_help}"
+            ) from exc
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise RuntimeError(f"Smart Router session controls at {path} are invalid.") from exc
+
+    # A no-op needs only read access; writers recheck under the lock.
+    current = read_current()
+    if current == requested:
+        return current
     # Lock a stable sibling: replacing the controls file must not release the lock.
     with ExitStack() as stack:
         try:
@@ -337,14 +352,7 @@ def _replace_session_environment(
                 f"Could not lock Smart Router session controls at {path}. {permission_help}"
             ) from exc
         stack.callback(release_file_lock, lock)
-        try:
-            current = _read_with_retry(path)
-        except PermissionError as exc:
-            raise RuntimeError(
-                f"Permission denied reading Smart Router session controls at {path}. {permission_help}"
-            ) from exc
-        except (OSError, UnicodeError, ValueError) as exc:
-            raise RuntimeError(f"Smart Router session controls at {path} are invalid.") from exc
+        current = read_current()
         if current == requested:
             return current
         try:

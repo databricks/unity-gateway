@@ -1,7 +1,7 @@
 import type { AgentInfo, EngineInterface, On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
 import { mergeExtraBody } from '../hooks/extra-body.ts';
-import { parseSmartRouterCommand, type RoutingOffObservation } from '../hooks/isaac-feedback.ts';
+import { createIsaacFeedbackState, parseSmartRouterCommand, registerIsaacFeedback, type RoutingOffObservation } from '../hooks/isaac-feedback.ts';
 import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
 import { offReplies, observationContract } from './observation-contract.ts';
 import { envBool, ROUTING_CONTROL_KEYS } from '../hooks/constants.ts';
@@ -518,6 +518,38 @@ async function feedbackPrompt($: EngineInterface, uuid: string): Promise<void> {
     if (!String(error).includes('no implementation for session.append')) throw error;
   }
 }
+
+test('unbound controls do not prepare evidence and can be bound for a later off', async () => {
+  const env: Record<string, string> = { ISAAC_SMART_ROUTER_FEEDBACK: '1', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' };
+  const handoffs: RoutingOffObservation[] = [];
+  // Exercise the registered handler with controlled engine I/O, including collection permission.
+  const engine = {
+    env: { get: async (key: string) => env[key] },
+    session: { id: async () => 'session-1' },
+    process: { run: async (_args: readonly string[], init: { stdin: string }) => {
+      handoffs.push(JSON.parse(init.stdin));
+      return { exitCode: 0, stdout: '', stderr: '' };
+    } },
+    ui: { log: () => {} },
+  } as unknown as EngineInterface;
+  const state = createIsaacFeedbackState();
+  state.readRoutingEnabled = async () => true;
+  let off!: ($: EngineInterface, event: { args: string }, next: () => never) => Promise<{ text?: string }>;
+  const commands = ((event: string, filter: { command?: string }, handler: typeof off) => {
+    if (event === 'command.run' && filter.command === 'smart-router') off = handler;
+  }) as On;
+  registerIsaacFeedback(commands, state, '/isaac/bin/isaac', '/isaac/feedback');
+  const runOff = () => off(engine, { args: 'off' }, () => { throw new Error('Off was not handled.'); });
+  expect((await runOff()).text).toContain('Could not update Smart Router');
+  expect(handoffs).toEqual([]);
+
+  state.disableRouting = async () => {
+    env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = '0';
+    return true;
+  };
+  expect((await runOff()).text).toBe('Smart Router is off');
+  expect(handoffs.map(item => item.stage)).toEqual(['prepare', 'commit']);
+});
 
 test('off uses an observed prompt without inspecting the session', { options: WITH_ISAAC }, async ($, on) => {
   const { env, runs, observations, handoffs } = feedbackSession(on);
