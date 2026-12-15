@@ -21,6 +21,7 @@ import re
 import tempfile
 import time
 from collections.abc import Iterable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, fields
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -286,25 +287,21 @@ def _merge_price_entries(
             release_file_lock(lock)
 
 
-def copy_fresh_price_entries(source: Path, target: Path) -> bool:
+def copy_fresh_price_entries(source: Path, target: Path) -> None:
     """Copy another cache's fresh entries into this one, keeping the newer
     fetch time per model so stale source entries never overwrite fresh target
     rates.
 
     Reading goes through the same validated entries every consumer uses, and
-    writing through the one shared locked writer. Returns whether the source
-    had fresh entries to merge; the target's newer entries still win.
+    writing through the one shared locked writer. A failed copy leaves the
+    target unchanged.
     """
     entries = _read_price_entries(source, now=time.time())
     if not entries:
-        return False
-    try:
+        return
+    with suppress(OSError, RuntimeError, ValueError):
         target.parent.mkdir(parents=True, exist_ok=True)
         _merge_price_entries(target, entries, newer_wins=True)
-    except (OSError, RuntimeError, ValueError):
-        # A failed copy is no warmer than none: the caller refreshes instead.
-        return False
-    return True
 
 
 def write_price_cache(
