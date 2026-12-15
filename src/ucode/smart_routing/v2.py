@@ -18,6 +18,7 @@ import urllib.request
 from collections.abc import Callable, Iterable, Mapping, MutableMapping
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NoReturn, TextIO
@@ -545,6 +546,14 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
     return sorted(services)
 
 
+class RefreshResult(Enum):
+    """What a savings price refresh did."""
+
+    WROTE = "wrote"
+    API_FAILED = "api_failed"
+    SKIPPED = "skipped"
+
+
 def _refresh_savings_prices(
     workspace: str,
     token: str,
@@ -553,15 +562,15 @@ def _refresh_savings_prices(
     file_writes: SessionFileWrites | None = None,
     *,
     request_timeout: float | None = None,
-) -> bool | None:
+) -> RefreshResult:
     """Fetch this launch's per-token rates and cache them for the savings pricer.
 
     On failure unexpired cached rates remain usable; without them the estimate stays hidden.
-    Returns True when rates were written, False when the fetch failed, and None
-    otherwise (no services, the launch already exited, or a local write failed).
+    Returns API_FAILED only when the rates API failed; SKIPPED covers no services,
+    an exited launch, and a failed local write.
     """
     if not model_services:
-        return None
+        return RefreshResult.SKIPPED
     fetched = False
     try:
         rates, reason = fetch_endpoint_rates(
@@ -574,7 +583,7 @@ def _refresh_savings_prices(
                 continued_with_fallback=True,
                 workspace=workspace,
             )
-            return False
+            return RefreshResult.API_FAILED
         fetched = True
         prices = pricing.prices_from_endpoint_rates(rates)
         # A late background response must not recreate an exited launch's directory.
@@ -583,8 +592,8 @@ def _refresh_savings_prices(
                 pricing.write_price_cache(
                     price_cache, prices, refreshed_models=model_services, create_parent=False
                 )
-                return True
-            return None
+                return RefreshResult.WROTE
+            return RefreshResult.SKIPPED
     except Exception as error:  # noqa: BLE001 - background failures must not surface in the TUI
         metrics.failure(
             metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -593,7 +602,7 @@ def _refresh_savings_prices(
             workspace=workspace,
         )
         # Only a rates-API failure should stop later launches from waiting.
-        return None if fetched else False
+        return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
 
 
 def _prompt_route_launch(agent: str) -> bool:
@@ -706,13 +715,13 @@ def _start_savings_price_refresh(
                 file_writes,
                 **({"request_timeout": join_timeout} if join_timeout is not None else {}),
             )
-            if persistent_cache is not None and refreshed is False:
+            if persistent_cache is not None and refreshed is RefreshResult.API_FAILED:
                 # A recent failure means the next launch skips the wait.
                 with suppress(OSError):
                     persistent_cache.parent.mkdir(parents=True, exist_ok=True)
                     persistent_cache.with_suffix(".refresh-failed").touch()
                 return
-            if persistent_cache is not None and refreshed:
+            if persistent_cache is not None and refreshed is RefreshResult.WROTE:
                 # The rates API answered, so later launches may wait again.
                 with suppress(OSError):
                     persistent_cache.with_suffix(".refresh-failed").unlink(missing_ok=True)
@@ -809,11 +818,7 @@ def _codex_savings_launch(
             )
         services = {service for model in models if (service := _savings_model_service(model))}
         if interactive:
-            # A prompt-route session prices its first turn at the prompt, so the
-            # interactive launch waits for missing rates (bounded) like the
-            # app-server one; a warm workspace seeds the session's cache first,
-            # so a refresh's newer rates are never overwritten by older
-            # persistent entries.
+            # A prompt-route session prices its first turn, so it waits for missing rates.
             codex_services, codex_join_timeout, codex_persistent = _prepare_launch_price_refresh(
                 AGENT_CODEX, workspace, sorted(services), price_cache
             )
@@ -1885,10 +1890,7 @@ def launch_claude(
                     ],
                     {**settings, "env": effective_model_env},
                 )
-                # A prompt-route launch prices its first turn, so it waits for
-                # missing rates (bounded); a warm workspace seeds the launch's
-                # cache first, so a refresh's newer rates are never overwritten
-                # by older persistent entries.
+                # A prompt-route launch prices its first turn, so it waits for missing rates.
                 claude_workspace = state_workspace_key(state) or workspace
                 claude_services, claude_join_timeout, claude_persistent = (
                     _prepare_launch_price_refresh(

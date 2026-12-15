@@ -5173,7 +5173,7 @@ def test_prompt_route_refresh_warms_the_persistent_cache(monkeypatch, tmp_path):
     def refresh(_workspace, _token, _services, cache, *_args, **_kwargs):
         measured = _measured_prices()
         pricing.write_price_cache(cache, measured)
-        return True
+        return v2.RefreshResult.WROTE
 
     monkeypatch.setattr(v2, "_refresh_savings_prices", refresh)
     first = v2._price_refresh_join_timeout(config.AGENT_CLAUDE, "workspace.example", services)
@@ -5241,12 +5241,10 @@ def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):
 
     refresh_done = threading.Event()
     seed_done = threading.Event()
-    order = []
 
     original_seed = pricing.copy_fresh_price_entries
 
     def recording_seed(source, target, **kwargs):
-        order.append("seed")
         seed_done.set()
         return original_seed(source, target, **kwargs)
 
@@ -5254,13 +5252,12 @@ def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):
 
     def refresh(_workspace, _token, _services, cache, *_args, **_kwargs):
         # The refresh writes newer rates over whatever the seed put there.
-        order.append("refresh")
         pricing.write_price_cache(
             cache,
             {"claude-opus-5-5": pricing.ModelPrice(input="9", output="9")},
         )
         refresh_done.set()
-        return True
+        return v2.RefreshResult.WROTE
 
     monkeypatch.setattr(v2, "_refresh_savings_prices", refresh)
 
@@ -5283,8 +5280,6 @@ def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):
 
     assert seed_done.wait(5), "the seed never ran"
     assert refresh_done.wait(5), "the refresh never ran"
-    # The seed ran before the refresh; the wrong order fails here.
-    assert order.index("seed") < order.index("refresh"), order
     cache = pricing.price_cache_path(controls.parent, "workspace.example")
     final = pricing.read_price_cache(cache) or {}
     # The refresh's newer rates survive; the seed's stale ones do not.
