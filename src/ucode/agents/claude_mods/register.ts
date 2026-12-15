@@ -512,20 +512,29 @@ async function writeSessionControls(
     : [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
   const env = syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK:'0'} : undefined;
   const result = await $.process.run(args, env ? {env} : undefined);
+  const reply = result.stdout.trim().split('\n').pop() ?? '';
   if (result.exitCode !== 0) {
     const diagnostics = `Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`;
     if (nativeOff) {
       let userMessage: unknown;
-      try { userMessage = JSON.parse(result.stdout)?.error; } catch {}
+      try { userMessage = JSON.parse(reply)?.error; } catch {}
       if (typeof userMessage === 'string' && userMessage.trim()) {
         throw new RoutingControlError(userMessage.trim(), diagnostics);
       }
     }
     throw new Error(diagnostics);
   }
+  // CLI callers get command success only; automatic capture uses the native transition result.
   if (!nativeOff) return true;
   // A missing acknowledgement cannot confirm capture or undo a successful off.
-  try { return JSON.parse(result.stdout)?.changed === true; } catch { return false; }
+  try {
+    const changed = JSON.parse(reply)?.changed;
+    if (typeof changed === 'boolean') return changed;
+  } catch {}
+  try {
+    $.ui.log('Smart Router control acknowledgement is missing or invalid; automatic capture was not confirmed.', { to: 'debug' });
+  } catch {}
+  return false;
 }
 
 async function setRouting(

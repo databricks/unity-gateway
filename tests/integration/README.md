@@ -942,6 +942,8 @@ including savings, effort and policy, and exclude inherited Claude session ident
 Boolean spelling coverage stays in parser tests, with a normalized opt-out checked through
 each native command path. Failed native Claude controls show the writer's structured
 error and permission guidance while keeping raw diagnostics out of the transcript.
+Warnings before the acknowledgement preserve capture and error guidance; malformed
+acknowledgements log to debug without confirming capture or undoing off.
 Native Claude cases check overlapping
 marked/unmarked off commands in both orders and a later independent transition.
 An off arriving after confirmation reports its own control result; a later prompt

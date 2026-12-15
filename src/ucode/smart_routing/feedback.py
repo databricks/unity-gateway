@@ -180,6 +180,8 @@ def queue_routing_off_observation(
                     "Could not queue routing-off observation (%s)", stage, exc_info=True
                 )
 
+        # Isaac accepts a standalone commit with this frozen pre-switch context,
+        # so a failed preparation must not discard a successful off.
         send("prepare")
         return lambda: send("commit")
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):

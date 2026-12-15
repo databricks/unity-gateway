@@ -674,11 +674,20 @@ test('an external off between preparation and the native write is not confirmed'
 });
 
 test('an unreadable control acknowledgement does not undo off or confirm capture', { options: WITH_ISAAC }, async ($, on) => {
-  const { env, observations, panes } = feedbackSession(on, { offReply: 'not-json' });
+  const { env, observations, panes, debugLogs } = feedbackSession(on, { offReply: 'not-json' });
   expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
   expect(panes).toEqual([]);
   expect(observations).toEqual([]);
+  expect(debugLogs.length).toBeGreaterThan(0);
+});
+
+test('a warning before the control acknowledgement does not lose capture', { options: WITH_ISAAC }, async ($, on) => {
+  const { env, observations, panes } = feedbackSession(on, { offReply: `Python warning\n${offReplies.changed}\n\n` });
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(panes).toEqual([]);
+  expect(observations).toHaveLength(1);
 });
 
 test('off freezes routing context before clearing the environment', { options: WITH_ISAAC }, async ($, on) => {
@@ -796,7 +805,7 @@ test('native off preserves actionable control errors without raw diagnostics', {
   const userMessage = 'Could not lock Smart Router session controls at /session/env.json. Request native command approval to retry this command.';
   const offStderr = 'Traceback (most recent call last):\nRuntimeError: internal control diagnostics';
   const { env, observations, debugLogs } = feedbackSession(on, {
-    offExitCode: 1, offReply: JSON.stringify({ error: userMessage }), offStderr,
+    offExitCode: 1, offReply: `Python warning\n${JSON.stringify({ error: userMessage })}\n`, offStderr,
   });
 
   const result = await $.command.run({ command: 'smart-router', args: 'off' });

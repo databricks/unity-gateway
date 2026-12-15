@@ -29,6 +29,7 @@ export type RoutingOffObservation = {
   stage: 'prepare' | 'commit';
 };
 
+// The model picker retains manual feedback; explicit off captures an automatic observation.
 export function offFeedbackRequired(feedback: string | undefined, skip: string | undefined): boolean {
   return envBool(feedback) && skip !== '1';
 }
