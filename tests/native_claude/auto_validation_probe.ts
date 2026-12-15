@@ -30,7 +30,7 @@ export const register: Register = (on) => {
         let result: unknown;
         try { result = await $.command.run({command:'smart-router', args:'off'}); }
         catch (error) { result = {error: String(error)}; }
-        await $.fs.write(`${$.plugin.root}/off-result.json`, JSON.stringify(result));
+        await $.fs.write(`${$.plugin.root}/off-result.json`, JSON.stringify(result ?? {}));
       }
       if (!await $.fs.exists(`${$.plugin.root}/inspect`)) return;
       const request = await $.fs.read(`${$.plugin.root}/inspect`);
