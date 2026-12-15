@@ -276,11 +276,15 @@ def _configuration(state: dict, *, managed: bool = False) -> dict:
 
 
 def _hook_group(
-    binding: dict, *, legacy_windows: bool = False, escaped_windows: bool = False
+    binding: dict,
+    *,
+    legacy_windows: bool = False,
+    escaped_windows: bool = False,
+    legacy_user: bool = False,
 ) -> dict:
     argv = [
         binding["python"],
-        *(["-I"] if binding.get("managed") is True else []),
+        *(["-I"] if binding.get("managed") is True else ([] if legacy_user else ["-P"])),
         "-m",
         "ucode.cli",
         "codex-router-hook",
@@ -338,7 +342,7 @@ def _mentions_routing(group: object) -> bool:
 def _owned_binding(group: dict) -> dict | None:
     try:
         argv = shlex.split(group["hooks"][0]["command"])
-        if len(argv) > 1 and argv[1] == "-I":
+        if len(argv) > 1 and argv[1] in {"-I", "-P"}:
             argv = [argv[0], *argv[2:]]
         if len(argv) < 8 or argv[1:7] != [
             "-m",
@@ -358,6 +362,9 @@ def _owned_binding(group: dict) -> dict | None:
                 _hook_group(binding),
                 _hook_group(binding, legacy_windows=True),
                 _hook_group(binding, escaped_windows=True),
+                _hook_group(binding, legacy_user=True),
+                _hook_group(binding, legacy_user=True, legacy_windows=True),
+                _hook_group(binding, legacy_user=True, escaped_windows=True),
             )
             else None
         )

@@ -5,8 +5,10 @@ from __future__ import annotations
 import base64
 import copy
 import json
+import os
 import re
 import shlex
+import subprocess
 import threading
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -187,11 +189,12 @@ def installed_argv():
     return shlex.split(read_hooks()["hooks"]["PreToolUse"][-1]["hooks"][0]["command"])
 
 
-@pytest.mark.parametrize("version", ["legacy_windows", "escaped_windows"])
+@pytest.mark.parametrize("version", ["encoded", "legacy_windows", "escaped_windows"])
 def test_reconfigure_migrates_only_unedited_legacy_windows_handler(device, version):
     assert command("on").exit_code == 0
     binding = desktop._installed_binding()
-    legacy = desktop._hook_group(binding, **{version: True})
+    options = {} if version == "encoded" else {version: True}
+    legacy = desktop._hook_group(binding, legacy_user=True, **options)
     foreign = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo foreign"}]}
     desktop.hooks_path().write_text(json.dumps({"hooks": {"PreToolUse": [legacy, foreign]}}))
     assert command("on").exit_code == 0
@@ -200,6 +203,36 @@ def test_reconfigure_migrates_only_unedited_legacy_windows_handler(device, versi
     assert len(groups) == 2
     assert desktop._owned_binding(groups[-1]) is not None
     assert groups[-1] != legacy
+
+
+def test_native_user_hook_ignores_project_import_collision(device):
+    assert command("on").exit_code == 0
+    package = device.work / "ucode"
+    package.mkdir()
+    sentinel = device.work / "collision-ran"
+    (package / "__init__.py").write_text(f"open({str(sentinel)!r}, 'w').close()\n")
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    result = subprocess.run(
+        installed_argv(),
+        input="{}",
+        text=True,
+        capture_output=True,
+        cwd=device.work,
+        env=env,
+        timeout=35,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not sentinel.exists()
+
+
+def test_edited_legacy_hook_is_not_migrated(device):
+    assert command("on").exit_code == 0
+    legacy = desktop._hook_group(desktop._installed_binding(), legacy_user=True)
+    legacy["hooks"][0]["timeout"] = 42
+    desktop.hooks_path().write_text(json.dumps({"hooks": {"PreToolUse": [legacy]}}))
+    assert command("on").exit_code != 0
+    assert command("off").exit_code == 0
+    assert read_hooks()["hooks"]["PreToolUse"] == [legacy]
 
 
 def invoke(payload, argv=None):

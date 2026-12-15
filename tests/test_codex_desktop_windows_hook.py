@@ -234,6 +234,10 @@ def test_enabled_windows_hook_routes_through_generated_command(windows_hook):
         records = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines()]
         records[0]["payload"]["timestamp"] = datetime.now(UTC).isoformat()
         transcript.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+        package = windows_hook.work / "ucode"
+        package.mkdir()
+        sentinel = windows_hook.work / "collision-ran"
+        (package / "__init__.py").write_text(f"open({str(sentinel)!r}, 'w').close()\n")
         direct_args = shlex.split(group["hooks"][0]["command"])[1:]
         direct = run_python(windows_hook, *direct_args, input_text=json.dumps(windows_hook.payload))
         assert direct.returncode == 0, direct.stderr
@@ -252,6 +256,7 @@ def test_enabled_windows_hook_routes_through_generated_command(windows_hook):
             requests[0]["body"]["task"]["prompt"] == windows_hook.payload["tool_input"]["message"]
         )
         assert requests[0]["body"]["route_options"] == [{"model": MODEL, "harness": "codex"}]
+        assert not sentinel.exists()
     finally:
         server.shutdown()
         server.server_close()
