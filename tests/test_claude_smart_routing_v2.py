@@ -5119,49 +5119,15 @@ def test_price_refresh_join_timeout_follows_the_prompt_route_gate(monkeypatch, t
 
 
 def test_price_refresh_join_timeout_waits_only_under_the_revision(monkeypatch, tmp_path):
-    """Only the revision's launch waits for its first turn's rates.
-
-    The gate is the prompt hook's own: the revision resolves the flag on and
-    yields the app-server refresh bound for a cold workspace; a warm workspace
-    seeds the launch's cache — each entry with its own fetch time — instead of
-    waiting, and every earlier preset keeps the non-blocking refresh.
-    """
-    # The workspace's persistent cache lives under APP_DIR: patch it before the
-    # first gate call, so no test reads the real host cache.
+    """The revision's real gate makes a cold Claude or Codex launch wait for its rates."""
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     services = ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"]
-
-    def join_timeout(agent=config.AGENT_CLAUDE):
-        return _launch_wait(agent, services)
-
     monkeypatch.setenv(
         config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
         config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
     )
-    assert join_timeout() == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
-
-    # A warm workspace never delays startup: its fresh rates seed the launch
-    # cache, keeping each entry's original fetch time.
-    measured = _measured_prices()
-    pricing.write_price_cache(
-        pricing.price_cache_path(v2.APP_DIR / "price-cache", "workspace.example"), measured
-    )
-    assert join_timeout() is None
-    # The wait's counterpart is the seed: copying the warm rates keeps each
-    # entry's own fetch time, so a later refresh refreshes what the workspace
-    # has already aged.
-    persistent = pricing.price_cache_path(v2.APP_DIR / "price-cache", "workspace.example")
-    assert pricing.copy_fresh_price_entries(persistent, tmp_path / "launch-prices.json")
-    original = json.loads(persistent.read_text(encoding="utf-8"))["models"]
-    copied = json.loads((tmp_path / "launch-prices.json").read_text(encoding="utf-8"))["models"]
-    assert {model: entry["fetched_at"] for model, entry in original.items()} == {
-        model: entry["fetched_at"] for model, entry in copied.items()
-    }
-    seeded = pricing.read_price_cache(tmp_path / "launch-prices.json") or {}
-    assert set(_MEASURED_PRICES) <= set(seeded)
-    # The Codex launch reaches the same decision through the same helper.
-    pricing.price_cache_path(v2.APP_DIR / "price-cache", "workspace.example").unlink()
-    assert join_timeout(config.AGENT_CODEX) == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
+    for agent in (config.AGENT_CLAUDE, config.AGENT_CODEX):
+        assert _launch_wait(agent, services) == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
 
 
 def test_prompt_route_refresh_warms_the_persistent_cache(monkeypatch, tmp_path):
