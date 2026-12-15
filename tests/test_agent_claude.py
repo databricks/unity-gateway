@@ -7519,3 +7519,11 @@ def test_invalid_gateway_utf8_preserves_cache_and_hands_off(monkeypatch, tmp_pat
     assert json.loads(cache.read_text())["models"] == [{"id": "existing"}]
     assert "UTF-8" in capsys.readouterr().out
     handoff.assert_called_once()
+
+
+def test_relay_conflicts_are_read_when_os_writes_are_skipped(tmp_path, monkeypatch):
+    path = tmp_path / "managed-settings.json"
+    path.write_text(json.dumps({"apiKeyHelper": "ug auth-token"}), encoding="utf-8")
+    monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+    monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
+    assert claude._relay_blocking_managed_settings() == ["apiKeyHelper"]

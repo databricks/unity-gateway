@@ -36,7 +36,13 @@ from ucode.agents import claude as claude_agent
 from ucode.agents import codex as codex_agent
 from ucode.agents.codex_catalog import prepare_codex_catalog
 from ucode.config_io import is_dry_run
-from ucode.databricks import get_databricks_token, get_model_provider_service
+from ucode.databricks import (
+    RelayLookup,
+    codex_model_service_relay_lookup,
+    get_databricks_token,
+    get_model_provider_service,
+    model_service_relay_lookup,
+)
 from ucode.managed_config import (
     ManagedConfigTargetError,
     _is_feature_disabled,
@@ -1225,8 +1231,19 @@ def run(
             agents = list(MANAGED_AGENTS)
 
     enabled = manifest.get("enabled_agents") or {}
-    if token is not None:
-        _reject_relayed_services(manifest, [a for a in agents if a in enabled], host, token)
+    get_token = functools.cache(lambda: token if token is not None else sign_in(host, profile))
+    relay_agents = [a for a in agents if a in enabled]
+    if token is not None or not dry_run:
+        # `--from-file` has no sign-in of its own, so a real run signs in here for the check.
+        try:
+            reject_relayed_services(manifest, relay_agents, host, get_token())
+        except SignInUnavailable as exc:
+            raise ManagedRunError(
+                EXIT_FETCH,
+                f"Could not check the agents' model services for relayed subscriptions: {exc}",
+            ) from exc
+    elif relay_agents:
+        print_warning("A preview doesn't check the model services for relayed subscriptions.")
     mcp_entries: dict[str, dict[str, dict]] = {"claude": {}, "codex": {}}
     claude_mcp_names: set[str] = set()
     if any(agent in enabled for agent in agents):
@@ -1239,7 +1256,6 @@ def run(
 
     # The files hold concrete model ids: Claude Code and Codex take no wildcard in a model list.
     # The saved policy copy below keeps the raw sources, so per-user runs expand them as before.
-    get_token = functools.cache(lambda: token if token is not None else sign_in(host, profile))
     for agent in agents:
         if agent in enabled:
             try:
@@ -1315,22 +1331,49 @@ def run(
     print_report(plans, dry_run=False)
 
 
-def _reject_relayed_services(manifest: dict, agents: list[str], host: str, token: str) -> None:
-    """Refuse a model provider service that relays a subscription: each developer signs in to it
-    through a local proxy, which machine-wide files can't express."""
+def _relayed_refusal(name: str) -> ManagedRunError:
+    return ManagedRunError(
+        EXIT_USAGE,
+        f"Model provider service '{name}' relays a subscription, which each developer signs in to "
+        "themselves, so it can't be published machine-wide. Use a model provider service with an "
+        "API key, or have each developer run `ug configure` for it. If a machine already has this "
+        "configuration, run `ug revert` there.",
+    )
+
+
+def reject_relayed_services(manifest: dict, agents: list[str], host: str, token: str) -> None:
+    """Refuse any model provider service that relays a subscription, whether the agent names it
+    as its provider or routes a model source through it. A failed lookup can't prove a service
+    isn't relayed, so it refuses too."""
     for agent in agents:
         service_name = managed_provider_service(manifest, agent)
-        if not service_name:
-            continue
-        service, _reason = get_model_provider_service(service_name, host, token)
-        if service is not None and service.get("relayed"):
-            raise ManagedRunError(
-                EXIT_USAGE,
-                f"Model provider service '{service_name}' relays a subscription, which each "
-                "developer signs in to themselves, so `ug configure --global` can't write it "
-                "machine-wide. Use a model provider service with an API key, or have developers "
-                "run `ug configure`.",
-            )
+        if service_name:
+            service, reason = get_model_provider_service(service_name, host, token)
+            if service is None:
+                raise ManagedRunError(
+                    EXIT_FETCH,
+                    f"Could not check whether model provider service '{service_name}' relays a "
+                    f"subscription: {reason}. Check that the signed-in account can read it, then "
+                    "run `ug configure --global` again.",
+                )
+            if service.get("relayed"):
+                raise _relayed_refusal(service_name)
+        for model in managed_static_models(manifest, agent) or []:
+            if model.count(".") == 2 and "*" in model:
+                continue  # schema wildcard: lists model services, expanded after this check
+            if agent == "codex":
+                lookup = codex_model_service_relay_lookup(host, token, model, use_cache=False)
+            else:
+                lookup = model_service_relay_lookup(host, token, model)
+            if lookup is RelayLookup.RELAYED:
+                raise _relayed_refusal(model)
+            if lookup is RelayLookup.UNKNOWN:
+                raise ManagedRunError(
+                    EXIT_FETCH,
+                    f"Could not check whether '{model}' relays a subscription. Check that the "
+                    "signed-in account can read its model service, then run "
+                    "`ug configure --global` again.",
+                )
 
 
 def _snapshot(actions: dict[Path, str]) -> dict[Path, str | None]:

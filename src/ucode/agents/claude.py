@@ -1917,9 +1917,8 @@ def _detect_relay_backed_services(state: dict, candidates: list[str]) -> list[st
 
 
 def _relay_blocking_managed_settings() -> list[str]:
-    """Managed settings that would override relayed auth; empty when ug doesn't manage the file."""
-    if managed_settings_skipped():
-        return []
+    """Managed settings that would override relayed auth. Claude Code loads the file even when
+    ug's own writes are skipped, so it is inspected either way."""
     path = _managed_settings_path()
     if path is None:
         return []

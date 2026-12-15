@@ -14,7 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from ucode import config_io, databricks, managed_files
+from ucode import config_io, databricks, managed_files, published_agent_config
 from ucode.agents.desktop import claude_config, cowork, setup
 from ucode.managed_config import get_managed_config, normalize_managed_config
 from ucode.managed_resolve import (
@@ -336,6 +336,8 @@ def configure(workspace: str, profile: str | None) -> None:
         state = resolve_state(managed, state, "claude")
         if not managed_provider_service(managed, "claude"):
             parent_schema = managed_unity_catalog_location(managed, "claude")
+    if managed is not None:
+        published_agent_config.reject_relayed_services(managed, ["claude"], workspace, token)
     settings = setup.resolve_gateway_profile(state, parent_schema=parent_schema, token=token)
     selector = (managed or {}).get("mcp_servers") or {}
     _validate_selector(selector)

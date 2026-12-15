@@ -20,6 +20,7 @@ from tests.test_desktop_bundle import system_source as system_source
 from ucode import (
     cli,
     config_io,
+    databricks,
     managed_config,
     managed_files,
     mcp,
@@ -69,6 +70,16 @@ def device(system_source, monkeypatch, tmp_path):
     )
     state.auth = Mock(return_value="provisioning-secret")
     monkeypatch.setattr(mdm.databricks, "get_databricks_token", state.auth)
+    monkeypatch.setattr(
+        published_agent_config,
+        "model_service_relay_lookup",
+        lambda *a, **k: databricks.RelayLookup.NOT_RELAYED,
+    )
+    monkeypatch.setattr(
+        published_agent_config,
+        "get_model_provider_service",
+        lambda *a, **k: ({"name": "x", "relayed": False}, None),
+    )
     monkeypatch.setattr(
         managed_config,
         "fetch_managed_coding_agent_configs",
@@ -812,3 +823,30 @@ def test_configure_refuses_to_overwrite_a_corrupt_policy(device):
     with pytest.raises(RuntimeError, match="not this UG deployment"):
         mdm.configure(WORKSPACE, "admin")
     assert mdm.POLICY_PATH.read_bytes() == b"not a plist"
+
+
+@pytest.mark.parametrize(
+    ("lookup", "match"),
+    [
+        (
+            ({"name": "main.relay.sub", "relayed": True, "provider_type": "anthropic"}, None),
+            "relays a subscription",
+        ),
+        ((None, "HTTP 403 Forbidden"), "Could not check whether"),
+    ],
+    ids=["relayed", "unreadable"],
+)
+def test_relayed_provider_service_is_refused_before_publish(device, monkeypatch, lookup, match):
+    device.manifest["enabled_agents"] = [
+        {
+            "agent": "CODING_AGENT_CLAUDE_CODE",
+            "config": {"models": {"model_provider_service": "main.relay.sub"}},
+        }
+    ]
+    monkeypatch.setattr(
+        published_agent_config, "get_model_provider_service", lambda *a, **k: lookup
+    )
+    with pytest.raises(RuntimeError, match=match):
+        mdm.configure(WORKSPACE, "admin")
+    assert not mdm.POLICY_PATH.exists()
+    assert not device.source.exists()

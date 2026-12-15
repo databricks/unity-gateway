@@ -12,7 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 from tests.integration.utils.model_discovery import claude_desktop_model_id
-from ucode import managed_config, managed_files
+from ucode import databricks, managed_config, managed_files, published_agent_config
 from ucode.agents.desktop import mdm, mdm_windows, setup
 from ucode.databricks import AnthropicModelCatalog
 from ucode.os_compatibility import windows_machine_paths
@@ -253,6 +253,16 @@ def workspace(machine, monkeypatch):
     monkeypatch.setattr(mdm, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(mdm, "_runtime", lambda: runtime)
     monkeypatch.setattr(mdm.databricks, "get_databricks_token", lambda *a: "provisioning-secret")
+    monkeypatch.setattr(
+        published_agent_config,
+        "model_service_relay_lookup",
+        lambda *a, **k: databricks.RelayLookup.NOT_RELAYED,
+    )
+    monkeypatch.setattr(
+        published_agent_config,
+        "get_model_provider_service",
+        lambda *a, **k: ({"name": "x", "relayed": False}, None),
+    )
     manifest = {
         "enabled_agents": [
             {"agent": "CODING_AGENT_CLAUDE_CODE", "config": {"tracing": {"enabled": True}}}

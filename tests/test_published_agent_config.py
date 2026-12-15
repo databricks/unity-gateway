@@ -62,6 +62,14 @@ def _machine(monkeypatch, tmp_path):
     for module in (managed_files_mod, managed_config_mod, cli_mod, claude, codex):
         monkeypatch.setattr(module, "current_os", lambda: managed_files_mod.OS.LINUX)
     monkeypatch.setattr(databricks_mod, "ug_binary", lambda: UG)
+    monkeypatch.setattr(databricks_mod, "get_model_provider_service", lambda *a, **k: ({}, None))
+    monkeypatch.setattr(databricks_mod, "get_model_service", lambda *a, **k: ({}, None))
+    for cache in (
+        "_RELAY_BACKED_MODEL_SERVICES_CACHE",
+        "_RELAY_LOOKUP_FAILED_AT",
+        "_CODEX_RELAY_LOOKUP_CACHE",
+    ):
+        monkeypatch.setattr(databricks_mod, cache, {})
     monkeypatch.setattr(claude, "agent_version", lambda *_a, **_k: "2.1.300")
     monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.166.0")
     monkeypatch.setattr(machine, "agent_version", lambda *_a, **_k: "0.166.0")
@@ -3275,3 +3283,63 @@ class TestWindowsPublishedAgentConfig:
         assert not any(
             path.exists() for path in (claude_file, codex_req, codex_cfg, policy, marker)
         )
+
+
+class TestRelayedModelServices:
+    def test_relayed_source_is_refused_before_any_write(self, monkeypatch, writes):
+        written, _ = writes
+        monkeypatch.setattr(
+            databricks_mod,
+            "get_model_provider_service",
+            lambda name, host, token, **kw: (
+                {"name": name, "relayed": True, "provider_type": "anthropic"},
+                None,
+            ),
+        )
+        raw = _raw_config(claude_config={"models": {"sources": ["main.relay.sub.claude-x"]}})
+        with pytest.raises(machine.ManagedRunError) as exc:
+            _run(raw, agents=["claude"])
+        assert exc.value.code == machine.EXIT_USAGE
+        assert "relays a subscription" in str(exc.value)
+        assert written == {}
+
+    def test_unreadable_source_fails_closed(self, monkeypatch, writes):
+        written, _ = writes
+        monkeypatch.setattr(
+            databricks_mod,
+            "get_model_provider_service",
+            lambda name, host, token, **kw: (None, "HTTP 403 Forbidden"),
+        )
+        raw = _raw_config(claude_config={"models": {"sources": ["main.relay.sub.claude-x"]}})
+        with pytest.raises(machine.ManagedRunError) as exc:
+            _run(raw, agents=["claude"])
+        assert exc.value.code == machine.EXIT_FETCH
+        assert "Could not check whether" in str(exc.value)
+        assert written == {}
+
+    def test_relayed_three_part_model_service_is_refused(self, monkeypatch, writes):
+        written, _ = writes
+        monkeypatch.setattr(
+            machine,
+            "model_service_relay_lookup",
+            lambda workspace, token, model: databricks_mod.RelayLookup.RELAYED,
+        )
+        raw = _raw_config(claude_config={"models": {"model_services": ["main.team.svc"]}})
+        with pytest.raises(machine.ManagedRunError) as exc:
+            _run(raw, agents=["claude"])
+        assert exc.value.code == machine.EXIT_USAGE
+        assert written == {}
+
+    def test_from_file_real_run_without_sign_in_is_refused(self, monkeypatch, writes):
+        written, _ = writes
+
+        def no_login(host, profile):
+            raise RuntimeError("no cached credentials")
+
+        monkeypatch.setattr(machine, "get_databricks_token", no_login)
+        raw = _raw_config(claude_config={"models": {"model_provider_service": "main.relay.sub"}})
+        with pytest.raises(machine.ManagedRunError) as exc:
+            _run(raw, agents=["claude"], token=None)
+        assert exc.value.code == machine.EXIT_FETCH
+        assert "Could not check" in str(exc.value)
+        assert written == {}
