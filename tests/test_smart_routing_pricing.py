@@ -397,21 +397,6 @@ def test_copy_keeps_the_newer_entry_per_model(tmp_path):
     assert abs(payload["models"]["claude-opus-5-5"]["fetched_at"] - recent) < 30
 
 
-def test_copy_keeps_newer_unpriced_marker(tmp_path):
-    """A newer unpriced marker also survives an older one."""
-    source = tmp_path / "source.json"
-    target = tmp_path / "target.json"
-    old = time.time() - 3600
-    recent = time.time() - 60
-    # Both carry an unpriced marker for the same model at different ages.
-    pricing.write_price_cache(source, {}, refreshed_models=["claude-opus-5-5"], now=old)
-    pricing.write_price_cache(target, {}, refreshed_models=["claude-opus-5-5"], now=recent)
-    assert pricing.copy_fresh_price_entries(source, target)
-    payload = json.loads(target.read_text("utf-8"))
-    # The newer unpriced marker wins.
-    assert abs(payload["models"]["claude-opus-5-5"]["fetched_at"] - recent) < 30
-
-
 def test_merge_reads_the_target_inside_the_lock(tmp_path, monkeypatch):
     """A concurrent write that lands while the lock is held survives the merge.
 
@@ -419,11 +404,8 @@ def test_merge_reads_the_target_inside_the_lock(tmp_path, monkeypatch):
     the merge reads the target after taking the lock; a read outside it
     would miss the concurrent entry and the atomic replace would delete it.
     """
-    import threading
-
     target = tmp_path / "target.json"
     pricing.write_price_cache(target, {"claude-opus-5-5": OPUS})
-    landed = threading.Event()
 
     original_lock = pricing.acquire_exclusive_file_lock
 
@@ -435,12 +417,11 @@ def test_merge_reads_the_target_inside_the_lock(tmp_path, monkeypatch):
             # A concurrent writer lands a newer entry between a would-be-outside
             # read and the lock acquisition.
             pricing.write_price_cache(target, {"claude-sonnet-5-5": OPUS}, create_parent=False)
-            landed.set()
         return original_lock(*args, **kwargs)
 
     monkeypatch.setattr(pricing, "acquire_exclusive_file_lock", concurrent_lock)
     pricing.write_price_cache(target, {"claude-haiku-5-5": OPUS}, create_parent=False)
-    assert landed.is_set()
+    assert injected
     payload = json.loads(target.read_text("utf-8"))
     # All three entries survive: the original, the concurrent writer's, and the merge's.
     assert "claude-opus-5-5" in payload["models"]

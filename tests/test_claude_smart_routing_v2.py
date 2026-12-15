@@ -5220,7 +5220,6 @@ def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):
     written rates land on top and are never overwritten by older entries.
     Events, not wall time, prove the ordering.
     """
-    import threading
 
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     monkeypatch.setenv(
@@ -5311,7 +5310,6 @@ def test_recent_refresh_failure_skips_the_wait(monkeypatch, tmp_path):
         v2._price_refresh_join_timeout(config.AGENT_CLAUDE, "workspace.example", services) is None
     )
     # Ten minutes later the stamp is stale and the wait returns.
-    import os
 
     os.utime(persistent.with_suffix(".refresh-failed"), (time.time() - 700, time.time() - 700))
     assert (
