@@ -5267,12 +5267,11 @@ def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):
     # Drive the launch-site path itself: the Codex launch's own code seeds
     # the session cache, then starts the refresh — the test does not call
     # seed and refresh in order by hand.
-    from ucode.smart_routing import v2 as v2_module
 
     state = {"workspace": "workspace.example"}
     controls = tmp_path / "env.json"
     controls.write_text("{}")
-    with v2_module._codex_savings_launch(
+    with v2._codex_savings_launch(
         state,
         controls,
         "token",
@@ -5384,6 +5383,19 @@ def test_refresh_past_its_deadline_writes_the_stamp(monkeypatch, tmp_path):
         assert persistent.with_suffix(".refresh-failed").exists()
     finally:
         release.set()
+        # Let the refresh finish before monkeypatch undoes its patches.
+        for thread in threading.enumerate():
+            if thread.name == "ug-savings-prices":
+                thread.join(5)
+
+
+def test_future_stamp_does_not_skip_the_wait(tmp_path):
+    """A stamp from a skewed clock, dated in the future, does not suppress the wait."""
+    persistent = tmp_path / "prices.json"
+    stamp = persistent.with_suffix(".refresh-failed")
+    stamp.touch()
+    os.utime(stamp, (time.time() + 3600, time.time() + 3600))
+    assert not v2._refresh_failed_recently(persistent)
 
 
 def test_local_write_failure_does_not_write_the_stamp(monkeypatch, tmp_path):

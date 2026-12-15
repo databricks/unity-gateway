@@ -626,7 +626,11 @@ def _prepare_launch_price_refresh(
     if join_timeout is not None:
         cached = pricing.read_price_cache_keys(price_cache)
         missing = [service for service in services if pricing.model_key(service) not in cached]
-        services = missing or services
+        if missing:
+            services = missing
+        else:
+            # The seed covers every service, so the refresh runs without a wait.
+            join_timeout = None
     return services, join_timeout, persistent
 
 
@@ -642,7 +646,8 @@ def _refresh_failed_recently(persistent: Path) -> bool:
     """
     stamp = persistent.with_suffix(".refresh-failed")
     try:
-        return time.time() - stamp.stat().st_mtime < _PRICE_REFRESH_FAILURE_SKIP_S
+        # A future stamp (clock skew) must not suppress the wait.
+        return 0 <= time.time() - stamp.stat().st_mtime < _PRICE_REFRESH_FAILURE_SKIP_S
     except OSError:
         return False
 
