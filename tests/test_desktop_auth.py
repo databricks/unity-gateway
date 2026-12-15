@@ -171,7 +171,8 @@ def test_network_failure_does_not_trigger_login_or_browser(cli, monkeypatch):
 
     with pytest.raises(desktop_auth.ClaudeDesktopAuthError, match="network"):
         desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE)
-    run.assert_called_once()
+    assert run.call_count == 2
+    assert all(call.args[0][1:3] == ["auth", "token"] for call in run.call_args_list)
 
 
 @pytest.mark.parametrize("context", ["interactive", "mid-session-refresh"])
@@ -201,8 +202,8 @@ def test_long_dns_failure_does_not_trigger_login(
         desktop_auth.get_claude_desktop_databricks_token(host, PROFILE)
 
     assert raised.value.kind == "network"
-    run.assert_called_once()
-    assert run.call_args.args[0][1:3] == ["auth", "token"]
+    assert run.call_count == 2
+    assert all(call.args[0][1:3] == ["auth", "token"] for call in run.call_args_list)
 
 
 def test_network_marker_in_credential_does_not_change_auth_failure(cli, monkeypatch):
@@ -379,7 +380,9 @@ def test_recovery_failure_stops_and_releases_lock(
     stages = ["initial", "recheck", "login", "final"]
     responses = [_result(1, stderr="expired"), _result(1, stderr="expired"), _result()]
     index = stages.index(stage)
-    run = Mock(side_effect=[*responses[:index], failure])
+    retried = stage == "initial" and kind == "network"
+    attempts = [failure, failure] if retried else [failure]
+    run = Mock(side_effect=[*responses[:index], *attempts])
     monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
 
     # Login output is streamed, so a nonzero exit has no captured network detail.
@@ -389,7 +392,7 @@ def test_recovery_failure_stops_and_releases_lock(
         desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE)
 
     assert raised.value.kind == kind
-    assert run.call_count == index + 1
+    assert run.call_count == index + len(attempts)
     with lock_path.open("a+b") as lock_file:
         desktop_auth.acquire_exclusive_file_lock(lock_file, timeout=0)
         desktop_auth.release_file_lock(lock_file)
