@@ -946,8 +946,8 @@ The live skill-toggle and metadata journeys require completed native results,
 actual controls, and completed root answers; shell approval dialogs fail the journey.
 Manual model-picker validation should submit an authorized reason, verify original-task and routing
 context, confirm the delivery result, and retry the saved report after a delivery
-failure. Manual-picker submission and native off's Omnigent deduplication
-have not been rerun live on this revision. Existing threads created without the native tool still need
+failure. Live manual-picker submission and native off's Omnigent deduplication
+remain coverage gaps. Existing threads created without the native tool still need
 an updated launch/new thread, with no shell fallback or automatic conversation restart.
 
 The native TUI submit case in `native_claude/auto_validation.py` also issues off while an

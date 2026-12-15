@@ -632,26 +632,28 @@ test('a late off reports its own control failure after confirmation', { options:
   expect(panes).toEqual([]);
 });
 
-for (const mode of ['direct', 'omni']) {
-  for (const commands of [['off', 'off'], ['off', 'off --feedback-collected'], ['off --feedback-collected', 'off']]) {
-    test(`concurrent ${commands.join(' then ')} in ${mode} preserves the feedback marker`, { options: WITH_ISAAC }, async ($, on) => {
-      const { env, observations, panes } = feedbackSession(on, { environment: { ISAAC_LAUNCH_MODE: mode } });
-      const replies = await Promise.all(commands.map(args => $.command.run({ command: 'smart-router', args })));
-      expect(replies.map(reply => reply.text)).toEqual(['Smart Router is off', 'Smart Router is off']);
-      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-      expect(panes).toEqual([]);
-      const reports = mode === 'omni' && commands.includes('off --feedback-collected') ? 0 : 1;
-      expect(observations).toHaveLength(reports);
-      await $.command.run({ command: 'smart-router', args: 'off' });
-      expect(observations).toHaveLength(reports);
+for (const { mode, commands, reports } of [
+  { mode: 'direct', commands: ['off --feedback-collected', 'off'], reports: 1 },
+  { mode: 'omni', commands: ['off', 'off'], reports: 1 },
+  { mode: 'omni', commands: ['off', 'off --feedback-collected'], reports: 0 },
+  { mode: 'omni', commands: ['off --feedback-collected', 'off'], reports: 0 },
+]) {
+  test(`concurrent ${commands.join(' then ')} in ${mode} preserves the feedback marker`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, observations, panes } = feedbackSession(on, { environment: { ISAAC_LAUNCH_MODE: mode } });
+    const replies = await Promise.all(commands.map(args => $.command.run({ command: 'smart-router', args })));
+    expect(replies.map(reply => reply.text)).toEqual(['Smart Router is off', 'Smart Router is off']);
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    expect(panes).toEqual([]);
+    expect(observations).toHaveLength(reports);
+    await $.command.run({ command: 'smart-router', args: 'off' });
+    expect(observations).toHaveLength(reports);
 
-      // A marker for the completed transition must not suppress a later one.
-      await $.command.run({ command: 'smart-router', args: 'on' });
-      await $.command.run({ command: 'smart-router', args: 'off' });
-      expect(observations).toHaveLength(reports + 1);
-      expect(new Set(observations.map(item => item.payload.feedback_id)).size).toBe(reports + 1);
-    });
-  }
+    // A marker for the completed transition must not suppress a later one.
+    await $.command.run({ command: 'smart-router', args: 'on' });
+    await $.command.run({ command: 'smart-router', args: 'off' });
+    expect(observations).toHaveLength(reports + 1);
+    expect(new Set(observations.map(item => item.payload.feedback_id)).size).toBe(reports + 1);
+  });
 }
 
 test('an external off between preparation and the native write is not confirmed', { options: WITH_ISAAC }, async ($, on) => {

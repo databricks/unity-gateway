@@ -1061,16 +1061,8 @@ Inactive launch reasons are recorded with `UCODE_DEBUG=1` rather than warning on
 These checks establish payload transformation and native activation, not gateway cache hits,
 benchmark quality or dollar savings.
 
-Manual `/isaac-feedback` and manual model-selection forms retain their existing
-validation and background delivery behavior. `/smart-router off` uses an automatic
-observation without a form or comment. Claude and Codex native handoffs share the
-`fixtures/routing_off_observation.json` contract. Native tests require confirmation
-dispatch while preparation is pending or failing. Released-client validation must exercise it
-in an approved session, open the resulting feedback ID and verify the native trace,
-surrounding context and analysis eligibility. Check permission denials, a failed
-switch, repeated events, re-enable/off, and capture failures. The routing control
-must complete without waiting for upload. The native component tests do not
-establish live backend delivery.
+See [routing-off feedback](#routing-off-feedback) for automatic-observation and
+manual-feedback coverage, including the remaining live acceptance checks.
 
 `test_claude_answer_delivery.py` covers Claude answer selection, composition, ownership,
 failed tasks and resumed revisions using transcript inputs, plus real subprocess I/O,
@@ -2001,6 +1993,13 @@ the smart-routing gate. Plain launches retain their existing version rules.
 
 <a id="routing-off-feedback"></a>
 
+Claude and Codex native off use the shared `fixtures/routing_off_observation.json`
+contract. Component checks cover prompt-free handoff, frozen routing context,
+prepare/commit correlation, and confirmation while preparation is pending or
+failing. `ISAAC_SMART_ROUTER_FEEDBACK` and `ISAAC_FEEDBACK_SAMPLING_DISABLED`
+control handoff eligibility; parser tests cover boolean spellings, with one
+normalized truthy opt-out checked through each native path.
+
 `test_smart_router.py` covers session controls and the unchanged CLI reason,
 Omni and prompt-skip rules, plus competing process writes and structured native-off
 results under quiet/narrow output, including structured errors for invalid controls.
@@ -2009,15 +2008,11 @@ Shared-writer checks require one confirmed transition across competing processes
 older writers that do not take the shared lock are not covered.
 Unchanged controls work with read-only access,
 while a real change still requires write permission. An already-off state with different ancillary
-overrides must not count as a new routing transition. `test_smart_router_feedback.py` covers native command
-authorization, session binding, frozen routing keys (including savings, effort and policy),
-removal of inherited Claude session identity, prepare/commit correlation,
-duplicate off commands, failed or concurrent control writes, and the
-`ISAAC_SMART_ROUTER_FEEDBACK` and `ISAAC_FEEDBACK_SAMPLING_DISABLED` gates before
-handoff. A failed preparation can still be followed by a successful commit with the
-same feedback ID and frozen routing context. Boolean spellings exercise the shared parser; one native Codex journey checks
-a normalized truthy opt-out. Explicit native off requires no reason;
-manual model selection retains its form, empty-task selector and delivery handling,
+overrides must not count as a new routing transition.
+
+`test_smart_router_feedback.py` covers native command authorization, session binding,
+removal of inherited Claude session identity, duplicate off commands, and failed or
+concurrent control writes. Manual model selection retains its form, empty-task selector and delivery handling,
 including upload-start failure and a failed control write after upload starts.
 Direct collector/router cases preserve disclosure, empty/cancelled answers and the
 trimmed Unicode length boundary; a missing prior task still produces its analysis notice.
@@ -2030,24 +2025,20 @@ monitor failure while checking model and effort preservation.
 Caller-owned tools remain untouched. These are component checks with
 controlled transcript inspection and upload boundaries.
 
-`native_claude/mod_tests/register.test.ts` covers native off without a form,
-pending or failed collection, complete pre-off routing context, concurrent commands,
-already-off results, saved routing controls, resumed sessions, and preserved
-manual feedback. Saved-control validation covers all automatic-mode inputs and one
+`native_claude/mod_tests/register.test.ts` covers already-off results, saved routing
+controls, resumed sessions, and preserved manual feedback. Saved-control validation covers all automatic-mode inputs and one
 valid and one invalid manual-mode input. Unbound controls prepare no evidence and can recover when bound.
 Control failures preserve the writer's intended error and permission guidance;
 warnings before the acknowledgement do not suppress capture or error guidance.
 Unreadable acknowledgements log to debug without undoing off or confirming capture.
-Raw subprocess diagnostics remain only in debug. Boolean spellings exercise the shared parser directly; one native
-journey checks a normalized truthy opt-out. Overlapping off commands, with or without markers, honor Omni's
-already-collected marker in either order; repeated off is inert and later transitions get new IDs.
+Raw subprocess diagnostics remain only in debug. Concurrent-command cases cover a
+direct launch ignoring the marker, an ordinary Omni duplicate, and both arrival
+orders of Omni's already-collected marker. Repeated off is inert and later transitions get new IDs.
 An off arriving after confirmation reports its own control result. The direct/Omni
 cases retain a null prior-task ID across a later prompt without a delayed capture.
-The context check covers every registered routing key. The native and Python handoffs share
-`fixtures/routing_off_observation.json`. The native tests consume changed and
-already-off results from the real Python control writer; an unreadable acknowledgement
-must neither confirm capture nor undo a successful off. Ordinary CLI command success
-is represented separately from a confirmed routing transition.
+The context check covers every registered routing key, including savings, effort
+and policy. The native tests consume changed and already-off results from the real
+Python control writer, distinct from ordinary CLI command success.
 `native_claude/mod_tests/auto-validation.test.ts` submits the Auto feedback form
 against a failing control writer while upload is pending. It checks that Auto and
 routing remain enabled, the user gets retry guidance without an off-success reply,
@@ -2058,8 +2049,12 @@ with and without a launch prompt exemption, under quiet/narrow output. Off must 
 without changing the parent session's feedback settings.
 
 These checks make no model calls and do not establish live delivery or deployed
-analysis. Receiving-side fixture coverage belongs to Isaac's feedback pipeline;
-live acceptance requires checking the report's trace and context after delivery.
+analysis. Receiving-side fixture coverage belongs to Isaac's feedback pipeline.
+Released-client acceptance needs an approved session: open the resulting feedback
+ID and verify the native trace, surrounding context and analysis eligibility.
+Exercise permission denials, failed switches, repeated events, re-enable/off and
+capture failures; routing must complete without waiting for upload. Live Omni
+deduplication and manual-picker submission remain coverage gaps.
 
 `test_integration_evidence.py` checks that the Codex approval driver accepts only the
 exact local command. Other commands or environments are rejected, and an incomplete
