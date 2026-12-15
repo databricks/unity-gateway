@@ -143,6 +143,16 @@ def log_token_refresh_failure(exc: BaseException) -> None:
     )
 
 
+class _TokenUnavailableError(RuntimeError):
+    """A relay has no cached credential and its current fetch did not succeed."""
+
+
+_TOKEN_UNAVAILABLE_MESSAGE = (
+    "Databricks credentials for this relay are temporarily unavailable. "
+    "Restore the saved profile's authentication and retry."
+)
+
+
 class TokenCache:
     """Holds the current Databricks token and its expiry, refreshing lazily as it
     nears expiry.
@@ -160,6 +170,7 @@ class TokenCache:
         token_provider: Callable[[bool], str],
         *,
         force_refresh_near_expiry: bool = False,
+        defer_initial_token_failure: bool = False,
         on_refresh_failure: Callable[[BaseException], None] = log_token_refresh_failure,
     ) -> None:
         # token_provider(force_refresh) mints a fresh token from the same source the
@@ -167,6 +178,7 @@ class TokenCache:
         # a per-user custom-OAuth token, not the default CLI profile).
         self._token_provider = token_provider
         self._force_refresh_near_expiry = force_refresh_near_expiry
+        self._defer_initial_token_failure = defer_initial_token_failure
         # Agents that own the terminal (a TUI) need failures kept off stderr.
         self._on_refresh_failure = on_refresh_failure
         self._state_lock = threading.Lock()  # guards _token / _expiry (brief)
@@ -177,7 +189,11 @@ class TokenCache:
         self._generation = 0
         # Preserve the existing non-forced relayed-auth fetch. Gateway discovery
         # opts into a forced fetch so its static client token starts with a full TTL.
-        self._refresh(force=force_refresh_near_expiry)
+        try:
+            self._refresh(force=force_refresh_near_expiry)
+        except Exception:
+            if not defer_initial_token_failure:
+                raise
 
     def _refresh(self, *, force: bool) -> None:
         """Mint a token and record its expiry."""
@@ -202,10 +218,20 @@ class TokenCache:
                 return
             try:
                 self._refresh(force=self._force_refresh_near_expiry)
-            except RuntimeError as exc:
+            except Exception as exc:
+                with self._state_lock:
+                    token_available = bool(self._token)
+                if self._defer_initial_token_failure and not token_available:
+                    raise _TokenUnavailableError(_TOKEN_UNAVAILABLE_MESSAGE) from None
+                if not isinstance(exc, RuntimeError):
+                    raise
                 # Keep serving the current token; a request that then 401s triggers
                 # a forced refresh + retry (see _ProxyHandler._handle).
                 self._on_refresh_failure(exc)
+            if self._defer_initial_token_failure:
+                with self._state_lock:
+                    if not self._token:
+                        raise _TokenUnavailableError(_TOKEN_UNAVAILABLE_MESSAGE)
 
     @property
     def token(self) -> str:
@@ -651,6 +677,10 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                     elapsed_ms=round((time.monotonic() - started) * 1000),
                 )
                 self._relay_response(resp, diagnostic_id=diagnostic_id, started=started)
+        except _TokenUnavailableError as exc:
+            self._metric_error = exc
+            self._metric_labels["http_status_code"] = 503
+            self._safe_send_error(503, str(exc))
         except (BrokenPipeError, ConnectionResetError):
             self._metric_disconnected = True
             # Client closed before/while we relayed headers — routine on cancel.
@@ -1151,6 +1181,7 @@ def _start_proxy(
     fallback_on_bind_error: bool = True,
     handler_attrs: Mapping[str, object] | None = None,
     metrics_proxy_mode: str = "gateway_auth",
+    defer_initial_token_failure: bool = False,
     on_refresh_failure: Callable[[BaseException], None] = log_token_refresh_failure,
     bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
@@ -1173,6 +1204,7 @@ def _start_proxy(
     cache = TokenCache(
         token_provider,
         force_refresh_near_expiry=force_refresh_near_expiry,
+        defer_initial_token_failure=defer_initial_token_failure,
         on_refresh_failure=on_refresh_failure,
     )
     # One pooled, keep-alive client shared across handler threads: reuses TCP+TLS
@@ -1238,6 +1270,7 @@ def start_relay_proxy(
     agent: str = AGENT_CLAUDE,
     fallback_on_bind_error: bool = True,
     routes_to_subscription_relay: Callable[[str, str], bool] | None = None,
+    defer_initial_token_failure: bool = False,
     bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start ``agent``'s subscription relay proxy (see ``_RELAY_ROUTES``).
@@ -1270,6 +1303,7 @@ def start_relay_proxy(
         fallback_on_bind_error=fallback_on_bind_error,
         handler_attrs=handler_attrs,
         metrics_proxy_mode="relay",
+        defer_initial_token_failure=defer_initial_token_failure,
         bind=bind,
     )
 

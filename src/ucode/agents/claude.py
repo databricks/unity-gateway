@@ -73,6 +73,7 @@ from ucode.databricks import (
     maybe_add_gpt_1m_suffix,
     model_service_relay_lookup,
     model_services_need_subscription_relay,
+    resolve_pat_token,
     subscription_relay_candidates,
     ug_binary,
 )
@@ -3816,6 +3817,7 @@ def _refresh_gateway_models_cache(
 def _relayed_proxy(state: dict) -> Iterator[None]:
     """Keep a session relay alive, or register the shared MDM listener."""
     if state.get("claude_relay_fixed_port") == CLAUDE_RELAY_FIXED_PORT:
+        _require_fixed_relay_profile_auth(state)
         workspace_key_value = state_workspace_key(state)
         if not workspace_key_value:
             raise RuntimeError("Claude subscription relay has no configured workspace.")
@@ -3881,6 +3883,36 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
         client.close()
 
 
+_FIXED_RELAY_SHELL_AUTH_ENV_VARS = (
+    "DATABRICKS_BEARER",
+    "DATABRICKS_BEARER_COMMAND",
+    "DATABRICKS_TOKEN",
+    "DATABRICKS_CLIENT_ID",
+    "DATABRICKS_CLIENT_SECRET",
+    "DATABRICKS_AUTH_TYPE",
+)
+
+
+def _require_fixed_relay_profile_auth(state: dict) -> None:
+    overrides = [
+        name for name in _FIXED_RELAY_SHELL_AUTH_ENV_VARS if os.environ.get(name, "").strip()
+    ]
+    if not overrides:
+        return
+
+    if state.get("use_pat"):
+        saved_pat = resolve_pat_token(state_cli_profile(state))
+        if saved_pat and os.environ.get("DATABRICKS_BEARER", "").strip() == saved_pat:
+            return
+
+    names = ", ".join(overrides)
+    raise RuntimeError(
+        "The fixed managed Claude relay cannot use shell-provided Databricks authentication "
+        f"({names}) because its OS service does not inherit it. Configure a saved Databricks "
+        "CLI OAuth or PAT profile, including custom OAuth, or use the unmanaged per-session relay."
+    )
+
+
 def revert_subscription_relay() -> bool:
     """Remove Claude's shared relay listener during an explicit ``ug revert``."""
     return background_service.disable(CLAUDE_RELAY_LISTENER)
@@ -3931,6 +3963,7 @@ def claude_relay_route(args: dict, port: int) -> object:
         port,
         fallback_on_bind_error=False,
         routes_to_subscription_relay=routes_to_subscription_relay,
+        defer_initial_token_failure=True,
         bind=False,
     )
     return server
@@ -4063,6 +4096,8 @@ def launch(
     *,
     options: LaunchOptions,
 ) -> None:
+    if state.get("claude_relay_fixed_port") == CLAUDE_RELAY_FIXED_PORT:
+        _require_fixed_relay_profile_auth(state)
     # Read and removed here, so the agent this launch starts never inherits the request.
     headless_auto = os.environ.pop(CLOUD_HEADLESS_AUTO_ENV_VAR, None) == "1"
     tool_args = _external_web_search_args(state, tool_args)
