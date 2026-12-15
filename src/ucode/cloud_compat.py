@@ -19,6 +19,7 @@ _ADAPTER = Path(__file__).with_name("cloud_remote.py")
 # reconfiguring a Sandbox saved for another workspace or profile.
 _LEGACY_PROBE = """
 import configparser, json, pathlib, sys
+from importlib import metadata
 from ucode.state import load_state
 cfg = configparser.ConfigParser(interpolation=None)
 cfg.read(pathlib.Path.home() / '.databrickscfg')
@@ -29,7 +30,14 @@ state = load_state()
 workspace = state.get('workspace') if isinstance(state.get('workspace'), str) and state.get('workspace') else None
 saved_profile = state.get('profile') if isinstance(state.get('profile'), str) else None
 ready = credential and state.get('use_pat') is True and saved_profile == 'DEFAULT' and workspace is not None and workspace.rstrip('/') == host
-print(json.dumps({'credential_available': credential, 'configured': ready, 'workspace': workspace, 'profile': saved_profile}))
+version = None
+for dist in ('unity-gateway', 'ucode'):
+    try:
+        version = metadata.version(dist)
+        break
+    except metadata.PackageNotFoundError:
+        pass
+print(json.dumps({'credential_available': credential, 'configured': ready, 'workspace': workspace, 'profile': saved_profile, 'version': version}))
 """
 
 

@@ -8,7 +8,8 @@ local terminal. It uses your configured ug workspace, or an explicit `--profile`
 before the agent name. Local files and credentials are not uploaded.
 
 Requirements: Linux or macOS, OpenSSH, Databricks CLI 1.29.0 or newer, and a Sandbox image that
-provides `ug` and the agent on its PATH with the Sandbox's service-mounted Databricks credential.
+provides the agent on its PATH, `uv` for the default ug setup (see [ug version in the
+Sandbox](#ug-version-in-the-sandbox)), and the Sandbox's service-mounted Databricks credential.
 Windows and shared-host workspace selection are not supported yet.
 
 ## Command boundary
@@ -95,6 +96,48 @@ resume command uses `--continue` in that Sandbox.
 If onboarding ends before Claude writes a conversation, resume stops and suggests a new
 conversation in the same Sandbox.
 
+## ug version in the Sandbox
+
+A Sandbox image ships its own `ug`, which may be older than yours and unable to report or apply the
+workspace coding agent config. By default (`--ug-version local`) `ug cloud` installs the ug build
+that this machine runs as a uv tool under the Sandbox's `~/.local/bin`, ahead of the image's copy
+(which is left untouched), and uses it for the startup check, configuration and launch. Inside
+`ug cloud shell`, run `~/.local/bin/ug` to use it.
+
+| Value | Sandbox ug |
+|---|---|
+| `local` (default) | Your build. A clean checkout or `ug upgrade` install whose commit is on GitHub installs that exact commit from `github.com/databricks/unity-gateway`. A plain release installed from a package index (`uv tool install unity-gateway`, see PYPI.md) installs that release's tag from GitHub. A checkout with uncommitted or unpushed changes, or an install from a file, is built locally with `uv build --wheel` and streamed to the Sandbox over SSH. |
+| `image` | The Sandbox image's ug, as before. An image whose ug predates `ug cloud-probe` uses the compatibility startup, and a launch is refused when this machine applies a config the image's ug cannot report. A reused Sandbox that got a managed ug earlier still runs the image's: `ug cloud` removes `~/.local/bin` from the PATH of its own probe, configure and launch commands. |
+| `0.2.1` | Exactly that release (tag `v0.2.1`) from GitHub. |
+| `git:<ref>` | A branch, tag or commit from GitHub. Only a full 40-character commit is reused on later launches; a branch or tag is installed again each time. |
+
+Set it with the option before the agent name, `ug cloud --ug-version 0.2.1 claude`, or with the
+`UG_CLOUD_UG_VERSION` environment variable; the option wins. A reused Sandbox (`--id`, `resume`) goes
+through the same check, so a ug that already matches costs one version check and no install.
+
+`ug cloud` records what it installed in `~/.local/state/ug-cloud/ug-origin.json` on the Sandbox, and
+skips the install only when the installed version and that record both match. After an install it
+checks the version the Sandbox's ug reports and refuses the launch if it differs.
+
+Each launch prints one line to stderr (never stdout), for example
+`Sandbox ug 0.2.1+577.g43750186 (installed to match your local ug)`. The line ends with `already
+matched`, `installed 0.2.1` (or `installed git:main`), or `from image`.
+
+Timing: a first install takes about 10 seconds from GitHub (about 7 for a release) and a wheel
+install about 2 seconds plus the local build; a warm install is faster, and an already matching ug
+adds about one SSH round trip. The install is allowed up to 300 seconds. If it fails, the error
+names the source; when the Sandbox cannot reach github.com it says so, and `--ug-version image`
+launches with the image's ug instead.
+
+If ug cannot tell which build this machine runs (for example, it was installed from a wheel in a
+temporary directory that is gone), the launch stops before creating a Sandbox. Reinstall ug with
+`ug upgrade`, or pass `--ug-version 0.2.1`, `--ug-version git:<ref>` or `--ug-version image`.
+
+ug only ever installs its own source from the public GitHub repository, never from a package
+index, so every build a Sandbox runs traces to an exact commit or tag. Dependencies resolve through
+uv's defaults, as `ug upgrade` does locally. Which image a Sandbox starts from is controlled by the
+Sandbox service, not by `ug cloud`.
+
 ## Authentication
 
 The launcher uses the Sandbox's service-mounted credential and repairs ug's configuration only when
@@ -108,6 +151,48 @@ port forwarding, and its host-key checking stays strict. The CLI re-pins the wor
 host key before every connection, so a key mismatch is a real warning sign, not a stale entry:
 the launch stops and tells you to create a new Sandbox and report a persistent mismatch, never to
 remove the pinned key.
+
+## Coding agent configuration
+
+A Sandbox applies the same workspace coding agent configuration (the managed config your admin
+publishes) that this machine applies for the same workspace. The Sandbox's ug reads the config it
+saved when it was configured with the Sandbox's service-mounted credential, so the Sandbox does not
+need your local files.
+
+Before the agent starts, `ug cloud` compares a receipt from each side: the workspace, the config's
+update time (`rev`), and a short hash of its content. A matching Sandbox prints one line:
+
+    Sandbox applied coding agent config rev 2026-12-01T09:00:00Z (0123456789ab), matches local
+
+A local agent launch that applies a workspace config prints `Coding agent config: <workspace> rev ...
+(...)`; a launch with no config prints only the existing "using your own settings" note. The
+Sandbox's ug prints its line even with quiet startup, so its startup output shows which config it
+applies.
+
+The launch is refused before the agent starts when:
+
+- the Sandbox applies a different config, or none while this machine applies one, or cannot read its
+  config; an owned Sandbox is deleted and a Sandbox selected with `--id` is kept with its commands.
+  The Sandbox signs in as its own identity, so a per-identity override can make its config differ
+  even when the workspace config matches. Run `ug configure` inside the Sandbox to refresh its copy;
+- the Sandbox's ug is too old to report its config and this machine applies one (the default
+  `--ug-version local` installs a ug that can; see below);
+- this machine's installed policy is for another workspace, or the workspace's config needs a newer
+  ug, or the config does not enable the agent you ran. These are checked before any Sandbox is created.
+
+When this machine applies no config and the Sandbox applies one, the launch proceeds with a warning.
+When the Sandbox's read fails and this machine applies none, the launch proceeds with a warning that
+the Sandbox was not verified.
+
+Enforcement in a Sandbox is per user and server-side. `ug configure` writes machine-wide (root-owned)
+Claude and Codex settings on a machine; a Sandbox launch never installs them, and without sudo a Sandbox
+may not be able to write them, so the Sandbox relies on its per-user settings and the server. The
+`UG_FORCE_AGENT_CONFIG` setting is forwarded so both sides include opt-in configs.
+
+A launch applies the saved copy of the config and reads the workspace only when none is saved, as
+local launches do. The `ug cloud` check also asks the workspace for the config once per launch, to
+refuse a config the Sandbox's ug cannot read. Skills are downloaded only by `ug configure`; a launch refreshes skills already downloaded,
+at most once per update interval.
 
 ## Terminal and limits
 

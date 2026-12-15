@@ -190,9 +190,11 @@ def print_note(text: str) -> None:
     console.print(f"[dim]•[/dim] {text}")
 
 
-def print_important(text: str) -> None:
-    """A note quiet startup keeps: fail-open fallbacks must stay visible in Sandboxes too."""
-    console.print(f"[dim]•[/dim] {text}")
+def print_important(text: str, *, stderr: bool = False) -> None:
+    """A note quiet startup keeps: fail-open fallbacks must stay visible in Sandboxes too.
+    ``stderr`` keeps it off a stdout that a headless launch hands to its agent; otherwise it follows
+    the status stream, which a child that owns stdout redirects."""
+    (err_console if stderr else console).print(f"[dim]•[/dim] {escape(text)}")
 
 
 def encodable_glyph(glyph: str, fallback: str) -> str:
