@@ -110,10 +110,10 @@ policy wins; report conflicts without clearing it.
 
 ## Integrate and verify
 
-Accept against caller requirements using the owner's complete answer, cited evidence and
-checks, not bare completion claims. Inspect edit diffs; verify research coverage and key
-claims. Check independently only for unsupported claims, contradictions, changed inputs
-or required validation. Return gaps to the same owner; take over its evidence if
+Accept against caller requirements, not bare completion claims. Before reporting done,
+read `git diff` for every file a helper changed and verify key claims against cited sources.
+These acceptance checks are not duplicate investigation. Compare edits with neighboring
+patterns and the requested scope. Return gaps to the same owner; take over its evidence if
 unavailable. Add reviewers only for caller requirements or distinct risks.
 
 When the harness supports explicit answer delivery, decide acceptance first. If one
