@@ -202,9 +202,11 @@ jobs:
           mapfile -t ids < "$RUNNER_TEMP/flaky-plan/unit-ids.txt"
           test ${#ids[@]} -gt 0
           # Inverted quarantine mode (tests/quarantine.py): run exactly the quarantined
-          # cases for real, deselecting everything else.
+          # cases for real, deselecting everything else. The native-mod diagnostics
+          # timeout test only runs where the feature is enabled, so enable it here too.
           export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
           export UG_QUARANTINE_ONLY=1
+          export UCODE_NATIVE_MOD_DIAGNOSTICS="$RUNNER_TEMP/native-mod-diagnostics"
           "$VENV_BIN/python" -m pytest "${ids[@]}" --reruns 0 --junitxml="$RUNNER_TEMP/junit.xml"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: ${{ !cancelled() }}
@@ -358,10 +360,12 @@ jobs:
           - claude-version: '2.1.290'
             os: ubuntu-latest
             managed-policy: false
+            run-diagnostics: true
           # The managed-policy test needs unprivileged user namespaces.
           - claude-version: '2.1.325'
             os: ubuntu-22.04
             managed-policy: true
+            run-diagnostics: false
     env:
       UV_INDEX_URL: https://pypi.org/simple
       UCODE_TEST_CLAUDE_VERSION: ${{ matrix.claude-version }}
@@ -401,6 +405,10 @@ jobs:
           name: flaky-plan
           path: ${{ runner.temp }}/flaky-plan
       - name: Run the quarantined native Claude tests
+        env:
+          # runner context is unavailable in job-level env, so set the
+          # diagnostics directory on the step that reads it.
+          UCODE_NATIVE_MOD_DIAGNOSTICS: ${{ runner.temp }}/native-mod-diagnostics
         run: |
           export UCODE_TEST_CLAUDE_BINARY="$(command -v claude)"
           mapfile -t ids < "$RUNNER_TEMP/flaky-plan/claude-mod-$([ "${{ matrix.managed-policy }}" = true ] && echo managed || echo unmanaged)-ids.txt"
@@ -414,6 +422,16 @@ jobs:
           export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
           export UG_QUARANTINE_ONLY=1
           uv run pytest "${ids[@]}" -q --reruns 0 --junitxml="$RUNNER_TEMP/junit.xml"
+      - name: Retain native mod timeout diagnostics
+        # Reruns can turn a timed-out test green, and a job cancelled at its
+        # timeout-minutes may already hold timeout JSON; upload whenever
+        # diagnostics exist, even after cancellation.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: flaky-native-mod-timeouts-${{ matrix.claude-version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-mod-diagnostics/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: ${{ !cancelled() }}
         with:
