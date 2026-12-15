@@ -334,6 +334,10 @@ def test_ug_codex_desktop_macos_smart_router_session_toggles(live_session, works
                 and any(label in row[1:] for label in {"Allow once", "Allow"})
             ]
             if buttons:
+                session.record("smart-router-approval-tree.json", {"action": action, "tree": tree})
+                session.record(
+                    "smart-router-approval-sessions.json", agent_sessions(session, "codex")
+                )
                 text = " ".join(str(value) for row in tree for value in row[1:] if value)
                 assert len(buttons) == 1 and "codex-desktop-session-routing" in text, tree
                 label = next(value for value in buttons[0][1:] if value in {"Allow once", "Allow"})
@@ -353,6 +357,10 @@ def test_ug_codex_desktop_macos_smart_router_session_toggles(live_session, works
                 )
                 return
             time.sleep(1)
+        session.record(
+            "smart-router-timeout-tree.json", {"action": action, "tree": app.read_tree()}
+        )
+        session.record("smart-router-timeout-sessions.json", agent_sessions(session, "codex"))
         raise AssertionError(f"Desktop did not complete the Smart Router {action} skill command")
 
     with MacApp(session, CHATGPT_APP, "chatgpt") as app:
