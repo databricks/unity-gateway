@@ -634,6 +634,8 @@ def test_disabling_last_listener_keeps_registry_when_service_stop_fails(tmp_path
 )
 def test_verified_remove_is_idempotent_and_checks_platform_stop(tmp_path, monkeypatch, os_value):
     _os(monkeypatch, os_value)
+    if os_value is managed_files.OS.MACOS:
+        monkeypatch.setattr(background_service.os, "getuid", lambda: 501, raising=False)
     monkeypatch.setattr(background_service.config_io, "APP_DIR", tmp_path / "app")
     path = background_service.service_path(background_service.SERVICE)
     path.parent.mkdir(parents=True, exist_ok=True)
