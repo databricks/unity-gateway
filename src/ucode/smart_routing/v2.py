@@ -606,6 +606,23 @@ def _seed_launch_price_cache(source: Path, target: Path) -> bool:
     return pricing.copy_fresh_price_entries(source, target)
 
 
+_PRICE_REFRESH_FAILURE_SKIP_S = 10 * 60
+
+
+def _refresh_failed_recently(persistent: Path) -> bool:
+    """The rates API failed recently, so the bounded wait would just stall.
+
+    A stamp beside the cache records the last failure; a launch within ten
+    minutes of it skips the wait, so a failing rates API does not add its
+    bound to every launch.
+    """
+    stamp = persistent.with_suffix(".refresh-failed")
+    try:
+        return time.time() - stamp.stat().st_mtime < _PRICE_REFRESH_FAILURE_SKIP_S
+    except OSError:
+        return False
+
+
 def _price_refresh_join_timeout(
     agent: str, workspace: str, services: Iterable[str]
 ) -> float | None:
@@ -626,6 +643,8 @@ def _price_refresh_join_timeout(
     # satisfy the wait, so a session with one unpriced model does not wait.
     cached = pricing.read_price_cache_keys(persistent)
     if needed and needed <= cached:
+        return None
+    if _refresh_failed_recently(persistent):
         return None
     return APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
 
@@ -650,14 +669,22 @@ def _start_savings_price_refresh(
     try:
 
         def refresh():
-            _refresh_savings_prices(
-                workspace,
-                token,
-                model_services,
-                price_cache,
-                file_writes,
-                **({"request_timeout": join_timeout} if join_timeout is not None else {}),
-            )
+            try:
+                _refresh_savings_prices(
+                    workspace,
+                    token,
+                    model_services,
+                    price_cache,
+                    file_writes,
+                    **({"request_timeout": join_timeout} if join_timeout is not None else {}),
+                )
+            except Exception:
+                if persistent_cache is not None:
+                    # A recent failure means the next launch skips the wait.
+                    with suppress(OSError):
+                        persistent_cache.parent.mkdir(parents=True, exist_ok=True)
+                        persistent_cache.with_suffix(".refresh-failed").touch()
+                raise
             if persistent_cache is not None:
                 # Later launches of this workspace start warm: copy this
                 # session's fresh rates under the cache's own lock, keeping

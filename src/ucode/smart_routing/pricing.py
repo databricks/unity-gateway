@@ -241,7 +241,10 @@ def price_cache_path(directory: Path, workspace: str) -> Path:
 
 
 def _merge_price_entries(
-    target: Path, incoming: dict[str, tuple[ModelPrice | None, float]]
+    target: Path,
+    incoming: dict[str, tuple[ModelPrice | None, float]],
+    *,
+    newer_wins: bool = False,
 ) -> None:
     """Merge validated entries into a cache under its lock, keeping the newer
     fetch time per model so a stale copy never overwrites a fresh rate.
@@ -259,6 +262,9 @@ def _merge_price_entries(
         try:
             merged = _read_price_entries(target, now=time.time())
             for model, entry in incoming.items():
+                if not newer_wins:
+                    merged[model] = entry
+                    continue
                 existing = merged.get(model)
                 if existing is None or entry[1] > existing[1]:
                     merged[model] = entry
@@ -302,7 +308,7 @@ def copy_fresh_price_entries(source: Path, target: Path, *, now: float | None = 
         return False
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        _merge_price_entries(target, entries)
+        _merge_price_entries(target, entries, newer_wins=True)
     except (OSError, RuntimeError, ValueError):
         # A failed copy is no warmer than none: the caller refreshes instead.
         return False

@@ -413,22 +413,42 @@ def test_copy_keeps_newer_unpriced_marker(tmp_path):
 
 
 def test_merge_reads_the_target_inside_the_lock(tmp_path):
-    """A concurrent writer's entries survive a merge whose caller stamped an older now.
+    """A concurrent write that lands while the lock is held survives the merge.
 
-    The merge captures its own clock inside the lock, so entries the target
-    gained between the caller's read and the lock are kept, never deleted by
-    the replace.
+    The injected write fires inside the lock's own acquire callback, proving
+    the merge reads the target after taking the lock; a read outside it
+    would miss the concurrent entry and the atomic replace would delete it.
     """
+    import threading
+
     target = tmp_path / "target.json"
-    # A concurrent writer lands an entry stamped after the caller's now.
-    landing = time.time()
-    pricing.write_price_cache(target, {"claude-opus-5-5": OPUS}, now=landing)
-    # The caller's now predates the concurrent write; the merge must still see it.
-    pricing._merge_price_entries(target, {"claude-sonnet-5-5": (OPUS, time.time())})
+    pricing.write_price_cache(target, {"claude-opus-5-5": OPUS})
+    landed = threading.Event()
+
+    original_lock = pricing.acquire_exclusive_file_lock
+
+    injected = []
+
+    def concurrent_lock(*args, **kwargs):
+        if not injected:
+            injected.append(True)
+            # A concurrent writer lands a newer entry between a would-be-outside
+            # read and the lock acquisition.
+            pricing.write_price_cache(target, {"claude-sonnet-5-5": OPUS}, create_parent=False)
+            landed.set()
+        return original_lock(*args, **kwargs)
+
+    pricing.acquire_exclusive_file_lock = concurrent_lock
+    try:
+        pricing._merge_price_entries(target, {"claude-haiku-5-5": (OPUS, time.time())})
+    finally:
+        pricing.acquire_exclusive_file_lock = original_lock
+    assert landed.is_set()
     payload = json.loads(target.read_text("utf-8"))
-    # Both the concurrent writer's entry and the merge's incoming entry survive.
+    # All three entries survive: the original, the concurrent writer's, and the merge's.
     assert "claude-opus-5-5" in payload["models"]
     assert "claude-sonnet-5-5" in payload["models"]
+    assert "claude-haiku-5-5" in payload["models"]
 
 
 def test_copy_with_stale_now_keeps_newer_target_entries(tmp_path):
@@ -443,3 +463,28 @@ def test_copy_with_stale_now_keeps_newer_target_entries(tmp_path):
     payload = json.loads(target.read_text("utf-8"))
     # The target's newer entry survives the stale copy.
     assert abs(payload["models"]["claude-opus-5-5"]["fetched_at"] - time.time()) < 30
+
+
+def test_write_price_cache_always_replaces(tmp_path):
+    """A refresh's write replaces even when its stamp is older than the target's."""
+    target = tmp_path / "target.json"
+    old = time.time() - 3600
+    # The target has a recent entry; the refresh stamps an older one.
+    pricing.write_price_cache(target, {"claude-opus-5-5": OPUS})
+    time.sleep(0.01)
+    pricing.write_price_cache(target, {"claude-opus-5-5": SONNET_4}, now=old)
+    payload = json.loads(target.read_text("utf-8"))
+    # The refresh's entry replaced the target's, despite the older stamp.
+    assert abs(payload["models"]["claude-opus-5-5"]["fetched_at"] - old) < 30
+
+
+def test_write_price_cache_replaces_unpriced_over_priced(tmp_path):
+    """A refresh's unpriced marker replaces the target's priced entry."""
+    target = tmp_path / "target.json"
+    pricing.write_price_cache(target, {"claude-opus-5-5": OPUS})
+    time.sleep(0.01)
+    pricing.write_price_cache(
+        target, {}, refreshed_models=["claude-opus-5-5"], now=time.time() - 3600
+    )
+    payload = json.loads(target.read_text("utf-8"))
+    assert payload["models"]["claude-opus-5-5"]["unpriced"] is True

@@ -8,6 +8,7 @@ import os
 import socket
 import sys
 import threading
+import time
 from contextlib import nullcontext
 from decimal import Decimal
 from pathlib import Path
@@ -5239,9 +5240,21 @@ def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):
     )
 
     refresh_done = threading.Event()
+    seed_done = threading.Event()
+    order = []
+
+    original_seed = v2._seed_launch_price_cache
+
+    def recording_seed(source, target):
+        order.append("seed")
+        seed_done.set()
+        return original_seed(source, target)
+
+    monkeypatch.setattr(v2, "_seed_launch_price_cache", recording_seed)
 
     def refresh(_workspace, _token, _services, cache, *_args, **_kwargs):
         # The refresh writes newer rates over whatever the seed put there.
+        order.append("refresh")
         pricing.write_price_cache(
             cache,
             {"claude-opus-5-5": pricing.ModelPrice(input="9", output="9")},
@@ -5268,10 +5281,64 @@ def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):
     ):
         pass
 
-    assert refresh_done.wait(5)
+    assert seed_done.wait(5), "the seed never ran"
+    assert refresh_done.wait(5), "the refresh never ran"
+    # The seed ran before the refresh; the wrong order fails here.
+    assert order.index("seed") < order.index("refresh"), order
     cache = pricing.price_cache_path(controls.parent, "workspace.example")
     final = pricing.read_price_cache(cache) or {}
     # The refresh's newer rates survive; the seed's stale ones do not.
     opus = final.get("claude-opus-5-5")
     assert opus is not None
     assert opus.input == 9
+
+
+def test_recent_refresh_failure_skips_the_wait(monkeypatch, tmp_path):
+    """A launch within ten minutes of a rates failure skips the bounded wait."""
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+    monkeypatch.setenv(
+        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+        config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
+    )
+    services = ["system.ai.claude-opus-5-5"]
+    persistent = pricing.price_cache_path(v2.APP_DIR / "price-cache", "workspace.example")
+    persistent.parent.mkdir(parents=True, exist_ok=True)
+    # The cache is cold (no rates) but a recent failure is stamped.
+    persistent.with_suffix(".refresh-failed").touch()
+    assert (
+        v2._price_refresh_join_timeout(config.AGENT_CLAUDE, "workspace.example", services) is None
+    )
+    # Ten minutes later the stamp is stale and the wait returns.
+    import os
+
+    os.utime(persistent.with_suffix(".refresh-failed"), (time.time() - 700, time.time() - 700))
+    assert (
+        v2._price_refresh_join_timeout(config.AGENT_CLAUDE, "workspace.example", services)
+        == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
+    )
+
+
+def test_refresh_failure_writes_the_stamp(monkeypatch, tmp_path):
+    """A failing rates refresh stamps the persistent cache, so the next launch skips."""
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+    monkeypatch.setenv(
+        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+        config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
+    )
+    persistent = pricing.price_cache_path(v2.APP_DIR / "price-cache", "workspace.example")
+
+    def failing_refresh(*_args, **_kwargs):
+        raise RuntimeError("rates down")
+
+    monkeypatch.setattr(v2, "_refresh_savings_prices", failing_refresh)
+    v2._start_savings_price_refresh(
+        "workspace.example",
+        "token",
+        ["system.ai.claude-opus-5-5"],
+        tmp_path / "session.json",
+        join_timeout=8.0,
+        persistent_cache=persistent,
+    )
+    # The thread raised; the stamp landed beside the cache.
+    time.sleep(0.2)
+    assert persistent.with_suffix(".refresh-failed").exists()
