@@ -1655,24 +1655,26 @@ def _reconcile_system_catalog(catalog: dict | None) -> bool:
     catalog_path = _managed_catalog_path()
     if managed_settings_skipped() or path is None or catalog_path is None:
         return False
-    if path.is_symlink():
-        raise RuntimeError(
-            f"Refusing to use Codex system settings through symlink {path}. Replace it with a "
-            "regular file or contact your administrator."
-        )
-    try:
-        current_text = read_managed_file(path)
-        existing = _parse_managed_config(current_text) if current_text is not None else {}
-    except RuntimeError as exc:
-        # An unreadable or malformed admin file must not block every launch; an explicit
-        # configure still reports it, because only that run can repair the file.
+
+    def unusable(detail: str, exc: Exception | None = None) -> None:
+        """Report an unusable admin file: raise for an explicit run, warn for a launch."""
         message = (
-            f"Cannot safely update Codex system settings at {path}: {exc}. ucode did not modify "
-            "the file. Repair it or contact your administrator."
+            f"Cannot safely update Codex system settings at {path}: {detail}. ucode did not "
+            "modify the file. Repair it or contact your administrator."
         )
         if _explicit_configure or machine_wide_only():
             raise RuntimeError(message) from exc
         print_warning_err(message)
+
+    if path.is_symlink():
+        unusable(f"it is a symlink ({path})")
+        return False
+    try:
+        current_text = read_managed_file(path)
+        existing = _parse_managed_config(current_text) if current_text is not None else {}
+    except (RuntimeError, ValueError) as exc:
+        # ValueError: a file that isn't UTF-8, like the unreadable and malformed cases.
+        unusable(str(exc), exc)
         return False
     named = _named_managed_catalog(existing)
     if catalog is None and named is None:
@@ -2264,12 +2266,20 @@ def _is_ucode_catalog_reference(value: object) -> bool:
     return isinstance(value, str) and Path(value).expanduser() == CODEX_MODEL_CATALOG_PATH
 
 
+def _is_desktop_relay_catalog_reference(value: object) -> bool:
+    """Whether ``model_catalog_json`` names the Desktop relay's catalog, which ug writes into
+    the developer's own ``config.toml`` for the app's relay launches."""
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and Path(value).expanduser() == _desktop_relay_catalog_path()
+    )
+
+
 def _is_ug_owned_catalog_reference(value: object) -> bool:
     """Whether ``model_catalog_json`` names a catalog ug itself wrote: the per-user static list
     or the Desktop relay's catalog, both in the developer's own ``config.toml``."""
-    if not isinstance(value, str) or not value:
-        return False
-    return Path(value).expanduser() in (CODEX_MODEL_CATALOG_PATH, _desktop_relay_catalog_path())
+    return _is_ucode_catalog_reference(value) or _is_desktop_relay_catalog_reference(value)
 
 
 def _catalog_supplied_below_launch(tool_args: list[str]) -> bool:
@@ -2279,13 +2289,18 @@ def _catalog_supplied_below_launch(tool_args: list[str]) -> bool:
     reference steps aside for each of them, so they keep the precedence Codex gives them.
 
     ug's own references don't count. The Desktop relay catalog in ``config.toml`` belongs to the
-    app's relay launches, not the CLI, and the machine-wide catalog ug names in the system
-    ``config.toml`` steps aside for the profile's list only while it holds the same models: a
-    stale machine catalog, left by a failed privileged write, must not strand the launch on the
-    old list."""
+    app's relay launches, not the CLI — and, since ``config.toml`` outranks the system
+    ``config.toml``, the launch keeps its ``-c`` whenever it is present. The machine-wide catalog
+    ug names in the system ``config.toml`` steps aside for the profile's list only while it holds
+    the same models: a stale machine catalog, left by a failed privileged write, must not strand
+    the launch on the old list."""
     user_value = read_toml_safe(user_mcp_config_path()).get("model_catalog_json")
     if user_value and not _is_ug_owned_catalog_reference(user_value):
         return True
+    if _is_desktop_relay_catalog_reference(user_value):
+        # The relay catalog would outrank the system config.toml, so dropping the `-c` would run
+        # the CLI on the Desktop relay's list; keep the `-c` and the static list wins.
+        return False
     system = codex_system_config_path()
     value = read_toml_safe(system).get("model_catalog_json") if system is not None else None
     if value:

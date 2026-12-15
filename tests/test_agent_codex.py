@@ -1401,6 +1401,30 @@ class TestCodexLaunch:
 
         assert f"model_catalog_json={json.dumps(str(app_catalog))}" in launches[0]
 
+    def test_desktop_relay_catalog_beats_the_machine_default_for_the_drop(
+        self, tmp_path, monkeypatch
+    ):
+        """The developer's config.toml outranks the system config.toml, so with the Desktop
+        relay catalog there AND a matching machine catalog in the system config.toml, dropping
+        the `-c` would run the CLI on the relay catalog; the `-c` must stay and win."""
+        launches, app_catalog = self._launch_with_static_catalog(tmp_path, monkeypatch)
+        relay_catalog = app_catalog.with_name("codex-model-catalog-desktop-relay.json")
+        codex.user_mcp_config_path().write_text(
+            f"model_catalog_json = {json.dumps(str(relay_catalog))}\n", encoding="utf-8"
+        )
+        machine_catalog = tmp_path / "etc-codex" / "ug-model-catalog.json"
+        machine_catalog.parent.mkdir()
+        machine_catalog.write_text(
+            json.dumps({"models": [{"slug": "gpt-5", "visibility": "list"}]}), encoding="utf-8"
+        )
+        (tmp_path / "etc-codex" / "config.toml").write_text(
+            f"model_catalog_json = {json.dumps(str(machine_catalog))}\n", encoding="utf-8"
+        )
+
+        codex.launch({"workspace": WS}, [], options=LaunchOptions())
+
+        assert f"model_catalog_json={json.dumps(str(app_catalog))}" in launches[0]
+
     @pytest.mark.parametrize("stale", [False, True], ids=["same-list", "stale-list"])
     def test_machine_catalog_steps_aside_only_for_the_same_list(self, tmp_path, monkeypatch, stale):
         """The system config.toml names ug's own machine catalog; the CLI's static `-c` steps
@@ -2605,6 +2629,46 @@ class TestCodexManagedConfig:
         system_path.write_text("not [ valid toml", encoding="utf-8")
 
         # A launch-triggered reconfigure never blocks on a broken admin file.
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        assert "Cannot safely update Codex system settings" in capsys.readouterr().err
+        assert read_toml_safe(config_path)["model_catalog_json"] == str(
+            codex.CODEX_MODEL_CATALOG_PATH
+        )
+
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        with pytest.raises(RuntimeError, match="Cannot safely update Codex system settings"):
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+    def test_symlinked_system_config_warns_only_outside_explicit_configure(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        config_path, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
+        system_path.parent.mkdir(parents=True, exist_ok=True)
+        system_path.symlink_to(tmp_path / "elsewhere.toml")
+
+        # A launch-triggered reconfigure never blocks on a symlinked admin file.
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        assert "Cannot safely update Codex system settings" in capsys.readouterr().err
+        assert read_toml_safe(config_path)["model_catalog_json"] == str(
+            codex.CODEX_MODEL_CATALOG_PATH
+        )
+
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        with pytest.raises(RuntimeError, match="Cannot safely update Codex system settings"):
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+    def test_non_utf8_system_config_warns_only_outside_explicit_configure(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        config_path, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
+        system_path.parent.mkdir(parents=True, exist_ok=True)
+        system_path.write_bytes(b"\xff\xfe not utf-8")
+
+        # A launch-triggered reconfigure never blocks on a file it cannot decode.
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
         assert "Cannot safely update Codex system settings" in capsys.readouterr().err
         assert read_toml_safe(config_path)["model_catalog_json"] == str(

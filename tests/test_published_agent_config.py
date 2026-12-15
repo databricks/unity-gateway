@@ -2999,6 +2999,37 @@ class TestWindowsPublishedAgentConfig:
         assert "could not be built locally" in output
         assert "`ug codex` still applies the list" in output
 
+    def test_windows_a_failed_later_build_removes_the_earlier_catalog(self, win_env, monkeypatch):
+        # The first run writes the machine catalog; a later run whose build fails must remove it
+        # rather than orphan it outside the marker.
+        _, program_data, _, _, _ = win_env
+        monkeypatch.setattr(
+            machine,
+            "prepare_codex_catalog",
+            lambda binary, names, **kw: {"models": [{"slug": name} for name in names]},
+        )
+        manifest = _manifest(
+            _raw_config(codex_config={"models": {"sources": ["system.ai.gpt-5-2"]}})
+        )
+        [first] = machine.plan_agents(manifest, WS, ["codex"], {}, None)
+        catalog = managed_files_mod.windows_codex_model_catalog_path()
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        catalog.write_text(first.files[catalog])
+        previous = {
+            "agents": {"codex": {"paths": [str(path) for path in machine._written_paths(first)]}}
+        }
+
+        def fail(binary, names, **kwargs):
+            raise RuntimeError("Codex isn't installed yet")
+
+        monkeypatch.setattr(machine, "prepare_codex_catalog", fail)
+        [second] = machine.plan_agents(manifest, WS, ["codex"], {}, previous)
+
+        assert second.files[catalog] is None
+        config = managed_files_mod.windows_codex_system_config_path()
+        assert "model_catalog_json" not in tomllib.loads(second.files[config])
+        assert any("could not be built locally" in w for w in second.warnings)
+
     def test_windows_codex_plan_writes_mcp_servers_to_system_config_toml(self, win_env):
         _, program_data, _, _, _ = win_env
         codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"

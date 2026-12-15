@@ -696,30 +696,34 @@ def _legacy_codex_lock_files(
     previous_paths: set[str],
     warnings: list[str],
     catalog_path: Path,
-    static: list[str] | None,
+    catalog_written: bool,
 ) -> dict[Path, str | None]:
     """Removals for the lock file an earlier Unity Gateway wrote, and a catalog no longer named.
 
     Removes only files ug wrote: this run's earlier managed run, or an earlier ``ug configure``.
+    The lock file is POSIX-only; Windows never has one.
     """
-    ours = str(CODEX_MANAGED_CONFIG_PATH) in previous_paths
-    legacy = _legacy_codex_doc()
     files: dict[Path, str | None] = {}
-    managed_text = read_managed_file(CODEX_MANAGED_CONFIG_PATH)
-    if managed_text is not None and (ours or legacy is not None):
-        files[CODEX_MANAGED_CONFIG_PATH] = None
-        warnings.append(
-            f"{'Would remove' if is_dry_run() else 'Removed'} {CODEX_MANAGED_CONFIG_PATH}, which "
-            "an earlier Unity Gateway wrote: its values would outrank every user's own settings, "
-            "so the model list now ships in the system config.toml instead."
-        )
-    elif managed_text is not None and static and _locks_model_catalog(managed_text):
-        warnings.append(
-            f"Codex's model list may not reach every user: {CODEX_MANAGED_CONFIG_PATH} wasn't "
-            "written by Unity Gateway and sets model_catalog_json, which outranks the system "
-            "config.toml this run writes. `ug codex` still applies the list."
-        )
-    if static:
+    ours = False
+    legacy = None
+    if managed_files.current_os() is not managed_files.OS.WINDOWS:
+        ours = str(CODEX_MANAGED_CONFIG_PATH) in previous_paths
+        legacy = _legacy_codex_doc()
+        managed_text = read_managed_file(CODEX_MANAGED_CONFIG_PATH)
+        if managed_text is not None and (ours or legacy is not None):
+            files[CODEX_MANAGED_CONFIG_PATH] = None
+            warnings.append(
+                f"{'Would remove' if is_dry_run() else 'Removed'} {CODEX_MANAGED_CONFIG_PATH}, "
+                "which an earlier Unity Gateway wrote: its values would outrank every user's own "
+                "settings, so the model list now ships in the system config.toml instead."
+            )
+        elif managed_text is not None and catalog_written and _locks_model_catalog(managed_text):
+            warnings.append(
+                f"Codex's model list may not reach every user: {CODEX_MANAGED_CONFIG_PATH} wasn't "
+                "written by Unity Gateway and sets model_catalog_json, which outranks the "
+                "system config.toml this run writes. `ug codex` still applies the list."
+            )
+    if catalog_written:
         return files
     named = legacy is not None and legacy.get("model_catalog_json") == str(catalog_path)
     if (str(catalog_path) in previous_paths or named) and read_managed_file(
@@ -901,7 +905,9 @@ def plan_agents(
                 (((previous_state or {}).get("agents") or {}).get("codex") or {}).get("paths") or []
             )
             plan.files.update(
-                _legacy_codex_lock_files(previous_paths, plan.warnings, machine_catalog, static)
+                _legacy_codex_lock_files(
+                    previous_paths, plan.warnings, machine_catalog, catalog_path is not None
+                )
             )
             version_warning = _codex_version_warning()
             if version_warning:
