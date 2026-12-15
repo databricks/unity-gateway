@@ -916,3 +916,73 @@ def test_relay_credential_reports_failed_claude_login(monkeypatch, tmp_path):
 
     with pytest.raises(desktop_auth.ClaudeDesktopAuthError, match="sign-in failed"):
         desktop_auth.get_claude_desktop_relay_credential(HOST, PROFILE, "/opt/claude/bin/claude")
+
+
+def _result_with_expiry(token: str, seconds_from_now: float) -> subprocess.CompletedProcess:
+    import datetime as dt
+
+    expiry = dt.datetime.now(dt.UTC) + dt.timedelta(seconds=seconds_from_now)
+    stdout = json.dumps(
+        {"access_token": token, "expiry": expiry.strftime("%Y-%m-%dT%H:%M:%S.%f") + "57Z"}
+    )
+    return subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
+
+
+def test_token_expiring_inside_desktop_cache_window_is_replaced(cli, monkeypatch, tmp_path):
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
+    replies = iter([_result_with_expiry("short-token", 400), _result_with_expiry("fresh", 3600)])
+    argvs = []
+
+    def run(argv, **kwargs):
+        argvs.append(argv)
+        return next(replies)
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "fresh"
+    assert len(argvs) == 2
+    assert "--force-refresh" not in argvs[0]
+    assert "--force-refresh" in argvs[1]
+
+
+def test_token_outliving_desktop_cache_window_is_not_refreshed(cli, monkeypatch, tmp_path):
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return _result_with_expiry("long-token", 3000)
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "long-token"
+    assert len(calls) == 1
+
+
+def test_network_failure_is_retried_once(cli, monkeypatch):
+    replies = iter([_result(1, stderr="dial tcp: connection refused"), _result(token="ok")])
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return next(replies)
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "ok"
+    assert len(calls) == 2
+
+
+def test_persistent_network_failure_stops_after_one_retry(cli, monkeypatch):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return _result(1, stderr="dial tcp: connection refused")
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    with pytest.raises(desktop_auth.ClaudeDesktopAuthError) as raised:
+        desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE)
+    assert raised.value.kind == "network"
+    assert len(calls) == 2

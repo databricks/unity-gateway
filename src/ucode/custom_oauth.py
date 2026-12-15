@@ -202,13 +202,16 @@ def get_custom_client_token(
     scopes: Sequence[str],
     profile: str | None = None,
     force_refresh: bool = False,
+    min_remaining_s: float = 0,
 ) -> str:
     """Fetch a custom-client token through the selected SDK or CLI backend."""
     config = create_custom_oauth_config(client_id, scopes, redirect_url)
     workspace = normalize_workspace_url(workspace)
     if custom_oauth_cli_enabled(config):
         profile = profile or _custom_cli_profile(workspace, config["client_id"])
-        return get_databricks_token(workspace, profile, force_refresh=force_refresh)
+        return get_databricks_token(
+            workspace, profile, force_refresh=force_refresh, min_remaining_s=min_remaining_s
+        )
     # `databricks.sdk` eagerly imports every service module (~0.7s); only the SDK backend needs it.
     from databricks.sdk import oauth
 

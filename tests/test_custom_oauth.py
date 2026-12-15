@@ -244,6 +244,7 @@ class TestCustomClientCommand:
             scopes=["offline_access", "catalog.catalogs:read"],
             profile="saved",
             force_refresh=True,
+            min_remaining_s=900,
         )
 
     @pytest.mark.parametrize(

@@ -3905,7 +3905,11 @@ class TestAuthTokenCommand:
         # or the consuming agent will treat the noise as part of the token.
         assert result.stdout == "tok-123\n"
         fetch.assert_called_once_with(
-            "https://ws", None, force_refresh=False, browser_login=browser_login
+            "https://ws",
+            None,
+            force_refresh=False,
+            browser_login=browser_login,
+            min_remaining_s=900.0,
         )
         assert dict(os.environ) == previous
 
@@ -3919,7 +3923,11 @@ class TestAuthTokenCommand:
             )
         assert result.exit_code == 0
         fetch.assert_called_once_with(
-            "https://override", "prod", force_refresh=False, browser_login=False
+            "https://override",
+            "prod",
+            force_refresh=False,
+            browser_login=False,
+            min_remaining_s=900.0,
         )
 
     def test_force_refresh_is_forwarded(self):
@@ -3929,7 +3937,9 @@ class TestAuthTokenCommand:
         ):
             result = runner.invoke(app, ["auth-token", "--force-refresh"])
         assert result.exit_code == 0
-        fetch.assert_called_once_with("https://ws", None, force_refresh=True, browser_login=False)
+        fetch.assert_called_once_with(
+            "https://ws", None, force_refresh=True, browser_login=False, min_remaining_s=900.0
+        )
 
     def test_errors_without_workspace(self):
         with patch("ucode.cli.load_state", return_value={}):

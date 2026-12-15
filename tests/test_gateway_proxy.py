@@ -1507,3 +1507,20 @@ class TestUpstreamConnectRetry:
         assert retries[0]["attempt"] == 1
         assert "private-detail" not in logged and "tok1" not in logged
         assert output.data.endswith(b"answer")
+
+
+def test_token_cache_uses_recorded_cli_expiry_for_opaque_tokens():
+    from ucode import token_expiry
+
+    token = "opaque-token-without-jwt-claims"
+    token_expiry.record(token, 100)
+    calls = []
+
+    def provider(force_refresh: bool) -> str:
+        calls.append(force_refresh)
+        return token
+
+    cache = gateway_proxy.TokenCache(provider)
+    cache.token_snapshot()
+    cache.token_snapshot()
+    assert len(calls) == 3

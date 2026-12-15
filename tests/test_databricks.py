@@ -8473,3 +8473,55 @@ def test_gateway_catalog_invalid_utf8_returns_failure(monkeypatch):
     models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
     assert models is None
     assert reason and "UTF-8" in reason
+
+
+class TestMinimumRemainingLifetime:
+    def test_token_below_minimum_lifetime_is_refetched_forced(self, monkeypatch):
+        from ucode import token_expiry
+
+        fetches = []
+
+        def fetch(workspace, profile, *, force_refresh, **_):
+            fetches.append(force_refresh)
+            token = "forced" if force_refresh else "cached"
+            token_expiry.record(token, 300 if not force_refresh else 3600)
+            return token
+
+        monkeypatch.setattr(db_mod, "_fetch_databricks_token", fetch)
+
+        token = db_mod.get_databricks_token("https://ws.example.com", "p", min_remaining_s=900)
+
+        assert token == "forced"
+        assert fetches == [False, True]
+
+    def test_token_with_enough_lifetime_is_not_refetched(self, monkeypatch):
+        from ucode import token_expiry
+
+        fetches = []
+
+        def fetch(workspace, profile, *, force_refresh, **_):
+            fetches.append(force_refresh)
+            token_expiry.record("long", 3000)
+            return "long"
+
+        monkeypatch.setattr(db_mod, "_fetch_databricks_token", fetch)
+
+        assert (
+            db_mod.get_databricks_token("https://ws.example.com", "p", min_remaining_s=900)
+            == "long"
+        )
+        assert fetches == [False]
+
+    def test_unknown_lifetime_is_accepted(self, monkeypatch):
+        fetches = []
+
+        def fetch(workspace, profile, *, force_refresh, **_):
+            fetches.append(force_refresh)
+            return "bearer-without-expiry"
+
+        monkeypatch.setattr(db_mod, "_fetch_databricks_token", fetch)
+
+        assert db_mod.get_databricks_token("https://ws.example.com", "p", min_remaining_s=900) == (
+            "bearer-without-expiry"
+        )
+        assert fetches == [False]

@@ -42,7 +42,7 @@ from urllib.parse import quote, urlencode, urlparse
 if TYPE_CHECKING:
     import httpx
 
-from ucode import metrics, tls
+from ucode import metrics, tls, token_expiry
 from ucode.codex_config import catalog_slugs
 from ucode.config_io import APP_DIR
 from ucode.constants import (
@@ -2051,6 +2051,7 @@ def _remember_token(
     _token_epoch: int | None = None,
     unreported_fetch_ms: float | None = None,
 ) -> None:
+    token_expiry.record(token, lifetime_s)
     ttl = (
         lifetime_s - _TOKEN_MEMO_EXPIRY_MARGIN_S
         if lifetime_s is not None
@@ -2509,6 +2510,7 @@ def get_databricks_token(
     *,
     force_refresh: bool = False,
     browser_login: bool = False,
+    min_remaining_s: float = 0,
 ) -> str:
     """Fetch the workspace's Databricks token, timing and reporting the fetch.
 
@@ -2518,7 +2520,7 @@ def get_databricks_token(
     own; the timed caller that reuses its token reports the fetch's duration as the
     launch's cache miss. Only the untimed path and
     :func:`fetch_databricks_token_without_reauth` skip the non-interactive re-auth."""
-    return _fetch_databricks_token(
+    token = _fetch_databricks_token(
         workspace,
         profile,
         force_refresh=force_refresh,
@@ -2526,6 +2528,23 @@ def get_databricks_token(
         allow_reauth=True,
         untimed=False,
     )
+    remaining = token_expiry.remaining_s(token)
+    if (
+        min_remaining_s
+        and not force_refresh
+        and remaining is not None
+        and remaining < min_remaining_s
+    ):
+        # A caller that caches the token for min_remaining_s needs one that outlives that cache.
+        token = _fetch_databricks_token(
+            workspace,
+            profile,
+            force_refresh=True,
+            browser_login=browser_login,
+            allow_reauth=True,
+            untimed=False,
+        )
+    return token
 
 
 def _extract_apps_payload(payload: object) -> list[dict]:

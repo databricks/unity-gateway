@@ -243,6 +243,7 @@ from ucode.smart_routing.session_env import (
     set_session_environment,
 )
 from ucode.state import (
+    AUTH_REFRESH_INTERVAL_MS,
     MANAGED_OVERLAY_KEY,
     SELF_MANAGED_AGENTS_KEY,
     add_self_managed_agent,
@@ -3666,10 +3667,15 @@ def auth_token_cmd(
                 scopes=scopes.split(","),
                 profile=profile,
                 force_refresh=force_refresh,
+                min_remaining_s=AUTH_REFRESH_INTERVAL_MS / 1000,
             )
         else:
             token = get_databricks_token(
-                workspace, profile, force_refresh=force_refresh, browser_login=browser_login
+                workspace,
+                profile,
+                force_refresh=force_refresh,
+                browser_login=browser_login,
+                min_remaining_s=AUTH_REFRESH_INTERVAL_MS / 1000,
             )
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)

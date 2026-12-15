@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import time
 import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -129,7 +131,22 @@ def _profile_args(profile: str | None) -> list[str]:
     return ["--profile", profile] if profile else []
 
 
-def _read_token(result: subprocess.CompletedProcess[str]) -> str:
+_ISO_FRACTION = re.compile(r"(\.\d{6})\d+")
+
+
+def _expiry_epoch(payload: dict) -> float | None:
+    """The CLI's absolute ``expiry`` (RFC 3339, nanoseconds allowed) as epoch seconds."""
+    raw = payload.get("expiry")
+    if not isinstance(raw, str):
+        return None
+    normalized = _ISO_FRACTION.sub(r"\1", raw.replace("Z", "+00:00"))
+    try:
+        return datetime.fromisoformat(normalized).timestamp()
+    except ValueError:
+        return None
+
+
+def _read_token(result: subprocess.CompletedProcess[str]) -> tuple[str, float | None]:
     stdout = _as_text(result.stdout)
     if result.returncode != 0:
         raise ClaudeDesktopAuthError(
@@ -149,7 +166,7 @@ def _read_token(result: subprocess.CompletedProcess[str]) -> str:
     token = raw_token.strip()
     if not token or any(character.isspace() or ord(character) < 0x20 for character in token):
         raise ClaudeDesktopAuthError()
-    return token
+    return token, _expiry_epoch(payload)
 
 
 def _fetch_token(
@@ -159,7 +176,7 @@ def _fetch_token(
     *,
     force_refresh: bool,
     timeout: float,
-) -> str:
+) -> tuple[str, float | None]:
     command = [
         cli_path,
         "auth",
@@ -254,6 +271,45 @@ def _remaining_budget(deadline: float, requested: float) -> float:
     return min(requested, remaining)
 
 
+def _fetch_usable_token(
+    cli_path: str,
+    host: str,
+    profile: str | None,
+    *,
+    force_refresh: bool,
+    deadline: float,
+) -> str:
+    """A token that outlives Desktop's helper cache. Desktop reuses one answer for
+    CLAUDE_DESKTOP_AUTH_TTL_SECONDS, and the CLI's cached token may have only minutes left, so a
+    short-lived token is replaced under the auth lock. One retry covers a network failure."""
+    for attempt in range(2):
+        try:
+            token, expires_at = _fetch_token(
+                cli_path,
+                host,
+                profile,
+                force_refresh=force_refresh,
+                timeout=_remaining_budget(deadline, _TOKEN_TIMEOUT_SECONDS),
+            )
+            break
+        except ClaudeDesktopAuthError as exc:
+            if exc.kind != "network" or attempt == 1:
+                raise
+    if force_refresh or expires_at is None:
+        return token
+    if expires_at - time.time() >= CLAUDE_DESKTOP_AUTH_TTL_SECONDS:
+        return token
+    with _auth_lock(deadline):
+        token, _ = _fetch_token(
+            cli_path,
+            host,
+            profile,
+            force_refresh=True,
+            timeout=_remaining_budget(deadline, _TOKEN_TIMEOUT_SECONDS),
+        )
+    return token
+
+
 def get_claude_desktop_databricks_token(
     host: str,
     profile: str | None = None,
@@ -287,12 +343,8 @@ def get_claude_desktop_databricks_token(
         )
     deadline = time.monotonic() + _HELPER_BUDGET_SECONDS
     try:
-        return _fetch_token(
-            cli_path,
-            host,
-            profile,
-            force_refresh=force_refresh,
-            timeout=_remaining_budget(deadline, _TOKEN_TIMEOUT_SECONDS),
+        return _fetch_usable_token(
+            cli_path, host, profile, force_refresh=force_refresh, deadline=deadline
         )
     except ClaudeDesktopAuthError as exc:
         if exc.kind != "auth" or not _interactive_context():
@@ -307,7 +359,7 @@ def get_claude_desktop_databricks_token(
                 profile,
                 force_refresh=force_refresh,
                 timeout=_remaining_budget(deadline, _TOKEN_TIMEOUT_SECONDS),
-            )
+            )[0]
         except ClaudeDesktopAuthError as exc:
             if exc.kind != "auth":
                 raise
@@ -325,7 +377,7 @@ def get_claude_desktop_databricks_token(
                 profile,
                 force_refresh=force_refresh,
                 timeout=_remaining_budget(deadline, _TOKEN_TIMEOUT_SECONDS),
-            )
+            )[0]
         except ClaudeDesktopAuthError as exc:
             if exc.kind != "auth":
                 raise

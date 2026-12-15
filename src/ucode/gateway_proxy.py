@@ -45,7 +45,7 @@ from urllib.parse import unquote
 
 import httpx
 
-from ucode import metrics
+from ucode import metrics, token_expiry
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX
 from ucode.env import env_bool
 from ucode.workspace import workspace_headers
@@ -182,7 +182,7 @@ class TokenCache:
     def _refresh(self, *, force: bool) -> None:
         """Mint a token and record its expiry."""
         token = self._token_provider(force)
-        expiry = _jwt_exp(token) or (time.time() + _DEFAULT_TTL_S)
+        expiry = _jwt_exp(token) or token_expiry.expires_at(token) or (time.time() + _DEFAULT_TTL_S)
         with self._state_lock:
             # A non-forced lookup may only return the same rejected cached token.
             if force or token != self._token:

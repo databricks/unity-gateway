@@ -108,7 +108,7 @@ def test_signs_in_through_the_databricks_cli_like_its_launch(tmp_path, monkeypat
     cli_logins = []
     authorizations = []
 
-    def databricks_cli_token(workspace, profile, *, force_refresh):
+    def databricks_cli_token(workspace, profile, *, force_refresh, min_remaining_s=0):
         cli_logins.append((profile, force_refresh))
         return "cli-token"
 
