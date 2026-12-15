@@ -929,7 +929,8 @@ The Claude mod entry point has separate native component checks in
 TypeScript event-forwarding and launch-option tests in a dedicated CI job. The
 existing Claude skill-toggle journeys check the live recipe payload field (launch recipe at launch and after off/on, DISABLED after off).
 See the [routing-off feedback coverage](../README.md#routing-off-feedback) for native
-component checks, including invalid control replies, and their limits. Collection controls and exemptions
+component checks, including opt-outs, failed toggles and invalid control replies, and their limits.
+Collection controls and exemptions
 are defined in the [routing-off feedback rules](../../README.md#routing-off-feedback).
 The Auto form component scenario installs the bundled Smart Router skill and checks the
 command's `/model` guidance before completing manual selection; command errors fail with their

@@ -619,34 +619,24 @@ def test_manual_feedback_rejects_malformed_notes(answer):
         asyncio.run(collect_feedback(AsyncMock(return_value=answer)))
 
 
-def test_native_boolean_opt_out_prevents_collection(inline_feedback, monkeypatch):
-    controls, run, popen, _ = inline_feedback
-    monkeypatch.setenv("ISAAC_FEEDBACK_SAMPLING_DISABLED", " TRUE ")
-    router = CodexSmartRouter(controls)
-    router.threads[SESSION_ID] = ThreadOwnership.ROOT
-    native_call(router, "off")
-    assert not session_env.session_routing_enabled(controls)
-    run.assert_not_called()
-    popen.assert_not_called()
-
-
 @pytest.mark.parametrize(
-    "flag,mode,skip,disabled",
+    "flag,mode,skip,disabled,capture_expected",
     [
-        ("0", "direct", "0", "0"),
-        ("1", "omni", "0", "0"),
-        ("0", "omni", "0", "0"),
-        ("1", "direct", "1", "0"),
-        ("1", "direct", "0", "1"),
-        ("1", "omni", "1", "1"),
+        ("0", "direct", "0", "0", False),
+        ("1", "omni", "0", "0", True),
+        ("0", "omni", "0", "0", False),
+        ("1", "direct", "1", "0", True),
+        ("1", "direct", "0", "1", False),
+        ("1", "omni", "1", "1", False),
+        ("1", "direct", "0", " TRUE ", False),
     ],
 )
 def test_native_prompt_exemptions_preserve_collection_permissions(
-    inline_feedback, monkeypatch, flag, mode, skip, disabled
+    inline_feedback, monkeypatch, flag, mode, skip, disabled, capture_expected
 ):
     import asyncio
 
-    controls, run, _, calls = inline_feedback
+    controls, run, popen, calls = inline_feedback
     monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", flag)
     monkeypatch.setenv("ISAAC_LAUNCH_MODE", mode)
     monkeypatch.setenv("SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING", skip)
@@ -668,6 +658,8 @@ def test_native_prompt_exemptions_preserve_collection_permissions(
     assert not router.pending_feedback
     assert not router.uploads
     run.assert_not_called()
+    if not capture_expected:
+        popen.assert_not_called()
     stages_by_id: dict[str, list[str]] = {}
     for args, options in calls:
         assert "--automatic-observation" in args
@@ -675,7 +667,7 @@ def test_native_prompt_exemptions_preserve_collection_permissions(
         assert payload["session_id"] == SESSION_ID
         stages_by_id.setdefault(payload["feedback_id"], []).append(payload["stage"])
     expected = [["prepare", "commit"], ["prepare", "commit"]]
-    assert list(stages_by_id.values()) == (expected if flag == "1" and disabled != "1" else [])
+    assert list(stages_by_id.values()) == (expected if capture_expected else [])
 
 
 # A fixed id keeps collection identical across pytest-xdist workers.
@@ -889,6 +881,7 @@ def test_native_toggle_failure_does_not_commit_feedback_or_request_approval(
         )
     )
     assert not response["success"]
+    assert "approval" not in response["contentItems"][0]["text"].lower()
     assert session_env.session_routing_enabled(controls)
     popen.assert_called_once()
     assert json.loads(calls[0][1]["input"])["stage"] == "prepare"

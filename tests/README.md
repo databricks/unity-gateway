@@ -1069,6 +1069,8 @@ An invalid control acknowledgement must produce a visible warning while leaving
 routing off and capture unconfirmed. `native_claude/test_mod.py` also exercises
 the real Python control writer. `test_smart_router_feedback.py` and
 `test_codex_metadata.py` cover Codex's automatic handoff and retained manual feedback.
+Codex permission cases require no collector dispatch for textual opt-outs; failed
+toggles leave routing on without requesting approval.
 These component checks do not establish receiving-side acceptance; see the
 [live acceptance checks](integration/README.md).
 
