@@ -87,6 +87,7 @@ from ucode.managed_files import (
     ManagedFileWriteUnavailable,
     SettingsPassthrough,
     apply_settings_passthrough,
+    codex_model_catalog_path,
     codex_system_config_path,
     current_os,
     explicit_managed_writes,
@@ -1649,7 +1650,7 @@ def _managed_catalog_path() -> Path | None:
     """ug's root-owned model catalog beside the machine-wide ``config.toml`` that names it; None
     where the platform has no machine-wide config.toml."""
     path = codex_system_config_path()
-    return path.parent / MANAGED_MODEL_CATALOG_NAME if path is not None else None
+    return codex_model_catalog_path(path) if path is not None else None
 
 
 def _named_managed_catalog(doc: dict) -> Path | None:
@@ -1669,8 +1670,8 @@ def _remove_managed_catalog() -> None:
             text = read_managed_file(path) if path is not None else None
             if text is not None and _named_managed_catalog(_parse_managed_config(text)):
                 return
-        except RuntimeError:
-            return  # An unreadable config file may still name it.
+        except (RuntimeError, ValueError):
+            return  # An unreadable or non-UTF-8 config file may still name it.
     try:
         reconcile_privileged_files({catalog_path: None}, display="Codex")
     except (OSError, CalledProcessError, ManagedFileWriteUnavailable) as exc:

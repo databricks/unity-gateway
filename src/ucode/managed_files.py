@@ -481,11 +481,6 @@ def windows_codex_system_config_path() -> Path:
     return system_cross_os.windows_program_data_dir() / "OpenAI" / "Codex" / "config.toml"
 
 
-def windows_codex_model_catalog_path() -> Path:
-    """ug's machine-wide Codex model catalog beside the Windows system ``config.toml``."""
-    return windows_codex_system_config_path().with_name(CODEX_MODEL_CATALOG_NAME)
-
-
 def codex_system_config_path() -> Path | None:
     """Codex's machine-wide ``config.toml`` path on the current OS, if supported."""
     os_kind = current_os()
@@ -494,6 +489,17 @@ def codex_system_config_path() -> Path | None:
     if os_kind is OS.WINDOWS:
         return windows_codex_system_config_path()
     return None
+
+
+def codex_model_catalog_path(system_config: Path | None = None) -> Path | None:
+    """ug's machine-wide Codex model catalog beside the system ``config.toml`` that names it."""
+    path = codex_system_config_path() if system_config is None else system_config
+    return path.with_name(CODEX_MODEL_CATALOG_NAME) if path is not None else None
+
+
+def windows_codex_model_catalog_path() -> Path:
+    """ug's machine-wide Codex model catalog beside the Windows system ``config.toml``."""
+    return windows_codex_system_config_path().with_name(CODEX_MODEL_CATALOG_NAME)
 
 
 def read_managed_file(path: Path) -> str | None:

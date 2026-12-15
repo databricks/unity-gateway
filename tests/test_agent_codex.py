@@ -2817,6 +2817,13 @@ class TestCodexManagedConfig:
         assert read_toml_safe(config_path)["model_catalog_json"] == str(
             codex.CODEX_MODEL_CATALOG_PATH
         )
+        assert read_toml_safe(system_path) == {}
+
+        # Reverting with a non-UTF-8 system config does not crash in _remove_managed_catalog.
+        catalog_path = self._managed_catalog(managed_path)
+        catalog_path.write_text(json.dumps(self.CATALOG), encoding="utf-8")
+        codex._remove_managed_catalog()
+        assert catalog_path.exists()
 
         monkeypatch.setattr(codex, "_explicit_configure", True)
         with pytest.raises(RuntimeError, match="Cannot safely update Codex system settings"):
@@ -3038,6 +3045,7 @@ class TestCodexManagedConfig:
         _, managed_path = self._patch(tmp_path, monkeypatch)
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
         system_path = self._system_config_path(managed_path)
+        monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.LINUX)
         monkeypatch.setattr(managed_files, "CODEX_SYSTEM_CONFIG_PATH", system_path)
         monkeypatch.setattr(
             managed_files,

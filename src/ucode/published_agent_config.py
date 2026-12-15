@@ -87,10 +87,11 @@ def codex_machine_catalog_path() -> Path:
     Codex reads that file as its overridable machine default, so a developer's own
     ``~/.codex/config.toml`` or ``-c model_catalog_json=...`` still overrides the catalog.
     """
-    # codex_system_config_path() switches OS for us; the POSIX fallback covers an unsupported
+    # codex_model_catalog_path() switches OS for us; the POSIX fallback covers an unsupported
     # one, where the managed run still writes the POSIX paths.
-    system_path = managed_files.codex_system_config_path() or managed_files.CODEX_SYSTEM_CONFIG_PATH
-    return system_path.parent / managed_files.CODEX_MODEL_CATALOG_NAME
+    return managed_files.codex_model_catalog_path() or (
+        managed_files.CODEX_SYSTEM_CONFIG_PATH.with_name(managed_files.CODEX_MODEL_CATALOG_NAME)
+    )
 
 
 CODEX_FILE_HEADER = (
@@ -595,6 +596,8 @@ def reconcile_codex_native_config(
         documents[0].pop("model_provider", None)
         documents[1]["model_provider"] = codex_agent.CODEX_MODEL_PROVIDER_NAME
     paths = (managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH, managed_files.CODEX_SYSTEM_CONFIG_PATH)
+    catalog_path = managed_files.codex_model_catalog_path()
+    catalog_companion = ("model_catalog_json", catalog_path) if catalog_path is not None else None
     wrote = False
     with managed_files.managed_write_session():
         files = list(zip(CODEX_NATIVE_FILE_TOOLS, paths, documents, strict=True))
@@ -625,17 +628,13 @@ def reconcile_codex_native_config(
                 and snapshots.original_before_ug is None
                 and snapshots.last_applied_by_ug is not None
             ):
+                companion = catalog_companion if tool == CODEX_NATIVE_CONFIG_TOOL else None
                 managed_files.revert_managed_file(
                     tool,
                     display="Codex",
                     parser=codex_agent._parse_managed_config,
                     dumper=tomlkit.dumps,
-                    companion_reference=(
-                        ("model_catalog_json", catalog_path)
-                        if tool == CODEX_NATIVE_CONFIG_TOOL
-                        and (catalog_path := codex_agent._managed_catalog_path()) is not None
-                        else None
-                    ),
+                    companion_reference=companion,
                 )
                 continue
             outcome = managed_files._reconcile_managed_file(
