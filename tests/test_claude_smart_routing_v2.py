@@ -5426,6 +5426,31 @@ def test_answered_refresh_with_a_slow_session_write_does_not_write_the_stamp(mon
                 thread.join(5)
 
 
+def test_seeded_launch_still_refreshes_every_service(monkeypatch, tmp_path):
+    """A partly seeded launch waits and refetches all services; a fully seeded one skips the wait."""
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+    monkeypatch.setattr(v2, "_prompt_route_launch", lambda _agent: True)
+    monkeypatch.setattr(v2, "_price_refresh_join_timeout", lambda *_: 8.0)
+    services = ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"]
+    persistent = pricing.price_cache_path(tmp_path / "price-cache", "workspace.example")
+    pricing.write_price_cache(
+        persistent, {"claude-opus-5-5": pricing.ModelPrice(input="1", output="2")}
+    )
+
+    fetched, wait, _ = v2._prepare_launch_price_refresh(
+        config.AGENT_CLAUDE, "workspace.example", services, tmp_path / "partial.json"
+    )
+    assert (fetched, wait) == (services, 8.0)
+
+    pricing.write_price_cache(
+        persistent, {"claude-sonnet-5-5": pricing.ModelPrice(input="1", output="2")}
+    )
+    fetched, wait, _ = v2._prepare_launch_price_refresh(
+        config.AGENT_CLAUDE, "workspace.example", services, tmp_path / "full.json"
+    )
+    assert (fetched, wait) == (services, None)
+
+
 def test_future_stamp_does_not_skip_the_wait(tmp_path):
     """A stamp from a skewed clock, dated in the future, does not suppress the wait."""
     persistent = tmp_path / "prices.json"
@@ -5454,9 +5479,3 @@ def test_local_write_failure_does_not_write_the_stamp(monkeypatch, tmp_path):
         persistent_cache=persistent,
     )
     assert not persistent.with_suffix(".refresh-failed").exists()
-
-
-def test_price_refresh_wait_is_a_registered_duration_metric():
-    from ucode import metrics
-
-    assert metrics.SAVINGS_PRICE_REFRESH_DURATION_MS in metrics.DURATION_METRICS

@@ -625,8 +625,8 @@ def _prepare_launch_price_refresh(
 
     Returns the services to fetch, the bounded wait (None for no wait) and the
     workspace's persistent cache (None outside the prompt-route revision). A
-    warm workspace seeds the launch's cache first, so the refresh fetches only
-    the rates it still lacks and its newer rates are never overwritten.
+    warm workspace seeds the launch's cache first, so its newer rates are never
+    overwritten and a fully seeded launch skips the wait.
     """
     if not _prompt_route_launch(agent):
         return services, None, None
@@ -638,11 +638,9 @@ def _prepare_launch_price_refresh(
         join_timeout = APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
     if join_timeout is not None:
         cached = pricing.read_price_cache_keys(price_cache)
-        missing = [service for service in services if pricing.model_key(service) not in cached]
-        if missing:
-            services = missing
-        else:
-            # The seed covers every service, so the refresh runs without a wait.
+        # The refresh still fetches every service, so seeded rates stay fresh;
+        # a seed that covers them all means the launch need not wait.
+        if all(pricing.model_key(service) in cached for service in services):
             join_timeout = None
     return services, join_timeout, persistent
 
