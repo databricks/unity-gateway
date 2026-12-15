@@ -1000,6 +1000,7 @@ Launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
 or `ug claude`.
 
+
 A preset owns the flag at launch, so opting back out means launching the preset
 without the revision — `subagent_orch_savings_v0_blind_subagent_model`. With no
 version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on unless

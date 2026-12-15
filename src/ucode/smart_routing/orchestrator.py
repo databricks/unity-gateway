@@ -1440,7 +1440,7 @@ def _mark_session(payload: dict, flag: str) -> bool:
     return True
 
 
-def prompt_route_active(agent: str) -> bool:
+def prompt_route_active(agent: str, *, environment: dict | None = None) -> bool:
     """Whether this session's prompts get the prompt-time routing decision.
 
     A routed session with the orchestrator on makes the prompt-time router call
@@ -1453,10 +1453,11 @@ def prompt_route_active(agent: str) -> bool:
     """
     from ucode.smart_routing.config import first_prompt_routing_enabled
 
-    try:
-        environment = effective_environment(agent=agent)
-    except (OSError, RuntimeError, UnicodeError, ValueError):
-        return False
+    if environment is None:
+        try:
+            environment = effective_environment(agent=agent)
+        except (OSError, RuntimeError, UnicodeError, ValueError):
+            return False
     if environment.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) != "1":
         return False
     from ucode.smart_routing import v2
@@ -1703,7 +1704,11 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             return None
     if synthetic_prompt(payload):
         return None
-    if not prompt_route_active(agent):
+    try:
+        environment = effective_environment(agent=agent)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        environment = None
+    if not prompt_route_active(agent, environment=environment):
         if agent == AGENT_CODEX and enabled(agent=agent):
             # A subagent-only session runs the orchestrator without routing its
             # root's prompt: no router call, no claim, no pinned pick. The root
@@ -1717,14 +1722,9 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
         # Claude root — this prompt never routes and makes no router call here;
         # the orchestrator hook supplies the standing context instead.
         return None
-    # The revision's native verdict honors an explicit spawn request; read the
-    # flag once here and pass it down, so no output re-reads the controls.
-    try:
-        prompt_route_revision = (
-            effective_environment(agent=agent).get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
-        )
-    except (OSError, RuntimeError, UnicodeError, ValueError):
-        prompt_route_revision = False
+    # The revision's native verdict honors an explicit spawn request; the same
+    # single controls read the gate used feeds it.
+    prompt_route_revision = (environment or {}).get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
     try:
         if not prompt_route_claim(payload):
             # A duplicate hook for a prompt that is already being routed.

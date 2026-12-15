@@ -5005,13 +5005,16 @@ def test_override_smart_routing_clears_the_revision_flag(monkeypatch):
     A routing-off launch leaves no revision flag behind in the environment,
     so a session that later turns routing back on starts from a clean flag.
     """
-    monkeypatch.setenv(
-        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
-        config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
-    )
-    source = {config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.DEFAULT_ENABLED_VERSION}
-    monkeypatch.setattr(config, "_RESTORE_KEYS", tuple(config._RESTORE_KEYS))
+    # The flag starts on — the revision resolves it to "1" — so the clear is
+    # what turns it off; reverting the clear leaves "1" and fails the test.
+    source = {
+        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR: (
+            config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1
+        )
+    }
     previous = v2.override_smart_routing(False, source, agent=config.AGENT_CLAUDE)
+    assert source["ENABLE_SMART_ROUTER_PROMPT_ROUTE"] == "1"  # materialized first
+    v2.override_smart_routing(False, source, agent=config.AGENT_CLAUDE)
     assert source["ENABLE_SMART_ROUTER_PROMPT_ROUTE"] == "0"
     v2.restore_smart_routing_env(previous, source)
     # The caller's source never carried the flag, so the restore removes it.
