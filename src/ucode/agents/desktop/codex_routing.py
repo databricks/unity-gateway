@@ -23,7 +23,7 @@ import tomlkit
 
 from ucode import config_io, managed_config, workspace
 from ucode.codex_config import ModelVisibility, catalog_slugs, codex_managed_config_path
-from ucode.constants import SMART_ROUTER_RECIPE_HEADER, SMART_ROUTING_ENV_KEYS
+from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import build_tool_base_url
 from ucode.managed_files import codex_system_config_path, machine_wide_only
@@ -31,13 +31,8 @@ from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_loc
 from ucode.os_compatibility.system_cross_os import windows_system32_dir
 from ucode.skills import SMART_ROUTER_SKILL, install_skill
 from ucode.smart_routing.codex_hooks import routing_models
-from ucode.smart_routing.codex_metadata import stamp_spawn
 from ucode.smart_routing.codex_routing import codex_model_id, route_pre_tool_use
-from ucode.smart_routing.routing import (
-    configured_router_name,
-    explicit_spawn_model,
-    spawn_assignment,
-)
+from ucode.smart_routing.routing import explicit_spawn_model, spawn_assignment
 from ucode.smart_routing.session_env import session_routing_enabled, set_session_environment
 from ucode.ui import print_warning
 
@@ -208,15 +203,6 @@ def _configuration(state: dict) -> dict:
         raise RuntimeError(
             "Run ug configure --agents codex for the selected gateway workspace first."
         )
-    provider = settings["model_providers"]["Databricks"]
-    for name in ("http_headers", "env_http_headers"):
-        headers = provider.get(name, {})
-        if isinstance(headers, Mapping) and any(
-            str(key).casefold() == SMART_ROUTER_RECIPE_HEADER.casefold() for key in headers
-        ):
-            raise RuntimeError(
-                "Remove the static Smart Router recipe header before enabling Desktop routing."
-            )
     features = settings.get("features", {})
     if not isinstance(features, dict) or features.get("hooks") is False:
         raise RuntimeError("Native hooks are disabled. Enable hooks in Codex before routing.")
@@ -255,13 +241,7 @@ def _configuration(state: dict) -> dict:
         )
     selected = {
         key: settings.get(key)
-        for key in (
-            "model_provider",
-            "model_providers",
-            "model_catalog_json",
-            "features",
-            "responses_api_metadata",
-        )
+        for key in ("model_provider", "model_providers", "model_catalog_json", "features")
     }
     policy = managed_config.load_managed_state(workspace.state_workspace_key(state))
     digest = hashlib.sha256(
@@ -276,42 +256,8 @@ def _configuration(state: dict) -> dict:
         "models": models,
         "native_models": native,
         "tools": list(_spawn_tool_names(settings)),
-        "router_name": configured_router_name(),
         "digest": digest,
     }
-
-
-def _write_recipe(home: Path, recipe: str) -> None:
-    path = home / "config.toml"
-    original = _read_bytes(path)
-    try:
-        doc = tomlkit.parse(original.decode("utf-8-sig") if original else "")
-    except (UnicodeError, ValueError) as exc:
-        raise RuntimeError("Cannot read native Codex config.") from exc
-    metadata = doc.setdefault("responses_api_metadata", tomlkit.table())
-    if not isinstance(metadata, dict):
-        raise RuntimeError("Invalid Codex response metadata configuration.")
-    metadata["smart_router_recipe_name"] = recipe
-    if _read_bytes(path) != original:
-        raise RuntimeError("Codex config changed during setup; retry.")
-    config_io.write_toml_file(path, doc)
-
-
-def _remove_recipe(home: Path, recipe: str) -> None:
-    path = home / "config.toml"
-    original = _read_bytes(path)
-    if original is None:
-        return
-    doc = tomlkit.parse(original.decode("utf-8-sig"))
-    metadata = doc.get("responses_api_metadata")
-    if not isinstance(metadata, dict) or metadata.get("smart_router_recipe_name") != recipe:
-        return
-    del metadata["smart_router_recipe_name"]
-    if not metadata:
-        del doc["responses_api_metadata"]
-    if _read_bytes(path) != original:
-        raise RuntimeError("Codex config changed during cleanup; retry.")
-    config_io.write_toml_file(path, doc)
 
 
 def _hook_group(binding: dict) -> dict:
@@ -417,7 +363,7 @@ def _binding_configuration(configuration: dict) -> dict:
 def configure(state: dict) -> None:
     if config_io.is_dry_run() or machine_wide_only():
         return
-    _configuration(state)
+    configuration = _binding_configuration(_configuration(state))
     with _locked():
         document, before = _read_hooks()
         groups = _groups(document)
@@ -438,43 +384,24 @@ def configure(state: dict) -> None:
         python_path = home / "ug-smart-router-python"
         if python_path.is_symlink():
             raise RuntimeError("Desktop Smart Router interpreter path cannot be a symlink.")
-        recipe = configured_router_name()
-        metadata = _native_config(home).get("responses_api_metadata", {})
-        if not isinstance(metadata, dict) or "smart_router_state" in metadata:
-            raise RuntimeError("Remove the static Smart Router state from Codex configuration.")
-        existing_recipe = metadata.get("smart_router_recipe_name")
-        if existing_recipe is not None and existing_recipe != recipe:
-            raise RuntimeError("Codex already has a different Smart Router recipe configured.")
-        owned_recipe = bool(previous and previous.get("owned_recipe") == recipe)
-        added_recipe = existing_recipe is None
-        if added_recipe:
-            _write_recipe(home, recipe)
-            owned_recipe = True
-        try:
-            configuration = _binding_configuration(_configuration(state))
-            install_skill(SMART_ROUTER_SKILL, "codex", destination_root=home / "skills")
-            python_path.write_text(os.path.abspath(sys.executable), encoding="utf-8")
-            if (
-                previous
-                and previous.get("python") == os.path.abspath(sys.executable)
-                and all(previous.get(key) == value for key, value in configuration.items())
-            ):
-                return
-            binding = {
-                **configuration,
-                "python": os.path.abspath(sys.executable),
-                "enabled_since": time.time(),
-                "owned_recipe": recipe if owned_recipe else None,
-            }
-            document.setdefault("hooks", {})["PreToolUse"] = [
-                *[group for group in groups if group not in marked],
-                _hook_group(binding),
-            ]
-            _write_hooks(document, before)
-        except Exception:
-            if added_recipe:
-                _remove_recipe(home, recipe)
-            raise
+        install_skill(SMART_ROUTER_SKILL, "codex", destination_root=home / "skills")
+        python_path.write_text(os.path.abspath(sys.executable), encoding="utf-8")
+        if (
+            previous
+            and previous.get("python") == os.path.abspath(sys.executable)
+            and all(previous.get(key) == value for key, value in configuration.items())
+        ):
+            return
+        binding = {
+            **configuration,
+            "python": os.path.abspath(sys.executable),
+            "enabled_since": time.time(),
+        }
+        document.setdefault("hooks", {})["PreToolUse"] = [
+            *[group for group in groups if group not in marked],
+            _hook_group(binding),
+        ]
+        _write_hooks(document, before)
 
 
 def _session_controls(session_id: str) -> Path:
@@ -533,7 +460,6 @@ def remove() -> bool:
             print_warning(f"Codex hooks were preserved: {exc} Remove any UG handler manually.")
             return False
         groups = _groups(document)
-        owned = [_owned_binding(group) for group in groups if isinstance(group, dict)]
         kept = [
             group
             for group in groups
@@ -547,14 +473,6 @@ def remove() -> bool:
             return False
         document["hooks"]["PreToolUse"] = kept
         _write_hooks(document, before)
-        for binding in owned:
-            if binding and binding.get("owned_recipe"):
-                try:
-                    _remove_recipe(hooks_path().parent, binding["owned_recipe"])
-                except (OSError, RuntimeError, UnicodeError, ValueError) as exc:
-                    print_warning(
-                        f"Codex recipe was preserved: {exc} Remove it manually if needed."
-                    )
         return True
 
 
@@ -659,20 +577,20 @@ def route_hook(
             return None
         enabled = session_enabled(payload.get("session_id"))
         if not enabled:
-            return stamp_spawn(payload, enabled=False)
+            return None
         if (
             not isinstance(tool_input.get("message"), str)
             or spawn_assignment(tool_input) is None
             or explicit_spawn_model(tool_input.get("model")) is not None
         ):
-            return stamp_spawn(payload, enabled=True)
+            return None
         native = current["native_models"]
         host = configuration["workspace"]
         if configuration.get("workspace_id"):
             workspace.pin(host, configuration["workspace_id"])
         token = token_loader(host, configuration["profile"], configuration["use_pat"])
         if not token:
-            return stamp_spawn(payload, enabled=True)
+            return None
         output = route_pre_tool_use(
             payload,
             workspace=host,
@@ -688,8 +606,7 @@ def route_hook(
         )
         if current_configuration() != current:
             return None
-        enabled = session_enabled(payload.get("session_id"))
-        return stamp_spawn(payload, enabled=enabled, output=output if enabled else None)
+        return output if session_enabled(payload.get("session_id")) else None
     except Exception as exc:
         logging.getLogger(__name__).debug(
             "Codex Desktop routing failed (%s); preserving native delegation", type(exc).__name__

@@ -3,4 +3,4 @@
 - kind: change detector
 - PR: #2416
 
-The test compared TOML bytes after enabling and removing the recipe. The parser preserves the original settings but may leave a blank line. Compare the settings and retain the exact catalog check.
+The test compared TOML bytes after enabling and removing a recipe. That shared-config change was subsequently removed; the exact preservation assertion is restored.

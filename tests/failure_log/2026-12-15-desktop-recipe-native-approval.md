@@ -3,4 +3,4 @@
 - kind: change detector
 - PR: #2416
 
-Enabling now adds the recipe to native configuration. Check that field explicitly and verify every original setting, including trust, remains unchanged.
+Enabling temporarily added a recipe to native configuration. That shared-config change was subsequently removed; the exact preservation assertion is restored.

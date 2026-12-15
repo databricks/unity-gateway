@@ -155,10 +155,7 @@ def test_on_off_preserve_all_configuration_and_other_hooks(device):
     assert command("off").exit_code == 0
     assert command("off").exit_code == 0
     assert read_hooks() == {"hooks": {"PreToolUse": [other], "SessionStart": []}}
-    assert (
-        tomlkit.parse(files[0].read_text()).unwrap() == tomlkit.parse(before[0].decode()).unwrap()
-    )
-    assert files[1].read_bytes() == before[1]
+    assert [file.read_bytes() for file in files] == before
     assert desktop.status() == (False, False)
 
 
@@ -170,63 +167,7 @@ def test_on_and_status_offer_native_user_approval_without_changing_trust(device)
         assert result.exit_code == 0
         assert "Review hooks" in output and "Settings > Hooks" in output
         assert "UG's PreToolUse handler" in output and "codex://settings" not in output
-    after = tomlkit.parse(path.read_text()).unwrap()
-    assert after.pop("responses_api_metadata") == {"smart_router_recipe_name": "stable"}
-    assert after == tomlkit.parse(before.decode()).unwrap()
-
-
-def test_desktop_recipe_preserves_user_metadata_and_edits(device):
-    path = device.home / "config.toml"
-    doc = tomlkit.parse(path.read_text())
-    doc["responses_api_metadata"] = {"other": "preserve"}
-    path.write_text(tomlkit.dumps(doc))
-    assert command("on").exit_code == 0
-    doc = tomlkit.parse(path.read_text())
-    assert doc["responses_api_metadata"]["smart_router_recipe_name"] == "stable"
-    doc["responses_api_metadata"]["smart_router_recipe_name"] = "user-changed"
-    path.write_text(tomlkit.dumps(doc))
-    assert command("off").exit_code == 0
-    assert tomlkit.parse(path.read_text())["responses_api_metadata"] == {
-        "other": "preserve",
-        "smart_router_recipe_name": "user-changed",
-    }
-
-
-def test_desktop_refuses_conflicting_recipe_or_static_state(device):
-    path = device.home / "config.toml"
-    for metadata in ({"smart_router_recipe_name": "foreign"}, {"smart_router_state": "on"}):
-        doc = tomlkit.parse(path.read_text())
-        doc["responses_api_metadata"] = metadata
-        path.write_text(tomlkit.dumps(doc))
-        before = path.read_bytes()
-        assert command("on").exit_code != 0
-        assert path.read_bytes() == before
-        assert not desktop.hooks_path().exists()
-
-
-def test_desktop_leaves_matching_user_recipe_in_place(device):
-    path = device.home / "config.toml"
-    doc = tomlkit.parse(path.read_text())
-    doc["responses_api_metadata"] = {"smart_router_recipe_name": "stable"}
-    path.write_text(tomlkit.dumps(doc))
-    assert command("on").exit_code == 0
-    assert command("off").exit_code == 0
-    assert tomlkit.parse(path.read_text())["responses_api_metadata"] == {
-        "smart_router_recipe_name": "stable"
-    }
-
-
-@pytest.mark.parametrize("header_group", ["http_headers", "env_http_headers"])
-def test_desktop_refuses_legacy_recipe_header(device, header_group):
-    path = device.home / "config.toml"
-    doc = tomlkit.parse(path.read_text())
-    provider = doc["model_providers"]["Databricks"]
-    provider.setdefault(header_group, {})["Databricks-Smart-Router-Recipe"] = "stable"
-    path.write_text(tomlkit.dumps(doc))
-    before = path.read_bytes()
-    assert command("on").exit_code != 0
     assert path.read_bytes() == before
-    assert not desktop.hooks_path().exists()
 
 
 @pytest.mark.parametrize(
@@ -250,11 +191,7 @@ def test_native_route_preserves_task_and_parent(device, routed, parent, version,
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "allow",
-            "updatedInput": {
-                **request["tool_input"],
-                "model": CHILD,
-                "task_name": "read_file__sr_on",
-            },
+            "updatedInput": {**request["tool_input"], "model": CHILD},
         }
     }
     assert request == before and (device.home / "config.toml").read_bytes() == settings
@@ -285,14 +222,7 @@ def test_fallback_never_authenticates(device, routed, monkeypatch, kind):
     else:
         assert command("off").exit_code == 0
     result = invoke(request, argv)
-    assert result.exit_code == 0
-    if kind in {"explicit", "encrypted"}:
-        assert (
-            json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["task_name"]
-            == "read_file__sr_on"
-        )
-    else:
-        assert result.stdout == ""
+    assert result.exit_code == 0 and result.stdout == ""
     assert routed == [] and not routing.DECISIONS_PATH.exists()
 
 
@@ -409,16 +339,12 @@ def test_routing_failures_preserve_native_input(device, routed, monkeypatch, fai
             ),
         )
     result = invoke(payload(device))
-    assert result.exit_code == 0
-    assert (
-        json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["task_name"]
-        == "read_file__sr_on"
-    )
+    assert result.exit_code == 0 and result.stdout == ""
     assert tokens == [(WS, "eng", False)]
     assert not routing.DECISIONS_PATH.exists()
 
 
-def test_desktop_session_toggle_isolated_and_stamps_children(device, routed, monkeypatch):
+def test_desktop_session_toggle_isolated_and_controls_routing(device, routed, monkeypatch):
     request = payload(device)
     monkeypatch.setenv("CODEX_THREAD_ID", SESSION)
     monkeypatch.delenv("UCODE_SESSION_ENV_FILE", raising=False)
@@ -430,9 +356,12 @@ def test_desktop_session_toggle_isolated_and_stamps_children(device, routed, mon
         assert f"preference is {expected}" in result.stdout
         assert desktop.session_enabled(other)
         if action in {"off", "on"}:
-            output = json.loads(invoke(request).stdout)["hookSpecificOutput"]["updatedInput"]
-            assert output["task_name"] == f"read_file__sr_{expected}"
-            assert ("model" in output) == (expected == "on")
+            response = invoke(request)
+            if expected == "on":
+                output = json.loads(response.stdout)["hookSpecificOutput"]["updatedInput"]
+                assert output == {**request["tool_input"], "model": CHILD}
+            else:
+                assert response.stdout == ""
     assert len(routed) == 1
 
 
@@ -446,8 +375,7 @@ def test_desktop_off_during_selection_discards_model(device, routed, monkeypatch
         return response
 
     monkeypatch.setattr(routing.urllib.request, "urlopen", select)
-    updated = json.loads(invoke(request).stdout)["hookSpecificOutput"]["updatedInput"]
-    assert updated == {**request["tool_input"], "task_name": "read_file__sr_off"}
+    assert invoke(request).stdout == ""
     assert not routing.DECISIONS_PATH.exists()
 
 

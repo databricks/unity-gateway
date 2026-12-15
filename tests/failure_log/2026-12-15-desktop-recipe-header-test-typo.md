@@ -3,4 +3,4 @@
 - kind: test bug
 - PR: #2416
 
-Both parameter cases failed before exercising the product because the test misspelled `tomlkit`.
+Both parameter cases failed before exercising the product because the test misspelled `tomlkit`. The corresponding header restriction was subsequently removed.
