@@ -261,11 +261,33 @@ class TestHelperArgv:
         argv = db_mod.build_otel_headers_argv(SHARED, "p")
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
+    def test_codex_app_background_service_listener(self, selected):
+        from ucode.state import save_state
+
+        listener = codex._relay_listener(
+            SHARED, codex._selected_workspace_id(SHARED), model_service=True
+        )
+        assert listener.args["workspace_id"] == WSID
+        save_state({"workspace": SHARED, "workspace_id": WSID, "profile": "p"})
+        activate(None, None)
+        # The background service's entry point pins the workspace its listener was registered for.
+        assert codex._saved_service_state(SHARED, listener.args["workspace_id"])["profile"] == "p"
+        assert workspace_headers(SHARED) == SELECTOR
+        assert codex._selected_workspace_id(CLASSIC) is None
+
     def test_copilot_seat_runtime(self, selected):
         from ucode.agents import vscode
 
         argv = vscode.seat_relay_command({"workspace": SHARED, "profile": "p"}, "svc")
         assert argv[argv.index("--workspace-id") + 1] == WSID
+
+    def test_copilot_seat_relay(self, selected):
+        from ucode import copilot_seat_relay
+
+        config = copilot_seat_relay.new_config(
+            SHARED, "p", "svc", state={"workspace_id": WSID, "profile": "p"}
+        )
+        assert config.listener().args["state"]["workspace_id"] == WSID
 
     def test_claude_router_hook_preserves_selection_and_launch_provider(self, selected):
         from ucode.smart_routing.claude_hooks import (

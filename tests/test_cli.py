@@ -5962,6 +5962,17 @@ class TestAutoConfigureOnFirstRun:
         codex = cli_mod.codex_agent
         policy = tmp_path / "managed_config.toml"
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: policy)
+        # The shared fixtures null codex_system_config_path to keep tests off real machine paths;
+        # on POSIX restore the real function, which reads the fixture-patched
+        # CODEX_SYSTEM_CONFIG_PATH. Windows needs its own tmp machine config.
+        if managed_files.current_os() is managed_files.OS.WINDOWS:
+            monkeypatch.setattr(
+                codex, "codex_system_config_path", lambda: tmp_path / "system-config.toml"
+            )
+        else:
+            monkeypatch.setattr(
+                codex, "codex_system_config_path", managed_files.codex_system_config_path
+            )
         monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "codex-config.backup.toml")
         monkeypatch.setattr(codex, "agent_version", lambda _: "0.171.0")
         monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
@@ -6164,7 +6175,10 @@ class TestAutoConfigureOnFirstRun:
                 assert after["model_providers"] == before["model_providers"]
             assert after["model"] == models[0]
             assert after["mcp_servers"] == before["mcp_servers"]
-            catalog = Path(after["model_catalog_json"])
+            # The catalog reference ships in the overridable system config, not the lock file.
+            assert "model_catalog_json" not in after
+            system = tomllib.loads(codex.codex_system_config_path().read_text())
+            catalog = Path(system["model_catalog_json"])
             catalog_before = catalog.read_bytes()
             assert [model["slug"] for model in json.loads(catalog_before)["models"]] == models
             profile = tomllib.loads(codex.CODEX_CONFIG_PATH.read_text())
@@ -14213,6 +14227,7 @@ class TestForceAgentConfigCli:
 
         with (
             patch("ucode.cli.configure_workspace_command", side_effect=fake_configure),
+            patch("ucode.cli.install_databricks_cli"),
             patch("ucode.cli.save_requested_mdm_os"),
             patch("ucode.cli.save_config_scope"),
         ):
@@ -14234,6 +14249,7 @@ class TestForceAgentConfigCli:
         with (
             patch("ucode.cli.configure_workspace_command", side_effect=record),
             patch("ucode.cli._configure_global_from_agent_config", side_effect=record),
+            patch("ucode.cli.install_databricks_cli"),
             patch("ucode.cli.save_requested_mdm_os"),
             patch("ucode.cli.save_config_scope"),
         ):
