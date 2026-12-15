@@ -54,6 +54,7 @@ from ucode.constants import (
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
+    SMART_ROUTING_CONFIG_KEYS,
     SMART_ROUTING_ENV_KEYS,
     TRUE_ENV_VALUES,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
@@ -313,9 +314,12 @@ def override_smart_routing(
     if enabled:
         return apply_enabled_version(env, agent=agent)
     target = os.environ if env is None else env
-    previous = {var: target.get(var) for var in SMART_ROUTING_ENV_KEYS}
+    previous = {var: target.get(var) for var in SMART_ROUTING_CONFIG_KEYS}
     previous.update(apply_config(target, agent=agent))
-    target.update(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
+    # The launch environment clears the config-key set, matching the mod's own
+    # off write: the revision flag goes to "0" here too, while the session
+    # controls' wholesale clear stays the eight session-visible keys.
+    target.update(dict.fromkeys(SMART_ROUTING_CONFIG_KEYS, "0"))
     return previous
 
 
@@ -336,7 +340,7 @@ def disable_smart_routing(
 ) -> dict[str, str | None]:
     """Temporarily remove the smart-routing env vars and return their prior values."""
     target = os.environ if env is None else env
-    previous = {var: target.pop(var, None) for var in SMART_ROUTING_ENV_KEYS}
+    previous = {var: target.pop(var, None) for var in SMART_ROUTING_CONFIG_KEYS}
     if SMART_ROUTER_CONFIG_VERSION_ENV_VAR in target:
         previous[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = target.pop(
             SMART_ROUTER_CONFIG_VERSION_ENV_VAR
@@ -447,9 +451,9 @@ def _claude_mod_launch_options(
     )
     isaac = shutil.which("isaac")
     return {
-        **{key: source.get(key, "") for key in SMART_ROUTING_ENV_KEYS},
+        **{key: source.get(key, "") for key in SMART_ROUTING_CONFIG_KEYS},
         # Native plugin options cannot represent null; preserve absent versus empty values.
-        "unset": [key for key in SMART_ROUTING_ENV_KEYS if key not in source],
+        "unset": [key for key in SMART_ROUTING_CONFIG_KEYS if key not in source],
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": (
@@ -769,7 +773,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                 },
                 **{
                     key: {"type": "string", "title": key, "description": "Original routing flag"}
-                    for key in SMART_ROUTING_ENV_KEYS
+                    for key in SMART_ROUTING_CONFIG_KEYS
                 },
                 "unset": {
                     "type": "string",
