@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from unittest.mock import Mock
 
 import pytest
@@ -234,6 +235,7 @@ def test_absent_cli_fails_before_starting_a_process(monkeypatch, interactive):
 
 def test_gui_path_finds_user_local_cli_and_fetches_token(monkeypatch, tmp_path):
     monkeypatch.setattr(databricks.sys, "platform", "darwin")
+    monkeypatch.setattr(desktop_auth, "token_refresh_lock", lambda profile: nullcontext())
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
