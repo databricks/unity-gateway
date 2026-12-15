@@ -1,10 +1,14 @@
 import base64
+import contextlib
 import errno
 import io
 import json
 import os
+import signal
 import socket
 import ssl
+import subprocess
+import sys
 import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +16,113 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import run_integration as runner
+
+
+def test_version_timeout_records_bounded_metadata_and_keeps_failure(tmp_path):
+    probe = {"agent": "codex", "stage": "before-tests"}
+    secret = "private-command-output"
+    with pytest.raises(RuntimeError, match="exceeded"):
+        runner.run_logged_command(
+            [sys.executable, "-c", f"import time; print({secret!r}, flush=True); time.sleep(30)"],
+            cwd=tmp_path,
+            env=os.environ.copy(),
+            timeout=2,
+            build_log=tmp_path / "install.log",
+            redact=lambda value: value.replace(secret, "[redacted]"),
+            probe=probe,
+        )
+    assert probe["phase"] == "command-timeout"
+    assert probe["timeout_seconds"] == 2
+    assert probe["returncode_before_cleanup"] is None
+    assert probe["returncode_after_cleanup"] is not None
+    snapshot = probe["process_tree"]
+    if os.name == "nt":
+        assert snapshot["status"] in {"captured", "timeout", "unavailable"}
+        if snapshot["status"] == "captured":
+            assert any(process["pid"] == probe["pid"] for process in snapshot["processes"])
+    else:
+        assert snapshot["status"] == "unsupported-platform"
+    assert secret not in json.dumps(probe)
+    assert secret not in (tmp_path / "install.log").read_text()
+
+
+def test_version_snapshot_timeout_is_best_effort():
+    snapshot = runner.collect_version_snapshot(
+        [sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.1
+    )
+    assert snapshot == {"status": "timeout"}
+
+
+def test_version_snapshot_handles_real_command_results():
+    captured = runner.collect_version_snapshot(
+        [sys.executable, "-c", 'print(\'{"processes":[],"truncated":false}\')'], timeout=10
+    )
+    assert captured == {"status": "captured", "processes": [], "truncated": False}
+    failed = runner.collect_version_snapshot(
+        [sys.executable, "-c", "import sys; print('private'); sys.exit(7)"], timeout=10
+    )
+    assert failed == {"status": "unavailable", "error_type": "CalledProcessError"}
+
+
+def test_version_probe_reports_pipe_drain_timeout(tmp_path):
+    pid_file = tmp_path / "child.pid"
+    parent_code = """
+import os, pathlib, subprocess, sys
+options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], **options)
+pathlib.Path(sys.argv[1]).write_text(str(child.pid))
+"""
+    probe = {"agent": "codex", "stage": "before-tests"}
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            runner.run_logged_command(
+                [sys.executable, "-c", parent_code, str(pid_file)],
+                cwd=tmp_path,
+                env=os.environ.copy(),
+                timeout=5,
+                build_log=tmp_path / "install.log",
+                redact=lambda value: value,
+                probe=probe,
+            )
+        assert probe["phase"] == "pipe-drain-timeout"
+        assert probe["returncode_before_cleanup"] == 0
+        assert probe["returncode_after_cleanup"] == 0
+    finally:
+        if pid_file.is_file():
+            with contextlib.suppress(OSError):
+                os.kill(int(pid_file.read_text()), signal.SIGTERM)
+
+
+def test_successful_version_command_redacts_log_and_does_not_capture_timeout(tmp_path):
+    probe = {"agent": "codex", "stage": "before-tests"}
+    secret = "private-command-output"
+    result = runner.run_logged_command(
+        [sys.executable, "-c", f"print({secret!r})"],
+        cwd=tmp_path,
+        env=os.environ.copy(),
+        timeout=10,
+        build_log=tmp_path / "install.log",
+        redact=lambda value: value.replace(secret, "[redacted]"),
+        probe=probe,
+    )
+    assert result == secret
+    assert (tmp_path / "install.log").read_text().strip() == "[redacted]"
+    assert probe == {"agent": "codex", "stage": "before-tests"}
+
+
+def test_unsuccessful_version_command_is_not_reported_as_timeout(tmp_path):
+    probe = {"agent": "codex", "stage": "before-tests"}
+    with pytest.raises(RuntimeError, match="failed"):
+        runner.run_logged_command(
+            [sys.executable, "-c", "import sys; sys.exit(7)"],
+            cwd=tmp_path,
+            env=os.environ.copy(),
+            timeout=10,
+            build_log=tmp_path / "install.log",
+            redact=lambda value: value,
+            probe=probe,
+        )
+    assert probe == {"agent": "codex", "stage": "before-tests"}
 
 
 def windows_live_environment():

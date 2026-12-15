@@ -16,6 +16,7 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from ucode.constants import (
+    ISAAC_FEEDBACK_SAMPLING_DISABLED_ENV_VAR,
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
     ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR,
@@ -124,9 +125,8 @@ def queue_routing_off_observation(
     env: Mapping[str, str],
 ) -> Callable[[], None] | None:
     """Queue the pre-switch boundary and return a nonblocking success confirmation."""
-    if (
-        not env_bool(ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR, env)
-        or env.get("ISAAC_FEEDBACK_SAMPLING_DISABLED") == "1"
+    if not env_bool(ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR, env) or env_bool(
+        ISAAC_FEEDBACK_SAMPLING_DISABLED_ENV_VAR, env
     ):
         return None
     try:
@@ -141,7 +141,6 @@ def queue_routing_off_observation(
         for key in (
             "CLAUDE_CODE_SESSION_ID",
             "CLAUDECODE",
-            "CODEX_THREAD_ID",
             "CODEX_CI",
             "CODEX_SANDBOX",
             "OPENCODE",

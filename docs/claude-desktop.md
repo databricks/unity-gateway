@@ -361,7 +361,12 @@ ug cowork-smart-routing on
 ```
 
 `on` saves the workspace setting and refreshes the plugin without running router validation.
-Desktop validates the configured model list when a session starts. A rejected list or failed
+Desktop reads candidates, labels and source headers from the active profile without requiring
+plugin regeneration. Generated workspace identity guards and explicit session off remain in
+effect across profile edits. Child routing validates changed candidates before selection.
+Prompt and compaction context requires a successful verdict matching the current profile.
+Empty inventories disable routing until a new session or explicit `/smart-router on`.
+Desktop validates the current model list when a session starts. A rejected list or failed
 check disables routing and automatic orchestration for that session; prompt and compaction
 hooks return disabled context. The saved setting stays on, so another session can validate
 independently. These context hooks read the cached verdict without authenticating or

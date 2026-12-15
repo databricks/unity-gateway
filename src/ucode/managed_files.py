@@ -34,7 +34,7 @@ from ucode import metrics
 from ucode.config_io import APP_DIR, is_dry_run
 from ucode.env import env_bool
 from ucode.os_compatibility import subprocess_cross_os, system_cross_os
-from ucode.ui import console, print_note, print_success, print_warning
+from ucode.ui import console, print_important, print_success, print_warning
 
 # Absolute path so a stripped PATH (desktop/GUI launchers) still finds it.
 _SUDO = "/usr/bin/sudo"
@@ -573,8 +573,8 @@ _sudo_needs_password_cache: bool | None = None
 def _sudo_needs_password() -> bool:
     """False when sudo is passwordless, so the "Enter password" note would be misleading.
 
-    Only informs that note; whether and how writes happen is unchanged. Skips the probe (and
-    assumes a prompt) on Windows and in dry-run mode, where no sudo is run."""
+    Informs that note and interactive-wait metrics; whether and how writes happen is unchanged.
+    Skips the probe (and assumes a prompt) on Windows and in dry-run mode, where no sudo is run."""
     global _sudo_needs_password_cache
     if current_os() is OS.WINDOWS or is_dry_run():
         return True
@@ -591,7 +591,8 @@ def _sudo_needs_password() -> bool:
 
 def _print_password_note(message: str) -> None:
     if _sudo_needs_password():
-        print_note(message)
+        # print_important, not print_note: a headless Sandbox run must still see the prompt.
+        print_important(message)
 
 
 def request_explicit_managed_writes(command: str | None = "ug configure") -> None:
@@ -734,6 +735,8 @@ class ManagedFileSnapshots:
     ug_picker: dict | None = None
     # ``[path, value]`` leaves ug last delivered here from the admin's agent_native_settings.
     settings_passthrough: list | None = None
+    # ``[path, value]`` trace leaves ug last wrote here; None when never recorded (older manifest).
+    ug_tracing: list | None = None
 
 
 def managed_file_snapshots(tool: str, parser: ManagedParser) -> ManagedFileSnapshots:
@@ -761,11 +764,13 @@ def managed_file_snapshots(tool: str, parser: ManagedParser) -> ManagedFileSnaps
             return ManagedFileSnapshots(None, None)
         ug_picker = entry.get("ug_picker")
         passthrough = entry.get("settings_passthrough")
+        ug_tracing = entry.get("ug_tracing")
         return ManagedFileSnapshots(
             _parse(_snapshot_text(entry, "backup_file")),
             _parse(_snapshot_text(entry, "last_applied_file")),
             ug_picker if isinstance(ug_picker, dict) else None,
             passthrough if isinstance(passthrough, list) else None,
+            ug_tracing if isinstance(ug_tracing, list) else None,
         )
     except RuntimeError:
         return ManagedFileSnapshots(None, None)
@@ -789,6 +794,24 @@ def record_ug_picker(tool: str, picker: dict) -> None:
         entry["ug_picker"] = picker
     else:
         entry.pop("ug_picker", None)
+    _write_manifest(manifest)
+
+
+def record_ug_tracing(tool: str, leaves: list) -> None:
+    """Record the ``[path, value]`` trace leaves ug just wrote to ``tool``'s managed file.
+
+    Unlike the picker record, an empty list is kept: it tells a later run that ug wrote no trace
+    values, as opposed to an older manifest that never recorded them."""
+    if is_dry_run():
+        return
+    try:
+        manifest = _load_manifest()
+    except RuntimeError:
+        return
+    entry = _manifest_files(manifest).get(tool)
+    if not isinstance(entry, dict) or entry.get("ug_tracing") == leaves:
+        return
+    entry["ug_tracing"] = leaves
     _write_manifest(manifest)
 
 
@@ -1607,6 +1630,25 @@ def _three_way_revert(current: dict, original: dict, last: dict, paths: list) ->
     return reverted
 
 
+def withdraw_ug_written_paths(doc: dict, snapshots: ManagedFileSnapshots, written: list) -> dict:
+    """Withdraw the ``[path, value]`` leaves in ``written`` that ``doc`` still holds unchanged,
+    restoring the pre-ug baseline value; edited or foreign values pass through untouched."""
+    withdrawn = deepcopy(doc)
+    original = snapshots.original_before_ug or {}
+    for leaf in written:
+        if not isinstance(leaf, list) or len(leaf) != 2:
+            continue
+        path = _owned_path(leaf[0])
+        if path is None or _path_value(withdrawn, path) != leaf[1]:
+            continue
+        original_value = _path_value(original, path)
+        if original_value is _MISSING:
+            _delete_path_value(withdrawn, path)
+        else:
+            _set_path_value(withdrawn, path, original_value)
+    return withdrawn
+
+
 @dataclass
 class SettingsPassthrough:
     """An admin's harness-native settings, split into the leaves to deliver and those skipped."""
@@ -1696,6 +1738,7 @@ def apply_settings_passthrough(
     snapshots: ManagedFileSnapshots,
     is_shared_list: Callable[[list[str]], bool] = lambda path: False,
     restore_baseline: bool = True,
+    owned_paths: list[list[str]] | None = None,
 ) -> dict:
     """Write ``passthrough``'s leaves into ``doc`` and withdraw ones the admin has since dropped.
 
@@ -1706,7 +1749,10 @@ def apply_settings_passthrough(
 
     ``previous_leaves`` is the ``[path, value]`` list :meth:`SettingsPassthrough.record` saved last
     time. When ``restore_baseline`` is True, a dropped scalar path is withdrawn by the three-way
-    rule ``ucode revert`` uses; when False, dropped paths are deleted directly.
+    rule ``ucode revert`` uses; when False, dropped paths are deleted directly. ``owned_paths``
+    are paths the caller renders itself this run: a dropped leaf overlapping one is left for the
+    caller's fresh value instead of withdrawn, so the withdrawal can't delete keys the caller
+    just wrote (e.g. ug's overlay re-owning a picker key the admin stopped delivering).
     """
     previous = _recorded_leaves(previous_leaves)
     applied = passthrough.paths
@@ -1718,7 +1764,14 @@ def apply_settings_passthrough(
         for path, value in previous
         if path not in shared_paths and _is_shared(path, value, is_shared_list)
     ]
-    stale = [path for path, _ in previous if path not in applied and path not in shared_paths]
+    owned = owned_paths or []
+    stale = [
+        path
+        for path, _ in previous
+        if path not in applied
+        and path not in shared_paths
+        and not any(_overlaps(path, candidate) for candidate in owned)
+    ]
     if stale:
         if restore_baseline:
             if snapshots.last_applied_by_ug is not None:
@@ -2308,6 +2361,6 @@ def _sudo_command(*args: str) -> list[str]:
     when no terminal is available."""
     if _running_as_root():
         return list(args)
-    if _sudo_may_prompt() and not is_dry_run():
+    if _sudo_may_prompt() and not is_dry_run() and _sudo_needs_password():
         metrics.mark_interactive_wait()
     return [_SUDO, *([] if _sudo_may_prompt() else ["-n"]), *args]

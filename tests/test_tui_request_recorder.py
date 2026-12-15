@@ -933,6 +933,20 @@ def _start_held_request(recorder):
     return thread, bodies
 
 
+def test_recorded_response_waits_up_to_the_timeout_for_an_in_flight_response(held_upstream):
+    endpoint, release = held_upstream
+    with TuiRequestRecorder(endpoint) as recorder:
+        thread, _ = _start_held_request(recorder)
+        request = recorder.expect_request(method="GET", path="/held")
+        assert recorder.recorded_response(request) is None
+        assert recorder.recorded_response(request, timeout=0.05) is None
+        release.set()
+        response = recorder.recorded_response(request, timeout=10)
+        assert response is not None and response.status_code == 200
+        assert recorder.recorded_response(request) is response
+        thread.join(5)
+
+
 def test_teardown_waits_for_in_flight_forward_before_closing_client(held_upstream):
     endpoint, release = held_upstream
     recorder = TuiRequestRecorder(endpoint).__enter__()

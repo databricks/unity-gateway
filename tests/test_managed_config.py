@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import stat
 import subprocess
@@ -166,6 +167,69 @@ class TestNormalize:
                 "requirements": {"allowed_sandbox_modes": ["read-only"]},
             }
         }
+
+    def test_struct_integral_floats_normalize_to_ints(self):
+        # protobuf's Struct serializes every JSON number as an IEEE-754 double, so an admin's
+        # integers arrive as floats. The harness configs distinguish the two (Codex's Rust parser
+        # rejects a float where a usize is expected), so integral floats become ints.
+        raw = {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_CODEX",
+                    "config": {
+                        "agent_native_config": {
+                            "codex": {
+                                "config": {"otel": {"tool_result": {"max_bytes": 524288.0}}},
+                                "requirements": {"nested": {"port": 8080.0}},
+                            }
+                        }
+                    },
+                },
+                {
+                    "agent": "CODING_AGENT_CLAUDE_CODE",
+                    "config": {
+                        "agent_native_settings": {"cleanupPeriodDays": 30.0, "share": 0.5},
+                        "agent_native_config": {
+                            "claude_code": {"managed_settings": {"keep": True, "bytes": 2048.0}}
+                        },
+                    },
+                },
+            ]
+        }
+        agents = normalize_managed_config(raw)["enabled_agents"]
+        codex = agents["codex"]["codex"]
+        max_bytes = codex["config"]["otel"]["tool_result"]["max_bytes"]
+        assert max_bytes == 524288
+        assert type(max_bytes) is int
+        assert type(codex["requirements"]["nested"]["port"]) is int
+        claude_settings = agents["claude"]["agent_native_settings"]
+        assert claude_settings == {"cleanupPeriodDays": 30, "share": 0.5}
+        assert type(claude_settings["cleanupPeriodDays"]) is int
+        assert type(claude_settings["share"]) is float
+        managed = agents["claude"]["claude_code"]["managed_settings"]
+        assert type(managed["keep"]) is bool
+        assert type(managed["bytes"]) is int
+
+    def test_struct_nonfinite_floats_are_kept(self):
+        raw = {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_CODEX",
+                    "config": {
+                        "agent_native_settings": {
+                            "limit": float("inf"),
+                            "weights": [float("nan")],
+                            "huge": 1e20,
+                        }
+                    },
+                }
+            ]
+        }
+        settings = normalize_managed_config(raw)["enabled_agents"]["codex"]["agent_native_settings"]
+        assert math.isinf(settings["limit"])
+        assert math.isnan(settings["weights"][0])
+        assert type(settings["huge"]) is float
+        assert settings["huge"] == 1e20
 
     def test_flat_variants_outside_agent_native_config_are_ignored(self):
         # Fields 13 and 14 held the variants directly on AgentConfig; the server reserves them now.

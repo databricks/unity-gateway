@@ -44,8 +44,11 @@ class Session:
         model="claude-sonnet-4-6",
         managed_settings=None,
         extra_body='{"caller_field":"keep"}',
+        extra_process_env=None,
         plugin_root=None,
         tools=("Agent",),
+        enable_header_mod_in_launch=True,
+        enable_elegant_meadow=True,
     ):
         assert not {"env", "pluginConfigs"}.intersection(launch_settings or {}), (
             "Use env and auto_picker to configure the native session fixture"
@@ -94,7 +97,8 @@ class Session:
         if hooks is not None:
             settings["hooks"] = hooks
         header_root = install_header_mod(root / "managed-mod")
-        _enable_header_mod(settings, header_root)
+        if enable_header_mod_in_launch:
+            _enable_header_mod(settings, header_root)
         command_prefix = []
         if managed_settings is not None:
             settings.pop("prependPlugins", None)
@@ -128,7 +132,7 @@ class Session:
             "ANTHROPIC_BASE_URL": api,
             "ANTHROPIC_API_KEY": "fixture-dummy-key",
             "CLAUDE_CODE_MAX_RETRIES": "0",
-            "CLAUDE_CODE_ELEGANT_MEADOW": "1",
+            **({"CLAUDE_CODE_ELEGANT_MEADOW": "1"} if enable_elegant_meadow else {}),
             "DISABLE_AUTOUPDATER": "1",
         }
         nonessential = env.get(
@@ -136,6 +140,10 @@ class Session:
         )
         if nonessential:
             process_env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = nonessential
+        # Add-only: an override could drop fixture essentials like CLAUDE_CODE_MAX_RETRIES.
+        overlap = set(extra_process_env or {}).intersection(process_env)
+        assert not overlap, f"extra_process_env overlaps fixture keys: {sorted(overlap)}"
+        process_env.update(extra_process_env or {})
         self.proc = subprocess.Popen(
             [
                 *command_prefix,

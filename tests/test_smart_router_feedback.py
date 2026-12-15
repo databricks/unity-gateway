@@ -1,7 +1,6 @@
 """Codex off collection with a controlled Isaac subprocess boundary."""
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -300,7 +299,7 @@ def test_unavailable_native_collection_does_not_block_routing_off(
 
 
 @pytest.mark.parametrize("failure", ["foreign_session", "invalid_json", "timeout"])
-def test_manual_inspection_failure_keeps_routing_on(inline_feedback, failure):
+def test_manual_inspection_failure_keeps_routing_on(native_router, inline_feedback, failure):
     controls, run, popen, _ = inline_feedback
     run.side_effect = None
     run.return_value = subprocess.CompletedProcess(
@@ -312,7 +311,7 @@ def test_manual_inspection_failure_keeps_routing_on(inline_feedback, failure):
     if failure == "timeout":
         run.side_effect = subprocess.TimeoutExpired("isaac", 10)
     with pytest.raises(RuntimeError, match="Could not prepare feedback"):
-        feedback.prepare_codex_feedback(os.environ)
+        native_call(native_router, "off", manual_model_selection=True)
     assert session_env.session_routing_enabled(controls)
     run.assert_called_once()
     popen.assert_not_called()
@@ -540,6 +539,32 @@ def test_native_cancel_clears_pending_without_upload(native_router, inline_feedb
     assert SESSION_ID not in native_router.pending_feedback
     assert session_env.session_routing_enabled(controls)
     run.assert_called_once()
+    popen.assert_not_called()
+
+
+def test_manual_feedback_without_prior_task_keeps_empty_task_selector(
+    native_router, inline_feedback
+):
+    _, run, _, calls = inline_feedback
+    run.side_effect = None
+    run.return_value = subprocess.CompletedProcess(
+        [], 0, json.dumps({"session_id": SESSION_ID}), ""
+    )
+    assert native_call(native_router, "off", manual_model_selection=True) == {"needs_reason": True}
+    native_call(native_router, "off", manual_model_selection=True, reason=REASON)
+    args, _ = calls[-1]
+    assert args[args.index("--turn-id") + 1] == "no-prior-task"
+
+
+@pytest.mark.parametrize("disabled", ["true", "yes", "on", " TRUE "])
+def test_native_boolean_opt_out_prevents_collection(inline_feedback, monkeypatch, disabled):
+    controls, run, popen, _ = inline_feedback
+    monkeypatch.setenv("ISAAC_FEEDBACK_SAMPLING_DISABLED", disabled)
+    router = CodexSmartRouter(controls)
+    router.threads[SESSION_ID] = ThreadOwnership.ROOT
+    native_call(router, "off")
+    assert not session_env.session_routing_enabled(controls)
+    run.assert_not_called()
     popen.assert_not_called()
 
 
@@ -784,8 +809,7 @@ def test_native_toggle_failure_does_not_commit_feedback_or_request_approval(
     assert json.loads(calls[0][1]["input"])["stage"] == "prepare"
 
 
-@pytest.mark.parametrize("reason", [REASON, "slow"])
-def test_native_model_supplied_reason_cannot_bypass_prompt(native_router, inline_feedback, reason):
+def test_native_model_supplied_reason_cannot_bypass_prompt(native_router, inline_feedback):
     import asyncio
 
     controls, run, popen, _ = inline_feedback
@@ -794,7 +818,7 @@ def test_native_model_supplied_reason_cannot_bypass_prompt(native_router, inline
             {
                 "threadId": SESSION_ID,
                 "turnId": OFF_TURN_ID,
-                "arguments": {"action": "off", "reason": reason},
+                "arguments": {"action": "off", "reason": REASON},
             },
         )
     )

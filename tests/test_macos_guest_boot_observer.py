@@ -1,4 +1,5 @@
 import json
+import os
 import runpy
 import subprocess
 import sys
@@ -6,7 +7,72 @@ import time
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/macos"
-GuestBootObserver = runpy.run_path(str(SCRIPTS / "guest_boot.py"))["GuestBootObserver"]
+GUEST_BOOT = runpy.run_path(str(SCRIPTS / "guest_boot.py"))
+GuestBootObserver = GUEST_BOOT["GuestBootObserver"]
+TIMELINE_LIMIT = GUEST_BOOT["TIMELINE_LIMIT"]
+
+
+def test_guest_boot_observer_records_host_load_when_guest_log_is_missing(tmp_path):
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(tmp_path / "missing", output, "inference-file")
+    observer.observe()
+    observer.observe()
+
+    result = json.loads(output.read_text())
+    assert result["status"] == "missing"
+    host_load = result["hostLoad"]
+    assert host_load["logicalCpus"] == os.cpu_count()
+    if not hasattr(os, "getloadavg"):
+        assert host_load["unavailable"] is True
+        assert host_load["samples"] == []
+    else:
+        assert not host_load.get("unavailable")
+        assert len(host_load["samples"]) == 1
+        sample = host_load["samples"][0]
+        assert sample["observedAt"]
+        assert len(sample["averages1m5m15m"]) == 3
+        assert all(value >= 0 for value in sample["averages1m5m15m"])
+
+
+def test_host_load_sampling_respects_interval_and_cap(tmp_path):
+    observer = GuestBootObserver(tmp_path / "missing", tmp_path / "evidence.json", "inference-file")
+
+    def read_load():
+        return (1.0, 2.0, 3.0)
+
+    observer.sample_host_load(0, read_load)
+    observer.sample_host_load(14, read_load)
+    assert len(observer.state["hostLoad"]["samples"]) == 1
+
+    for second in range(15, 128 * 15, 15):
+        observer.sample_host_load(second, read_load)
+    host_load = observer.state["hostLoad"]
+    assert len(host_load["samples"]) == 128
+    assert not host_load.get("truncated")
+
+    def unexpected_read():
+        raise AssertionError("must not read after reaching the cap")
+
+    observer.sample_host_load(128 * 15, unexpected_read)
+    assert len(host_load["samples"]) == 128
+    assert host_load["truncated"] is True
+
+
+def test_host_load_sampling_preserves_failed_read_and_recovers(tmp_path):
+    observer = GuestBootObserver(tmp_path / "missing", tmp_path / "evidence.json", "inference-file")
+
+    def unavailable():
+        raise OSError("private error details")
+
+    observer.sample_host_load(0, None)
+    observer.sample_host_load(15, unavailable)
+    observer.sample_host_load(30, lambda: (1.0, 2.0, 3.0))
+    observer.save()
+    text = (tmp_path / "evidence.json").read_text()
+    host_load = json.loads(text)["hostLoad"]
+    assert host_load["unavailable"] is True
+    assert [sample["averages1m5m15m"] for sample in host_load["samples"]] == [[1.0, 2.0, 3.0]]
+    assert "private error details" not in text
 
 
 def test_guest_boot_observer_retains_only_new_milestones_after_log_removal(tmp_path):
@@ -62,6 +128,63 @@ def test_guest_boot_observer_handles_split_markers_and_log_rotation(tmp_path):
     observer.observe()
     assert set(observer.events) == {"kernel_output", "init_started", "kernel_panic"}
     assert not json.loads(output.read_text()).get("lostUnreadData")
+
+
+def test_guest_boot_timeline_retains_repeated_milestones_without_private_text(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "inference-file")
+    log.write_bytes(b"[coworkd] starting coworkd private-token\nNET: Registered PF_VSOCK ")
+    observer.observe()
+    with log.open("ab") as stream:
+        stream.write(b"protocol family private-prompt\n[coworkd] starting coworkd\n")
+    observer.observe()
+    observer.observe()
+    log.unlink()
+    observer.observe()
+
+    text = output.read_text()
+    result = json.loads(text)
+    assert [event["event"] for event in result["timeline"]] == [
+        "coworkd_started",
+        "vsock_registered",
+        "coworkd_started",
+    ]
+    assert all(event["observedAt"] for event in result["timeline"])
+    assert result["status"] == "removed"
+    assert "private" not in text
+
+
+def test_guest_boot_timeline_handles_marker_split_by_kernel_prefix(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "inference-file")
+    log.write_bytes(b"NET: Registered PF_VSOCK protocol famil[KER")
+    observer.observe()
+    with log.open("ab") as stream:
+        stream.write(b"NEL]y\n")
+    observer.observe()
+    assert [event["event"] for event in json.loads(output.read_text())["timeline"]] == [
+        "vsock_registered"
+    ]
+
+
+def test_guest_boot_timeline_is_bounded(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "inference-file")
+    marker = b"[coworkd] starting coworkd\n"
+    log.write_bytes(marker * TIMELINE_LIMIT)
+    observer.observe()
+    result = json.loads(output.read_text())
+    assert len(result["timeline"]) == TIMELINE_LIMIT
+    assert not result.get("timelineTruncated")
+    with log.open("ab") as stream:
+        stream.write(marker)
+    observer.observe()
+    result = json.loads(output.read_text())
+    assert len(result["timeline"]) == TIMELINE_LIMIT
+    assert result["timelineTruncated"] is True
 
 
 def test_guest_boot_observer_drains_output_larger_than_one_read(tmp_path):
@@ -199,7 +322,7 @@ log, output = map(Path, sys.argv[2:])
 observer = GuestBootObserver(log, output, "routing-off")
 def fail(capability):
     assert capability == "routing-off"
-    log.write_bytes(b"[KERNEL] Kernel panic\\n")
+    log.write_bytes(b"[KERNEL] Kernel panic private-token\\n[coworkd] starting coworkd\\n")
     raise RuntimeError("original probe failure")
 try:
     run_observed("routing-off", observer, fail)
@@ -217,4 +340,9 @@ else:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "kernel_panic" in json.loads(output.read_text())["events"]
+    text = output.read_text()
+    evidence = json.loads(text)
+    assert "kernel_panic" in evidence["events"]
+    assert [event["event"] for event in evidence["timeline"]] == ["kernel_panic", "coworkd_started"]
+    assert evidence["hostLoad"]["samples"] or evidence["hostLoad"]["unavailable"]
+    assert "private-token" not in text

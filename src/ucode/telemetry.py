@@ -12,6 +12,10 @@ keys on, so the platform suffix must stay last. A machine set up with
 `(macos 15.1; arm64; mdm)`; the gateway's attribution parser ignores comments with
 more than two fields, and its usage logs keep the raw User-Agent.
 
+For Claude Code the managed recipe mod inserts `claude-code/<ver> (external, cli|sdk-cli)`
+before the platform suffix at session start and before each request, in memory only. The launch
+can't know whether a session is `claude -p`; the gateway reads the interaction mode from that token.
+
 The helpers fall back to "unknown" rather than raising — telemetry must
 never block a launch.
 """

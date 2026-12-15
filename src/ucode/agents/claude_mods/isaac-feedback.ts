@@ -1,5 +1,5 @@
 import type { EngineInterface, On } from 'claude-code';
-import { envBool, ROUTING_CONTROL_KEYS, SMART_ROUTER_OFF_REPLY } from './constants.ts';
+import { envBool, OMNI_LAUNCH_MODE, ROUTING_CONTROL_KEYS, SMART_ROUTER_OFF_REPLY } from './constants.ts';
 
 const FEEDBACK_PANE = 'smart-router-feedback';
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -59,11 +59,12 @@ type FeedbackState = {
   category?: FeedbackCategory;
   turnOff?: boolean;
   readRoutingEnabled?: () => Promise<boolean>;
-  disableRouting?: (sessionControlArgs: readonly string[]) => Promise<void>;
+  disableRouting?: (sessionControlArgs: readonly string[]) => Promise<boolean | void>;
   cancelRoutingOff?: () => void;
   routingOffPending?: () => boolean;
   paneId?: 'auto-main';
   openRoutingOff?: () => Promise<string | undefined>;
+  pendingOff?: Promise<{ text: string }>;
 };
 
 export function createIsaacFeedbackState(): FeedbackState {
@@ -78,6 +79,11 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
     ENABLE_SMART_ROUTING_V2: (await $.env.get('ENABLE_SMART_ROUTING_V2')) === '1' ? '1' : '0',
     ENABLE_SMART_ROUTING_SUBAGENT_ONLY: (await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY')) === '1' ? '1' : '0',
     ENABLE_SMART_ROUTER_ORCHESTRATOR: (await $.env.get('ENABLE_SMART_ROUTER_ORCHESTRATOR')) ?? '',
+    ENABLE_SMART_ROUTING_SAVINGS: (await $.env.get('ENABLE_SMART_ROUTING_SAVINGS')) ?? '',
+    ENABLE_SMART_ROUTER_AUTO_MODE: (await $.env.get('ENABLE_SMART_ROUTER_AUTO_MODE')) ?? '',
+    ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: (await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI')) ?? '',
+    ENABLE_SMART_ROUTING_EFFORT: (await $.env.get('ENABLE_SMART_ROUTING_EFFORT')) ?? '',
+    ROUTER_POLICIES_VERSION: (await $.env.get('ROUTER_POLICIES_VERSION')) ?? '',
     SMART_ROUTER_NAME: (await $.env.get('SMART_ROUTER_NAME')) ?? '',
     SMART_ROUTER_CONFIG_VERSION: (await $.env.get('SMART_ROUTER_CONFIG_VERSION')) ?? '',
     UCODE_SESSION_ENV_FILE: '',
@@ -228,9 +234,9 @@ async function prepareRoutingOffObservation(
 ): Promise<{ confirm: () => void } | undefined> {
   if (command?.action !== 'off') return;
   try {
-    if (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni') return;
+    if (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === OMNI_LAUNCH_MODE) return;
     if (isaacExecutable && envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))
-        && await $.env.get('ISAAC_FEEDBACK_SAMPLING_DISABLED') !== '1'
+        && !envBool(await $.env.get('ISAAC_FEEDBACK_SAMPLING_DISABLED'))
         && await state.readRoutingEnabled?.()) {
       const promptId = state.lastPromptId;
       const env = await feedbackEnvironment($);
@@ -261,6 +267,23 @@ async function prepareRoutingOffObservation(
   } catch {
     // Optional collection cannot block the routing control.
   }
+}
+
+async function turnRoutingOff(
+  $: EngineInterface, state: FeedbackState, isaacExecutable: string, command: SmartRouterCommand,
+): Promise<{ text: string }> {
+  const disableRouting = state.disableRouting;
+  const observation = await prepareRoutingOffObservation($, state, isaacExecutable, command);
+  try {
+    if (!disableRouting) throw new Error('Smart Router controls are unavailable.');
+    const changed = await disableRouting([]);
+    // A concurrent off may have already replaced the session controls.
+    if (changed) observation?.confirm();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return { text: `Could not update Smart Router. ${detail} Retry /smart-router off or restart through UG.` };
+  }
+  return { text: SMART_ROUTER_OFF_REPLY };
 }
 
 export function registerIsaacFeedback(
@@ -339,17 +362,13 @@ export function registerIsaacFeedback(
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
     if (command?.action !== 'off') return next(e);
-    const observation = await prepareRoutingOffObservation($, state, isaacExecutable, command);
+    if (state.pendingOff) return state.pendingOff;
+    state.pendingOff = turnRoutingOff($, state, isaacExecutable, command);
     try {
-      if (!state.disableRouting) throw new Error('Smart Router controls are unavailable.');
-      await state.disableRouting([]);
-      // Confirm the control write, independently of later hooks' presentation.
-      observation?.confirm();
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      return { text: `Could not update Smart Router. ${detail} Retry /smart-router off or restart through UG.` };
+      return await state.pendingOff;
+    } finally {
+      state.pendingOff = undefined;
     }
-    return { text: SMART_ROUTER_OFF_REPLY };
   });
 
   on('ui.render', { component: 'Pane' }, ($, e, next) => {

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from ucode.agents import claude
 from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import config, route_validation, routing, v2
 
@@ -73,6 +74,15 @@ def test_the_mods_timeout_reason_matches_route_validation():
     ).read_text(encoding="utf-8")
     match = re.search(r'export const VALIDATION_TIMED_OUT_REASON = "([^"]+)"', constants)
     assert match and match.group(1) == route_validation.TIMED_OUT_FAILURE_REASON
+
+
+def test_the_mods_marker_matches_the_launch_constant():
+    """The recipe mod reads the marker as a literal, so a rename or edit on either side must
+    fail here rather than silently stop reporting the default model."""
+    register = (
+        Path(v2.__file__).parents[1] / "agents" / "claude_recipe_mod" / "register.ts"
+    ).read_text(encoding="utf-8")
+    assert re.search(rf"env\.get\('{claude.CLAUDE_DEFAULT_MODEL_ENV_VAR}'\)", register)
 
 
 def test_native_subagent_statusline_command(tmp_path):

@@ -5,6 +5,8 @@ on:
   schedule:
     - cron: '5 * * * *'
   workflow_dispatch:
+  # Callable so a release runs this exact gate before building (release.yml).
+  workflow_call:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   merge_group:
@@ -16,7 +18,9 @@ env:
   PYTHONUTF8: 1
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  # github.workflow is the caller's name when called, so release runs don't cancel
+  # or get cancelled by direct dispatch runs.
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.workflow }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
@@ -145,7 +149,7 @@ jobs:
           python=python3
           if [ "$RUNNER_OS" = Windows ]; then python=python; fi
           reports=()
-          for report in "$RUNNER_TEMP/junit.xml" "$RUNNER_TEMP/ug-integration/junit.xml" "$RUNNER_TEMP/cuj-junit.xml"; do
+          for report in "$RUNNER_TEMP/junit.xml" "$RUNNER_TEMP/diagnostics-junit.xml" "$RUNNER_TEMP/ug-integration/junit.xml" "$RUNNER_TEMP/cuj-junit.xml"; do
             if [ -f "$report" ]; then reports+=(--junit "$report"); fi
           done
           if [ -f "$RUNNER_TEMP/ug-integration/versions.json" ]; then
@@ -436,10 +440,12 @@ jobs:
           - claude-version: '2.1.290'
             os: ubuntu-latest
             managed-policy: false
+            run-diagnostics: true
           # The managed-policy test needs unprivileged user namespaces.
           - claude-version: '2.1.325'
             os: ubuntu-22.04
             managed-policy: true
+            run-diagnostics: false
     env:
       BUDGET_WORKFLOW: ci
       BUDGET_JOB_NAME: Claude mod · ${{ matrix.claude-version }}
@@ -475,13 +481,35 @@ jobs:
       - *budget-setup-done
       - *quarantine-download
       - name: Validate and test the mod entry point
+        env:
+          # runner context is unavailable in job-level env, so set the
+          # diagnostics directory on the step that reads it.
+          UCODE_NATIVE_MOD_DIAGNOSTICS: ${{ runner.temp }}/native-mod-diagnostics
         run: |
           export UCODE_TEST_CLAUDE_BINARY="$(command -v claude)"
           cowork_tests=()
           if [ "${{ matrix.managed-policy }}" = true ]; then
             cowork_tests+=(tests/native_claude/test_cowork_display.py)
           fi
-          uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py tests/native_claude/test_poll_hold.py "${cowork_tests[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml"
+          # Separate invocation: collecting the tests-package diagnostics file in the
+          # same run as the path-based native_claude modules drops their conftest
+          # fixtures on some xdist workers. Run both and fail on either.
+          status=0
+          uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py tests/native_claude/test_poll_hold.py "${cowork_tests[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml" || status=$?
+          if [ "${{ matrix.run-diagnostics }}" = true ]; then
+            uv run pytest tests/test_native_mod_diagnostics.py -q --junitxml="$RUNNER_TEMP/diagnostics-junit.xml" || status=$?
+          fi
+          exit "$status"
+      - name: Retain native mod timeout diagnostics
+        # Reruns can turn a timed-out test green, and a job cancelled at its
+        # timeout-minutes may already hold timeout JSON; upload whenever
+        # diagnostics exist, even after cancellation.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: native-mod-timeouts-${{ matrix.claude-version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-mod-diagnostics/
+          if-no-files-found: ignore
       - *budget-check
 
   vscode-extension:
@@ -728,6 +756,7 @@ jobs:
       # Show redacted first-attempt diagnostics when pytest retries a failed case.
       - env:
           UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
+          UG_CI_OPENCODE_VERSION: ${{ steps.agent-cli.outputs.opencode-version }}
           UG_CI_PI_VERSION: ${{ steps.agent-cli.outputs.pi-version }}
         run: |
           if [ "$AGENT_BINARY" = opencode ] && [ -n "$UG_INTEGRATION_NPM_CACHE" ]; then
@@ -758,6 +787,15 @@ jobs:
           path: |
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/e2e-shard-report.json
+      - name: Upload OpenCode launch diagnostics
+        if: ${{ always() && matrix.group == 'opencode' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: opencode-launch-diagnostics-${{ matrix.os }}-${{ matrix.shard_index || 'all' }}
+          path: ${{ runner.temp }}/opencode-launch-diagnostics.jsonl
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Upload Pi launch diagnostics
         if: ${{ always() && matrix.group == 'pi' }}
         continue-on-error: true

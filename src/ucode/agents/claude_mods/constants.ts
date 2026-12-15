@@ -1,4 +1,7 @@
 export const RECIPE_FIELD = 'smart_router_recipe_name';
+// Root request field carrying the session's configured default model, which a ug launch
+// sends when one resolves.
+export const DEFAULT_MODEL_FIELD = 'default_model';
 export const DISABLED_RECIPE = 'DISABLED';
 // Matches `routing.ROUTER_NAME` in Python: the recipe when a launch carried none of its own.
 export const DEFAULT_RECIPE = 'stable';
