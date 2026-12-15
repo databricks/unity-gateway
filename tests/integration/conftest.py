@@ -337,6 +337,37 @@ def copilot_seat_github_token():
 
 
 @pytest.fixture(scope="session")
+def copilot_app_login():
+    # A dedicated test GitHub account's GitHub Copilot app sign-in, captured once from a device-flow
+    # sign-in: its OAuth token and the account row the app keeps for it.
+    raw = os.environ.get("UG_INTEGRATION_COPILOT_APP_LOGIN", "").strip()
+    if not raw:
+        pytest.fail(
+            "The GitHub Copilot app journey needs UG_INTEGRATION_COPILOT_APP_LOGIN (the "
+            "COPILOT_APP_LOGIN secret): JSON with token, account_id, login, host, client_id and "
+            "scope."
+        )
+    from utils.copilot_app import parse_login
+
+    return parse_login(raw)
+
+
+@pytest.fixture
+def copilot_app(live_session, copilot_app_login):
+    """The pinned GitHub Copilot app installed, a private desktop session, and the captured sign-in
+    restored into the fresh home; the app is closed and has never finished onboarding."""
+    from utils.copilot_app import AppDesktop, install_pinned_app, restore_login
+
+    cache = os.environ.get("UG_INTEGRATION_COPILOT_APP_CACHE") or str(
+        Path(os.environ["UG_INTEGRATION_RUN_DIR"]) / "copilot-app"
+    )
+    live_session.record("copilot-app-install.json", install_pinned_app(Path(cache)))
+    with AppDesktop(live_session) as desktop:
+        restore_login(desktop, copilot_app_login)
+        yield desktop
+
+
+@pytest.fixture(scope="session")
 def claude_bedrock_provider():
     # A Bedrock MPS that restricts its allowed models to an explicit set (Sonnet + Opus).
     return os.environ["UG_INTEGRATION_CLAUDE_BEDROCK_PROVIDER"]

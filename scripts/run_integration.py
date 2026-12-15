@@ -135,6 +135,17 @@ def agent_version_output(agent: str, output: str) -> str:
     return output
 
 
+def copilot_app_login_values(raw: str) -> list[str]:
+    """The GitHub Copilot app login's token and account names, redacted like the login itself."""
+    try:
+        login = json.loads(raw) if raw else None
+    except ValueError:
+        return []
+    if not isinstance(login, dict):
+        return []
+    return [str(login[key]) for key in ("token", "login", "account_id") if login.get(key)]
+
+
 def redact_secrets(value: str, secrets: Iterable[str]) -> str:
     for secret in sorted({secret for secret in secrets if secret}, key=len, reverse=True):
         value = value.replace(secret, "<redacted>")
@@ -1169,6 +1180,7 @@ def isolated_base_environment(environment: Mapping[str, str]) -> dict[str, str]:
         "UG_MODEL_LEDGER",
         "UG_INTEGRATION_OLD_CODEX_BIN_DIR",
         "UG_INTEGRATION_NPM_CACHE",
+        "UG_INTEGRATION_COPILOT_APP_CACHE",
     )
     return {key: environment[key] for key in keep if key in environment}
 
@@ -1243,6 +1255,7 @@ def main() -> int:
     oauth_token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
     codex_access_token = os.environ.get("CODEX_ACCESS_TOKEN", "").strip()
     copilot_seat_github_token = os.environ.get("COPILOT_SEAT_GITHUB_TOKEN", "").strip()
+    copilot_app_login = os.environ.get("COPILOT_APP_LOGIN", "").strip()
     client_secrets = (os.environ.get("DATABRICKS_CLIENT_SECRET", ""),)
 
     def redact(value: str) -> str:
@@ -1254,6 +1267,8 @@ def main() -> int:
                 oauth_token,
                 codex_access_token,
                 copilot_seat_github_token,
+                copilot_app_login,
+                *copilot_app_login_values(copilot_app_login),
                 *client_secrets,
             ),
         )
@@ -1677,6 +1692,7 @@ def main() -> int:
                 "UG_INTEGRATION_CODEX_ACCESS_TOKEN": codex_access_token,
                 "UG_INTEGRATION_COPILOT_SEAT_PROVIDER": args.copilot_seat_provider,
                 "UG_INTEGRATION_COPILOT_SEAT_GITHUB_TOKEN": copilot_seat_github_token,
+                "UG_INTEGRATION_COPILOT_APP_LOGIN": copilot_app_login,
                 "UG_INTEGRATION_CODEX_CUSTOM_PROVIDER": args.codex_custom_provider,
                 "UG_INTEGRATION_CODEX_PROVIDER_MODEL": args.codex_provider_model,
                 "UG_INTEGRATION_CODEX_CUSTOM_PROVIDER_MODEL": args.codex_custom_provider_model,

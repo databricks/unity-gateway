@@ -1,0 +1,167 @@
+"""CUJ: configure Copilot through ug, then use the Databricks models in the GitHub Copilot app."""
+
+import os
+import re
+import time
+
+import pytest
+from utils.codex_desktop import configure_databricks_token_profile
+from utils.constants import CLAUDE_TEST_MODEL, COPILOT_GPT_TEST_MODEL
+from utils.copilot_app import (
+    APP,
+    APP_LABEL_SUFFIX,
+    PINNED_VERSION,
+    app_rows,
+    assert_no_credentials_on_disk,
+    finish_onboarding,
+    installed_version,
+    open_model_rows,
+    pick_model,
+    saved_turn,
+    send,
+    wait_for_restart,
+)
+from utils.evidence import fresh_id
+from utils.request_recorder import TuiRequestRecorder, assert_served
+
+pytestmark = [pytest.mark.live, pytest.mark.copilot, pytest.mark.copilot_app]
+
+CLAUDE_ROUTE = "/ai-gateway/anthropic/v1/messages"
+GPT_ROUTE = "/ai-gateway/mlflow/v1/responses"
+
+
+def _ug_status(session) -> str:
+    return session.run("status", timeout=120).stdout
+
+
+def _assert_turn(session, desktop, recorder, label, model, route):
+    """One chat on the picked Databricks row: the reply, every gateway request of the turn, and
+    the turn the app saved."""
+    marker = fresh_id()
+    prompt = f"Reply with exactly {marker} and nothing else."
+    pick_model(desktop, label)
+    checkpoint = recorder.checkpoint()
+    reply = send(desktop, prompt)
+    assert marker in reply, reply
+    turn = saved_turn(session, prompt)
+    requests = [
+        request
+        for request in recorder.requests_after(checkpoint)
+        if request.method == "POST" and request.path.startswith("/ai-gateway/")
+    ]
+    session.record(
+        f"gateway-requests-{model}.json",
+        [{"path": request.path, "model": request.payload.get("model")} for request in requests],
+    )
+    assert requests, "The chat turn reached no gateway route"
+    for request in requests:
+        assert request.path == route, request.path
+        assert_served(recorder, request, model)
+    assert not turn["errors"], turn
+    assert turn["models"] and set(turn["models"]) == {model}, turn
+    assert turn["api_calls"], turn
+    assert marker in turn["text"], turn
+
+
+def test_ug_configure_copilot_app_adds_databricks_models(
+    live_session, workspace, copilot_app, copilot_app_login
+):
+    """Scenario: a developer signed in to the GitHub Copilot app (Linux, the pinned build) opens it,
+    finishes onboarding, runs `ug configure --agents copilot` with a saved token profile, then quits
+    and reopens the app as configure tells them. They chat on the Databricks Claude test model, then
+    on the GPT test model, and finally run `ug revert` with the app open.
+
+    Expected: onboarding goes through its visible "Continue as" and Skip buttons; nothing is seeded
+    but the fixture's restored sign-in (the app's keyring item and account row). After the reopen,
+    ug's plugin restarts the app once by itself (its restart log says relaunched and the app's pid
+    changes), and the running app is the pinned package. `ug status` reports the plugin installed
+    and the models registered for that app version. The picker's Model submenu lists both test
+    models as "(Databricks)" rows. Each chat answers with its random marker; every gateway request
+    of the turn reaches the model's route (Anthropic Messages, Responses) through a recording
+    forwarder for the picked model and gets a non-empty HTTP 200; the app's saved session events
+    record the turn on that model with an API call id and no error. `ug revert` removes the rows
+    from the open app, and after a reopen the picker lists no Databricks row. No file under the home
+    holds the Databricks bearer, except the developer's own ~/.databrickscfg profile, or the GitHub
+    token. Input is AT-SPI actions and xdotool keys; quitting sends SIGTERM, as ug's restart does.
+    Not covered: GitHub sign-in itself, macOS and Windows, a Copilot seat, provider services, MCP
+    and tracing in the app.
+    """
+    session = live_session
+    desktop = copilot_app
+    bearer = session.env["DATABRICKS_BEARER"]
+    profile = configure_databricks_token_profile(session, workspace, "copilot-app-ci")
+
+    desktop.launch()
+    finish_onboarding(desktop)
+
+    with TuiRequestRecorder(workspace) as recorder:
+        configured = session.run(
+            "configure",
+            "--agents",
+            "copilot",
+            "--workspace",
+            recorder.url,
+            "--profile",
+            profile,
+            "--use-pat",
+            "--skip-validate",
+            "--skip-upgrade",
+            "--disable-databricks-ai-tools",
+            timeout=300,
+        )
+        assert re.search(
+            r"installed ug's plugin; the app adds \d+ Databricks models", configured.stdout
+        )
+        rows = app_rows(session)
+        session.record("copilot-app-plugin-rows.json", rows)
+        labels = {model: rows[model] for model in (CLAUDE_TEST_MODEL, COPILOT_GPT_TEST_MODEL)}
+        assert all(label.endswith(APP_LABEL_SUFFIX) for label in labels.values()), labels
+
+        desktop.quit()
+        reopened = desktop.launch()
+        desktop.wait("entry", r"^Message$", 120, showing=True)
+        pid = wait_for_restart(desktop, reopened)
+        assert os.readlink(f"/proc/{pid}/exe") == str(APP)
+        assert installed_version() == PINNED_VERSION
+        desktop.wait("entry", r"^Message$", 120, showing=True)
+
+        deadline = time.monotonic() + 120
+        while f"models registered (app {PINNED_VERSION})" not in (status := _ug_status(session)):
+            assert time.monotonic() < deadline, status
+            time.sleep(5)
+        assert "plugin installed" in status, status
+
+        picker = {row["name"] for row in open_model_rows(desktop)}
+        desktop.key("Escape", "Escape")
+        assert set(labels.values()) <= picker, picker
+
+        _assert_turn(
+            session, desktop, recorder, labels[CLAUDE_TEST_MODEL], CLAUDE_TEST_MODEL, CLAUDE_ROUTE
+        )
+        _assert_turn(
+            session,
+            desktop,
+            recorder,
+            labels[COPILOT_GPT_TEST_MODEL],
+            COPILOT_GPT_TEST_MODEL,
+            GPT_ROUTE,
+        )
+
+        reverted = session.run("revert", timeout=300)
+        assert re.search(r"GitHub Copilot app\W+removed", reverted.stdout), reverted.stdout
+        desktop.quit()
+        desktop.launch()
+        desktop.wait("entry", r"^Message$", 120, showing=True)
+        desktop.press("push button", r"^New$")
+        after = open_model_rows(desktop, r".")
+        desktop.key("Escape", "Escape")
+        session.record("copilot-app-rows-after-revert.json", after)
+        assert not [row for row in after if row["name"].endswith(APP_LABEL_SUFFIX)], after
+        assert installed_version() == PINNED_VERSION
+
+    desktop.quit()
+    assert_no_credentials_on_disk(
+        session,
+        {"Databricks bearer": bearer, "GitHub token": copilot_app_login["token"]},
+        {"Databricks bearer": session.home / ".databrickscfg"},
+    )

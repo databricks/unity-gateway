@@ -213,6 +213,17 @@ class WindowsJob:
         self.handle = None
 
 
+def _login_values(raw: str | None) -> list[str]:
+    """The GitHub Copilot app login's token and account names, which evidence must not show."""
+    try:
+        login = json.loads(raw or "")
+    except ValueError:
+        return []
+    if not isinstance(login, dict):
+        return []
+    return [str(login[key]) for key in ("token", "login", "account_id") if login.get(key)]
+
+
 def redact_text(text: str, env: dict[str, str], *, strip_ansi: bool = True) -> str:
     names = (
         "DATABRICKS_BEARER",
@@ -240,11 +251,15 @@ def redact_text(text: str, env: dict[str, str], *, strip_ansi: bool = True) -> s
         "GH_TOKEN",
         "COPILOT_SEAT_GITHUB_TOKEN",
         "UG_INTEGRATION_COPILOT_SEAT_GITHUB_TOKEN",
+        "COPILOT_APP_LOGIN",
+        "UG_INTEGRATION_COPILOT_APP_LOGIN",
     )
+    values = [value for name in names for value in (os.environ.get(name), env.get(name))]
+    for name in ("COPILOT_APP_LOGIN", "UG_INTEGRATION_COPILOT_APP_LOGIN"):
+        values.extend(_login_values(os.environ.get(name)))
     secrets = {
         variant
-        for name in names
-        for value in (os.environ.get(name), env.get(name))
+        for value in values
         if value and value.strip()
         for token in (value, value.strip())
         for variant in (token, json.dumps(token)[1:-1])
