@@ -5143,7 +5143,7 @@ def test_price_refresh_join_timeout_waits_only_under_the_revision(monkeypatch, t
     # entry's own fetch time, so a later refresh refreshes what the workspace
     # has already aged.
     persistent = pricing.price_cache_path(v2.APP_DIR / "price-cache", "workspace.example")
-    assert v2._seed_launch_price_cache(persistent, tmp_path / "launch-prices.json")
+    assert pricing.copy_fresh_price_entries(persistent, tmp_path / "launch-prices.json")
     original = json.loads(persistent.read_text(encoding="utf-8"))["models"]
     copied = json.loads((tmp_path / "launch-prices.json").read_text(encoding="utf-8"))["models"]
     assert {model: entry["fetched_at"] for model, entry in original.items()} == {
@@ -5173,6 +5173,7 @@ def test_prompt_route_refresh_warms_the_persistent_cache(monkeypatch, tmp_path):
     def refresh(_workspace, _token, _services, cache, *_args, **_kwargs):
         measured = _measured_prices()
         pricing.write_price_cache(cache, measured)
+        return True
 
     monkeypatch.setattr(v2, "_refresh_savings_prices", refresh)
     first = v2._price_refresh_join_timeout(config.AGENT_CLAUDE, "workspace.example", services)
@@ -5243,14 +5244,14 @@ def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):
     seed_done = threading.Event()
     order = []
 
-    original_seed = v2._seed_launch_price_cache
+    original_seed = pricing.copy_fresh_price_entries
 
-    def recording_seed(source, target):
+    def recording_seed(source, target, **kwargs):
         order.append("seed")
         seed_done.set()
-        return original_seed(source, target)
+        return original_seed(source, target, **kwargs)
 
-    monkeypatch.setattr(v2, "_seed_launch_price_cache", recording_seed)
+    monkeypatch.setattr(v2.pricing, "copy_fresh_price_entries", recording_seed)
 
     def refresh(_workspace, _token, _services, cache, *_args, **_kwargs):
         # The refresh writes newer rates over whatever the seed put there.
@@ -5260,6 +5261,7 @@ def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):
             {"claude-opus-5-5": pricing.ModelPrice(input="9", output="9")},
         )
         refresh_done.set()
+        return True
 
     monkeypatch.setattr(v2, "_refresh_savings_prices", refresh)
 

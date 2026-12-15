@@ -553,14 +553,15 @@ def _refresh_savings_prices(
     file_writes: SessionFileWrites | None = None,
     *,
     request_timeout: float | None = None,
-) -> bool:
+) -> bool | None:
     """Fetch this launch's per-token rates and cache them for the savings pricer.
 
     On failure unexpired cached rates remain usable; without them the estimate stays hidden.
-    Returns whether the rates were fetched and written.
+    Returns True when rates were written, False when the fetch failed, and None
+    when there was nothing to do (no services, or the launch already exited).
     """
     if not model_services:
-        return False
+        return None
     try:
         rates, reason = fetch_endpoint_rates(
             workspace, token, model_services, timeout=request_timeout or routing.REQUEST_TIMEOUT_S
@@ -581,7 +582,7 @@ def _refresh_savings_prices(
                     price_cache, prices, refreshed_models=model_services, create_parent=False
                 )
                 return True
-            return False
+            return None
     except Exception as error:  # noqa: BLE001 - background failures must not surface in the TUI
         metrics.failure(
             metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -601,13 +602,29 @@ def _prompt_route_launch(agent: str) -> bool:
     )
 
 
-def _seed_launch_price_cache(source: Path, target: Path) -> bool:
-    """Seed the launch's cache from the workspace's persistent one.
+def _prepare_launch_price_refresh(
+    agent: str, workspace: str, services: list[str], price_cache: Path
+) -> tuple[list[str], float | None, Path | None]:
+    """Seed a prompt-route launch's cache and plan its price refresh.
 
-    Each copied entry keeps its own fetch time, and a copy that cannot happen
-    leaves the launch refreshing, bounded, instead of assuming warm rates.
+    Returns the services to fetch, the bounded wait (None for no wait) and the
+    workspace's persistent cache (None outside the prompt-route revision). A
+    warm workspace seeds the launch's cache first, so the refresh fetches only
+    the rates it still lacks and its newer rates are never overwritten.
     """
-    return pricing.copy_fresh_price_entries(source, target)
+    if not _prompt_route_launch(agent):
+        return services, None, None
+    persistent = pricing.price_cache_path(APP_DIR / "price-cache", workspace)
+    join_timeout = _price_refresh_join_timeout(agent, workspace, services)
+    seeded = pricing.copy_fresh_price_entries(persistent, price_cache)
+    if not seeded and join_timeout is None and not _refresh_failed_recently(persistent):
+        # The copy failed, so the launch cannot assume warm rates.
+        join_timeout = APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
+    if join_timeout is not None:
+        cached = pricing.read_price_cache_keys(price_cache)
+        missing = [service for service in services if pricing.model_key(service) not in cached]
+        services = missing or services
+    return services, join_timeout, persistent
 
 
 _PRICE_REFRESH_FAILURE_SKIP_S = 10 * 60
@@ -681,13 +698,13 @@ def _start_savings_price_refresh(
                 file_writes,
                 **({"request_timeout": join_timeout} if join_timeout is not None else {}),
             )
-            if persistent_cache is not None and not refreshed:
+            if persistent_cache is not None and refreshed is False:
                 # A recent failure means the next launch skips the wait.
                 with suppress(OSError):
                     persistent_cache.parent.mkdir(parents=True, exist_ok=True)
                     persistent_cache.with_suffix(".refresh-failed").touch()
                 return
-            if persistent_cache is not None:
+            if persistent_cache is not None and refreshed:
                 # Later launches of this workspace start warm: copy this
                 # session's fresh rates under the cache's own lock, keeping
                 # each entry's own fetch time and unpriced markers, so other
@@ -779,27 +796,13 @@ def _codex_savings_launch(
             # app-server one; a warm workspace seeds the session's cache first,
             # so a refresh's newer rates are never overwritten by older
             # persistent entries.
-            codex_prompt_route = _prompt_route_launch(AGENT_CODEX)
-            codex_persistent = (
-                pricing.price_cache_path(APP_DIR / "price-cache", workspace)
-                if codex_prompt_route
-                else None
+            codex_services, codex_join_timeout, codex_persistent = _prepare_launch_price_refresh(
+                AGENT_CODEX, workspace, sorted(services), price_cache
             )
-            codex_join_timeout = _price_refresh_join_timeout(
-                AGENT_CODEX, workspace, sorted(services)
-            )
-            if codex_prompt_route and codex_persistent is not None:
-                if (
-                    not _seed_launch_price_cache(codex_persistent, price_cache)
-                    and codex_join_timeout is None
-                    and not _refresh_failed_recently(codex_persistent)
-                ):
-                    # The copy failed, so the launch cannot assume warm rates.
-                    codex_join_timeout = APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
             _start_savings_price_refresh(
                 workspace,
                 token,
-                sorted(services),
+                codex_services,
                 price_cache,
                 file_writes=file_writes,
                 join_timeout=codex_join_timeout,
@@ -1869,27 +1872,15 @@ def launch_claude(
                 # cache first, so a refresh's newer rates are never overwritten
                 # by older persistent entries.
                 claude_workspace = state_workspace_key(state) or workspace
-                claude_prompt_route = _prompt_route_launch(AGENT_CLAUDE)
-                claude_persistent = (
-                    pricing.price_cache_path(APP_DIR / "price-cache", claude_workspace)
-                    if claude_prompt_route
-                    else None
+                claude_services, claude_join_timeout, claude_persistent = (
+                    _prepare_launch_price_refresh(
+                        AGENT_CLAUDE, claude_workspace, model_services, price_cache
+                    )
                 )
-                claude_join_timeout = _price_refresh_join_timeout(
-                    AGENT_CLAUDE, claude_workspace, model_services
-                )
-                if claude_prompt_route and claude_persistent is not None:
-                    if (
-                        not _seed_launch_price_cache(claude_persistent, price_cache)
-                        and claude_join_timeout is None
-                        and not _refresh_failed_recently(claude_persistent)
-                    ):
-                        # The copy failed, so the launch cannot assume warm rates.
-                        claude_join_timeout = APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
                 _start_savings_price_refresh(
                     claude_workspace,
                     token,
-                    model_services,
+                    claude_services,
                     price_cache,
                     file_writes=file_writes,
                     join_timeout=claude_join_timeout,

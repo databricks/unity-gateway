@@ -488,3 +488,15 @@ def test_write_price_cache_replaces_unpriced_over_priced(tmp_path):
     )
     payload = json.loads(target.read_text("utf-8"))
     assert payload["models"]["claude-opus-5-5"]["unpriced"] is True
+
+
+def test_copy_lets_a_newer_source_entry_replace_an_older_target(tmp_path):
+    source = tmp_path / "source.json"
+    target = tmp_path / "target.json"
+    now = time.time()
+    old_price = ModelPrice(input=Decimal(1), output=Decimal(1))
+    new_price = ModelPrice(input=Decimal(2), output=Decimal(2))
+    pricing.write_price_cache(target, {"m": old_price}, now=now - 60)
+    pricing.write_price_cache(source, {"m": new_price}, now=now)
+    assert pricing.copy_fresh_price_entries(source, target)
+    assert pricing.read_price_cache(target)["m"].input == Decimal(2)
