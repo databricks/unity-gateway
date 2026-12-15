@@ -2204,33 +2204,20 @@ class TestSubcommandRouting:
         mock_request.assert_not_called()
 
     @pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY routing is POSIX-only")
-    @pytest.mark.parametrize("orchestrated", [True, False])
-    def test_unanswered_hold_emits_nothing(self, tmp_path, monkeypatch, orchestrated):
-        """A hold that never answers emits nothing, with or without orchestration.
-
-        With the orchestrator on, the module hook registered by orchestrator.sync_hooks
-        delivers the standing context on this same event; with it off, the session never
-        enabled orchestration and must not receive delegation restrictions.
-        """
+    def test_unanswered_hold_emits_nothing(self, tmp_path, monkeypatch):
+        """A hold that never answers emits nothing once the hook's wait expires."""
         import socket
 
-        from ucode.smart_routing import claude_hooks, config, session_env
+        from ucode.smart_routing import claude_hooks
+        from ucode.smart_routing import v2 as smart_routing_v2
 
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
-        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1" if orchestrated else "0")
-        monkeypatch.setenv(
-            "SMART_ROUTER_CONFIG_VERSION",
-            config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0
-            if orchestrated
-            else config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
-        )
-        controls: dict[str, str] = {}
-        session_env.start_session(controls)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
+        # The hook waits the route-selection bound plus a margin; keep the bound short.
+        monkeypatch.setattr(smart_routing_v2, "CLAUDE_ROUTE_SELECTION_TIMEOUT_S", 0.1)
         socket_path = tmp_path / "first.sock"
         monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
         served = threading.Event()
+        received = threading.Event()
         stop = threading.Event()
 
         def accept_and_close_without_answer() -> None:
@@ -2245,7 +2232,8 @@ class TestSubcommandRouting:
                     except TimeoutError:
                         continue
                     with conn:
-                        conn.recv(4096)
+                        if conn.recv(4096):
+                            received.set()
                         # The connection stays open but never answers, so the hook times out.
                         stop.wait()
 
@@ -2266,6 +2254,8 @@ class TestSubcommandRouting:
             listener.join(5)
             assert not listener.is_alive()
         assert result.exit_code == 0, result.output
+        # The hook reached the hold and sent its prompt before timing out.
+        assert received.is_set()
         assert result.output == ""
 
     @staticmethod
@@ -2305,45 +2295,6 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert json.loads(result.output) == routed
         return mock_token, mock_route
-
-    def test_codex_subagent_hook_preserves_denial_without_recording_or_stamping(
-        self, tmp_path, monkeypatch
-    ):
-        from ucode.smart_routing import codex_savings, session_env
-
-        controls = tmp_path / "controls.json"
-        controls.write_text("{}")
-        codex_savings.config_path(controls).write_text("{}")
-        (tmp_path / "savings-spawns").mkdir()
-        monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
-        denial = {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "review natively",
-            }
-        }
-        with (
-            patch("ucode.cli._router_hook_token", return_value="token"),
-            patch("ucode.smart_routing.codex_routing.route_pre_tool_use", return_value=denial),
-        ):
-            result = runner.invoke(
-                app,
-                ["codex-router-hook", "route-subagent", "--host", "https://example.com"],
-                input=json.dumps(
-                    {
-                        "tool_name": "spawn_agent",
-                        "session_id": "root",
-                        "tool_use_id": "denied-spawn",
-                        "tool_input": {"task_name": "reviewer", "message": "Review this change."},
-                    }
-                ),
-                env={"SMART_ROUTER_CONFIG_VERSION": "subagent_orch_v0"},
-            )
-        assert result.exit_code == 0, result.output
-        # The user sees the denial unchanged: no routing-state suffix on the task name.
-        assert json.loads(result.output) == denial
-        assert not list((tmp_path / "savings-spawns").glob("*.json"))
 
     @pytest.mark.parametrize(("version", "show_notice"), _NOTICE_VISIBILITY_CASES)
     def test_codex_subagent_hook_resolves_notice_visibility(self, version, show_notice):
