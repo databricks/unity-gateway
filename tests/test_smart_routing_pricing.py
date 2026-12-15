@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
@@ -354,3 +355,91 @@ class TestPriceCachePath:
         )
         assert first.parent == tmp_path
         assert first.name.startswith("model-prices-") and first.suffix == ".json"
+
+
+def test_copy_preserves_unpriced_markers(tmp_path):
+    """A copy keeps the target's unpriced entries, not just priced ones."""
+    source = tmp_path / "source.json"
+    target = tmp_path / "target.json"
+    # The source has one priced model; the target already has an unpriced marker.
+    pricing.write_price_cache(source, {"model-b": OPUS})
+    pricing.write_price_cache(target, refreshed_models=["model-a"], prices={"model-b": OPUS})
+    assert pricing.copy_fresh_price_entries(source, target)
+    payload = json.loads(target.read_text("utf-8"))
+    # The unpriced marker the target already carried survives the merge.
+    assert payload["models"]["model-a"]["unpriced"] is True
+
+
+def test_copy_preserves_original_fetched_at(tmp_path):
+    """A copy keeps each entry's own fetch time, so stale rates stay stale."""
+    source = tmp_path / "source.json"
+    target = tmp_path / "target.json"
+    old = time.time() - 3600
+    pricing.write_price_cache(source, {"model-b": OPUS}, now=old)
+    assert pricing.copy_fresh_price_entries(source, target)
+    payload = json.loads(target.read_text("utf-8"))
+    # The copy carries the source's original (stale) fetch time, not now.
+    assert abs(payload["models"]["model-b"]["fetched_at"] - old) < 60
+
+
+def test_copy_keeps_the_newer_entry_per_model(tmp_path):
+    """A newer target entry survives an older source entry, and vice versa."""
+    source = tmp_path / "source.json"
+    target = tmp_path / "target.json"
+    old = time.time() - 3600
+    recent = time.time() - 60
+    # The source has a stale entry; the target has a recent one for the same model.
+    pricing.write_price_cache(source, {"claude-opus-5-5": OPUS}, now=old)
+    pricing.write_price_cache(target, {"claude-opus-5-5": OPUS}, now=recent)
+    assert pricing.copy_fresh_price_entries(source, target)
+    payload = json.loads(target.read_text("utf-8"))
+    # The target's newer entry survives the merge.
+    assert abs(payload["models"]["claude-opus-5-5"]["fetched_at"] - recent) < 30
+
+
+def test_copy_keeps_newer_unpriced_marker(tmp_path):
+    """A newer unpriced marker also survives an older one."""
+    source = tmp_path / "source.json"
+    target = tmp_path / "target.json"
+    old = time.time() - 3600
+    recent = time.time() - 60
+    # Both carry an unpriced marker for the same model at different ages.
+    pricing.write_price_cache(source, {}, refreshed_models=["claude-opus-5-5"], now=old)
+    pricing.write_price_cache(target, {}, refreshed_models=["claude-opus-5-5"], now=recent)
+    assert pricing.copy_fresh_price_entries(source, target)
+    payload = json.loads(target.read_text("utf-8"))
+    # The newer unpriced marker wins.
+    assert abs(payload["models"]["claude-opus-5-5"]["fetched_at"] - recent) < 30
+
+
+def test_merge_reads_the_target_inside_the_lock(tmp_path):
+    """A concurrent writer's entries survive a merge whose caller stamped an older now.
+
+    The merge captures its own clock inside the lock, so entries the target
+    gained between the caller's read and the lock are kept, never deleted by
+    the replace.
+    """
+    target = tmp_path / "target.json"
+    # A concurrent writer lands an entry stamped after the caller's now.
+    landing = time.time()
+    pricing.write_price_cache(target, {"claude-opus-5-5": OPUS}, now=landing)
+    # The caller's now predates the concurrent write; the merge must still see it.
+    pricing._merge_price_entries(target, {"claude-sonnet-5-5": (OPUS, time.time())})
+    payload = json.loads(target.read_text("utf-8"))
+    # Both the concurrent writer's entry and the merge's incoming entry survive.
+    assert "claude-opus-5-5" in payload["models"]
+    assert "claude-sonnet-5-5" in payload["models"]
+
+
+def test_copy_with_stale_now_keeps_newer_target_entries(tmp_path):
+    """A copy whose caller's now is stale keeps the target's newer entries."""
+    source = tmp_path / "source.json"
+    target = tmp_path / "target.json"
+    # The target has an entry stamped now; the source has a stale one.
+    pricing.write_price_cache(target, {"claude-opus-5-5": OPUS})
+    pricing.write_price_cache(source, {"claude-opus-5-5": OPUS}, now=time.time() - 3600)
+    # The copy's now is before the target's entry landed.
+    assert pricing.copy_fresh_price_entries(source, target, now=time.time() - 1800)
+    payload = json.loads(target.read_text("utf-8"))
+    # The target's newer entry survives the stale copy.
+    assert abs(payload["models"]["claude-opus-5-5"]["fetched_at"] - time.time()) < 30
