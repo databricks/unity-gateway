@@ -4534,7 +4534,9 @@ class TestClaudeLaunch:
         unwritable = tmp_path / "unwritable"
         unwritable.touch(mode=0o400)
         link = tmp_path / "link"
-        paths = [missing, tmp_path, unwritable]
+        paths = [missing, tmp_path]
+        if not os.access(unwritable, os.W_OK):
+            paths.append(unwritable)
         if hasattr(os, "O_NOFOLLOW"):
             link.symlink_to(target)
             paths.append(link)

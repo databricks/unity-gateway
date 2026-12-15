@@ -1,6 +1,6 @@
 # Integration tests
 
-Claude debug-file launch marker coverage is component-only; live ingestion is not covered here.
+Claude debug-file launch marker coverage is component-only; a real Claude run is not covered here.
 
 Headless inactivity-policy and savings-accounting component coverage is described
 in [the test index](../README.md). No live waiting-policy CI journey is claimed.

@@ -1,6 +1,6 @@
 # Test suites and user journeys
 
-Claude launch component tests cover debug-file marker forwarding and unsafe paths.
+Claude launch component tests cover debug-file marker writes, argument forwarding, and skipped unsafe paths.
 
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
 then requires current-launch readiness before every actual test prompt. MCP tasks also
