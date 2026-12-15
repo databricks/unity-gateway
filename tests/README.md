@@ -1,7 +1,7 @@
 # Test suites and user journeys
 
 `test_genie_launch.py` and `test_agent_genie.py` cover native argument forwarding,
-workspace/profile matching, configuration scopes, MCP and skill preservation, and
+independent workspace selection, configuration scopes, MCP and skill preservation, and
 revert. `test_e2e.py::TestGenieConfigureLaunch` exercises the CLI configure and
 launch journey with isolated configuration and simulated external dependencies.
 

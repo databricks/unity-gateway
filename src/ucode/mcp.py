@@ -1493,6 +1493,9 @@ def reconcile_managed_mcp_servers(
         ]
     )
     configured = set(configured_mcp_clients(state, available_mcp_clients()))
+    if "genie" in agents and "genie" in (state.get("mcp_clients") or []):
+        # An explicitly configured Genie can receive its user TOML before the CLI is installed.
+        configured.add("genie")
     scope = {agent for agent in agents if agent in configured}
     # A managed file can hold a prior workspace's entries even when the fallback state is empty, so
     # reconcile whenever claude/codex is configured (to clear on a switch), not only on selector/scope.

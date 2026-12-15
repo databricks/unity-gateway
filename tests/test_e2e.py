@@ -465,11 +465,12 @@ class TestConfigureSubset:
 
 
 class TestGenieConfigureLaunch:
-    def test_configure_and_launch_with_workspace_mcp_and_skill(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("mixed", [False, True])
+    def test_configure_and_launch_with_workspace_mcp_and_skill(self, tmp_path, monkeypatch, mixed):
         """Configure and launch Genie with isolated, simulated Databricks dependencies.
 
-        The real UG CLI writes its profile, MCP registration and downloaded skill. A
-        fake Genie executable reads those files and reports its received launch args.
+        The real UG CLI writes an MCP registration and downloaded skill. A fake
+        Genie executable reads those files and reports its received launch args.
         This does not exercise Genie inference or a live workspace.
         """
         import ucode.cli as cli_mod
@@ -478,12 +479,17 @@ class TestGenieConfigureLaunch:
         import ucode.skills_download as skills
         from ucode.agents import genie
         from ucode.skills_api import SkillRef
+        from ucode.state import save_state
 
         workspace = "https://workspace.example.com"
         profile = "test-oauth"
         home = tmp_path / "home"
         home.mkdir()
         genie_home = home / ".genie"
+        genie_home.mkdir()
+        (genie_home / "config.toml").write_text(
+            '[workspaces]\ndefault_workspace_profile = "native-choice"\n'
+        )
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
         write_fake_executable(
@@ -492,7 +498,7 @@ class TestGenieConfigureLaunch:
             "import tomllib\n"
             'home = Path(os.environ["GENIE_HOME"])\n'
             'config = tomllib.loads((home / "config.toml").read_text())\n'
-            'print(json.dumps({"profile": config["databricks_profile"], '
+            'print(json.dumps({"profile": config["workspaces"]["default_workspace_profile"], '
             '"mcp": config["mcp_servers"]["workspace-data"], '
             '"skill": (home / "skills" / "sample" / "SKILL.md").read_text(), '
             '"args": sys.argv[1:]}))\n',
@@ -501,7 +507,7 @@ class TestGenieConfigureLaunch:
         monkeypatch.setenv("GENIE_HOME", str(genie_home))
         monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
         monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
-        monkeypatch.setattr(genie, "PROFILE_STATE_PATH", tmp_path / ".ucode" / "genie-profile.json")
+        monkeypatch.setattr(genie, "SETUP_STATE_PATH", tmp_path / ".ucode" / "genie-setup.json")
         monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
         monkeypatch.setattr(cli_mod, "resolve_workspace", lambda value: value)
         monkeypatch.setattr(
@@ -510,19 +516,31 @@ class TestGenieConfigureLaunch:
         monkeypatch.setattr(
             cli_mod,
             "_configure_shared_workspace_states",
-            lambda entries, **kwargs: [
+            lambda entries, *args, **kwargs: [
                 cli_mod.configure_shared_state(
                     workspace, profile=profile, tools=[], skip_preflight=True
                 )
             ],
         )
-        monkeypatch.setattr(
-            genie,
-            "list_profile_entries",
-            lambda **kwargs: [{"name": profile, "host": workspace, "auth_type": "databricks-cli"}],
-        )
         managed = {"mcp_servers": {"enabled": True}, "skills": {"enabled": True}}
-        monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda *args: (managed, False))
+        policy_queries = []
+        monkeypatch.setattr(
+            cli_mod,
+            "_refresh_configured_policy",
+            lambda *args: (policy_queries.append(True) or managed, False),
+        )
+        if mixed:
+            monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda *args: True)
+            monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *args, **kwargs: True)
+            monkeypatch.setattr(cli_mod, "_sync_claude_cowork_plugin", lambda *args, **kwargs: None)
+
+            def configure_models(state, tools, **kwargs):
+                state["available_tools"] = tools
+                state["last_configured_tools"] = tools
+                save_state(state)
+                return state
+
+            monkeypatch.setattr(cli_mod, "configure_selected_tools", configure_models)
         monkeypatch.setattr(mcp, "ensure_databricks_auth", lambda *args, **kwargs: None)
         monkeypatch.setattr(
             mcp,
@@ -547,20 +565,32 @@ class TestGenieConfigureLaunch:
 
         runner = CliRunner()
         configured = runner.invoke(
-            cli_mod.app, ["configure", "--agents", "genie", "--profile", profile]
+            cli_mod.app,
+            ["configure", "--agents", "claude,genie" if mixed else "genie", "--profile", profile],
         )
         assert configured.exit_code == 0, configured.output
+        assert policy_queries == [True]
         launched = runner.invoke(cli_mod.app, ["genie", "resume", "--last"])
         assert launched.exit_code == 0, launched.output
         assert len(launches) == 1
         assert launches[0].returncode == 0, launches[0].stderr
         observed = json.loads(launches[0].stdout)
-        assert observed["profile"] == profile
+        assert observed["profile"] == "native-choice"
         assert observed["args"] == ["resume", "--last"]
         assert observed["skill"] == "sample skill"
         mcp_args = observed["mcp"]["args"]
         assert mcp_args[mcp_args.index("--host") + 1] == workspace
         assert mcp_args[mcp_args.index("--profile") + 1] == profile
+
+        reverted = runner.invoke(cli_mod.app, ["revert"])
+        assert reverted.exit_code == 0, reverted.output
+        import tomllib
+
+        after = tomllib.loads((genie_home / "config.toml").read_text())
+        assert after["workspaces"]["default_workspace_profile"] == "native-choice"
+        assert "workspace-data" not in after.get("mcp_servers", {})
+        # UG revert leaves downloaded skills in place, as it does for other agents.
+        assert (genie_home / "skills/sample/SKILL.md").read_text() == "sample skill"
 
 
 # ---------------------------------------------------------------------------

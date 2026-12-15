@@ -86,17 +86,18 @@ On first launch of a model-backed agent, `ug` prompts for a Databricks
 workspace, authenticates, and writes local agent config. Later launches reuse
 the saved workspace and credentials.
 
-`ug genie` starts the separately installed [Genie Code CLI](https://docs.databricks.com/aws/en/genie-code/genie-code-cli)
-and forwards its arguments, for example `ug genie resume --last`. Run
-`ug configure --agents genie --profile <oauth-profile>` to set Genie's Databricks profile
-to the selected UG workspace and register workspace MCP servers. UG also makes its
+`ug genie` starts [Genie Code CLI](https://docs.databricks.com/aws/en/genie-code/genie-code-cli)
+and forwards its arguments, for example `ug genie resume --last`. If Genie is missing,
+UG offers its official installer. Run `ug configure --agents genie --profile <oauth-profile>`
+to register workspace MCP servers. UG also makes its
 downloaded home skills available in Genie's skills directory, preserving existing
 same-name skills. Project skills use `.agents/skills`. Genie uses its own
 Databricks-provided models and Genie billing. UG's model selection, smart routing and
-managed agent model settings do not configure Genie. Genie requires OAuth user login and
-may prompt for profile selection or sign-in. If prompted, choose the profile used
-for `ug configure`. `--global` skips Genie because its
-configuration is user-scoped. Use `ug genie -- --help` for its options.
+managed agent model settings do not configure Genie. Genie independently selects its model
+workspace and requires OAuth user login. UG cannot set or verify that workspace. Its MCP
+servers use UG's selected workspace, so check both selections when switching workspaces.
+`ug --workspace … genie` is unsupported. `--global` skips Genie because its configuration
+is user-scoped. Use `ug genie -- --help` for its options.
 
 When Claude Code or Codex is older than the minimum version `ug` supports, `ug`
 asks before upgrading it in place. Set `UG_AUTO_UPGRADE_AGENT=1` to upgrade

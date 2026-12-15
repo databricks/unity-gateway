@@ -46,3 +46,39 @@ def test_genie_drops_inherited_agent_attribution(monkeypatch):
     result = CliRunner().invoke(app, ["genie"])
     assert result.exit_code == 0, result.output
     assert headers == ["X-Test: keep"]
+
+
+def test_genie_installs_when_accepted(monkeypatch, metrics_recorder):
+    from ucode import metrics
+    from ucode.agents import genie
+
+    binaries = iter([None, "/installed/genie"])
+    monkeypatch.setattr(genie, "resolve_binary", lambda: next(binaries))
+    monkeypatch.setattr("ucode.cli.prompt_yes_no_default", lambda *args, **kwargs: True)
+    installed = []
+    launches = []
+    monkeypatch.setattr(genie, "install_binary", lambda: installed.append(True))
+    monkeypatch.setattr("ucode.cli.load_state", lambda: {})
+    monkeypatch.setattr("ucode.launcher.exec_or_spawn", launches.append)
+    result = CliRunner().invoke(app, ["genie", "resume", "--last"])
+    assert result.exit_code == 0, result.output
+    assert installed == [True]
+    assert launches == [["/installed/genie", "resume", "--last"]]
+    assert any(
+        metric == metrics.DEPENDENCY_INSTALL_DURATION_MS
+        for _, metric, _, _ in metrics_recorder.pending
+    )
+
+
+def test_genie_launcher_attribution_is_scoped(monkeypatch):
+    monkeypatch.setattr("ucode.cli.shutil.which", lambda name: "/bin/genie")
+    monkeypatch.setattr("ucode.cli.load_state", lambda: {})
+    monkeypatch.setenv("GENIE_LAUNCHER", "parent")
+    observed = []
+    monkeypatch.setattr(
+        "ucode.launcher.exec_or_spawn", lambda argv: observed.append(os.environ["GENIE_LAUNCHER"])
+    )
+    result = CliRunner().invoke(app, ["genie"])
+    assert result.exit_code == 0, result.output
+    assert observed == ["ug"]
+    assert os.environ["GENIE_LAUNCHER"] == "parent"

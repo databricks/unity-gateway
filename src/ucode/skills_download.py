@@ -88,7 +88,7 @@ def skill_dir_roots(project_dir: str | None) -> list[Path]:
         from ucode.agents import genie
 
         try:
-            managed = genie.profile_managed()
+            managed = genie.setup_managed()
         except RuntimeError as exc:
             from ucode.ui import print_warning
 
@@ -103,7 +103,7 @@ def sync_genie_downloaded_skills(state: dict) -> None:
     """Copy tracked home downloads to Genie without replacing existing native skills."""
     from ucode.agents import genie
 
-    if not genie.profile_managed():
+    if not genie.setup_managed():
         return
     target_root = genie.config_path().parent / "skills"
     home = Path.home()
@@ -631,16 +631,32 @@ def _update_stale_skills(
     untouched, never interrupted mid-write.
     """
     home = os.path.normpath(str(Path.home()))
-    pairs_by_base: dict[str, list[tuple[dict, SkillRef]]] = {}
+    pairs_by_destination: dict[tuple[str, tuple[Path, ...]], list[tuple[dict, SkillRef]]] = {}
     for record, ref in pairs:
-        pairs_by_base.setdefault(os.path.normpath(record["base"]), []).append((record, ref))
+        dirs = record.get("dirs")
+        name = record.get("bundle_name")
+        if dirs is None:
+            roots = tuple(Path(record["base"]) / name for name in SKILL_BASE_DIR_NAMES)
+            pairs_by_destination.setdefault((os.path.normpath(record["base"]), roots), []).append(
+                (record, ref)
+            )
+            continue
+        if not isinstance(dirs, list) or not dirs or not isinstance(name, str):
+            continue
+        paths = [Path(directory) for directory in dirs if isinstance(directory, str)]
+        if len(paths) != len(dirs) or any(path.name != name for path in paths):
+            continue
+        roots = tuple(path.parent for path in paths)
+        pairs_by_destination.setdefault((os.path.normpath(record["base"]), roots), []).append(
+            (record, ref)
+        )
 
     updated = 0
-    for base, base_pairs in pairs_by_base.items():
+    for (base, tracked_roots), base_pairs in pairs_by_destination.items():
         if time.monotonic() >= deadline:
             break
         path = None if base == home else base
-        roots = skill_dir_roots(path)
+        roots = list(tracked_roots)
         refs = _reject_bundle_name_collisions(
             _reject_renames_onto_existing_skills(base_pairs, roots)
         )

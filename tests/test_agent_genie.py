@@ -1,7 +1,8 @@
-"""Genie profile and MCP configuration preserves other native settings."""
+"""Genie MCP and skill setup preserves other native settings."""
 
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -15,48 +16,31 @@ def genie_home(monkeypatch, tmp_path):
     home = tmp_path / "genie"
     home.mkdir()
     monkeypatch.setenv("GENIE_HOME", str(home))
-    monkeypatch.setattr(genie, "PROFILE_STATE_PATH", tmp_path / "state" / "genie.json")
+    monkeypatch.setattr(genie, "SETUP_STATE_PATH", tmp_path / "state" / "genie.json")
     return home
 
 
-def test_profile_reconfigure_and_revert_preserve_unrelated_config(genie_home):
+def test_setup_and_revert_preserve_genie_workspace(genie_home):
     path = genie_home / "config.toml"
-    path.write_text('databricks_profile = "old"\n[features]\nfoo = true\n')
-    genie.configure_profile("first")
-    genie.configure_profile("second")
-    assert tomllib.loads(path.read_text())["databricks_profile"] == "second"
-    genie.revert_profile()
-    result = tomllib.loads(path.read_text())
-    assert result["databricks_profile"] == "old"
-    assert result["features"]["foo"] is True
-
-
-def test_revert_keeps_profile_edited_by_user(genie_home):
-    genie.configure_profile("ug")
-    path = genie_home / "config.toml"
-    path.write_text('databricks_profile = "user"\n')
-    genie.revert_profile()
-    assert tomllib.loads(path.read_text())["databricks_profile"] == "user"
-
-
-def test_reconfigure_restores_latest_user_profile_on_revert(genie_home):
-    genie.configure_profile("first")
-    path = genie_home / "config.toml"
-    path.write_text('databricks_profile = "user"\n')
-    genie.configure_profile("second")
-    genie.revert_profile()
-    assert tomllib.loads(path.read_text())["databricks_profile"] == "user"
+    original = '[workspaces]\ndefault_workspace_profile = "user"\n'
+    path.write_text(original)
+    genie.register_setup()
+    genie.register_setup()
+    genie.revert_setup()
+    assert path.read_text() == original
 
 
 def test_mcp_changes_preserve_profile_and_foreign_servers(genie_home):
     path = genie_home / "config.toml"
-    path.write_text('databricks_profile = "work"\n[mcp_servers.foreign]\ncommand = "existing"\n')
+    path.write_text(
+        '[workspaces]\ndefault_workspace_profile = "work"\n[mcp_servers.foreign]\ncommand = "existing"\n'
+    )
     genie.write_user_mcp_servers({"ug": genie.build_mcp_server_entry(["ug", "mcp-proxy"])}, set())
     config = tomllib.loads(path.read_text())
     assert config["mcp_servers"]["ug"] == {"command": "ug", "args": ["mcp-proxy"]}
     genie.write_user_mcp_servers({}, {"ug"})
     config = tomllib.loads(path.read_text())
-    assert config["databricks_profile"] == "work"
+    assert config["workspaces"]["default_workspace_profile"] == "work"
     assert config["mcp_servers"] == {"foreign": {"command": "existing"}}
 
 
@@ -65,7 +49,7 @@ def test_downloaded_skill_sync_preserves_native_skills(monkeypatch, tmp_path, ge
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(config_io, "APP_DIR", tmp_path / "state")
-    genie.configure_profile("work")
+    genie.register_setup()
     source = tmp_path / ".agents/skills/managed"
     source.mkdir(parents=True)
     (source / "SKILL.md").write_text("downloaded")
@@ -99,7 +83,7 @@ def test_genie_skill_roots_only_for_managed_home(monkeypatch, tmp_path, genie_ho
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     assert genie_home / "skills" not in skill_dir_roots(None)
-    genie.configure_profile("work")
+    genie.register_setup()
     assert genie_home / "skills" in skill_dir_roots(None)
     assert genie_home / "skills" not in skill_dir_roots(str(tmp_path))
 
@@ -108,8 +92,8 @@ def test_genie_skill_roots_skip_unreadable_profile_backup(monkeypatch, tmp_path,
     from ucode.skills_download import skill_dir_roots
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    genie.PROFILE_STATE_PATH.parent.mkdir(parents=True)
-    genie.PROFILE_STATE_PATH.write_text("{not json", encoding="utf-8")
+    genie.SETUP_STATE_PATH.parent.mkdir(parents=True)
+    genie.SETUP_STATE_PATH.write_text("{not json", encoding="utf-8")
     assert genie_home / "skills" not in skill_dir_roots(None)
 
 
@@ -118,12 +102,103 @@ def test_removing_absent_mcp_server_leaves_config_untouched(genie_home):
     assert not genie.config_path().exists()
 
 
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+def test_official_installer_by_platform(monkeypatch, platform):
+    monkeypatch.setattr(genie, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(genie.shutil, "which", lambda name: f"/bin/{name}")
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            return b"official installer"
+
+    urls = []
+    monkeypatch.setattr(
+        genie.urllib.request, "urlopen", lambda url, **kwargs: urls.append(url) or Response()
+    )
+    commands = []
+
+    def run(argv, **kwargs):
+        path = Path(argv[-1])
+        assert path.read_bytes() == b"official installer"
+        commands.append(argv)
+
+    monkeypatch.setattr(genie.subprocess_cross_os, "run", run)
+    genie.install_binary()
+    if platform == "win32":
+        assert urls[0].endswith("/install.ps1")
+        assert "-File" in commands[0]
+    else:
+        assert urls[0].endswith("/install.sh")
+        assert commands[0][0].endswith("bash")
+
+
+def test_revert_removes_owned_mcp_in_previous_genie_home(monkeypatch, genie_home, tmp_path):
+    first = genie_home / "config.toml"
+    genie.register_setup()
+    genie.write_user_mcp_servers(
+        {"workspace-data": {"command": "ug", "args": ["mcp-proxy"]}}, set()
+    )
+    second = tmp_path / "other-genie"
+    second.mkdir()
+    monkeypatch.setenv("GENIE_HOME", str(second))
+    genie.register_setup()
+    genie.revert_setup()
+    assert "workspace-data" not in tomllib.loads(first.read_text()).get("mcp_servers", {})
+    assert not genie.SETUP_STATE_PATH.exists()
+
+
+def test_revert_preserves_edited_mcp_in_previous_genie_home(monkeypatch, genie_home, tmp_path):
+    first = genie_home / "config.toml"
+    genie.register_setup()
+    genie.write_user_mcp_servers(
+        {"workspace-data": {"command": "ug", "args": ["mcp-proxy"]}}, set()
+    )
+    first.write_text('[mcp_servers.workspace-data]\ncommand = "user-command"\n')
+    other = tmp_path / "other-genie"
+    other.mkdir()
+    monkeypatch.setenv("GENIE_HOME", str(other))
+    genie.revert_setup()
+    assert (
+        tomllib.loads(first.read_text())["mcp_servers"]["workspace-data"]["command"]
+        == "user-command"
+    )
+
+
+def test_managed_mcp_configures_genie_without_binary(monkeypatch, genie_home):
+    from ucode import mcp
+
+    workspace = "https://example.databricks.com"
+    state = {"workspace": workspace, "profile": "work", "mcp_clients": ["genie"]}
+    monkeypatch.setattr(mcp, "load_state", lambda: state)
+    monkeypatch.setattr(mcp, "save_state", lambda value: None)
+    monkeypatch.setattr(mcp, "available_mcp_clients", lambda: [])
+    monkeypatch.setattr(mcp, "ensure_databricks_auth", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        mcp,
+        "_resolve_managed_mcp_servers",
+        lambda selector, host, profile, clients: [
+            {"name": "workspace-data", "url": f"{host}/mcp", "clients": clients}
+        ],
+    )
+    genie.register_setup()
+    mcp.reconcile_managed_mcp_servers({"mcp_servers": {"enabled": True}}, {"genie"})
+    config = tomllib.loads((genie_home / "config.toml").read_text())
+    assert "workspace-data" in config["mcp_servers"]
+
+
 def test_sync_keeps_foreign_skill_with_same_name(monkeypatch, tmp_path, genie_home):
     from ucode import config_io, skills_download, skills_state
+    from ucode.skills_api import SkillRef
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(config_io, "APP_DIR", tmp_path / "state")
-    genie.configure_profile("work")
+    genie.register_setup()
     source = tmp_path / ".agents/skills/shared"
     source.mkdir(parents=True)
     (source / "SKILL.md").write_text("downloaded")
@@ -144,35 +219,42 @@ def test_sync_keeps_foreign_skill_with_same_name(monkeypatch, tmp_path, genie_ho
         ]
     )
     skills_download.sync_genie_downloaded_skills({"workspace": workspace})
+    record = skills_state.list_downloaded()[0]
+    ref = SkillRef("main", "default", "shared", "shared")
+    monkeypatch.setattr(
+        skills_download,
+        "_fetch_bundles",
+        lambda *args, **kwargs: {ref.fqn: ({"SKILL.md": b"updated"}, None)},
+    )
+    assert (
+        skills_download._update_stale_skills(workspace, "token", [(record, ref)], float("inf")) == 1
+    )
+    assert (source / "SKILL.md").read_text() == "updated"
+    assert (target / "SKILL.md").read_text() == "authored"
     skills_state.remove_downloads(skills_state.list_downloaded())
     assert (target / "SKILL.md").read_text() == "authored"
 
 
-def test_genie_rejects_mismatched_saved_profile(monkeypatch, genie_home):
-    (genie_home / "config.toml").write_text('databricks_profile = "other"\n')
+def test_genie_launch_preserves_its_own_workspace(monkeypatch, genie_home):
+    path = genie_home / "config.toml"
+    original = '[workspaces]\ndefault_workspace_profile = "other"\n'
+    path.write_text(original)
     monkeypatch.setattr("ucode.cli.shutil.which", lambda name: "/bin/genie")
-    monkeypatch.setattr("ucode.cli.load_state", lambda: {"profile": "work"})
-    result = CliRunner().invoke(app, ["genie"])
-    assert result.exit_code == 1
-    assert "configure --agents genie" in result.output
-
-
-def test_profile_must_match_workspace_id(monkeypatch):
     monkeypatch.setattr(
-        genie,
-        "list_profile_entries",
-        lambda **kwargs: [
-            {"name": "work", "host": "https://shared.example.com", "workspace_id": "2"}
-        ],
+        "ucode.cli.load_state",
+        lambda: {"profile": "work", "workspace": "https://w", "mcp_clients": ["genie"]},
     )
-    with pytest.raises(RuntimeError, match="does not match"):
-        genie.validate_workspace_profile(
-            {"workspace": "https://shared.example.com", "workspace_id": "1", "profile": "work"}
-        )
+    calls = []
+    monkeypatch.setattr("ucode.launcher.exec_or_spawn", calls.append)
+    result = CliRunner().invoke(app, ["genie"])
+    assert result.exit_code == 0, result.output
+    assert calls == [["genie"]]
+    assert path.read_text() == original
+    assert "Genie selects its own workspace" in result.output
 
 
 @pytest.mark.parametrize("scope", [[], ["--user"], ["--global"]])
-def test_configure_genie_profile_by_scope(monkeypatch, genie_home, scope):
+def test_configure_genie_by_scope(monkeypatch, genie_home, scope):
     state = {"workspace": "https://example.databricks.com", "profile": "work"}
     monkeypatch.setattr("ucode.cli.load_state", lambda: state)
     monkeypatch.setattr("ucode.cli.save_state", lambda value: None)
@@ -188,21 +270,25 @@ def test_configure_genie_profile_by_scope(monkeypatch, genie_home, scope):
     monkeypatch.setattr("ucode.cli.refuse_user_scope_over_managed_config", lambda *args: None)
     monkeypatch.setattr("ucode.cli._configure_managed_mcp_servers", lambda *args, **kwargs: [])
     monkeypatch.setattr("ucode.cli._configure_managed_skills", lambda *args: True)
-    monkeypatch.setattr(
-        genie,
-        "list_profile_entries",
-        lambda **kwargs: [
-            {"name": "work", "host": state["workspace"], "auth_type": "databricks-cli"}
-        ],
-    )
     monkeypatch.setattr("ucode.cli._configure_global_from_agent_config", lambda **kwargs: None)
     monkeypatch.setattr("ucode.cli.save_config_scope", lambda *args: None)
     result = CliRunner().invoke(
         app, ["configure", *scope, "--agents", "genie", "--profile", "work"]
     )
     assert result.exit_code == 0, result.output
-    path = genie_home / "config.toml"
     if scope == ["--global"]:
-        assert not path.exists()
+        assert not genie.SETUP_STATE_PATH.exists()
     else:
-        assert tomllib.loads(path.read_text())["databricks_profile"] == "work"
+        assert genie.setup_managed()
+        assert not (genie_home / "config.toml").exists()
+
+
+@pytest.mark.parametrize("selection", [["--agent", "genie"], ["--agents", "claude,genie"]])
+def test_pat_is_rejected_before_setup(monkeypatch, selection):
+    monkeypatch.setattr(
+        "ucode.cli.install_databricks_cli", lambda: pytest.fail("must not install dependencies")
+    )
+    monkeypatch.setattr("ucode.cli.save_state", lambda state: pytest.fail("must not save state"))
+    result = CliRunner().invoke(app, ["configure", *selection, "--use-pat", "--profile", "p"])
+    assert result.exit_code == 1
+    assert "--use-pat" in result.output

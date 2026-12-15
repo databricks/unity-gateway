@@ -285,6 +285,7 @@ from ucode.ui import (
     prompt_for_tools,
     prompt_for_workspace,
     prompt_yes_no,
+    prompt_yes_no_default,
     redirect_output_to_stderr,
     set_verbosity,
     spinner,
@@ -1635,6 +1636,7 @@ def configure_workspace_command(
     model_location: str | None = None,
     provider: str | None = None,
     claude_server_side_web_search: bool | None = None,
+    genie_client: bool = False,
 ) -> int:
     """Configure a workspace while sharing one lazy privileged settings session.
 
@@ -1654,6 +1656,7 @@ def configure_workspace_command(
             model_location=model_location,
             provider=provider,
             claude_server_side_web_search=claude_server_side_web_search,
+            **({"genie_client": True} if genie_client else {}),
         )
 
 
@@ -1669,6 +1672,7 @@ def _configure_workspace_command(
     model_location: str | None = None,
     provider: str | None = None,
     claude_server_side_web_search: bool | None = None,
+    genie_client: bool = False,
 ) -> int:
     if tool is not None and selected_tools is not None:
         raise RuntimeError("Use either --agent or --agents, not both.")
@@ -1716,6 +1720,12 @@ def _configure_workspace_command(
     # Configure always reads fresh so it never applies a config the admin has since changed.
     managed, _ = _refresh_configured_policy(state, previous_workspace)
     refuse_user_scope_over_managed_config(state.get("workspace"), managed)
+    if genie_client:
+        from ucode.agents import genie
+
+        genie.register_setup()
+        state["mcp_clients"] = sorted(set(state.get("mcp_clients") or []) | {"genie"})
+        save_state(state)
     managed_tools = managed_enabled_tools(managed) if managed is not None else []
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
@@ -1731,7 +1741,9 @@ def _configure_workspace_command(
                 )
             if not managed_tools:
                 if not is_dry_run():
-                    _configure_managed_mcp_servers(managed)
+                    _configure_managed_mcp_servers(
+                        managed, **({"extra_agents": {"genie"}} if genie_client else {})
+                    )
                     _configure_managed_skills(managed)
                     _restore_mcp_after_workspace_switch(previous_workspace, state)
                 print_note("No coding agents selected — nothing to configure.")
@@ -1835,7 +1847,9 @@ def _configure_workspace_command(
         save_state(persisted)
         registered_mcps: list[str] = []
         if not is_dry_run():
-            resolved_mcps = _configure_managed_mcp_servers(managed)
+            resolved_mcps = _configure_managed_mcp_servers(
+                managed, **({"extra_agents": {"genie"}} if genie_client else {})
+            )
             skills_configured = _configure_managed_skills(managed)
             _restore_mcp_after_workspace_switch(previous_workspace, state)
             registered_mcps = [
@@ -1921,12 +1935,14 @@ def _configure_workspace_command(
         provider=provider,
     )
 
-    # No managed config here: undo what a prior managed workspace left behind (its MCP servers and
-    # skills), so switching workspaces doesn't strand the old registry and skills. Cowork is synced
-    # below from the current workspace's user-selected MCP servers.
+    # Without a published policy, clear the previous workspace's managed content. A policy may
+    # still provide Genie MCPs and skills even when it has no managed model agents.
     if not is_dry_run():
-        _configure_managed_mcp_servers(None)
-        _configure_managed_skills(None)
+        _configure_managed_mcp_servers(
+            managed if genie_client else None,
+            **({"extra_agents": {"genie"}} if genie_client else {}),
+        )
+        _configure_managed_skills(managed if genie_client else None)
         _restore_mcp_after_workspace_switch(previous_workspace, state)
 
     # Prefer this run's outcome; available_tools is cumulative and can still list a
@@ -2345,10 +2361,10 @@ def revert() -> int:
     managed_configs = state.get("managed_configs") or {}
     mcp_results = revert_mcp_configs(state)
     try:
-        genie.revert_profile()
+        genie.revert_setup()
         genie_revert_failed = False
     except (OSError, RuntimeError) as exc:
-        print_warning(f"Could not restore Genie profile: {exc}")
+        print_warning(f"Could not clean up Genie configuration: {exc}")
         genie_revert_failed = True
     # Before restoring backups: one written by an earlier ug may hold a token.
     copilot_agent.scrub_stored_credentials()
@@ -6275,30 +6291,48 @@ def genie_cmd(ctx: typer.Context) -> None:
     from ucode.agents import genie
     from ucode.launcher import exec_or_spawn
 
-    if not shutil.which("genie"):
-        print_err(
-            "`genie` was not found on PATH. Install Genie Code CLI using "
-            "https://docs.databricks.com/aws/en/genie-code/genie-code-cli, "
-            "then re-run `ug genie`."
-        )
-        raise typer.Exit(1)
     try:
         if ctx.parent is not None and ctx.parent.params.get("workspace"):
             raise RuntimeError(
-                "`ug genie` uses its configured Databricks profile. Run `ug configure "
-                "--agents genie --profile <oauth-profile>` to select a workspace."
+                "`ug genie` selects its workspace in Genie Code CLI. "
+                "Select the workspace in Genie and run `ug genie` without `--workspace`."
             )
+        binary = genie.resolve_binary()
+        if not binary:
+            if not prompt_yes_no_default(
+                "Genie Code CLI is not installed. Install it using the official installer "
+                "(which may update your PATH)?",
+                default=False,
+            ):
+                raise RuntimeError(
+                    "Install Genie Code CLI from https://docs.databricks.com/aws/en/"
+                    "genie-code/genie-code-cli, then re-run `ug genie`."
+                )
+            with metrics.measure(
+                metrics.DEPENDENCY_INSTALL_DURATION_MS,
+                operation=metrics.DEPENDENCY_INSTALL_OPERATION,
+                dependency="genie",
+                action="install",
+            ):
+                genie.install_binary()
+            binary = genie.resolve_binary()
+            if not binary:
+                raise RuntimeError("Genie installation completed, but `genie` could not be found.")
         state = load_state()
-        selected = state_cli_profile(state)
-        configured = genie.configured_profile()
-        if selected and configured != selected:
-            raise RuntimeError(
-                "Genie is not configured for ug's selected Databricks profile. Run "
-                "`ug configure --agents genie --profile <oauth-profile>` for this workspace."
+        if state.get("workspace") and "genie" in (state.get("mcp_clients") or []):
+            print_note(
+                "Genie selects its own workspace. Choose the workspace configured in ug "
+                "when using the MCP servers ug registered."
             )
-        if selected:
-            genie.validate_workspace_profile(state)
-        exec_or_spawn(["genie", *ctx.args])
+        previous_launcher = os.environ.get("GENIE_LAUNCHER")
+        os.environ["GENIE_LAUNCHER"] = "ug"
+        try:
+            exec_or_spawn([binary, *ctx.args])
+        finally:
+            if previous_launcher is None:
+                os.environ.pop("GENIE_LAUNCHER", None)
+            else:
+                os.environ["GENIE_LAUNCHER"] = previous_launcher
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
@@ -6306,6 +6340,10 @@ def genie_cmd(ctx: typer.Context) -> None:
     except OSError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(f"Could not start Genie Code CLI: {exc}")
+        raise typer.Exit(1) from None
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc)
+        print_err("Genie installation failed. Check the installer output and try again.")
         raise typer.Exit(1) from None
 
 
@@ -6603,6 +6641,10 @@ def configure(
     _enable_force_agent_config(ctx, force_agent_config)
     if ctx.invoked_subcommand is not None:
         return
+    requested_agents = [agent] if agent is not None else (agents or "").split(",")
+    if use_pat and any(value.strip().lower() == "genie" for value in requested_agents):
+        print_err("Genie Code CLI requires an OAuth user profile. Remove `--use-pat`.")
+        raise typer.Exit(1)
     if verbose not in ("normal", "low"):
         print_err("--verbose must be one of: normal, low.")
         raise typer.Exit(2)
@@ -6775,25 +6817,23 @@ def configure(
             requested = [a.strip().lower() for a in agents.split(",") if a.strip()]
             wants_cursor = "cursor" in requested
             wants_genie = "genie" in requested
-            if wants_genie and use_pat:
-                raise RuntimeError(
-                    "Genie Code CLI requires a Databricks OAuth user profile. "
-                    "Run `ug configure --agents genie --profile <oauth-profile>`."
-                )
             model_agent_names = ",".join(a for a in requested if a not in {"cursor", "genie"})
             mcp_states = None
             if model_agent_names:
                 selected_tools = _parse_agents_option(model_agent_names)
+                genie_kwargs = {"genie_client": True} if wants_genie else {}
                 if workspace_entries is None:
                     configure_workspace_command(
                         selected_tools=selected_tools,
                         **skip_kwargs,
+                        **genie_kwargs,
                     )
                 else:
                     configure_workspace_command(
                         selected_tools=selected_tools,
                         workspaces=workspace_entries,
                         **skip_kwargs,
+                        **genie_kwargs,
                     )
             elif wants_cursor or wants_genie:
                 # Cursor only: establish workspace state without the model picker.
@@ -6814,15 +6854,16 @@ def configure(
                 from ucode.agents import genie
 
                 state = load_state()
-                profile_name = genie.validate_workspace_profile(state)
-                managed, _ = _refresh_configured_policy(state, previous_workspace)
-                refuse_user_scope_over_managed_config(state.get("workspace"), managed)
-                genie.configure_profile(profile_name)
-                state["mcp_clients"] = sorted(set(state.get("mcp_clients") or []) | {"genie"})
-                save_state(state)
+                if not model_agent_names:
+                    managed, _ = _refresh_configured_policy(state, previous_workspace)
+                    refuse_user_scope_over_managed_config(state.get("workspace"), managed)
+                    genie.register_setup()
+                    state["mcp_clients"] = sorted(set(state.get("mcp_clients") or []) | {"genie"})
+                    save_state(state)
+                    if not is_dry_run():
+                        _configure_managed_mcp_servers(managed, extra_agents={"genie"})
+                        _configure_managed_skills(managed)
                 if not is_dry_run():
-                    _configure_managed_mcp_servers(managed, extra_agents={"genie"})
-                    _configure_managed_skills(managed)
                     from ucode.skills_download import sync_genie_downloaded_skills
 
                     try:
