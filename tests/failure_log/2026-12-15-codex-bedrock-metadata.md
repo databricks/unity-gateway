@@ -8,3 +8,8 @@ context window and `none` reasoning instead of their bundled Codex metadata.
 Seven new cases failed before the production fix. Normalize qualified GPT
 identities for metadata matching without changing request slugs or inferring
 destinations from three-part custom service names. Tracks ES-2427957.
+
+Review caught version dots being counted as namespace separators. Twelve added
+cases failed against the initial patch, covering custom services with dotted
+versions and explicit OpenAI provider prefixes with undotted model versions.
+Namespace matching now ignores version dots and recognizes provider prefixes.
