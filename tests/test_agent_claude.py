@@ -1522,6 +1522,102 @@ class TestWriteToolConfigManagedSettings:
             claude.write_tool_config({"workspace": WS, "codex_models": []}, "databricks-claude-x")
         assert managed_writes == []
 
+    def test_global_relay_stays_fixed_on_fresh_launch_after_scope_resets(
+        self, monkeypatch, tmp_path
+    ):
+        managed_path = tmp_path / "managed-settings.json"
+        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
+        monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", tmp_path / "user-settings.json")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed_path)
+        monkeypatch.setattr(claude, "backup_existing_file", lambda *a, **k: True)
+        monkeypatch.setattr(
+            claude, "refresh_managed_config", lambda _state: _managed_config_result(None)
+        )
+        monkeypatch.setattr(claude, "save_state", lambda _state: None)
+        monkeypatch.setattr(claude, "write_json_file", lambda *a, **k: None)
+        monkeypatch.setattr(claude, "managed_writes_allowed", lambda: True)
+        monkeypatch.setattr(claude, "_register_web_search_mcp", lambda *a, **k: True)
+        monkeypatch.setattr(claude, "claude_header_mod_root", lambda: None)
+        monkeypatch.setattr(claude, "record_ug_picker", lambda *a, **k: None)
+        monkeypatch.setattr(claude, "record_ug_tracing", lambda *a, **k: None)
+        monkeypatch.setattr(claude, "record_settings_passthrough", lambda *a, **k: None)
+
+        last_applied = None
+
+        def snapshots(*_args):
+            return managed_files.ManagedFileSnapshots(None, last_applied)
+
+        def read(path):
+            return path.read_text(encoding="utf-8") if path.exists() else None
+
+        def reconcile(path, text, **_kwargs):
+            nonlocal last_applied
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            last_applied = claude._parse_managed_settings(text)
+            return "written"
+
+        monkeypatch.setattr(claude, "managed_file_snapshots", snapshots)
+        monkeypatch.setattr(claude, "read_managed_file", read)
+        monkeypatch.setattr(claude, "reconcile_managed_file", reconcile)
+        monkeypatch.setattr(
+            claude, "mark_managed_file_verified", managed_files.mark_managed_file_verified
+        )
+        monkeypatch.setattr(managed_files, "_machine_wide_only", True)
+        monkeypatch.setattr(managed_files, "_config_scope", "global")
+
+        configured = {"workspace": WS, "codex_models": []}
+        claude.write_tool_config(configured, None, provider="main.relay.sub", relayed=True)
+
+        assert managed_files.managed_file_scope(configured, "claude") == "managed"
+        assert configured["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
+        expected_url = (
+            f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        )
+        assert json.loads(managed_path.read_text())["env"]["ANTHROPIC_BASE_URL"] == expected_url
+
+        fresh_state = json.loads(json.dumps(configured))
+        monkeypatch.setattr(managed_files, "_machine_wide_only", False)
+        claude.write_tool_config(fresh_state, None, provider="main.relay.sub", relayed=True)
+
+        assert fresh_state["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
+        assert fresh_state.get("relayed_proxy_port") is None
+        assert managed_files.managed_file_scope(fresh_state, "claude") == "managed"
+
+    @pytest.mark.parametrize("opt_out", ["user", "skip-os-settings"])
+    def test_unmanaged_opt_out_keeps_relay_dynamic_when_fixed_port_is_occupied(
+        self, monkeypatch, opt_out
+    ):
+        private_writes: list = []
+        managed_writes: list = []
+        self._patch(monkeypatch, private_writes, managed_writes)
+        if opt_out == "user":
+            monkeypatch.setattr(managed_files, "_config_scope", "user")
+        else:
+            monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+        managed_files_scope = "user" if opt_out == "user" else "global"
+        monkeypatch.setattr(managed_files, "_config_scope", managed_files_scope)
+
+        with claude.socket.socket() as occupied:
+            occupied.bind((claude.LOOPBACK_HOST, 0))
+            occupied.listen()
+            fixed_port = occupied.getsockname()[1]
+            monkeypatch.setattr(claude, "CLAUDE_RELAY_FIXED_PORT", fixed_port)
+
+            state = claude.write_tool_config(
+                {"workspace": WS, "codex_models": []},
+                None,
+                provider="main.relay.sub",
+                relayed=True,
+            )
+
+            assert state.get("claude_relay_fixed_port") is None
+            assert state["relayed_proxy_port"] != fixed_port
+            assert private_writes[0][1]["env"]["ANTHROPIC_BASE_URL"] == (
+                f"http://127.0.0.1:{state['relayed_proxy_port']}"
+            )
+            assert managed_writes == []
+
     def test_global_relay_replaces_only_unchanged_ug_owned_auth_settings(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
@@ -1571,7 +1667,9 @@ class TestWriteToolConfigManagedSettings:
 
         assert managed_writes == []
 
-    def test_skip_os_settings_relay_uses_fixed_endpoint_in_user_settings(self, monkeypatch):
+    def test_skip_os_settings_relay_uses_dynamic_endpoint_without_managed_settings(
+        self, monkeypatch
+    ):
         private_writes: list = []
         managed_writes: list = []
         self._patch(monkeypatch, private_writes, managed_writes)
@@ -1582,9 +1680,10 @@ class TestWriteToolConfigManagedSettings:
         )
 
         assert managed_writes == []
-        assert state["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
+        assert "claude_relay_fixed_port" not in state
+        assert isinstance(state["relayed_proxy_port"], int)
         assert private_writes[0][1]["env"]["ANTHROPIC_BASE_URL"] == (
-            f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+            f"http://127.0.0.1:{state['relayed_proxy_port']}"
         )
 
     @pytest.mark.parametrize("opt_out", ["env", "user_scope"])

@@ -5558,6 +5558,58 @@ class TestRevert:
         assert cleared == [True]
         assert "Claude Code MCP config: restored" in result.output
 
+    def test_revert_removes_claude_relay_before_clearing_state(self):
+        events: list[str] = []
+        with (
+            patch("ucode.cli.load_state", return_value=dict(MINIMAL_STATE)),
+            patch("ucode.cli.restore_file", return_value=False),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
+            patch("ucode.cli.published_agent_config_used", return_value=False),
+            patch("ucode.cli._revert_published_agent_config", return_value=None),
+            patch("ucode.cli.claude_agent.revert_managed_settings", return_value="unchanged"),
+            patch("ucode.cli.codex_agent.revert_managed_config", return_value="unchanged"),
+            patch("ucode.cli.revert_machine_policy", return_value="unchanged"),
+            patch(
+                "ucode.cli.claude_agent.revert_subscription_relay",
+                side_effect=lambda: events.append("relay") or True,
+            ),
+            patch("ucode.cli.clear_state", side_effect=lambda: events.append("clear")),
+        ):
+            result = runner.invoke(app, ["revert"])
+
+        assert result.exit_code == 0, result.output
+        assert events == ["relay", "clear"]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            RuntimeError("listener registry unavailable"),
+            subprocess.CalledProcessError(1, ["service-manager"]),
+        ],
+        ids=["registry", "service-manager"],
+    )
+    def test_failed_claude_relay_removal_keeps_state_for_retry(self, error):
+        with (
+            patch("ucode.cli.load_state", return_value=dict(MINIMAL_STATE)),
+            patch("ucode.cli.restore_file", return_value=False),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
+            patch("ucode.cli.published_agent_config_used", return_value=False),
+            patch("ucode.cli._revert_published_agent_config", return_value=None),
+            patch("ucode.cli.claude_agent.revert_managed_settings", return_value="unchanged"),
+            patch("ucode.cli.codex_agent.revert_managed_config", return_value="unchanged"),
+            patch("ucode.cli.revert_machine_policy", return_value="unchanged"),
+            patch(
+                "ucode.cli.claude_agent.revert_subscription_relay",
+                side_effect=error,
+            ),
+            patch("ucode.cli.clear_state") as clear_state,
+        ):
+            result = runner.invoke(app, ["revert"])
+
+        assert result.exit_code == 1
+        clear_state.assert_not_called()
+        assert "ug state retained" in _strip_ansi(result.output)
+
     def test_desktop_revert_failure_is_actionable(self):
         with (
             patch("ucode.cli.load_state", return_value=MINIMAL_STATE),

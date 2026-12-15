@@ -598,6 +598,42 @@ def test_disable_stops_the_service_with_its_last_listener(units):
     assert not background_service.disable("beta")
 
 
+def test_disabling_claude_relay_keeps_other_listeners_running(units, monkeypatch):
+    monkeypatch.setattr(background_service, "probe_port", lambda *_a, **_k: ("down", frozenset()))
+    monkeypatch.setattr(background_service, "wait_until_up", lambda *_a, **_k: "ours")
+    claude = background_service.Listener(
+        "claude-subscription-relay", "/claude-relay/", "ucode.x:claude", fixed_port=24161
+    )
+    codex = background_service.Listener("codex-relay", "/codex-relay/", "ucode.x:codex")
+    background_service.enable(claude)
+    background_service.enable(codex)
+    units.clear()
+
+    assert background_service.disable(claude.name)
+
+    assert set(background_service.listeners()) == {codex.name}
+    assert set(json.loads(background_service.config_path().read_text())["listeners"]) == {
+        codex.name
+    }
+    assert units == [("ensure", "ug-background.service", True)]
+
+
+def test_disabling_listener_restores_registry_when_service_restart_fails(units, monkeypatch):
+    background_service.enable(background_service.Listener("claude", "/claude/", "ucode.x:a"))
+    background_service.enable(background_service.Listener("codex", "/codex/", "ucode.x:b"))
+    before = background_service._load()
+
+    def fail_restart(*_args, **_kwargs):
+        raise RuntimeError("service manager is unavailable")
+
+    monkeypatch.setattr(background_service, "ensure", fail_restart)
+    with pytest.raises(RuntimeError, match="service manager is unavailable"):
+        background_service.disable("claude")
+
+    assert background_service._load() == before
+    assert set(background_service.listeners()) == {"claude", "codex"}
+
+
 def test_move_to_restarts_on_the_new_port(units):
     background_service.enable(background_service.Listener("alpha", "/alpha/", "ucode.x:a"))
     units.clear()

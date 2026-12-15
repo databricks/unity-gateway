@@ -2430,6 +2430,13 @@ def revert() -> int:
     if mcp_results.cleanup_failed:
         print_warning("ug state retained. Fix the MCP config error and run `ug revert` again.")
         return 1
+    try:
+        claude_relay_removed = claude_agent.revert_subscription_relay()
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+        print_warning(f"Could not stop Claude's subscription relay: {exc}. Run `ug revert` again.")
+        print_warning("ug state retained. Fix the relay service error and run `ug revert` again.")
+        return 1
+    print_kv("Claude subscription relay", "removed" if claude_relay_removed else "unchanged")
     clear_state()
     print_success("ug state cleared")
     return 0

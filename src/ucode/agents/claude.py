@@ -770,11 +770,21 @@ def relayed_proxy_base_url(state: dict) -> str:
 
 
 def _fixed_relay_required(state: dict) -> bool:
-    return (
-        machine_wide_only()
-        or published_agent_config_used()
-        or managed_settings_skipped()
-        or managed_file_scope(state, "claude") == "machine"
+    if machine_wide_only() or published_agent_config_used():
+        return True
+    if state.get("claude_relay_fixed_port") != CLAUDE_RELAY_FIXED_PORT:
+        return False
+    path = _managed_settings_path()
+    if path is None or not managed_file_is_verified(state, "claude", path):
+        return False
+    try:
+        text = read_managed_file(path)
+        settings = _parse_managed_settings(text) if text is not None else {}
+    except RuntimeError:
+        return False
+    env = settings.get("env")
+    return isinstance(env, dict) and env.get("ANTHROPIC_BASE_URL") == background_service.url(
+        CLAUDE_RELAY_PATH, port_number=CLAUDE_RELAY_FIXED_PORT
     )
 
 
@@ -3793,6 +3803,11 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
         server.shutdown()
         server.server_close()
         client.close()
+
+
+def revert_subscription_relay() -> bool:
+    """Remove Claude's shared relay listener during an explicit ``ug revert``."""
+    return background_service.disable(CLAUDE_RELAY_LISTENER)
 
 
 def claude_relay_route(args: dict, port: int) -> object:

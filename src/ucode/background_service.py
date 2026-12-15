@@ -777,23 +777,28 @@ def move_to(chosen: int) -> None:
 def disable(name: str) -> bool:
     """Remove listener ``name``; the service stops once no listener is left. Returns whether it
     was registered."""
-    config = _load()
-    current = dict(config.get("listeners") or {})
-    if name not in current:
-        return False
-    del current[name]
-    if not current:
-        remove(SERVICE)
-        if installed(RENAMED_SERVICE):
-            remove(RENAMED_SERVICE)
-        config_path().unlink(missing_ok=True)
-        _renamed_config_path().unlink(missing_ok=True)
+    with _configuration_lock():
+        config = _load()
+        current = dict(config.get("listeners") or {})
+        if name not in current:
+            return False
+        del current[name]
+        if not current:
+            remove(SERVICE)
+            if installed(RENAMED_SERVICE):
+                remove(RENAMED_SERVICE)
+            config_path().unlink(missing_ok=True)
+            _renamed_config_path().unlink(missing_ok=True)
+            return True
+        migrate_renamed()
+        _save({**config, "listeners": current})
+        if installed(SERVICE):
+            try:
+                ensure(SERVICE, _service_argv(), restart=True, env=_saved_env())
+            except Exception:  # noqa: BLE001 -- restore listener state before propagating restart errors.
+                _save(config)
+                raise
         return True
-    migrate_renamed()
-    _save({**config, "listeners": current})
-    if installed(SERVICE):
-        ensure(SERVICE, _service_argv(), restart=True, env=_saved_env())
-    return True
 
 
 def listener_token(state: dict[str, Any], provider: Callable[[bool], str]) -> Callable[[bool], str]:
