@@ -2246,7 +2246,8 @@ class TestSubcommandRouting:
                         continue
                     with conn:
                         conn.recv(4096)
-                    # The listener stays open: the hold is alive but never answers.
+                        # The connection stays open but never answers, so the hook times out.
+                        stop.wait()
 
         listener = threading.Thread(target=accept_and_close_without_answer, daemon=True)
         listener.start()
@@ -2305,7 +2306,16 @@ class TestSubcommandRouting:
         assert json.loads(result.output) == routed
         return mock_token, mock_route
 
-    def test_codex_subagent_hook_preserves_denial_without_recording_or_stamping(self):
+    def test_codex_subagent_hook_preserves_denial_without_recording_or_stamping(
+        self, tmp_path, monkeypatch
+    ):
+        from ucode.smart_routing import codex_savings, session_env
+
+        controls = tmp_path / "controls.json"
+        controls.write_text("{}")
+        codex_savings.config_path(controls).write_text("{}")
+        (tmp_path / "savings-spawns").mkdir()
+        monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
         denial = {
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
@@ -2316,22 +2326,24 @@ class TestSubcommandRouting:
         with (
             patch("ucode.cli._router_hook_token", return_value="token"),
             patch("ucode.smart_routing.codex_routing.route_pre_tool_use", return_value=denial),
-            patch("ucode.smart_routing.codex_savings.record_spawn") as record,
-            patch("ucode.smart_routing.codex_metadata.stamp_spawn") as stamp,
         ):
             result = runner.invoke(
                 app,
                 ["codex-router-hook", "route-subagent", "--host", "https://example.com"],
-                input=(
-                    '{"tool_name":"spawn_agent","tool_input":'
-                    '{"task_name":"reviewer","message":"Review this change."}}'
+                input=json.dumps(
+                    {
+                        "tool_name": "spawn_agent",
+                        "session_id": "root",
+                        "tool_use_id": "denied-spawn",
+                        "tool_input": {"task_name": "reviewer", "message": "Review this change."},
+                    }
                 ),
                 env={"SMART_ROUTER_CONFIG_VERSION": "subagent_orch_v0"},
             )
         assert result.exit_code == 0, result.output
+        # The user sees the denial unchanged: no routing-state suffix on the task name.
         assert json.loads(result.output) == denial
-        assert record.call_count == 0
-        assert stamp.call_count == 0
+        assert not list((tmp_path / "savings-spawns").glob("*.json"))
 
     @pytest.mark.parametrize(("version", "show_notice"), _NOTICE_VISIBILITY_CASES)
     def test_codex_subagent_hook_resolves_notice_visibility(self, version, show_notice):

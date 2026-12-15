@@ -3873,10 +3873,6 @@ def codex_router_hook_cmd(
                 show_notice=show_subagent_model,
                 **({"provider": provider} if provider else {}),
             )
-    if (output or {}).get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
-        # A refused spawn never launches and must not be recorded or stamped.
-        sys.stdout.write(json.dumps(output))
-        return
     record_spawn(payload, output, environment)
     output = stamp_spawn(payload, enabled=enabled, output=output)
     if output is not None:
@@ -4074,9 +4070,7 @@ def claude_router_hook_cmd(
         output = first_prompt_hook_output(response)
         if output is not None:
             sys.stdout.write(json.dumps(output))
-        # An unanswered hold emits nothing: with the orchestrator on, the module hook
-        # registered by orchestrator.sync_hooks already delivers the standing context
-        # on this same event, and with it off the session must not receive one.
+        # An unanswered hold emits nothing; the orchestrator's own hook covers this event.
         return
     if event == "session-start":
         record_session_start(payload)
