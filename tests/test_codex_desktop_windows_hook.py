@@ -235,6 +235,25 @@ def test_enabled_windows_hook_routes_through_generated_command(windows_hook):
         records[0]["payload"]["timestamp"] = datetime.now(UTC).isoformat()
         transcript.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
         direct_args = shlex.split(group["hooks"][0]["command"])[1:]
+        binding = json.loads(direct_args[direct_args.index("--desktop-binding") + 1])
+        probe = run_python(
+            windows_hook,
+            "-c",
+            "import json,sys; from pathlib import Path; "
+            "from ucode.agents.desktop import codex_routing as d; "
+            "from ucode.state import load_state; "
+            "v=json.load(sys.stdin); p=v['payload']; b=v['binding']; s=load_state(); "
+            "c=d._configuration(s); m,t=d._session_context(p,d.hooks_path().parent); "
+            "print(json.dumps({'installed_matches':d._installed_binding()==b, "
+            "'binding_matches':all(b.get(k)==x for k,x in d._binding_configuration(c).items()), "
+            "'metadata':m,'context':t,'enabled_since':b['enabled_since'], "
+            "'project_configs':[str(a) for a in (Path(p['cwd']),*Path(p['cwd']).parents) "
+            "if a/'.codex'!=d.hooks_path().parent and (a/'.codex/config.toml').exists()], "
+            "'eligible':d.runtime_configuration(p,s,b) is not None}))",
+            input_text=json.dumps({"payload": windows_hook.payload, "binding": binding}),
+        )
+        assert probe.returncode == 0, probe.stderr
+        assert json.loads(probe.stdout)["eligible"], probe.stdout
         direct = run_python(windows_hook, *direct_args, input_text=json.dumps(windows_hook.payload))
         assert direct.returncode == 0, direct.stderr
         assert direct.stdout, {"stderr": direct.stderr, "requests": requests}

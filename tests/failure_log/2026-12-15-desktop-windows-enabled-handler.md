@@ -4,3 +4,5 @@
 - PR: #2231
 
 Windows CI run 49653059192 returned empty output from the enabled generated command. The test now compares a direct real dispatcher invocation with the generated shell invocation to distinguish eligibility/transport failure from Windows shell argument handling. Both must route successfully.
+
+Run 49653950432 showed the direct dispatcher also returns no output and sends no request. The test now reports real runtime eligibility checks before comparing command transport; the cause remains open.
