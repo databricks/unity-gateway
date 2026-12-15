@@ -36,7 +36,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY rout
 # ---------------------------------------------------------------------------
 
 
-def _route_sonnet(_prompt: str) -> claude_pty.FirstPromptRoute:
+def _route_sonnet(_prompt: str, _session_id: str | None = None) -> claude_pty.FirstPromptRoute:
     return claude_pty.FirstPromptRoute(model="sonnet", display_model="sonnet", rationale="")
 
 
@@ -722,7 +722,7 @@ class TestOnSubmittedPromptCallback:
         stop, ready = threading.Event(), threading.Event()
         decisions = []
 
-        def route(prompt):
+        def route(prompt, _session_id=None):
             decisions.append(prompt)
             return _route_sonnet(prompt)
 
@@ -741,6 +741,36 @@ class TestOnSubmittedPromptCallback:
             )
             assert response["action"] == "block"
             assert decisions == ["private task"]
+        finally:
+            stop.set()
+            server.join(5)
+            assert not server.is_alive()
+
+    def test_hold_routes_with_the_requests_session_id(self, tmp_path, monkeypatch):
+        from ucode.smart_routing import claude_hooks
+
+        socket_path = tmp_path / "first.sock"
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        stop, ready = threading.Event(), threading.Event()
+        sessions = []
+
+        def route(prompt, session_id=None):
+            sessions.append(session_id)
+            return _route_sonnet(prompt)
+
+        server = claude_pty.serve_first_prompt_socket(
+            socket_path,
+            route,
+            lambda *_args: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        try:
+            assert ready.wait(5)
+            claude_pty.request_first_prompt_route(
+                socket_path, {"prompt": "private task", "session_id": "sess-9"}
+            )
+            assert sessions == ["sess-9"]
         finally:
             stop.set()
             server.join(5)
@@ -782,7 +812,7 @@ class TestOnSubmittedPromptCallback:
         decisions = []
         responses = []
 
-        def route(prompt):
+        def route(prompt, _session_id=None):
             decisions.append(prompt)
             entered.set()
             assert release.wait(5)
@@ -852,7 +882,7 @@ class TestOnSubmittedPromptCallback:
                     raise PermissionError("hold record unavailable")
             return replace(src, dst)
 
-        def route(prompt):
+        def route(prompt, _session_id=None):
             attempts.append(prompt)
             return _route_sonnet(prompt)
 
@@ -904,7 +934,7 @@ class TestOnSubmittedPromptCallback:
                 raise PermissionError("hold record unavailable")
             return replace(src, dst)
 
-        def route(prompt):
+        def route(prompt, _session_id=None):
             entered.set()
             assert release.wait(5)
             return _route_sonnet(prompt)
@@ -969,7 +999,9 @@ class TestOnSubmittedPromptCallback:
         monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
         server = claude_pty.serve_first_prompt_socket(
             socket_path,
-            lambda _: claude_pty.FirstPromptRoute(model="", display_model="", rationale=""),
+            lambda _, _session_id=None: claude_pty.FirstPromptRoute(
+                model="", display_model="", rationale=""
+            ),
             lambda *_args: None,
             stop,
             log=lambda message: ready.set() if message.startswith("[READY]") else None,
@@ -1070,7 +1102,7 @@ class TestOnSubmittedPromptCallback:
 
         attempts = []
 
-        def unroutable(prompt: str) -> claude_pty.FirstPromptRoute:
+        def unroutable(prompt: str, _session_id: str | None = None) -> claude_pty.FirstPromptRoute:
             attempts.append(prompt)
             if raises:
                 raise RuntimeError("router failed")
@@ -1251,7 +1283,7 @@ class TestOnSubmittedPromptCallback:
 
         claude_pty.serve_first_prompt_socket(
             socket_path,
-            lambda _p: claude_pty.FirstPromptRoute(
+            lambda _p, _session_id=None: claude_pty.FirstPromptRoute(
                 model="sonnet", display_model="sonnet", rationale=""
             ),
             lambda _prompt, _model: None,
@@ -1290,7 +1322,7 @@ class TestOnSubmittedPromptCallback:
 
         claude_pty.serve_first_prompt_socket(
             socket_path,
-            lambda _p: claude_pty.FirstPromptRoute(
+            lambda _p, _session_id=None: claude_pty.FirstPromptRoute(
                 model="sonnet", display_model="sonnet", rationale=""
             ),
             lambda _prompt, _model: None,

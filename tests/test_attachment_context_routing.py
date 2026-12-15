@@ -97,15 +97,24 @@ def routing_context(prompt, session_id, parent_session_id=None):
 """
 
 
+class _Captured(list):
+    """Captured ``routes:select`` bodies, with each request's timeout in ``timeouts``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.timeouts: list[float | None] = []
+
+
 def capture_select(monkeypatch, model_by_harness: str):
     """Stub ``urlopen`` for the routing endpoints and capture request bodies."""
-    captured = []
+    captured = _Captured()
 
     def fake_urlopen(request, timeout=None):
         body = json.loads(request.data)
         if request.full_url.endswith(routing.VALIDATION_PATH):
             return _Response({"is_supported": True})
         captured.append(body)
+        captured.timeouts.append(timeout)
         return _Response(
             {
                 "route_selection": [
@@ -347,22 +356,20 @@ class TestPayloadDegradation:
         assert any(t.name == "attachment-context-resolver" for t in threading.enumerate())
 
     def test_hung_import_does_not_block_later_calls(self, monkeypatch, tmp_path):
-        install_resolver(
-            monkeypatch,
-            tmp_path,
-            "import time\ntime.sleep(1.5)\n"
-            "def routing_context(prompt, session_id, parent_session_id=None):\n"
-            "    return {}\n",
-        )
+        install_resolver(monkeypatch, tmp_path, SLOW_IMPORT_RESOLVER)
         monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.1)
 
         assert attachment_context.routing_payload("first") is None
         assert attachment_context.routing_payload("second") is None
-        time.sleep(0.1)
 
-        # Only the hung import's thread is still running; the second call skipped it.
-        alive = [t for t in threading.enumerate() if t.name == "attachment-context-resolver"]
-        assert len(alive) == 1
+        # Only the hung import's thread stays alive; the second call skipped that import.
+        def alive():
+            return [t for t in threading.enumerate() if t.name == "attachment-context-resolver"]
+
+        deadline = time.monotonic() + 5
+        while len(alive()) > 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(alive()) == 1
 
     @pytest.mark.parametrize(
         "result",
@@ -372,8 +379,9 @@ class TestPayloadDegradation:
             "{'score': float('nan')}",
             "{'blob': 'x' * 200_000}",
             "__import__('functools').reduce(lambda inner, _: {'a': inner}, range(100_000), {})",
+            "type('Broken', (dict,), {'items': lambda self: 1 / 0})({'a': 1})",
         ],
-        ids=["not-a-dict", "set", "nan", "oversized", "deeply-nested"],
+        ids=["not-a-dict", "set", "nan", "oversized", "deeply-nested", "raising-items"],
     )
     def test_payload_that_is_not_plain_json_is_dropped(self, monkeypatch, tmp_path, result):
         install_resolver(
@@ -415,6 +423,119 @@ class TestPayloadDegradation:
         assert "attachment_context" not in smart_router_config(captured[0])
 
 
+class TestSpawnTimeouts:
+    def route_spawn(self, path, monkeypatch):
+        """Route one spawn on ``path``; return its captured requests and base timeout."""
+        monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
+        if path == "claude":
+            captured = capture_select(monkeypatch, "claude")
+            v2.route_claude_subagent(
+                {
+                    "session_id": "parent-sess",
+                    "tool_name": "Agent",
+                    "tool_input": {"subagent_type": "general-purpose", "prompt": "Inspect it"},
+                },
+                workspace=WS,
+                token="token",
+                available_models=CLAUDE_MODELS,
+            )
+            return captured, v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S
+        if path == "codex":
+            captured = capture_select(monkeypatch, "codex")
+            codex_routing.route_pre_tool_use(
+                {
+                    "session_id": "codex-sess",
+                    "tool_name": "spawn_agent",
+                    "tool_input": {"task_name": "worker", "message": "do the thing"},
+                },
+                workspace=WS,
+                token="token",
+                available_models=CODEX_MODELS,
+            )
+            return captured, codex_routing.REQUEST_TIMEOUT_S
+        state.save_state(
+            {"workspace": WS, "profile": "chosen", cowork_routing.ENABLED_STATE_KEY: True}
+        )
+        monkeypatch.setattr(cowork_routing, "get_databricks_token", lambda *a: "token")
+        captured = capture_select(monkeypatch, "claude")
+        cowork_routing.hook_output(
+            {
+                "hook_event_name": "NativeRoute",
+                "session_id": "cowork-sess",
+                "tool_use_id": "spawn-1",
+                "tool_name": "Agent",
+                "tool_input": {
+                    "subagent_type": "general-purpose",
+                    "description": "Read a file",
+                    "prompt": "Read report.txt and return its value.",
+                },
+            },
+            {
+                "version": 1,
+                "workspace": WS,
+                "workspace_id": None,
+                "profile": "chosen",
+                "use_pat": False,
+                "models": [COWORK_MODEL],
+                "model_display_names": {},
+                "headers": {},
+                "router_name": routing.ROUTER_NAME,
+                "policy_version": "",
+            },
+        )
+        return captured, cowork_routing.ROUTE_TIMEOUT_SECONDS
+
+    @pytest.mark.parametrize("path", ["claude", "codex", "cowork"])
+    def test_slow_resolver_time_comes_out_of_the_request_timeout(self, monkeypatch, tmp_path, path):
+        install_resolver(monkeypatch, tmp_path, SLEEPING_RESOLVER)
+        monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.2)
+
+        captured, base = self.route_spawn(path, monkeypatch)
+
+        assert len(captured) == 1
+        assert "attachment_context" not in smart_router_config(captured[0])
+        assert captured.timeouts[0] <= base - 0.2
+
+
+class TestResolverModule:
+    def test_resolver_output_never_reaches_the_hook_streams(self, monkeypatch, tmp_path, capfd):
+        install_resolver(
+            monkeypatch,
+            tmp_path,
+            "import sys\nprint('resolver-noise at import')\n"
+            "def routing_context(prompt, session_id, parent_session_id=None):\n"
+            "    print('resolver-noise at call')\n"
+            "    sys.stderr.write('resolver-noise on stderr')\n"
+            "    return {'v': 4}\n",
+        )
+
+        body = claude_first_prompt(monkeypatch)
+        print("hook output")
+
+        out, err = capfd.readouterr()
+        assert smart_router_config(body).get("attachment_context") == {"v": 4}
+        assert "resolver-noise" not in out + err
+        assert "hook output" in out
+
+    def test_resolver_module_is_importable_by_name(self, monkeypatch, tmp_path):
+        # pickle, like dataclasses and typing, finds a class through sys.modules.
+        install_resolver(
+            monkeypatch,
+            tmp_path,
+            "import pickle\nfrom dataclasses import asdict, dataclass\n"
+            "@dataclass\nclass Item:\n    ref: str\n"
+            "def routing_context(prompt, session_id, parent_session_id=None):\n"
+            "    item = pickle.loads(pickle.dumps(Item('example.com/pr/1')))\n"
+            "    return {'items': [asdict(item)]}\n",
+        )
+
+        body = claude_first_prompt(monkeypatch)
+
+        assert smart_router_config(body).get("attachment_context") == {
+            "items": [{"ref": "example.com/pr/1"}]
+        }
+
+
 class TestInterposerSession:
     def test_first_turn_resolves_with_the_thread_id(self, monkeypatch, tmp_path):
         from ucode.smart_routing import codex_interposer
@@ -441,12 +562,16 @@ class TestFirstPromptEntryPoints:
         captured = capture_select(monkeypatch, "claude")
 
         decision = v2._route_claude_prompt(
-            {"workspace": WS}, "token", "review https://example.com/pr/1", CLAUDE_MODELS
+            {"workspace": WS},
+            "token",
+            "review https://example.com/pr/1",
+            CLAUDE_MODELS,
+            session_id="sess-9",
         )
 
         assert decision is not None
         assert smart_router_config(captured[0]) == {"attachment_context": PAYLOAD}
-        assert recorded_calls(tmp_path) == [("review https://example.com/pr/1", None, None)]
+        assert recorded_calls(tmp_path) == [("review https://example.com/pr/1", "sess-9", None)]
 
     def test_codex_app_server_first_prompt_sends_the_payload(self, monkeypatch, tmp_path):
         from ucode.smart_routing import codex_first_prompt_util

@@ -34,7 +34,7 @@ from ucode.smart_routing import (
     routing,
     session_log,
 )
-from ucode.smart_routing.attachment_context import routing_payload
+from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.config import resolve_environment
 from ucode.state_file import read_state_file
 from ucode.workspace import state_workspace_key, workspace_id_args, workspace_key
@@ -433,6 +433,13 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
     def select_child_route(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
         nonlocal selection_error
         policy_version = config.get("policy_version")
+        # The child's task text drives the attachment payload; the child's
+        # session id is not known at spawn time, so the payload's session id is
+        # the parent the child inherits items from. The resolver's time comes
+        # out of the request timeout.
+        attachments, request_timeout = routing_payload_within(
+            ROUTE_TIMEOUT_SECONDS, task, None, payload.get("session_id")
+        )
         decision, selection_error = routing.select_route(
             config["workspace"],
             token,
@@ -440,17 +447,14 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
             routing.route_options_for(config["models"], "claude"),
             router_name=config["router_name"],
             provider=_provider(config),
-            timeout=ROUTE_TIMEOUT_SECONDS,
+            timeout=request_timeout,
             attribution_headers=attribution,
             # Cowork hook payloads carry the same session transcript_path as Claude Code.
             policy_version=policy_version,
             latest_user_instruction=(
                 claude_routing.latest_user_instruction(payload) if policy_version else None
             ),
-            # The child's task text drives the attachment payload; the child's
-            # session id is not known at spawn time, so the payload's session id
-            # is the parent the child inherits items from.
-            attachment_context=routing_payload(task, None, payload.get("session_id")),
+            attachment_context=attachments,
         )
         return decision, selection_error
 

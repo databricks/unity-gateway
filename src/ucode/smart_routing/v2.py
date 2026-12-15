@@ -95,7 +95,7 @@ from ucode.smart_routing import (
     routing,
     session_log,
 )
-from ucode.smart_routing.attachment_context import routing_payload
+from ucode.smart_routing.attachment_context import routing_payload, routing_payload_within
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
     ROUTE_SUBAGENT_MOD_EVENT,
@@ -1083,6 +1083,8 @@ def _route_claude_prompt(
     token: str,
     prompt: str,
     model_ids: list[str] | None = None,
+    *,
+    session_id: str | None = None,
 ) -> routing.RoutingDecision:
     workspace = state.get("workspace")
     if not isinstance(workspace, str):
@@ -1103,9 +1105,9 @@ def _route_claude_prompt(
         # The first prompt is the human's latest message; subagent spawns read the transcript.
         policy_version=routing.configured_policy_version(),
         latest_user_instruction=prompt,
-        # Headless and PTY-launch first prompts run before a Claude session
-        # exists, so the payload is resolved without a session id.
-        attachment_context=routing_payload(prompt),
+        # The PTY launch passes the held prompt's session id; a headless first
+        # prompt runs before a Claude session exists and passes None.
+        attachment_context=routing_payload(prompt, session_id),
     )
     if decision is None:
         raise RuntimeError(error or "router returned no Claude model selection")
@@ -1278,7 +1280,10 @@ def _route_claude_subagent(
         routing_attempted = True
         # The spawn's own task text drives the attachment payload; the child's
         # session id does not exist yet, so the parent's session supplies the
-        # inherited items.
+        # inherited items. The resolver's time comes out of the selection timeout.
+        attachments, selection_timeout = routing_payload_within(
+            CLAUDE_ROUTE_SELECTION_TIMEOUT_S, task, None, payload.get("session_id")
+        )
         decision, routing_failure = request_claude_routing_decision(
             workspace,
             token,
@@ -1288,8 +1293,9 @@ def _route_claude_subagent(
             attribution_headers=attribution,
             policy_version=policy_version,
             latest_user_instruction=user_instruction,
-            attachment_context=routing_payload(task, None, payload.get("session_id")),
+            attachment_context=attachments,
             accept_subagent_effort=True,
+            timeout=selection_timeout,
         )
         selected_decision = decision
         return decision, routing_failure
@@ -1759,8 +1765,8 @@ def launch_claude(
     )
     model_setting = _ClaudeModelSettingGuard(user_settings_path)
 
-    def route_prompt(prompt: str) -> claude_pty.FirstPromptRoute:
-        decision = _route_claude_prompt(state, token, prompt, model_ids)
+    def route_prompt(prompt: str, session_id: str | None = None) -> claude_pty.FirstPromptRoute:
+        decision = _route_claude_prompt(state, token, prompt, model_ids, session_id=session_id)
         return claude_pty.FirstPromptRoute(
             model=model_name(_unwrapped_claude_model_id(decision.model)),
             display_model=catalog.model_id_to_display_name.get(decision.model, decision.model),

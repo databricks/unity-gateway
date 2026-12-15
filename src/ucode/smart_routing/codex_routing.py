@@ -29,7 +29,7 @@ from ucode.smart_routing import (
     session_env,
     session_log,
 )
-from ucode.smart_routing.attachment_context import routing_payload
+from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.routing import RoutingDecision
 
 ROUTER_NAME = routing.ROUTER_NAME
@@ -220,18 +220,18 @@ def route_pre_tool_use(
         if pinned is not None:
             decision, reason = pinned, None
         else:
-            started = time.monotonic()
             # The spawn's own task text drives the attachment payload; the
             # child's Codex session is not born yet, so the routing hook's
             # session id is the parent the child inherits items from.
-            attachments = routing_payload(task, None, payload.get("session_id"))
-            # The resolver's time comes out of the request's, so the hook keeps its bound.
+            attachments, request_timeout = routing_payload_within(
+                timeout, task, None, payload.get("session_id")
+            )
             decision, reason = request_routing_decision(
                 workspace,
                 token,
                 task,
                 available_models,
-                timeout=max(1.0, timeout - (time.monotonic() - started)),
+                timeout=request_timeout,
                 attribution_headers=attribution,
                 policy_version=policy_version,
                 latest_user_instruction=user_instruction,
