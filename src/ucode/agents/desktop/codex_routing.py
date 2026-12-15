@@ -17,19 +17,23 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
+from uuid import UUID
 
 import tomlkit
 
 from ucode import config_io, managed_config, workspace
 from ucode.codex_config import ModelVisibility, catalog_slugs, codex_managed_config_path
+from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import build_tool_base_url
 from ucode.managed_files import codex_system_config_path, machine_wide_only
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 from ucode.os_compatibility.system_cross_os import windows_system32_dir
+from ucode.skills import SMART_ROUTER_SKILL, install_skill
 from ucode.smart_routing.codex_hooks import routing_models
 from ucode.smart_routing.codex_routing import codex_model_id, route_pre_tool_use
 from ucode.smart_routing.routing import explicit_spawn_model, spawn_assignment
+from ucode.smart_routing.session_env import session_routing_enabled, set_session_environment
 from ucode.ui import print_warning
 
 HOOK_MARKER = "--desktop-routing-v1"
@@ -369,6 +373,19 @@ def configure(state: dict) -> None:
             raise RuntimeError(
                 "An edited or older UG hook was preserved. Remove it manually before enabling routing."
             )
+        home = hooks_path().parent
+        existing_skill = home / "skills" / SMART_ROUTER_SKILL / "SKILL.md"
+        if (
+            existing_skill.exists()
+            and "Unity Gateway subagent model routing"
+            not in existing_skill.read_text(encoding="utf-8")
+        ):
+            raise RuntimeError("An existing smart-router skill is not owned by Unity Gateway.")
+        python_path = home / "ug-smart-router-python"
+        if python_path.is_symlink():
+            raise RuntimeError("Desktop Smart Router interpreter path cannot be a symlink.")
+        install_skill(SMART_ROUTER_SKILL, "codex", destination_root=home / "skills")
+        python_path.write_text(os.path.abspath(sys.executable), encoding="utf-8")
         if (
             previous
             and previous.get("python") == os.path.abspath(sys.executable)
@@ -385,6 +402,52 @@ def configure(state: dict) -> None:
             _hook_group(binding),
         ]
         _write_hooks(document, before)
+
+
+def _session_controls(session_id: str) -> Path:
+    try:
+        session_id = str(UUID(session_id))
+    except (ValueError, AttributeError):
+        raise ValueError("Codex session ID is unavailable or invalid.") from None
+    return hooks_path().parent / "ug-smart-router-sessions" / f"{session_id}.json"
+
+
+def session_enabled(session_id: str) -> bool:
+    path = _session_controls(session_id)
+    if path.is_symlink() or path.parent.is_symlink():
+        raise RuntimeError("Desktop session controls cannot be symlinks.")
+    if not path.exists():
+        return True
+    return session_routing_enabled(path)
+
+
+def toggle_session(session_id: str, action: str, state: dict) -> bool:
+    if action not in {"on", "off", "status"}:
+        raise ValueError("Use on, off, or status.")
+    if not all(status(state)):
+        raise RuntimeError(
+            "Desktop routing hook is absent or stale; enable it before using session controls."
+        )
+    if action == "off":
+        from ucode.smart_routing.feedback import smart_router_feedback_required
+
+        if smart_router_feedback_required() and session_enabled(session_id):
+            raise RuntimeError(
+                "Turning Smart Router off requires feedback, which Desktop does not support yet."
+            )
+    path = _session_controls(session_id)
+    if action != "status":
+        with _locked():
+            if path.is_symlink() or path.parent.is_symlink():
+                raise RuntimeError("Desktop session controls cannot be symlinks.")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                config_io.atomic_write_json(path, {})
+            env = {"UCODE_SESSION_ENV_FILE": str(path)}
+            set_session_environment(
+                {} if action == "on" else dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env
+            )
+    return session_enabled(session_id)
 
 
 def remove() -> bool:
@@ -503,12 +566,7 @@ def route_hook(
         if not isinstance(payload, dict) or not isinstance(configuration, dict):
             return None
         tool_input = payload.get("tool_input")
-        if (
-            not isinstance(tool_input, dict)
-            or not isinstance(tool_input.get("message"), str)
-            or spawn_assignment(tool_input) is None
-            or explicit_spawn_model(tool_input.get("model")) is not None
-        ):
+        if not isinstance(tool_input, dict):
             return None
 
         def current_configuration() -> dict | None:
@@ -517,6 +575,15 @@ def route_hook(
         current = current_configuration()
         if current is None:
             return None
+        enabled = session_enabled(payload.get("session_id"))
+        if not enabled:
+            return None
+        if (
+            not isinstance(tool_input.get("message"), str)
+            or spawn_assignment(tool_input) is None
+            or explicit_spawn_model(tool_input.get("model")) is not None
+        ):
+            return None
         native = current["native_models"]
         host = configuration["workspace"]
         if configuration.get("workspace_id"):
@@ -524,7 +591,7 @@ def route_hook(
         token = token_loader(host, configuration["profile"], configuration["use_pat"])
         if not token:
             return None
-        return route_pre_tool_use(
+        output = route_pre_tool_use(
             payload,
             workspace=host,
             token=token,
@@ -533,8 +600,13 @@ def route_hook(
             audit_decision=True,
             show_notice=False,
             skip_orchestrator=True,
-            route_is_current=lambda: current_configuration() == current,
+            route_is_current=lambda: (
+                current_configuration() == current and session_enabled(payload.get("session_id"))
+            ),
         )
+        if current_configuration() != current:
+            return None
+        return output if session_enabled(payload.get("session_id")) else None
     except Exception as exc:
         logging.getLogger(__name__).debug(
             "Codex Desktop routing failed (%s); preserving native delegation", type(exc).__name__

@@ -8,6 +8,14 @@ metadata:
 
 # Smart Router
 
+In native Codex Desktop, when `UCODE_SESSION_ENV_FILE` is unset and `CODEX_THREAD_ID`
+is set, handle an explicit `on`, `off`, or `status` by running exactly
+`"$(cat "${CODEX_HOME:-$HOME/.codex}/ug-smart-router-python")" -m ucode.cli codex-desktop-session-routing <action>`
+with the requested action. On PowerShell, run `& (Get-Content "$env:CODEX_HOME/ug-smart-router-python") -m ucode.cli codex-desktop-session-routing <action>`;
+if `CODEX_HOME` is unset use `$HOME/.codex`. Relay the result and stop. This changes
+only the current thread's subsequent child routing. Status reports the preference,
+not whether the user has approved the hook. Do not infer success from the preference.
+
 Keep toggle and feedback replies in ordinary product language. Do not announce
 skill usage, cite instructions, or show skill names, file paths, or internal tool
 names unless the user asks about the implementation. Asking for a feedback reason

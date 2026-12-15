@@ -3463,6 +3463,23 @@ def codex_desktop_smart_routing_cmd(
         raise typer.Exit(1) from None
 
 
+@app.command("codex-desktop-session-routing", hidden=True)
+def codex_desktop_session_routing_cmd(action: str) -> None:
+    """Control routing for the calling native Codex Desktop thread."""
+    from ucode.agents.desktop import codex_routing
+
+    try:
+        enabled = codex_routing.toggle_session(
+            os.environ.get("CODEX_THREAD_ID", ""), action, load_state()
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+    print_note(
+        f"Smart Router session preference is {'on' if enabled else 'off'}. Native hook approval is not checked."
+    )
+
+
 @app.command("cowork-router-hook", hidden=True)
 def cowork_router_hook_cmd(
     config: Annotated[Path, typer.Option("--config")],

@@ -3287,9 +3287,11 @@ boundaries. Switching to a UC model-location source must detach the old static D
 catalog. Interactive CLI approval has controlled API component coverage in
 `test_codex_hook_approval.py`; it is not a native Desktop UI pass.
 
-The macOS journey approves only UG's handler through native controls, completes a child file
-read, and correlates its native transcript model with the routing decision while preserving
-the parent. Explicit-model and off scenarios retain native delegation without decisions.
+The macOS journeys approve only UG's handler through native controls, complete child file
+reads, and correlate native transcript models with routing decisions while preserving the
+parent. The Smart Router skill journey invokes on/off/on in one Desktop thread and verifies
+that the off task has no routing decisions. Explicit-model and off scenarios retain native
+delegation without decisions. Usage-table attribution across toggles is not covered.
 Its on/off commands are inherently user-only and do not take configure's `--user` flag.
 Fresh CLI discovery still requires no Desktop catalog; only explicit configure prepares it.
 Its native execution still needs verification. Child-header rendering is deferred.

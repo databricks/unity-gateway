@@ -72,7 +72,9 @@ def _bundle_digest(skill_dir: Path, *, entrypoint: Path | None = None) -> str | 
     return digest.hexdigest()
 
 
-def install_skill(skill_name: str, agent: str, home: Path | None = None) -> Path:
+def install_skill(
+    skill_name: str, agent: str, home: Path | None = None, *, destination_root: Path | None = None
+) -> Path:
     """Install one skill for an agent, replacing only a changed bundle."""
     _validate_skill_name(skill_name)
     try:
@@ -88,7 +90,7 @@ def install_skill(skill_name: str, agent: str, home: Path | None = None) -> Path
         raise RuntimeError(f"Unity Gateway's `{skill_name}` skill resource is invalid.")
 
     base = Path.home() if home is None else home
-    destination = base / root / skill_name
+    destination = (destination_root or base / root) / skill_name
     if _bundle_digest(destination) != source_digest:
         _remove_skill_path(destination)
         shutil.copytree(source, destination)

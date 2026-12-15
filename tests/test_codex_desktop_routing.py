@@ -23,6 +23,7 @@ from ucode.smart_routing import codex_routing as routing
 WS = "https://workspace.example"
 PARENT = "system.ai.gpt-6-1-sol"
 CHILD = "system.ai.kimi-k3-1-pro"
+SESSION = "00000000-0000-4000-8000-000000000001"
 
 
 def command(action, *flags):
@@ -48,7 +49,7 @@ def payload(device, *, parent="gpt-6.1-sol", version="v2", tool="collaborationsp
         {
             "type": "session_meta",
             "payload": {
-                "id": "session",
+                "id": SESSION,
                 "timestamp": datetime.now(UTC).isoformat(),
                 "originator": "Codex Desktop",
                 "model_provider": "Databricks",
@@ -65,7 +66,7 @@ def payload(device, *, parent="gpt-6.1-sol", version="v2", tool="collaborationsp
             "task_name": "read_file",
             **({"fork_turns": "none"} if version == "v2" else {"fork_context": False}),
         },
-        "session_id": "session",
+        "session_id": SESSION,
         "tool_use_id": "call",
         "model": parent,
         "transcript_path": str(path),
@@ -343,6 +344,60 @@ def test_routing_failures_preserve_native_input(device, routed, monkeypatch, fai
     assert not routing.DECISIONS_PATH.exists()
 
 
+def test_desktop_session_toggle_isolated_and_controls_routing(device, routed, monkeypatch):
+    request = payload(device)
+    monkeypatch.setenv("CODEX_THREAD_ID", SESSION)
+    monkeypatch.delenv("UCODE_SESSION_ENV_FILE", raising=False)
+    runner = CliRunner()
+    other = "00000000-0000-4000-8000-000000000002"
+    for action, expected in [("status", "on"), ("off", "off"), ("status", "off"), ("on", "on")]:
+        result = runner.invoke(cli.app, ["codex-desktop-session-routing", action])
+        assert result.exit_code == 0, result.output
+        assert f"preference is {expected}" in result.stdout
+        assert desktop.session_enabled(other)
+        if action in {"off", "on"}:
+            response = invoke(request)
+            if expected == "on":
+                output = json.loads(response.stdout)["hookSpecificOutput"]["updatedInput"]
+                assert output == {**request["tool_input"], "model": CHILD}
+            else:
+                assert response.stdout == ""
+    assert len(routed) == 1
+
+
+def test_desktop_off_during_selection_discards_model(device, routed, monkeypatch):
+    request = payload(device)
+    original = routing.urllib.request.urlopen
+
+    def select(*args, **kwargs):
+        response = original(*args, **kwargs)
+        desktop.toggle_session(SESSION, "off", device.state)
+        return response
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", select)
+    assert invoke(request).stdout == ""
+    assert not routing.DECISIONS_PATH.exists()
+
+
+def test_desktop_session_controls_require_valid_id_and_enabled_hook(device, monkeypatch):
+    runner = CliRunner()
+    monkeypatch.setenv("CODEX_THREAD_ID", "../../other")
+    assert runner.invoke(cli.app, ["codex-desktop-session-routing", "on"]).exit_code != 0
+    monkeypatch.setenv("CODEX_THREAD_ID", SESSION)
+    assert runner.invoke(cli.app, ["codex-desktop-session-routing", "on"]).exit_code != 0
+    assert not (device.home / "ug-smart-router-sessions").exists()
+
+
+def test_desktop_enable_preserves_foreign_smart_router_skill(device):
+    skill = device.home / "skills" / "smart-router" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("A different user's skill")
+    result = command("on")
+    assert result.exit_code != 0
+    assert skill.read_text() == "A different user's skill"
+    assert not desktop.hooks_path().exists()
+
+
 @pytest.mark.parametrize("field", ["command", "timeout", "matcher"])
 def test_user_edits_are_preserved_and_inactive(device, routed, monkeypatch, field):
     argv = installed_argv()
@@ -396,6 +451,7 @@ def test_global_refused_and_dry_run_is_read_only(device, action):
 def test_hook_write_failure_preserves_original_and_retry_works(device, monkeypatch):
     other = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": []}]}}
     desktop.hooks_path().write_text(json.dumps(other))
+    before = tomlkit.parse((device.home / "config.toml").read_text()).unwrap()
     original = config_io.atomic_write_json
     with monkeypatch.context() as failure:
         failure.setattr(
@@ -405,6 +461,7 @@ def test_hook_write_failure_preserves_original_and_retry_works(device, monkeypat
         )
         assert command("on").exit_code == 1
     assert read_hooks() == other
+    assert tomlkit.parse((device.home / "config.toml").read_text()).unwrap() == before
     assert command("on").exit_code == 0
     assert config_io.atomic_write_json is original
 

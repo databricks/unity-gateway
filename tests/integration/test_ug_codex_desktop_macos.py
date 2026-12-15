@@ -27,6 +27,7 @@ from utils.evidence import (
     fresh_id,
     is_child_session,
     read_jsonl,
+    tool_outputs,
 )
 from utils.macos_app import OSASCRIPT, MacApp, matches
 from utils.managed import use_managed_config_fixture
@@ -275,6 +276,140 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         assert tree_rows, lines
         assert all(len(row.split("\t")) == 4 for row in tree_rows), tree_rows
         assert any(row.split("\t")[0].startswith("AX") for row in tree_rows), tree_rows
+
+
+def test_ug_codex_desktop_macos_smart_router_session_toggles(live_session, workspace):
+    """Scenario: invoke the installed Smart Router skill on, off, and on in one Desktop thread.
+
+    Expected: each command completes through the real native app, two enabled child file tasks
+    match gateway routing decisions, and the disabled task completes with no routing decision.
+    The original thread and parent model stay unchanged. Native hook and command approvals use
+    visible controls. This journey does not establish usage-table metadata attribution.
+    """
+    session = live_session
+    use_managed_config_fixture(session, "codex_desktop_v1")
+    profile = configure_databricks_token_profile(session, workspace)
+    session.run(
+        "configure",
+        "--agents",
+        "codex",
+        "--profile",
+        profile,
+        "--use-pat",
+        "--skip-upgrade",
+        timeout=240,
+    )
+    session.run("codex-desktop-smart-routing", "on")
+    approve_only_desktop_routing_hook(session, CHATGPT_CODEX_CLI)
+    assert (session.home / ".codex/skills/smart-router/SKILL.md").is_file()
+
+    def root_session():
+        roots = [
+            records
+            for path, records in agent_sessions(session, "codex").items()
+            if not is_child_session("codex", path, records)
+            and any(
+                row.get("type") == "session_meta"
+                and row.get("payload", {}).get("originator") == "Codex Desktop"
+                for row in records
+            )
+        ]
+        assert len(roots) == 1, "Expected one native Desktop root thread"
+        return roots[0]
+
+    def toggle(app, action):
+        records = root_session()
+        start = len(records)
+        prompt = f"$smart-router {action}"
+        type_prompt(app, prompt)
+        app.click("AXButton", "Send")
+        wait_for_submitted_prompt(session, prompt)
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline:
+            tree = app.read_tree()
+            buttons = [
+                row
+                for row in tree
+                if row[0] == "AXButton"
+                and any(label in row[1:] for label in {"Allow once", "Allow"})
+            ]
+            if buttons:
+                session.record("smart-router-approval-tree.json", {"action": action, "tree": tree})
+                session.record(
+                    "smart-router-approval-sessions.json", agent_sessions(session, "codex")
+                )
+                text = " ".join(str(value) for row in tree for value in row[1:] if value)
+                assert len(buttons) == 1 and "codex-desktop-session-routing" in text, tree
+                label = next(value for value in buttons[0][1:] if value in {"Allow once", "Allow"})
+                app.click("AXButton", label)
+            added = root_session()[start:]
+            outputs = tool_outputs("codex", added)
+            completed = any(
+                row.get("type") == "event_msg"
+                and row.get("payload", {}).get("type") == "task_complete"
+                for row in added
+            )
+            if completed and any(
+                f"Smart Router session preference is {action}" in out for out in outputs
+            ):
+                assert any(
+                    "codex-desktop-session-routing" in str(row.get("payload", {})) for row in added
+                )
+                return
+            time.sleep(1)
+        session.record(
+            "smart-router-timeout-tree.json", {"action": action, "tree": app.read_tree()}
+        )
+        session.record("smart-router-timeout-sessions.json", agent_sessions(session, "codex"))
+        raise AssertionError(f"Desktop did not complete the Smart Router {action} skill command")
+
+    with MacApp(session, CHATGPT_APP, "chatgpt") as app:
+        assert not PINNED_APP_VERSION or app.version == PINNED_APP_VERSION, app.version
+        select_engineering_onboarding(app)
+        app.click("AXButton", "Continue")
+        app.click("AXButton", "Skip")
+        dismiss_skip_setup_dialog(app)
+        marker = fresh_id()
+        prompt = f"Reply with exactly {marker} and nothing else."
+        type_prompt(app, prompt)
+        app.click("AXButton", "Send")
+        wait_for_submitted_prompt(session, prompt)
+        app.wait_for("AXStaticText", marker, 300)
+        deadline = time.monotonic() + 60
+        while not completed_task_models(session, "codex", marker):
+            assert time.monotonic() < deadline, "Desktop did not record the completed first turn"
+            time.sleep(1)
+        root_id = next(
+            row["payload"]["id"] for row in root_session() if row.get("type") == "session_meta"
+        )
+
+        for action in ("on", "off", "on"):
+            toggle(app, action)
+            task = FileTask(session)
+            before = len(routing_decisions(session))
+            run_desktop_child_task(app, session, task, desktop_child_prompt(task))
+            decisions = routing_decisions(session)[before:]
+            if action == "off":
+                assert decisions == []
+                assert_child_task_model(session, task, DESKTOP_V1_PARENT_MODEL)
+            else:
+                assert decisions and all(row.get("session_id") == root_id for row in decisions)
+                assert_subagent_routed(
+                    session,
+                    "codex",
+                    task,
+                    decision_ids={row["decision_id"] for row in decisions},
+                    file_read_evidence=True,
+                )
+            assert_completed_task_model(session, "codex", task.value, DESKTOP_V1_PARENT_MODEL)
+            assert (
+                next(
+                    row["payload"]["id"]
+                    for row in root_session()
+                    if row.get("type") == "session_meta"
+                )
+                == root_id
+            )
 
 
 def test_ug_codex_desktop_macos_skill_calls_mcp(live_session, workspace):
