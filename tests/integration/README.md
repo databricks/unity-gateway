@@ -936,7 +936,8 @@ saved diagnostic. It uses fixture Messages responses, not live inference.
 Native routing-off component tests cover session/command binding,
 read-only no-op controls, serialized competing writes, and busy-lock retry guidance,
 prepare/commit correlation, saved controls, duplicate events, collection failures,
-and preserved manual-picker behavior. Codex handoffs retain every pre-off routing key,
+and preserved manual-picker behavior. The saved-controls matrix retains all automatic-mode
+inputs and valid/invalid manual representatives. Codex handoffs retain every pre-off routing key,
 including savings, effort and policy, and exclude inherited Claude session identity.
 Boolean spelling coverage stays in parser tests, with a normalized opt-out checked through
 each native command path. Failed native Claude controls show the writer's structured

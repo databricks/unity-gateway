@@ -2028,7 +2028,8 @@ controlled transcript inspection and upload boundaries.
 `native_claude/mod_tests/register.test.ts` covers native off without a form,
 pending or failed collection, complete pre-off routing context, concurrent commands,
 already-off results, saved routing controls, resumed sessions, and preserved
-manual feedback. Unbound controls prepare no evidence and can recover when bound.
+manual feedback. Saved-control validation covers all automatic-mode inputs and one
+valid and one invalid manual-mode input. Unbound controls prepare no evidence and can recover when bound.
 Control failures preserve the writer's intended error and permission guidance;
 raw subprocess diagnostics remain only in debug. Boolean spellings exercise the shared parser directly; one native
 journey checks a normalized truthy opt-out. Overlapping marked and unmarked off commands honor Omni's

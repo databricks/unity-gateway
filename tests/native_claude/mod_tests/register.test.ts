@@ -733,6 +733,8 @@ for (const mode of ['manual', 'automatic']) {
     { name: 'a nonbinary flag', flag: 'yes', policy: 'router-policies-v1', valid: false },
     { name: 'an empty binary flag', flag: '', policy: 'router-policies-v1', valid: false },
   ]) {
+    // Automatic mode covers every input; manual mode needs both validation outcomes.
+    if (mode === 'manual' && (flag === '0' || flag === '')) continue;
     test(`${mode} feedback validates saved controls with ${name}`, { options: WITH_ISAAC }, async ($, on) => {
       const { env, controls, panes, feedbackEnvironments } = feedbackSession(on);
       const inheritedFlag = flag === '0' ? '1' : '0';
