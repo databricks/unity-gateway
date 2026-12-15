@@ -69,6 +69,7 @@ from ucode.databricks import (
     get_model_service,
     list_anthropic_model_catalog,
     list_anthropic_models,
+    looks_like_definitive_auth_failure,
     maybe_add_gpt_1m_suffix,
     model_service_destination_models,
 )
@@ -554,8 +555,8 @@ def _savings_billing_models(
     """Resolve custom services only when all destinations share one hosted billing model.
 
     Called inside the price-refresh worker. Names alone cannot establish a custom
-    service's prices. Return unavailable lookups separately from services whose
-    destinations were read successfully but cannot be priced.
+    service's prices. Return retryable failures separately from answered but
+    unpriceable services, including services that are missing or access-denied.
     """
     resolved = {}
     unavailable = {name for name in model_services if not name.startswith("system.ai.")}
@@ -578,6 +579,12 @@ def _savings_billing_models(
                 continued_with_fallback=True,
                 workspace=workspace,
             )
+            if (
+                reason is not None
+                and re.match(r"HTTP (403|404)\b", reason)
+                and not looks_like_definitive_auth_failure(reason)
+            ):
+                unavailable.remove(name)
             continue
         unavailable.remove(name)
         targets = model_service_destination_models(service, pay_per_token_only=True)

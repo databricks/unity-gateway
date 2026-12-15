@@ -57,9 +57,11 @@ def model_key(model: str) -> str:
 
     Mirrors ``routing.unwrap_anthropic_gateway_model`` + ``routing.normalize_model`` without
     importing ``routing``, whose ``urllib.request`` import alone costs ~0.2s of pricer startup.
-    Also drops a ``[1m]`` context-window selector (a window, not a price), and the provider prefix,
-    date/version suffix and deployment spelling of a served id, so it keys the same as the
-    requested model.
+    Also drops a ``[1m]`` context-window selector (a window, not a price), and known provider
+    prefixes and deployment suffixes. Otherwise a three-part name retains its UC namespace:
+    ``glm-5.3.1-flash`` can be a custom service with different prices from
+    ``system.ai.glm-5-3-1-flash``. Native accounting uses the requested service identity;
+    an ambiguous response spelling alone cannot establish its hosted billing identity.
     """
     name = _CONTEXT_SUFFIX_RE.sub("", (model or "").strip().lower())
     name = _ANTHROPIC_AIGW_PREFIX_RE.sub("", name).rsplit("/", 1)[-1]

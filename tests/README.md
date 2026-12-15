@@ -3109,7 +3109,7 @@ For the native custom-main journey, see
 [Custom-model usage in CUJ7](e2e_cuj/README.md#custom-model-usage-in-cuj7).
 `test_cuj_evidence.py` retains its report negative controls through the shared reader.
 Its offline HTML and invalid UTF-8 cases verify that CUJ accounting diagnostics
-retain non-JSON gateway errors alongside native usage.
+retain non-JSON gateway errors alongside native usage without waiting for unfinished requests.
 
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
@@ -3132,9 +3132,10 @@ Early child events retain their original baseline, event time and
 controls until native parentage and the hook receipt arrive, including errors while
 routing is enabled, disabled or unknown. Cases cover nested model
 mismatches, unrouted children and session isolation. Buffer overflow preserves prior
-savings when all lost events were disabled; any lost enabled or unknown event still
-suppresses existing estimates. Pending session-start requests survive either case,
-and fully observed work after disabled-only overflow remains priceable.
+savings when only disabled usage was lost. Losing model or parentage metadata, or an
+enabled or unknown-state event, suppresses existing estimates. Pending session-start
+requests survive either case, and fully observed work after disabled-usage-only overflow
+remains priceable.
 Asynchronous footer polls retry transient read-sharing errors
 within their unchanged four-second deadline, preserve persistent permission errors, and still fail
 invalid JSON immediately. Fresh-session checks use one polled snapshot for both identity and values.
@@ -3146,12 +3147,15 @@ GPT/GLM task remains priceable when metadata arrives after the native usage even
 services, differing fallback models and failed lookups without verified cached prices remain
 unpriced; custom namespaces remain distinct in the cache. Lookup failures retain previously
 verified prices only until their original expiry; confirmed unpriceable destinations remove old
-prices. If the rates API fails, confirmed changed or unpriceable billing still removes the old
+prices. HTTP 403/404 metadata responses mark a service unpriceable and complete the refresh;
+rejected credentials remain retryable. If the rates API fails, confirmed changed or unpriceable billing still removes the old
 custom price; unchanged verified billing preserves its original expiry.
 Dotted hosted destination IDs are sent unchanged to endpoint-rates; the failed-lookup
 retention cases also verify fallback telemetry for failed and timed-out lookups.
 Native GPT and Claude IDs with numeric dotted versions match their hosted prices while
 custom namespaces, including numeric schemas and names, retain distinct prices and costs.
+Native cost checks keep custom namespaces such as `glm-5.3.1-flash` separate from the
+hosted service `system.ai.glm-5-3-1-flash`, even when their prices differ.
 Older caches with ambiguous numeric keys are discarded before refreshing prices.
 Verified non-GPT billing does not price unknown cache-write TTLs, and an external destination
 with a hosted-looking name remains unpriced.

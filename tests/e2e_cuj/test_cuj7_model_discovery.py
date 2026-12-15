@@ -653,7 +653,9 @@ def _record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, re
         if request.path.startswith("/api/2.1/unity-catalog/model-services/") or (
             request.path == "/api/ai-gateway/v2/endpoint-rates:batchGet"
         ):
-            response = recorder.response_for(request)
+            response = recorder.recorded_response(request)
+            if response is None:
+                continue
             try:
                 payload = response.payload
             except (json.JSONDecodeError, UnicodeDecodeError):

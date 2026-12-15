@@ -220,6 +220,16 @@ class _DeferredEvent:
     baselines: dict[str, str | None]
 
 
+def _disabled_usage_event(message: dict, enabled: bool | None) -> bool:
+    # Disabled model and parentage updates still govern later enabled work.
+    return enabled is False and message.get("method") in (
+        "turn/started",
+        "rawResponse/completed",
+        "turn/completed",
+        "error",
+    )
+
+
 class Accounting:
     """One connection's native session ledgers. Called only by its background worker."""
 
@@ -391,10 +401,10 @@ class Accounting:
                 "error",
             ):
                 if sum(map(len, self.deferred.values())) >= _DEFERRED_EVENT_LIMIT:
-                    # Keep disabled lifecycle events for replay, but losing only
-                    # disabled work cannot invalidate previously priced usage.
-                    if enabled is not False or any(
-                        event.enabled is not False
+                    # Only disabled usage can be lost without invalidating totals;
+                    # missing metadata could misprice later enabled work.
+                    if not _disabled_usage_event(message, enabled) or any(
+                        not _disabled_usage_event(event.message, event.enabled)
                         for events in self.deferred.values()
                         for event in events
                     ):

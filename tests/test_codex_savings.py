@@ -318,9 +318,18 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(
 
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
-@pytest.mark.parametrize("failure", ["lookup", "deadline"])
-def test_custom_service_lookup_failure_preserves_verified_price_until_expiry(
-    events, monkeypatch, metrics_recorder, failure
+@pytest.mark.parametrize(
+    ("failure", "retryable", "error_code"),
+    [
+        ("lookup", True, "http_503"),
+        ("deadline", True, "timeout"),
+        ("HTTP 403 Forbidden", False, "http_403"),
+        ("HTTP 404 Not Found", False, "http_404"),
+        ("HTTP 403 Forbidden: Invalid access token", True, "http_403"),
+    ],
+)
+def test_custom_service_lookup_failure_preserves_only_retryable_prices(
+    events, monkeypatch, metrics_recorder, failure, retryable, error_code
 ):
     custom = "team.models.worker"
     price = ModelPrice(
@@ -350,12 +359,24 @@ def test_custom_service_lookup_failure_preserves_verified_price_until_expiry(
         services.insert(0, "team.models.first")
         monkeypatch.setattr(v2, "get_model_service", slow_lookup)
     else:
-        monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, "HTTP 503"))
+        reason = "HTTP 503" if failure == "lookup" else failure
+        monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, reason))
 
-    v2._refresh_savings_prices(WORKSPACE, "existing-token", services, events.prices)
+    answered = []
+    result = v2._refresh_savings_prices(
+        WORKSPACE,
+        "existing-token",
+        services,
+        events.prices,
+        on_answered=lambda: answered.append(True),
+    )
 
-    assert events.display()["savings"] == before
-    assert pricing.read_price_cache_with_expiry(events.prices)[custom] == (price, expiry)
+    assert result == (v2.RefreshResult.API_FAILED if retryable else v2.RefreshResult.WROTE)
+    assert answered == ([] if retryable else [True])
+    assert events.display()["savings"] == (before if retryable else None)
+    assert pricing.read_price_cache_with_expiry(events.prices).get(custom) == (
+        (price, expiry) if retryable else None
+    )
     assert custom not in (read_price_cache(events.prices, now=expiry) or {})
     errors = [
         (workspace, attrs)
@@ -367,7 +388,28 @@ def test_custom_service_lookup_failure_preserves_verified_price_until_expiry(
     assert workspace == WORKSPACE
     assert attrs["operation"] == metrics.SAVINGS_PRICE_REFRESH_OPERATION
     assert attrs["continued_with_fallback"] is True
-    assert attrs["error_code"] == ("timeout" if failure == "deadline" else "http_503")
+    assert attrs["error_code"] == error_code
+
+
+@pytest.mark.parametrize("service", ["glm-5.3.1-flash", "kimi-k3.1.2"])
+def test_custom_namespace_and_hosted_version_keep_distinct_native_costs(events, service):
+    hosted = "system.ai." + service.replace(".", "-")
+    write_price_cache(
+        events.prices,
+        {
+            service: ModelPrice(
+                input=Decimal(10),
+                output=Decimal(20),
+                cache_read=Decimal(5),
+                billing_model=f"system.ai.{MAIN}",
+            ),
+            hosted: ModelPrice(input=Decimal(1), output=Decimal(2), cache_read=Decimal("0.5")),
+        },
+    )
+    events.open(model=service)
+    events.spawn(model=hosted)
+    events.child_turn()
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
 
 
 @pytest.mark.parametrize("writes", [-1, True, 800_001])
@@ -1085,8 +1127,9 @@ def test_deferred_child_is_accounted_only_to_its_parent_session(events):
     ("queued_enabled", "overflow_enabled"),
     [(False, False), (True, False), (None, False), (False, True), (False, None)],
 )
+@pytest.mark.parametrize("model_update", [None, "queued", "overflow"])
 def test_deferred_event_overflow_hides_affected_sessions_but_not_new_ones(
-    events, monkeypatch, queued_enabled, overflow_enabled
+    events, monkeypatch, queued_enabled, overflow_enabled, model_update
 ):
     monkeypatch.setattr(codex_savings, "_DEFERRED_EVENT_LIMIT", 2)
     events.spawn()
@@ -1094,14 +1137,28 @@ def test_deferred_event_overflow_hides_affected_sessions_but_not_new_ones(
     before = events.display()["savings"]
     assert before == {"saved": True, "amount": "$9.90", "percent": "90%"}
     events.account.tui({"id": "open", "method": "thread/start", "params": {}})
-    events.start("late", "late-turn", enabled=queued_enabled)
+    if model_update == "queued":
+        events.emit(
+            "thread/settings/updated",
+            {"threadId": "late", "threadSettings": {"model": MAIN}},
+            enabled=queued_enabled,
+        )
+    else:
+        events.start("late", "late-turn", enabled=queued_enabled)
     events.response("late", "late-turn", enabled=queued_enabled)
-    events.emit(
-        "turn/completed",
-        {"threadId": "late", "turn": {"id": "late-turn", "status": "completed"}},
-        enabled=overflow_enabled,
-    )
-    disabled_only = queued_enabled is False and overflow_enabled is False
+    if model_update == "overflow":
+        events.emit(
+            "thread/settings/updated",
+            {"threadId": "late", "threadSettings": {"model": MAIN}},
+            enabled=overflow_enabled,
+        )
+    else:
+        events.emit(
+            "turn/completed",
+            {"threadId": "late", "turn": {"id": "late-turn", "status": "completed"}},
+            enabled=overflow_enabled,
+        )
+    disabled_only = queued_enabled is False and overflow_enabled is False and model_update is None
     assert events.display()["savings"] == (before if disabled_only else None)
     events.receipt("late", call="late-call")
     events.child_turn("late", "after-overflow")
@@ -1490,18 +1547,27 @@ def test_unpriced_service_survives_later_partial_price_refresh(tmp_path, monkeyp
 
 @pytest.mark.parametrize(
     ("model", "failure"),
-    [(MAIN, "rates"), ("team.models.worker", "rates"), ("team.models.worker", "lookup")],
+    [
+        (MAIN, "rates"),
+        ("team.models.worker", "rates"),
+        ("team.models.worker", "lookup"),
+        ("team.models.worker", "HTTP 403 Forbidden"),
+        ("team.models.worker", "HTTP 404 Not Found"),
+    ],
 )
-def test_orchestrated_app_server_does_not_cache_failed_price_fetch(
+def test_orchestrated_app_server_retries_only_failed_price_fetches(
     tmp_path, monkeypatch, model, failure
 ):
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
     requests = []
     lookups = []
+    definitive = failure.startswith("HTTP")
 
     def service(name, _workspace, _token, **_kwargs):
         lookups.append(name)
+        if definitive:
+            return None, failure
         if failure == "lookup" and len(lookups) == 1:
             return None, "metadata unavailable"
         return {
@@ -1529,7 +1595,7 @@ def test_orchestrated_app_server_does_not_cache_failed_price_fetch(
                 {"workspace": WORKSPACE},
                 controls,
                 "token",
-                [model],
+                [model, MAIN] if definitive else [model],
                 interactive=False,
                 file_writes=writes,
             ):
@@ -1537,7 +1603,7 @@ def test_orchestrated_app_server_does_not_cache_failed_price_fetch(
     finally:
         writes.close()
     assert requests == [{f"system.ai.{MAIN}"}] * (2 if failure == "rates" else 1)
-    assert lookups == ([model, model] if model == "team.models.worker" else [])
+    assert lookups == ([model] * (1 if definitive else 2) if model == "team.models.worker" else [])
 
 
 def test_orchestrated_app_server_refreshes_only_missing_prices(tmp_path, monkeypatch):

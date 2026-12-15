@@ -37,15 +37,27 @@ from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA
 
 
 @pytest.mark.parametrize("body", [b"<html>Service unavailable</html>", b"upstream error: \xff"])
-def test_custom_main_accounting_preserves_non_json_errors(tmp_path, body):
+def test_custom_main_accounting_preserves_errors_without_waiting_for_pending_requests(
+    tmp_path, body
+):
     records = {}
     session = SimpleNamespace(home=tmp_path, record=records.__setitem__)
     request = RecordedRequest(
         1, "POST", "/api/ai-gateway/v2/endpoint-rates:batchGet", {}, b'{"model_services": []}'
     )
+    pending = RecordedRequest(
+        2, "GET", "/api/2.1/unity-catalog/model-services/team.models.worker", {}, b""
+    )
+    response = RecordedResponse(503, {}, body)
+
+    def response_for(item):
+        assert item is not pending, "Timed out waiting for response to request 2"
+        return response
+
     recorder = SimpleNamespace(
-        requests_after=lambda _checkpoint: [request],
-        response_for=lambda _request: RecordedResponse(503, {}, body),
+        requests_after=lambda _checkpoint: [pending, request],
+        response_for=response_for,
+        recorded_response=lambda item: None if item is pending else response,
     )
     usage = tmp_path / ".ucode/codex-savings/workspace/session.json"
     usage.parent.mkdir(parents=True)
