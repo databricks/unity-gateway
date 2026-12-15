@@ -599,7 +599,8 @@ test('a newer direct Auto chooser supersedes queued manual-selection feedback', 
 });
 
 test('a failed Auto-form control write preserves routing and lets feedback finish', async () => {
-  // The native test runner has no transcript sink; drive the registered handlers together.
+  // Auto opens feedback after next(session.append), which the native runner cannot complete
+  // without a transcript sink. Exercise that continuation through the registered handlers.
   const hooks = new Map<string, {filter:Record<string, unknown>; run:any}[]>();
   register(((event: string, ...args: any[]) => {
     const entries = hooks.get(event) ?? [];

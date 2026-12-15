@@ -1065,8 +1065,9 @@ benchmark quality or dollar savings.
 
 `native_claude/mod_tests/register.test.ts` covers native off's launcher bindings,
 collection controls, frozen routing context, duplicate suppression and recovery.
-An invalid control acknowledgement must produce a visible warning while leaving
-routing off and capture unconfirmed. `native_claude/test_mod.py` also exercises
+An invalid control acknowledgement warns only when capture was attempted; otherwise
+it is logged for debugging. Routing stays off and capture remains unconfirmed.
+`native_claude/test_mod.py` also exercises
 the real Python control writer. `test_smart_router_feedback.py` and
 `test_codex_metadata.py` cover Codex's automatic handoff and retained manual feedback.
 Codex permission cases require no collector dispatch for textual opt-outs; failed
@@ -2001,7 +2002,7 @@ Codex version tests cover one longer probe after an inconclusive cached result. 
 versions can pass that probe; old, unparseable, or repeatedly timed-out versions still fail
 the smart-routing gate. Plain launches retain their existing version rules.
 
-<a id="routing-off-feedback"></a>
+<a id="routing-off-feedback-coverage"></a>
 
 Collection controls and exemptions are defined in the
 [routing-off feedback rules](../README.md#routing-off-feedback).
@@ -2046,6 +2047,8 @@ preservation of every routing key, fresh capture IDs on retry, and failure after
 against a failing control writer while upload is pending. It checks that Auto and
 routing remain enabled, the user gets retry guidance without an off-success reply,
 and feedback upload can still complete.
+That scenario uses a handler adapter because the pinned native runner cannot
+complete the transcript append that opens the Auto form.
 `native_claude/test_mod.py` runs the pinned Claude binary with the real Python
 control writer for a direct launch and an Omni launch with a prompt exemption.
 Under quiet/narrow output, off must update persisted and live routing without

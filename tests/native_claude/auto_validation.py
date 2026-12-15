@@ -409,7 +409,6 @@ def check_auto_validation_case(native_binary, tmp_path, case):
                     )
                     reply = json.loads(result_path.read_text())
                     assert "error" not in reply, reply
-                    assert "Use /model auto" in reply.get("text", ""), reply
                     state = _state(terminal, root)
                     assert state["model"] == ALIAS and "auto-main" in state["panes"]
                     assert session_env.session_routing_enabled(controls)

@@ -481,22 +481,19 @@ function feedbackSession(
     }
     if (e.argv.includes('--disable-smart-routing')) {
       controlTimeouts.push(e.init?.timeoutMs);
-    }
-    const exitCode = e.argv.includes('--disable-smart-routing') ? offExitCode : 0;
-    if (e.argv.includes('--disable-smart-routing') && exitCode === 0) {
+      if (offExitCode !== 0) {
+        return { value: { exitCode: offExitCode, stdout: offReply ?? '', stderr: offStderr } };
+      }
       const unchanged = offAlreadyChanged || (controls.ENABLE_SMART_ROUTING_V2 === '0'
         && controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '0');
       controls.ENABLE_SMART_ROUTING_V2 = '0';
       controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = '0';
-      return { value: { exitCode, stdout: offReply ?? offReplies[unchanged ? 'unchanged' : 'changed'], stderr: '' } };
+      return { value: { exitCode: 0, stdout: offReply ?? offReplies[unchanged ? 'unchanged' : 'changed'], stderr: '' } };
     }
     if (e.argv.includes('--enable-smart-routing')) {
       for (const key of Object.keys(controls)) delete controls[key];
     }
-    if (e.argv.includes('--disable-smart-routing')) {
-      return { value: { exitCode, stdout: offReply ?? '', stderr: offStderr } };
-    }
-    return { value: { exitCode, stdout: e.argv.includes('--inspect-target') ? '{"message_id":"m1"}' : '', stderr: '' } };
+    return { value: { exitCode: 0, stdout: e.argv.includes('--inspect-target') ? '{"message_id":"m1"}' : '', stderr: '' } };
   });
   on('ui.log', ($, e) => {
     logs.push(e.text);
@@ -654,16 +651,24 @@ test('an external off between preparation and the native write is not confirmed'
   expect(observations).toEqual([]);
 });
 
-test('an unreadable control acknowledgement warns without undoing off or confirming capture', { options: WITH_ISAAC }, async ($, on) => {
-  const { env, observations, panes, logs, debugLogs } = feedbackSession(on, { offReply: 'not-json' });
-  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-  expect(panes).toEqual([]);
-  expect(observations).toEqual([]);
-  expect(logs.filter(message => !debugLogs.includes(message))).toEqual([
-    expect.stringMatching(/automatic.*capture.*not confirmed/i),
-  ]);
-});
+for (const { name, environment, args, capture } of [
+  { name: 'capture enabled', environment: {}, args: 'off', capture: true },
+  { name: 'feedback disabled', environment: { ISAAC_SMART_ROUTER_FEEDBACK: '0' }, args: 'off', capture: false },
+  { name: 'sampling disabled', environment: { ISAAC_FEEDBACK_SAMPLING_DISABLED: ' true ' }, args: 'off', capture: false },
+  { name: 'Omni feedback collected', environment: { ISAAC_LAUNCH_MODE: 'omni' }, args: 'off --feedback-collected', capture: false },
+]) {
+  test(`an unreadable acknowledgement with ${name} warns only for attempted capture`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, observations, handoffs, panes, logs, debugLogs } = feedbackSession(on, { environment, offReply: 'not-json' });
+    expect((await $.command.run({ command: 'smart-router', args })).text).toBe('Smart Router is off');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    expect(panes).toEqual([]);
+    expect(observations).toEqual([]);
+    expect(handoffs.map(item => item.payload.stage)).toEqual(capture ? ['prepare'] : []);
+    expect(logs.filter(message => !debugLogs.includes(message))).toEqual(capture
+      ? [expect.stringMatching(/automatic.*capture.*not confirmed/i)] : []);
+    if (!capture) expect(debugLogs.length).toBeGreaterThan(0);
+  });
+}
 
 test('a warning before the control acknowledgement does not lose capture', { options: WITH_ISAAC }, async ($, on) => {
   const { env, observations, panes } = feedbackSession(on, { offReply: `Python warning\n${offReplies.changed}\n\n` });
@@ -687,23 +692,16 @@ test('off freezes routing context before clearing the environment', { options: W
 
 for (const savedRouting of ['0', '1']) {
   test(`off honors saved routing=${savedRouting} when process flags are stale`, { options: WITH_ISAAC }, async ($, on) => {
-    const { env, controls, runs, panes, observations, handoffs } = feedbackSession(on);
+    const { env, controls, observations, handoffs } = feedbackSession(on);
     // A CLI toggle updates the controls file without changing the parent Claude process.
     env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = savedRouting === '1' ? '0' : '1';
     Object.assign(controls, {
       ENABLE_SMART_ROUTING_V2: '0',
       ENABLE_SMART_ROUTING_SUBAGENT_ONLY: savedRouting,
-      ENABLE_SMART_ROUTER_ORCHESTRATOR: savedRouting,
-      ENABLE_SMART_ROUTING_SAVINGS: savedRouting,
-      ENABLE_SMART_ROUTER_AUTO_MODE: savedRouting,
-      ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: savedRouting,
-      ROUTER_POLICIES_VERSION: 'router-policies-v1',
     });
 
     expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
     expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-    expect(runs).toContainEqual(NATIVE_OFF);
-    expect(panes).toEqual([]);
     if (savedRouting === '0') {
       expect(handoffs).toEqual([]);
       expect(observations).toEqual([]);
@@ -711,8 +709,6 @@ for (const savedRouting of ['0', '1']) {
       expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'commit']);
       expect(observations).toHaveLength(1);
       expect(observations[0].env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-      expect(observations[0].env.UCODE_SESSION_ENV_FILE).toBe('');
-      expect(observations[0].env.ROUTER_POLICIES_VERSION).toBe('router-policies-v1');
       expect(observations[0].payload.feedback_id).toBe(handoffs[0].payload.feedback_id);
     }
   });

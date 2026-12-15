@@ -928,13 +928,13 @@ The Claude mod entry point has separate native component checks in
 `../native_claude/test_mod.py`. Claude 2.1.290 validates the module and runs its
 TypeScript event-forwarding and launch-option tests in a dedicated CI job. The
 existing Claude skill-toggle journeys check the live recipe payload field (launch recipe at launch and after off/on, DISABLED after off).
-See the [routing-off feedback coverage](../README.md#routing-off-feedback) for native
+See the [routing-off feedback coverage](../README.md#routing-off-feedback-coverage) for native
 component checks, including opt-outs, failed toggles and invalid control replies, and their limits.
 Collection controls and exemptions
 are defined in the [routing-off feedback rules](../../README.md#routing-off-feedback).
-The Auto form component scenario installs the bundled Smart Router skill and checks the
-command's `/model` guidance before completing manual selection; command errors fail with their
-saved diagnostic. It uses fixture Messages responses, not live inference.
+The Auto form component scenario installs the bundled Smart Router skill and checks that
+an off command leaves routing enabled and the form open before completing manual selection;
+command errors fail with their saved diagnostic. It uses fixture Messages responses, not live inference.
 Failed routing writes during Auto-form submission are covered by the event-component
 suite in the linked coverage; those checks do not establish live delivery.
 

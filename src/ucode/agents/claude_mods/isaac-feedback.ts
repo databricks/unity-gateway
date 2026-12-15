@@ -13,6 +13,7 @@ type SmartRouterCommand = { action: 'on' | 'off'; feedbackCollected: boolean };
 
 export type RoutingControlResult =
   | { kind: 'transition'; changed: boolean }
+  | { kind: 'unconfirmed' }
   | { kind: 'command-success' };
 
 export class RoutingControlError extends Error {
@@ -296,10 +297,14 @@ async function turnRoutingOff(
     if (!disableRouting) throw new Error('Smart Router controls are unavailable.');
     const result = await disableRouting([]);
     // A concurrent off may have replaced the controls or supplied Omni's collected marker.
-    if (result.kind === 'transition' && result.changed && observation) {
+    if (observation && (result.kind === 'unconfirmed' || (result.kind === 'transition' && result.changed))) {
       try {
         if (!hasCollectedOmniFeedback(command, await $.env.get('ISAAC_LAUNCH_MODE'))) {
-          confirm = observation.confirm;
+          if (result.kind === 'unconfirmed') {
+            $.ui.log('Automatic feedback capture was not confirmed. Smart Router remains off.');
+          } else {
+            confirm = observation.confirm;
+          }
         }
       } catch {
         // Optional capture must not change the outcome of a successful toggle.
