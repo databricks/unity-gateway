@@ -4514,6 +4514,19 @@ class TestClaudeLaunch:
         assert not first.read_bytes() and not ignored.read_bytes()
         assert b"[DEBUG] Launching Claude with Unity Gateway\n" in last.read_bytes()
 
+    def test_debug_file_value_is_consumed_as_a_path(self, monkeypatch, tmp_path):
+        monkeypatch.chdir(tmp_path)
+        intended = tmp_path / "--debug-file=other"
+        other = tmp_path / "other"
+        intended.touch()
+        other.touch()
+        monkeypatch.setattr(claude, "_launch_configured_claude", lambda *args, **kwargs: None)
+
+        claude.launch({}, ["--debug-file", intended.name], options=LaunchOptions())
+
+        assert b"[DEBUG] Launching Claude with Unity Gateway\n" in intended.read_bytes()
+        assert not other.read_bytes()
+
     def test_unsafe_debug_files_do_not_stop_launch(self, monkeypatch, tmp_path):
         missing = tmp_path / "missing"
         target = tmp_path / "target"

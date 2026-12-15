@@ -3844,12 +3844,15 @@ def _headless_auto_args(tool_args: list[str]) -> list[str]:
 def _write_launch_marker(tool_args: list[str]) -> None:
     try:
         path = None
-        for index, arg in enumerate(tool_args):
+        args = iter(tool_args)
+        for arg in args:
             if arg == "--":
                 break
             if arg == "--debug-file":
-                value = tool_args[index + 1] if index + 1 < len(tool_args) else ""
-                if value and not value.startswith("-"):
+                value = next(args, "")
+                if value == "--":
+                    break
+                if value:
                     path = value
             elif arg.startswith("--debug-file="):
                 path = arg.partition("=")[2] or path
