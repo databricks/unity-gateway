@@ -61,6 +61,47 @@ def completed_codex_usage_reports(session, previous_records):
     return reports
 
 
+def record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, reports):
+    """Preserve real prices and usage before assertions and native launch cleanup."""
+    exchanges = []
+    for request in recorder.requests_after(checkpoint):
+        if request.path.startswith("/api/2.1/unity-catalog/model-services/") or (
+            request.path == "/api/ai-gateway/v2/endpoint-rates:batchGet"
+        ):
+            response = recorder.recorded_response(request)
+            if response is None:
+                continue
+            try:
+                payload = response.payload
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                payload = response.body.decode("utf-8", errors="replace")
+            exchanges.append(
+                {
+                    "path": request.path,
+                    "request": request.payload if request.body else None,
+                    "status": response.status_code,
+                    "response": payload,
+                }
+            )
+    session.record(
+        "custom-main-savings-accounting.json"
+        if reports
+        else "custom-main-savings-accounting-before-usage.json",
+        {
+            "reports": reports,
+            "exchanges": exchanges,
+            "usage": {
+                str(path.relative_to(session.home)): json.loads(path.read_text())
+                for path in (session.home / ".ucode/codex-savings").glob("*/*.json")
+            },
+            "prices": {
+                str(path.relative_to(launch_tmp)): json.loads(path.read_text())
+                for path in launch_tmp.glob("ug-session-env-*/model-prices-*.json")
+            },
+        },
+    )
+
+
 def canonical_model(value):
     """Only documented gateway aliases, not fuzzy family/date matching."""
     # Claude reports a session-scoped gateway prefix, for example

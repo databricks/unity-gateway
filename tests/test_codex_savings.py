@@ -1154,7 +1154,9 @@ def test_deferred_child_is_accounted_only_to_its_parent_session(events):
     assert events.display()["savings"] == original
 
 
-@pytest.mark.parametrize("metadata", ["settings", "spawn"])
+@pytest.mark.parametrize(
+    "metadata", ["settings", "spawn", "activity_updates", "collaboration_waits"]
+)
 def test_unattributed_metadata_does_not_hide_completed_savings(events, metadata):
     events.spawn()
     events.child_turn()
@@ -1165,8 +1167,19 @@ def test_unattributed_metadata_does_not_hide_completed_savings(events, metadata)
             "thread/settings/updated",
             {"threadId": "untracked", "threadSettings": {"model": MAIN}},
         )
-    else:
+    elif metadata == "spawn":
         events.receipt("untracked-child", parent="untracked", call="untracked-spawn")
+    else:
+        # Progress and non-spawn collaboration are not accounting evidence. A
+        # long-lived untracked thread must not use them to exhaust the buffer.
+        item = (
+            {"type": "subAgentActivity", "kind": "updated"}
+            if metadata == "activity_updates"
+            else {"type": "collabAgentToolCall", "tool": "wait"}
+        )
+        for index in range(codex_savings._DEFERRED_EVENT_LIMIT + 1):
+            for method in ("item/started", "item/completed"):
+                events.emit(method, {"threadId": "untracked", "item": {**item, "id": str(index)}})
     assert events.display()["savings"] == original
     events.start(turn="usage")
     report = events.account.usage_report("root", "usage")

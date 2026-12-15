@@ -3145,7 +3145,10 @@ Conflicting replay suppresses both the footer and usage report through repeated
 receipts; matching replay retains exact costs. Unrouted children and session isolation
 are also covered. Events carrying only metadata from unknown threads stay buffered
 without hiding known totals in the footer or usage report; received usage still
-requires attribution. Buffer overflow preserves prior
+requires attribution. Non-spawn activity and collaboration items are discarded before
+queueing; repeated updates from an untracked thread cannot exhaust the deferred buffer.
+Spawn, model and compaction metadata remain available for later accounting.
+Buffer overflow preserves prior
 savings when only disabled usage was lost. Losing model or parentage metadata, or an
 enabled or unknown-state event, suppresses existing estimates. Pending session-start
 requests survive either case, and fully observed work after disabled-usage-only overflow

@@ -811,12 +811,20 @@ class Collector:
             ):
                 value = _object(source.get(key))
                 if value:
-                    if key == "item" and value.get("type") not in (
-                        "collabAgentToolCall",
-                        "subAgentActivity",
-                        "contextCompaction",
-                    ):
-                        return {}
+                    if key == "item":
+                        # Only spawns and compaction affect accounting. Progress,
+                        # waits and other activity can otherwise fill the deferred
+                        # queue for a thread that never belongs to this session.
+                        item_type = value.get("type")
+                        if not (
+                            item_type == "contextCompaction"
+                            or (item_type == "subAgentActivity" and value.get("kind") == "started")
+                            or (
+                                item_type == "collabAgentToolCall"
+                                and value.get("tool") == "spawnAgent"
+                            )
+                        ):
+                            return {}
                     selected[key] = {name: value[name] for name in fields if name in value}
             result[section] = selected
         # Decouple mutable protocol objects from the background reader.

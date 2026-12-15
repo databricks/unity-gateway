@@ -50,6 +50,7 @@ from .helpers.evidence import (
     canonical_model,
     claude_file_task,
     completed_codex_usage_reports,
+    record_custom_main_accounting,
     served_inference_request,
     task_inference_request,
 )
@@ -559,7 +560,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                     "the completed native child task and parent reply",
                 )
                 decisions = read_jsonl(decisions_path)[decision_count:]
-                _record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, [])
+                record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, [])
                 assert_subagent_routed(
                     session, CODEX, task, decision_ids={d["decision_id"] for d in decisions}
                 )
@@ -582,7 +583,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                     "the completed native usage command with the custom main model",
                 )
                 reports = completed_codex_usage_reports(session, usage_records)
-                _record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, reports)
+                record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, reports)
                 for report in reports:
                     assert re.search(r"Actual estimated cost:\s+<?\$[\d,]+\.\d{4,6}", report)
                     assert re.search(r"Baseline estimated cost:\s+<?\$[\d,]+\.\d{4,6}", report)
@@ -614,47 +615,6 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             raise
         finally:
             recorder.record_evidence(session, failure)
-
-
-def _record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, reports):
-    """Preserve real prices and usage before assertions and native launch cleanup."""
-    exchanges = []
-    for request in recorder.requests_after(checkpoint):
-        if request.path.startswith("/api/2.1/unity-catalog/model-services/") or (
-            request.path == "/api/ai-gateway/v2/endpoint-rates:batchGet"
-        ):
-            response = recorder.recorded_response(request)
-            if response is None:
-                continue
-            try:
-                payload = response.payload
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                payload = response.body.decode("utf-8", errors="replace")
-            exchanges.append(
-                {
-                    "path": request.path,
-                    "request": request.payload if request.body else None,
-                    "status": response.status_code,
-                    "response": payload,
-                }
-            )
-    session.record(
-        "custom-main-savings-accounting.json"
-        if reports
-        else "custom-main-savings-accounting-before-usage.json",
-        {
-            "reports": reports,
-            "exchanges": exchanges,
-            "usage": {
-                str(path.relative_to(session.home)): json.loads(path.read_text())
-                for path in (session.home / ".ucode/codex-savings").glob("*/*.json")
-            },
-            "prices": {
-                str(path.relative_to(launch_tmp)): json.loads(path.read_text())
-                for path in launch_tmp.glob("ug-session-env-*/model-prices-*.json")
-            },
-        },
-    )
 
 
 def _assert_saved_provider_routing(session, recorder, checkpoint, agent, provider, task):

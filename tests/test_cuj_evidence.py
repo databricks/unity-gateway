@@ -23,6 +23,7 @@ from tests.e2e_cuj.helpers.evidence import (
     completed_codex_usage_reports,
     completed_turn,
     get_cuj_helper,
+    record_custom_main_accounting,
     task_inference_request,
 )
 from tests.e2e_cuj.helpers.tui_request_recorder import RecordedRequest, RecordedResponse
@@ -33,7 +34,6 @@ from tests.e2e_cuj.test_cuj4_smart_routing import (
     _smart_router_band_shown,
     _smart_router_hint_shown,
 )
-from tests.e2e_cuj.test_cuj7_model_discovery import _record_custom_main_accounting
 from tests.integration.utils.evidence import FileTask, read_jsonl
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
 
@@ -65,7 +65,7 @@ def test_custom_main_accounting_preserves_errors_without_waiting_for_pending_req
     usage.parent.mkdir(parents=True)
     usage.write_text('{"entries": []}')
 
-    _record_custom_main_accounting(session, recorder, 0, tmp_path / "launch", [])
+    record_custom_main_accounting(session, recorder, 0, tmp_path / "launch", [])
 
     evidence = records["custom-main-savings-accounting-before-usage.json"]
     assert evidence["exchanges"] == [
