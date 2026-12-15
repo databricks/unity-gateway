@@ -44,6 +44,7 @@ def _configure(
     workspace: str = "https://workspace.example",
     models: tuple[str, ...] = ("databricks/anthropic/claude-sonnet-4", "openai/gpt-oss"),
     profile_key: str | None = None,
+    custom_headers: dict[str, str] | None = None,
 ) -> desktop.ConfigureResult:
     return desktop.configure_claude_desktop(
         model_ids=models,
@@ -56,6 +57,7 @@ def _configure(
             "--profile",
             profile_key or "selectedprofile",
         ),
+        custom_headers=custom_headers,
         state_path=state_path,
         profile_key=profile_key,
     )
@@ -365,6 +367,7 @@ def test_configure_registers_reserved_profile_without_comment(tmp_path, director
         "appliedId": desktop.PROFILE_ID,
     }
     assert "_comment" not in _read(result.profile_path)
+    assert "coworkEgressAllowedHosts" not in _read(result.profile_path)
     assert result.changed
 
 
@@ -385,7 +388,7 @@ def test_reconfigure_removes_legacy_comment_and_preserves_unrelated_profiles(tmp
 
 
 @pytest.mark.parametrize("contents", [b"{broken", b"[]", b"null", b"\\xff", b'{"unknown": true}'])
-def test_configure_replaces_entire_reserved_profile_without_records(tmp_path, directory, contents):
+def test_configure_rebuilds_owned_profile_fields_without_records(tmp_path, directory, contents):
     directory.mkdir()
     path = directory / f"{desktop.PROFILE_ID}.json"
     path.write_bytes(contents)
@@ -433,6 +436,152 @@ def test_reconfigure_preserves_connectors_only_for_same_workspace(tmp_path, dire
     updated = _read(result.profile_path)
     assert updated["inferenceModels"] == [{"name": "new-claude-model"}]
     assert updated.get("managedMcpServers", []) == (connectors if change == "models" else [])
+
+
+@pytest.mark.parametrize(
+    "allowed_hosts",
+    [
+        pytest.param(["docs.example.com", "*.example.corp"], id="allow-selected-hosts"),
+        pytest.param([], id="deny-all-hosts"),
+    ],
+)
+def test_reconfigure_preserves_cowork_egress_hosts_for_same_workspace(
+    tmp_path, directory, allowed_hosts
+):
+    state_path = tmp_path / "state.json"
+    first = _configure(state_path)
+    profile = _read(first.profile_path)
+    profile["coworkEgressAllowedHosts"] = allowed_hosts
+    _write_json(first.profile_path, profile)
+
+    refreshed = _configure(state_path, models=("updated-model",))
+
+    assert refreshed.profile_path == first.profile_path
+    assert _read(refreshed.profile_path)["coworkEgressAllowedHosts"] == allowed_hosts
+
+
+@pytest.mark.parametrize(
+    "workspace_change",
+    ["workspace-url", "workspace-selector"],
+)
+def test_workspace_switch_drops_network_preferences_and_refreshes_owned_fields(
+    tmp_path, directory, workspace_change
+):
+    state_path = tmp_path / "state.json"
+    original_selector = {"X-Databricks-Workspace-Id": "workspace-a"}
+    first = _configure(state_path, profile_key="first", custom_headers=original_selector)
+    profile = _read(first.profile_path)
+    preferences = {
+        "coworkEgressAllowedHosts": ["docs.example.com"],
+        "allowedWorkspaceFolders": [
+            {"path": "~/Projects", "mode": "ro", "isDefaultSelected": True}
+        ],
+        "disabledBuiltinTools": ["WebSearch"],
+        "builtinBrowserAllowedDomains": ["docs.example.com"],
+        "egressProxyUrl": "https://proxy.example.com",
+    }
+    profile.update(
+        preferences,
+        futureCapabilityPreference={"enabled": False},
+        inferenceGatewayApiKey="stale-secret",
+        gatewayUrl="https://old-workspace.example/gateway",
+        workspaceUrl="https://old-workspace.example",
+        gatewayHost="https://old-workspace.example",
+        xDatabricksHeaders={"X-Workspace": "old"},
+        defaultModel="old-model",
+        alwaysStartWithDefaultModel=True,
+        autoModeClassifierModel="old-model",
+        organizationInstructions="stale policy",
+        orgPluginSettings={"stale": True},
+        otlpEndpoint="https://old-workspace.example/otel",
+        managedMcpServers=[{"name": "old-server", "command": "/old/ug", "args": []}],
+        mcpServers={"old-server": {"command": "/old/ug"}},
+    )
+    _write_json(first.profile_path, profile)
+
+    if workspace_change == "workspace-url":
+        workspace = "https://new-workspace.example"
+        selector = original_selector
+    else:
+        workspace = "https://workspace.example"
+        selector = {"X-Databricks-Workspace-Id": "workspace-b"}
+    refreshed = _configure(
+        state_path,
+        workspace=workspace,
+        models=("new-model",),
+        profile_key="second",
+        custom_headers=selector,
+    )
+
+    updated = _read(refreshed.profile_path)
+    assert updated["allowedWorkspaceFolders"] == preferences["allowedWorkspaceFolders"]
+    assert updated["disabledBuiltinTools"] == preferences["disabledBuiltinTools"]
+    assert "coworkEgressAllowedHosts" not in updated
+    assert "builtinBrowserAllowedDomains" not in updated
+    assert "egressProxyUrl" not in updated
+    assert "futureCapabilityPreference" not in updated
+    assert updated["inferenceGatewayBaseUrl"].startswith(f"{workspace}/")
+    assert (
+        updated["inferenceCustomHeaders"]["X-Databricks-Workspace-Id"]
+        == selector["X-Databricks-Workspace-Id"]
+    )
+    assert updated["inferenceModels"] == [{"name": "new-model"}]
+    assert updated["inferenceCredentialHelperArgs"][-1] == "second"
+    assert "inferenceGatewayApiKey" not in updated
+    assert "gatewayUrl" not in updated
+    assert "workspaceUrl" not in updated
+    assert "gatewayHost" not in updated
+    assert "xDatabricksHeaders" not in updated
+    assert "defaultModel" not in updated
+    assert "alwaysStartWithDefaultModel" not in updated
+    assert "autoModeClassifierModel" not in updated
+    assert "organizationInstructions" not in updated
+    assert "orgPluginSettings" not in updated
+    assert "otlpEndpoint" not in updated
+    assert "managedMcpServers" not in updated
+    assert "mcpServers" not in updated
+
+
+@pytest.mark.parametrize("allowed_hosts", ["docs.example.com", ["docs.example.com", None]])
+def test_configure_skips_malformed_cowork_egress_hosts(tmp_path, directory, allowed_hosts, capsys):
+    result = _configure(tmp_path / "state.json")
+    profile = _read(result.profile_path)
+    profile["coworkEgressAllowedHosts"] = allowed_hosts
+    _write_json(result.profile_path, profile)
+    refreshed = _configure(
+        tmp_path / "state.json",
+        workspace="https://next-workspace.example",
+        models=("updated-model",),
+    )
+
+    updated = _read(refreshed.profile_path)
+    assert updated["inferenceGatewayBaseUrl"].startswith("https://next-workspace.example/")
+    assert "coworkEgressAllowedHosts" not in updated
+    assert "Ignoring invalid Claude Desktop coworkEgressAllowedHosts" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("allowedWorkspaceFolders", [{"path": 42, "mode": "ro"}]),
+        ("disabledBuiltinTools", [42]),
+        ("builtinBrowserAllowedDomains", "docs.example.com"),
+        ("egressProxyUrl", ["https://proxy.example.com"]),
+    ],
+)
+def test_configure_skips_malformed_profile_preferences(tmp_path, directory, key, value, capsys):
+    state_path = tmp_path / "state.json"
+    result = _configure(state_path)
+    profile = _read(result.profile_path)
+    profile[key] = value
+    _write_json(result.profile_path, profile)
+
+    refreshed = _configure(state_path, models=("updated-model",))
+
+    updated = _read(refreshed.profile_path)
+    assert updated["inferenceModels"] == [{"name": "updated-model"}]
+    assert key not in updated
+    assert f"Ignoring invalid Claude Desktop {key}" in capsys.readouterr().out
 
 
 def test_repeat_configure_and_workspace_switch_replace_same_file(tmp_path, directory):
@@ -510,7 +659,7 @@ def test_configure_replaces_renamed_entry_and_revert_removes_it(tmp_path, direct
     assert _read(result.metadata_path) == {"entries": []}
 
 
-def test_configure_drops_stale_fields_and_omitted_headers(tmp_path, directory):
+def test_configure_refreshes_owned_fields_and_drops_unallowlisted_fields(tmp_path, directory):
     state_path = tmp_path / "state.json"
     result = _configure(state_path)
     profile = _read(result.profile_path)
