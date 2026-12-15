@@ -44,6 +44,7 @@ child routing, status, policy refresh, agent/workspace isolation and explicit on
 precedence. Configure-switch round trips preserve each workspace's override or absence,
 including separate workspace IDs on one host. They exercise real state persistence and
 effective routing status; they do not establish a new live Desktop or workspace run.
+Bare `ug cowork-smart-routing` and `--help` show action examples without reading state.
 The configure journey also generates the real routing plugin from a saved managed policy.
 Retained-hook cases cover changed hosts, workspace IDs, selected profiles and missing profiles,
 plus failed MCP/skill refreshes, requiring no authentication for stale bindings. Startup
@@ -61,6 +62,8 @@ HTTP 200 response and decision identity; its upstream is controlled, not a live 
 
 Cowork logs reuse the local history reader with Markdown tables and detail fields
 returned through native command output. CLI terminal tables keep their existing format.
+Reader component checks exercise UTF-8 output with a legacy-encoded stdout and the Cowork
+detail heading; they do not verify rendering in the native Desktop UI.
 Component checks cover history after off, session isolation, decision prefixes, and
 invalid arguments, plus literal Markdown/HTML/math characters in recorded text and validation
 details without internal diagnostics. Generated-reader arguments and authentication

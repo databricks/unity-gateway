@@ -829,6 +829,15 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
     assert "No routed subagents" in empty.output
 
 
+def test_cowork_smart_routing_without_action_shows_examples_without_loading_state(monkeypatch):
+    monkeypatch.setattr(cli, "load_state", lambda: pytest.fail("help must not load state"))
+    for args in (["cowork-smart-routing"], ["cowork-smart-routing", "--help"]):
+        result = CliRunner().invoke(cli.app, args)
+        assert result.exit_code == 0, result.output
+        for action in ("on", "off", "status"):
+            assert f"ug cowork-smart-routing {action}" in result.output
+
+
 @pytest.mark.parametrize(
     "contents",
     [
