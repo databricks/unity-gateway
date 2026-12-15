@@ -864,8 +864,9 @@ the session must not be sampled; the prompt exemption alone does not opt out.
 The prompt exemption does not disable manual
 `/isaac-feedback`. Feedback settings remain independent of
 routing presets and on/off flags. In Omnigent, Codex's CLI still requires the
-menu-state marker. Claude's native off uses `--feedback-collected` to suppress
-its automatic capture after Omnigent has collected feedback.
+menu-state marker. In `ISAAC_LAUNCH_MODE=omni` sessions, Claude's native off
+accepts `--feedback-collected` to suppress automatic capture after Omnigent has
+collected feedback; other launch modes ignore the marker.
 
 Smart Router toggles keep every conversation loaded and do not interrupt any turn.
 The toggle turn finishes normally with its original routing attribution; the next

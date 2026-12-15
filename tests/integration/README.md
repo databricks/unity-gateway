@@ -933,6 +933,8 @@ native component-test matrix, bypass behavior, and coverage limits.
 The Auto form component scenario installs the bundled Smart Router skill and checks the
 command's `/model` guidance before completing manual selection; command errors fail with their
 saved diagnostic. It uses fixture Messages responses, not live inference.
+Failed routing writes during Auto-form submission are covered by the event-component
+suite in the linked matrix; that coverage does not establish live delivery.
 
 Live acceptance requires an approved session running the matching UG and Isaac
 changes. Trigger off, open its feedback ID on the receiving side, and verify the

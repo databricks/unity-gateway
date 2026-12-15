@@ -2048,6 +2048,10 @@ The context check covers every registered routing key. The native and Python han
 already-off results from the real Python control writer; an unreadable acknowledgement
 must neither confirm capture nor undo a successful off. Ordinary CLI command success
 is represented separately from a confirmed routing transition.
+`native_claude/mod_tests/auto-validation.test.ts` submits the Auto feedback form
+against a failing control writer while upload is pending. It checks that Auto and
+routing remain enabled, the user gets retry guidance without an off-success reply,
+and feedback upload can still complete.
 `native_claude/test_mod.py` runs the pinned
 Claude binary with the real Python control writer in direct and Omni launch modes,
 with and without a launch prompt exemption, under quiet/narrow output. Off must update persisted/live routing
