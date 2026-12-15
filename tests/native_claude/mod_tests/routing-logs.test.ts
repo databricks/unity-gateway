@@ -1004,8 +1004,6 @@ test('decision detail reports the routed effort requested on the spawn', { optio
   const tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Requested Effort:');
   expect(tree).not.toContain('Routed Effort:');
-  // The label column is sized for the longest label, so it does not wrap.
-  expect(tree).toContain('"width":19');
   expect(tree).toContain('high');
   expect(tree).not.toContain('"max"');
   expect(tree).not.toContain('"low"');

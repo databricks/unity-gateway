@@ -1624,15 +1624,15 @@ test('a record outside the proven levels puts no effort on the spawn', async ($,
     await $.agent.spawn({ tool_use_id: id, prompt: originalInput.prompt, description: originalInput.description,
       subagentType: originalInput.subagent_type, parentModel: 'claude-haiku-5-5',
       provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
-      permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace' });
+      permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low' });
   };
   // The Python gate emits only low, medium and high; a record from any other
-  // source leaves the spawn untouched.
+  // source leaves the spawn's own effort untouched.
   await spawn('unproven-max');
   proposed = 'xhigh';
   await spawn('unproven-xhigh');
-  expect('effort' in spawns[0]).toBe(false);
-  expect('effort' in spawns[1]).toBe(false);
+  expect(spawns[0].effort).toBe('low');
+  expect(spawns[1].effort).toBe('low');
 });
 
 test('the stream path and the tool.call path route through the same io', async () => {

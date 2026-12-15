@@ -976,7 +976,7 @@ without applying it. The native mod applies the routed level whenever the call s
 no effort of its own and the spawn runs the selected model, replacing an inherited
 effort on any target, GPT included; an effort in the spawned agent's definition
 still wins, because Claude Code applies it. An effort explicitly set on the call
-wins over the router's; Codex likewise preserves an effort already set on its
+wins over the router's; unlike the Claude mod, Codex preserves an effort already set on its
 spawn.
 Launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0 ug codex`
