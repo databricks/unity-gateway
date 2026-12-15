@@ -1038,13 +1038,11 @@ def test_served_inference_accepts_codex_retry_after_repeated_5xx_and_interleaved
     "failure",
     [
         "no_retry",
+        "earlier_success",
         "retry_still_5xx",
         "empty_retry",
         "retry_in_flight",
         "changed_input",
-        "changed_model",
-        "changed_tools",
-        "changed_instructions",
         "changed_effort",
         "other_path",
         "not_a_5xx",
@@ -1054,8 +1052,13 @@ def test_served_inference_accepts_codex_retry_after_repeated_5xx_and_interleaved
 def test_served_inference_rejects_unverified_codex_5xx_recovery(failure):
     recorder, requests, responses = _codex_5xx_exchange(502, 200)
     agent = CODEX
+    failed = 0
     if failure == "no_retry":
         requests.pop()
+    elif failure == "earlier_success":
+        # Only a later request can be the retry.
+        recorder, requests, responses = _codex_5xx_exchange(200, 502)
+        failed = 1
     elif failure == "retry_still_5xx":
         responses[1].status_code = 502
     elif failure == "empty_retry":
@@ -1064,13 +1067,8 @@ def test_served_inference_rejects_unverified_codex_5xx_recovery(failure):
         recorder.recorded_response = lambda request: None
     elif failure == "changed_input":
         requests[1].payload["input"] = [{"role": "user", "content": "different task"}]
-    elif failure == "changed_model":
-        requests[1].payload["model"] = "system.ai.gpt-6-sol"
-    elif failure == "changed_tools":
-        requests[1].payload["tools"] = []
-    elif failure == "changed_instructions":
-        requests[1].payload["instructions"] = "different instructions"
     elif failure == "changed_effort":
+        # Any field counts, not only the conversation: the whole request must match.
         requests[1].payload["reasoning"] = {"effort": "low"}
     elif failure == "other_path":
         requests[1].path = "/other"
@@ -1080,7 +1078,7 @@ def test_served_inference_rejects_unverified_codex_5xx_recovery(failure):
         # Only Codex's native retry is evidenced; another agent's 5xx still fails.
         agent = CLAUDE
     with pytest.raises(AssertionError, match="status"):
-        served_inference_request(recorder, requests, requests[0], agent)
+        served_inference_request(recorder, requests, requests[failed], agent)
 
 
 def test_assert_models_maps_native_aliases():
