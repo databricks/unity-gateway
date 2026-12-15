@@ -1,0 +1,6 @@
+- date: 2026-12-15
+- test: `tests/test_codex_desktop_windows_hook.py::test_enabled_windows_hook_routes_through_generated_command`
+- kind: pending investigation
+- PR: #2231
+
+Windows CI run 49653059192 returned empty output from the enabled generated command. The test now compares a direct real dispatcher invocation with the generated shell invocation to distinguish eligibility/transport failure from Windows shell argument handling. Both must route successfully.

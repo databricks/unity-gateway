@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shlex
 import subprocess
 import sys
 import sysconfig
@@ -233,8 +234,16 @@ def test_enabled_windows_hook_routes_through_generated_command(windows_hook):
         records = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines()]
         records[0]["payload"]["timestamp"] = datetime.now(UTC).isoformat()
         transcript.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+        direct_args = shlex.split(group["hooks"][0]["command"])[1:]
+        direct = run_python(windows_hook, *direct_args, input_text=json.dumps(windows_hook.payload))
+        assert direct.returncode == 0, direct.stderr
+        assert direct.stdout, {"stderr": direct.stderr, "requests": requests}
+        assert json.loads(direct.stdout)["hookSpecificOutput"]["updatedInput"]["model"] == MODEL
+        assert len(requests) == 1
+        requests.clear()
         result = run_windows_hook(windows_hook, windows_hook.payload)
         assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout, {"stderr": result.stderr, "requests": requests}
         assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["model"] == MODEL
         assert len(requests) == 1
         assert requests[0]["path"] == "/ai-gateway/routing/v1/routes:select"
