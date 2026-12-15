@@ -763,7 +763,20 @@ journeys use vendor model IDs.
 | Existing e2e | `test_e2e*.py` | Real workspace behavior with some patched setup/internal calls |
 | Connector skill behavior | `connector_behavior/test_*.py` | Real Claude decisions with generated guidance and synthetic connector tools |
 | Integration CUJs | `integration/test_*.py` | Public configure, TUI, script, command, protocol, and lifecycle journeys |
+| MDM provisioning E2E | `e2e_mdm/test_*.py` | The real MDM fleet scripts provisioning, launching, re-provisioning and uninstalling machine-wide on disposable hosts; opt-in (`UG_MDM_E2E=1`) |
 | Installation | `integration/test_installation.py` | Fresh installed package, CLI, and local helpers without credentials on Linux and native Windows |
+
+`e2e_mdm/` (see its README) runs the real provisioning and uninstall scripts on a disposable
+host per OS: negative input validation, clean-slate provisioning over a seeded foreign admin
+key, shared-artifact/permission/managed-policy checks, a fresh standard user launching
+`ug`/`claude`/`codex` through the fleet aliases plus real gateway smoke turns that prove the
+managed policy beats a conflicting user setting, idempotent re-provisioning, the opt-in Windows
+SYSTEM-context scheduled-task leg, thin `$7`/`$8` override plumbing, and uninstall with
+foreign-policy preservation (the shared prefix survives until `--remove-mdm-tools`). The
+suite mutates the host, so `tests/conftest.py` excludes it from unit collection and its own
+conftest refuses to load without `UG_MDM_E2E=1`; the harness contracts run everywhere through
+`test_e2e_mdm_harness.py`. The `mdm-e2e.yml` lanes (Linux containers and host, macOS, Windows
+PowerShell 5.1/7) are the only automated coverage; no live pass has run yet.
 
 `test_agent_claude.py` covers relayed argv construction and settings merging: credential blanks
 override caller values while preferences survive, normal launches remain unchanged, and managed

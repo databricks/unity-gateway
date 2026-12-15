@@ -1,0 +1,283 @@
+name: MDM E2E
+
+# The real MDM fleet journey on disposable hosts: the provisioning scripts install ug,
+# the Databricks CLI, Node.js, Claude Code and Codex machine-wide and run a real
+# `ug configure --global --mdm` against the shared read-only overrides workspace
+# (tests/e2e_mdm/README.md); the uninstall scripts take it all back out. Lanes that
+# need the workspace secrets skip same-repo PRs only when the gate passes, and fork
+# PRs never receive secrets.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or SHA the provisioning scripts install (UG_REF)
+        default: main
+        required: true
+      target_os:
+        description: Which lanes to run
+        type: choice
+        default: all
+        options: [all, linux, macos, windows]
+  pull_request:
+    paths:
+      - '.github/workflows/mdm-e2e.yml'
+      - 'scripts/mdm/**'
+      - 'scripts/uninstall/**'
+      - 'src/ucode/published_agent_config.py'
+      - 'src/ucode/managed_files.py'
+      - 'src/ucode/managed_config.py'
+      - 'tests/e2e_mdm/**'
+      - 'tests/test_e2e_mdm_harness.py'
+      - 'tests/conftest.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mdm-e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: 1
+
+jobs:
+  security-gate:
+    name: Security Gate
+    permissions:
+      actions: read
+    uses: ./.github/workflows/security-gate.yml
+
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      secrets-configured: ${{ steps.check.outputs.configured }}
+      run-linux: ${{ steps.check.outputs.run-linux }}
+      run-macos: ${{ steps.check.outputs.run-macos }}
+      run-windows: ${{ steps.check.outputs.run-windows }}
+    steps:
+      - name: Check the workspace inputs and secrets
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_OS: ${{ inputs.target_os }}
+          WORKSPACE: ${{ secrets.MDM_E2E_WORKSPACE }}
+          PROVISION_CLIENT_ID: ${{ secrets.MDM_E2E_PROVISION_CLIENT_ID }}
+          PROVISION_CLIENT_SECRET: ${{ secrets.MDM_E2E_PROVISION_CLIENT_SECRET }}
+        run: |
+          target="$TARGET_OS"
+          if [ -z "$target" ]; then target=all; fi
+          case "$target" in
+            all|linux|macos|windows) ;;
+            *) echo "::error::Unknown target_os '$target' (all, linux, macos or windows)."; exit 1 ;;
+          esac
+          for lane in linux macos windows; do
+            if [ "$target" = all ] || [ "$target" = "$lane" ]; then
+              echo "run-$lane=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run-$lane=false" >> "$GITHUB_OUTPUT"
+            fi
+          done
+          if [ -n "$WORKSPACE" ] && [ -n "$PROVISION_CLIENT_ID" ] && [ -n "$PROVISION_CLIENT_SECRET" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            if [ "$EVENT_NAME" = workflow_dispatch ]; then
+              echo "::error::MDM E2E needs the MDM_E2E_WORKSPACE, MDM_E2E_PROVISION_CLIENT_ID and MDM_E2E_PROVISION_CLIENT_SECRET secrets."
+              exit 1
+            fi
+            echo "::notice::MDM E2E workspace secrets are not configured yet; skipping the lanes."
+          fi
+
+  # Clean Linux containers: apt (Ubuntu) and dnf (Rocky) provisioning from scratch, as root.
+  linux-containers:
+    name: MDM E2E · ${{ matrix.container }} · container
+    needs: [security-gate, plan]
+    if: >-
+      ${{ !cancelled() && needs.security-gate.result == 'success' &&
+      needs.plan.outputs.secrets-configured == 'true' && needs.plan.outputs.run-linux == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        container: [ubuntu:24.04, rockylinux:9]
+    container: ${{ matrix.container }}
+    env:
+      MDM_E2E_WORKSPACE: ${{ secrets.MDM_E2E_WORKSPACE }}
+      MDM_E2E_PROVISION_CLIENT_ID: ${{ secrets.MDM_E2E_PROVISION_CLIENT_ID }}
+      MDM_E2E_PROVISION_CLIENT_SECRET: ${{ secrets.MDM_E2E_PROVISION_CLIENT_SECRET }}
+      MDM_E2E_CALLER_CLIENT_ID: ${{ secrets.MDM_E2E_CALLER_CLIENT_ID }}
+      MDM_E2E_CALLER_CLIENT_SECRET: ${{ secrets.MDM_E2E_CALLER_CLIENT_SECRET }}
+      MDM_E2E_TEST_GROUP: ${{ vars.MDM_E2E_TEST_GROUP }}
+      MDM_E2E_TEST_PRINCIPAL: ${{ vars.MDM_E2E_TEST_PRINCIPAL }}
+      MDM_E2E_UG_REF: ${{ inputs.ref || github.event.pull_request.head.sha || 'main' }}
+    steps:
+      - name: Install the container toolchain
+        run: |
+          if command -v apt-get >/dev/null; then
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl ca-certificates
+          else
+            dnf install -y -q git curl
+          fi
+          curl -LsSf https://astral.sh/uv/install.sh \
+            | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+      - name: Run the MDM E2E suite
+        env:
+          UG_MDM_E2E: '1'
+        run: >-
+          uv run --no-project --python 3.12 --with pytest pytest
+          --confcutdir=tests/e2e_mdm tests/e2e_mdm -v
+      - name: Upload sanitized diagnostics
+        if: ${{ !cancelled() && failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: mdm-e2e-diagnostics-${{ matrix.container }}
+          path: mdm-e2e-artifacts/
+          if-no-files-found: ignore
+
+  # A real hosted Linux machine: the suite elevates through passwordless sudo.
+  linux-host:
+    name: MDM E2E · Linux host
+    needs: [security-gate, plan]
+    if: >-
+      ${{ !cancelled() && needs.security-gate.result == 'success' &&
+      needs.plan.outputs.secrets-configured == 'true' && needs.plan.outputs.run-linux == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      MDM_E2E_WORKSPACE: ${{ secrets.MDM_E2E_WORKSPACE }}
+      MDM_E2E_PROVISION_CLIENT_ID: ${{ secrets.MDM_E2E_PROVISION_CLIENT_ID }}
+      MDM_E2E_PROVISION_CLIENT_SECRET: ${{ secrets.MDM_E2E_PROVISION_CLIENT_SECRET }}
+      MDM_E2E_CALLER_CLIENT_ID: ${{ secrets.MDM_E2E_CALLER_CLIENT_ID }}
+      MDM_E2E_CALLER_CLIENT_SECRET: ${{ secrets.MDM_E2E_CALLER_CLIENT_SECRET }}
+      MDM_E2E_TEST_GROUP: ${{ vars.MDM_E2E_TEST_GROUP }}
+      MDM_E2E_TEST_PRINCIPAL: ${{ vars.MDM_E2E_TEST_PRINCIPAL }}
+      MDM_E2E_UG_REF: ${{ inputs.ref || github.event.pull_request.head.sha || 'main' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pytest
+        run: python -m pip install --quiet --disable-pip-version-check pytest
+      - name: Run the MDM E2E suite
+        env:
+          UG_MDM_E2E: '1'
+        run: python -m pytest --confcutdir=tests/e2e_mdm tests/e2e_mdm -v
+      - name: Upload sanitized diagnostics
+        if: ${{ !cancelled() && failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: mdm-e2e-diagnostics-linux-host
+          path: mdm-e2e-artifacts/
+          if-no-files-found: ignore
+
+  macos:
+    name: MDM E2E · macOS
+    needs: [security-gate, plan]
+    if: >-
+      ${{ !cancelled() && needs.security-gate.result == 'success' &&
+      needs.plan.outputs.secrets-configured == 'true' && needs.plan.outputs.run-macos == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      MDM_E2E_WORKSPACE: ${{ secrets.MDM_E2E_WORKSPACE }}
+      MDM_E2E_PROVISION_CLIENT_ID: ${{ secrets.MDM_E2E_PROVISION_CLIENT_ID }}
+      MDM_E2E_PROVISION_CLIENT_SECRET: ${{ secrets.MDM_E2E_PROVISION_CLIENT_SECRET }}
+      MDM_E2E_CALLER_CLIENT_ID: ${{ secrets.MDM_E2E_CALLER_CLIENT_ID }}
+      MDM_E2E_CALLER_CLIENT_SECRET: ${{ secrets.MDM_E2E_CALLER_CLIENT_SECRET }}
+      MDM_E2E_TEST_GROUP: ${{ vars.MDM_E2E_TEST_GROUP }}
+      MDM_E2E_TEST_PRINCIPAL: ${{ vars.MDM_E2E_TEST_PRINCIPAL }}
+      MDM_E2E_UG_REF: ${{ inputs.ref || github.event.pull_request.head.sha || 'main' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pytest
+        run: python -m pip install --quiet --disable-pip-version-check pytest
+      - name: Run the MDM E2E suite
+        env:
+          UG_MDM_E2E: '1'
+        run: python -m pytest --confcutdir=tests/e2e_mdm tests/e2e_mdm -v
+      - name: Upload sanitized diagnostics
+        if: ${{ !cancelled() && failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: mdm-e2e-diagnostics-macos
+          path: mdm-e2e-artifacts/
+          if-no-files-found: ignore
+
+  # PowerShell 5.1 and PowerShell 7 (which also runs the opt-in SYSTEM-context leg).
+  windows:
+    name: MDM E2E · Windows · ${{ matrix.windows_shell }}
+    needs: [security-gate, plan]
+    if: >-
+      ${{ !cancelled() && needs.security-gate.result == 'success' &&
+      needs.plan.outputs.secrets-configured == 'true' && needs.plan.outputs.run-windows == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        windows_shell: [powershell.exe, pwsh.exe]
+        include:
+          - windows_shell: powershell.exe
+            system_context: ''
+          - windows_shell: pwsh.exe
+            system_context: '1'
+    env:
+      MDM_E2E_WORKSPACE: ${{ secrets.MDM_E2E_WORKSPACE }}
+      MDM_E2E_PROVISION_CLIENT_ID: ${{ secrets.MDM_E2E_PROVISION_CLIENT_ID }}
+      MDM_E2E_PROVISION_CLIENT_SECRET: ${{ secrets.MDM_E2E_PROVISION_CLIENT_SECRET }}
+      MDM_E2E_CALLER_CLIENT_ID: ${{ secrets.MDM_E2E_CALLER_CLIENT_ID }}
+      MDM_E2E_CALLER_CLIENT_SECRET: ${{ secrets.MDM_E2E_CALLER_CLIENT_SECRET }}
+      MDM_E2E_TEST_GROUP: ${{ vars.MDM_E2E_TEST_GROUP }}
+      MDM_E2E_TEST_PRINCIPAL: ${{ vars.MDM_E2E_TEST_PRINCIPAL }}
+      MDM_E2E_UG_REF: ${{ inputs.ref || github.event.pull_request.head.sha || 'main' }}
+      MDM_E2E_WINDOWS_SHELL: ${{ matrix.windows_shell }}
+      MDM_E2E_WINDOWS_SYSTEM_CONTEXT: ${{ matrix.system_context }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pytest
+        run: python -m pip install --quiet --disable-pip-version-check pytest
+      - name: Run the MDM E2E suite
+        env:
+          UG_MDM_E2E: '1'
+        run: python -m pytest --confcutdir=tests/e2e_mdm tests/e2e_mdm -v
+      - name: Upload sanitized diagnostics
+        if: ${{ !cancelled() && failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: mdm-e2e-diagnostics-windows-${{ matrix.windows_shell }}
+          path: mdm-e2e-artifacts/
+          if-no-files-found: ignore
