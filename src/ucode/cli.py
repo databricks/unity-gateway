@@ -3420,11 +3420,6 @@ def cowork_smart_routing_cmd(
 def codex_desktop_smart_routing_cmd(
     action: Annotated[str, typer.Argument(help="on, off, or status.")],
     ctx: typer.Context,
-    user: Annotated[
-        bool,
-        typer.Option("--user", help="Optional compatibility flag; hooks are always user-only."),
-    ] = False,
-    global_: Annotated[bool, typer.Option("--global", hidden=True)] = False,
 ) -> None:
     """Control opt-in native plaintext subagent routing in Codex Desktop."""
     from ucode.agents.desktop import codex_routing
@@ -3432,35 +3427,32 @@ def codex_desktop_smart_routing_cmd(
     if action not in {"on", "off", "status"}:
         print_err("Use on, off, or status.")
         raise typer.Exit(2)
-    if global_:
-        print_err("Codex Desktop routing is user-only; --global is not supported.")
-        raise typer.Exit(2)
     root_dry_run = ctx.find_root().params.get("dry_run", False)
     if action != "status" and (root_dry_run or is_dry_run() or machine_wide_only()):
         print_note("Codex Desktop routing unchanged: user hooks are not written in this scope.")
         return
     approval_guidance = (
-        "If approval is requested, choose Review hooks or Settings > Hooks in Codex Desktop "
-        "and allow only UG's PreToolUse handler. "
-        "[link=codex://settings]Open Codex Settings[/link] (codex://settings)."
+        "Approval remains manual: choose Review hooks or Settings > Hooks in Codex Desktop, "
+        "or /hooks in its bundled CLI, and allow only UG's PreToolUse handler."
     )
     try:
         if action == "status":
-            status = codex_routing.status()
+            status = codex_routing.status(load_state())
             print_note(
                 f"Codex Desktop routing preference: {'on' if status.enabled else 'off'}. "
-                f"Owned hook: {'installed' if status.hook_installed else 'absent or edited'}. "
+                f"Binding: {'current' if status.current else 'absent, edited, or stale; run on again'}. "
                 "Native approval is not checked."
             )
-            if status.hook_installed:
+            if status.enabled:
                 print_note(approval_guidance)
         elif action == "on":
             codex_routing.configure(load_state())
-            print_success(
-                "Codex Desktop routing hook installed. "
-                + approval_guidance
-                + " Restart Desktop and start a fresh conversation."
-            )
+            from ucode.agents.desktop.codex_hook_approval import approve_hook
+
+            print_success("Codex Desktop routing hook installed.")
+            if not (_stdin_is_interactive() and approve_hook()):
+                print_note(approval_guidance)
+            print_note("Restart Desktop and start a fresh conversation.")
         else:
             if codex_routing.remove():
                 print_success("Codex Desktop routing disabled. Quit and reopen Desktop.")
@@ -3859,7 +3851,7 @@ def codex_router_hook_cmd(
     desktop_binding: Annotated[str | None, typer.Option("--desktop-binding", hidden=True)] = None,
 ) -> None:
     """Run a Codex smart-routing lifecycle hook."""
-    if host and workspace_id:
+    if host and workspace_id and not desktop_routing_v1:
         pin(host, workspace_id)
     import json
     import sys

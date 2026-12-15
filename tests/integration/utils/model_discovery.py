@@ -1,6 +1,7 @@
 """Validation helpers for model-discovery evidence."""
 
 import hashlib
+import json
 import re
 import sys
 import tomllib
@@ -216,7 +217,14 @@ def assert_codex_default_models(session, models):
     assert "model_catalog_json" not in config, config
     assert models and len(models) == len(set(models)), models
     assert any(model.startswith("gpt-") for model in models), models
-    assert not list((session.home / ".ucode").glob("codex-model-catalog-*.json"))
+    desktop_path = session.home / ".ucode/codex-model-catalog-desktop.json"
+    assert list((session.home / ".ucode").glob("codex-model-catalog-*.json")) == [desktop_path]
+    shared = tomllib.loads((session.home / ".codex/config.toml").read_text())
+    assert shared["model_catalog_json"] == str(desktop_path)
+    catalog = json.loads(desktop_path.read_text())
+    slugs = {row["slug"] for row in catalog["models"]}
+    assert any(slug.startswith("gpt-") for slug in slugs)
+    assert set(discovered) & slugs
 
 
 if __name__ == "__main__":

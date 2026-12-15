@@ -30,7 +30,7 @@ def test_ug_configure_codex_desktop_repeat_configure(live_session, workspace):
     """
     session = live_session
     shared_config = session.home / ".codex" / "config.toml"
-    catalog_path = session.home / ".ucode" / "codex-model-catalog.json"
+    catalog_path = session.home / ".ucode" / "codex-model-catalog-desktop.json"
     # Ordinary pre-existing user settings, not manufactured gateway state.
     shared_config.parent.mkdir(parents=True)
     shared_config.write_text(USER_SETTINGS)

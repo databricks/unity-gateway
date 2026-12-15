@@ -489,9 +489,7 @@ def revert_legacy_shared_config() -> bool:
     trace exporter installed by modern ucode. Returns True if anything was removed from config.
     """
     legacy_changed = _strip_legacy_ucode_entries(_legacy_config_path())
-    app_catalog_changed = detach_app_model_catalog() | detach_app_model_catalog(
-        path=_desktop_catalog_path()
-    )
+    app_catalog_changed = detach_app_model_catalog()
     if app_catalog_changed and CODEX_MODEL_CATALOG_PATH.exists():
         CODEX_MODEL_CATALOG_PATH.unlink()
     # Launch-scoped catalogs from _model_catalog_path; only the reverted ug profile names them.
@@ -643,22 +641,23 @@ def write_tool_config(
         models = (static_models or []) + ([chosen_model] if chosen_model else [])
         relay_compatible = bool(models and relay_model_services(state, models, configuring=False))
 
-    desktop_catalog = catalog
+    desktop_catalog = copy.deepcopy(catalog)
     desktop_gateway = not (provider or parent_schema or relayed or relay_compatible)
     if desktop_gateway:
         from ucode.agents.codex_catalog import enable_code_mode_collaboration
         from ucode.smart_routing.codex_hooks import routing_models
 
+        desktop_models = routing_models(state)
         if (
             _explicit_configure
             and desktop_catalog is None
             and not machine_wide_only()
-            and routing_models(state)
+            and desktop_models
         ):
             try:
                 desktop_catalog = prepare_codex_catalog(
                     SPEC["binary"],
-                    routing_models(state),
+                    desktop_models,
                     workspace=workspace,
                     get_token=lambda: launch_token(state, workspace),
                     include_bundled=True,
@@ -666,12 +665,7 @@ def write_tool_config(
                 )
             except RuntimeError as exc:
                 print_warning_err(f"Desktop routing catalog unavailable: {exc}")
-        previous_models = read_json_safe(CODEX_MODEL_CATALOG_PATH).get("models") or []
-        collaboration_configured = bool(previous_models) and all(
-            isinstance(entry, dict) and entry.get("multi_agent_tools_in_code_mode") is True
-            for entry in previous_models
-        )
-        if desktop_catalog is not None and (_explicit_configure or collaboration_configured):
+        if desktop_catalog is not None:
             enable_code_mode_collaboration(desktop_catalog)
     desktop_model_service_relay = relayed and provider is None
     desktop_schema = (
@@ -762,7 +756,9 @@ def write_tool_config(
                 sync_app_model_catalog(catalog)
         elif not is_dry_run():
             if not (_explicit_configure and desktop_gateway and desktop_catalog is not None):
-                detach_app_model_catalog()
+                detach_app_model_catalog(
+                    path=None if _explicit_configure else CODEX_MODEL_CATALOG_PATH
+                )
             if CODEX_MODEL_CATALOG_PATH.exists():
                 CODEX_MODEL_CATALOG_PATH.unlink()
 
@@ -799,6 +795,14 @@ def write_tool_config(
             base.pop("model_catalog_json")
         return base
 
+    if desktop_gateway and catalog is not None:
+        catalog = copy.deepcopy(catalog)
+        for model in catalog["models"]:
+            if (
+                model.get("multi_agent_version") == "v2"
+                and model.get("tool_mode") == "code_mode_only"
+            ):
+                model["multi_agent_tools_in_code_mode"] = True
     tracing = bool(state.get("codex_otel_tracing"))
     include_provider = not (relay_compatible or desktop_model_service_relay)
     requirements_passthrough: SettingsPassthrough | None = None
@@ -856,6 +860,8 @@ def write_tool_config(
         )
         if desktop_gateway and desktop_catalog is not None:
             sync_app_model_catalog(desktop_catalog, path=_desktop_catalog_path())
+        else:
+            detach_app_model_catalog(path=_desktop_catalog_path())
     _sync_desktop_tracing(workspace if tracing else None)
     return state
 
@@ -2218,7 +2224,10 @@ def _write_model_catalog(path: Path, catalog: dict) -> None:
 
 
 def _is_ucode_catalog_reference(value: object) -> bool:
-    return isinstance(value, str) and Path(value).expanduser() == CODEX_MODEL_CATALOG_PATH
+    return isinstance(value, str) and Path(value).expanduser() in {
+        CODEX_MODEL_CATALOG_PATH,
+        _desktop_catalog_path(),
+    }
 
 
 def _read_app_config() -> tomlkit.TOMLDocument:
@@ -2240,8 +2249,10 @@ def detach_app_model_catalog(*, path: Path | None = None) -> bool:
         return False
     doc = _read_app_config()
     reference = doc.get("model_catalog_json")
-    if not isinstance(reference, str) or Path(reference).expanduser() != (
-        path or CODEX_MODEL_CATALOG_PATH
+    if not (
+        _is_ucode_catalog_reference(reference)
+        if path is None
+        else isinstance(reference, str) and Path(reference).expanduser() == path
     ):
         return False
     doc.pop("model_catalog_json", None)
@@ -2263,7 +2274,7 @@ def _print_app_catalog_restart_notice() -> None:
     # the startup catalog. Never restart it here: it may be running tasks.
     print_warning_err(
         "Codex catalog updated. After active tasks finish, restart Codex Desktop. "
-        "For remote sessions, restart the connected app-server, then reconnect."
+        "For remote sessions, run `codex app-server daemon restart`, then reconnect."
     )
 
 
@@ -2277,6 +2288,8 @@ def sync_app_model_catalog(catalog: dict, *, path: Path | None = None) -> None:
     _write_model_catalog(target, catalog)
 
     existing = doc.get("model_catalog_json")
+    if not _explicit_configure and existing == str(_desktop_catalog_path()):
+        return
     if not _explicit_configure and doc.get("model_provider") == CODEX_APP_RELAY_PROVIDER_NAME:
         return
     if existing == str(_desktop_relay_catalog_path()):

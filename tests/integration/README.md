@@ -3281,6 +3281,12 @@ preparation; routing controls only own their hook. Managed and foreign reference
 The Windows shell component module requires a Windows runner. These tests do not prove native
 hook admission, GPT v2 inference, or GUI rendering.
 
+Configure journeys require the dedicated Desktop catalog reference while retaining exact
+admin model lists, native CLI discovery, user settings/comments, and managed-file scope
+boundaries. Switching to a UC model-location source must detach the old static Desktop
+catalog. Interactive CLI approval has controlled API component coverage in
+`test_codex_hook_approval.py`; it is not a native Desktop UI pass.
+
 The macOS journey approves only UG's handler through native controls, completes a child file
 read, and correlates its native transcript model with the routing decision while preserving
 the parent. Explicit-model and off scenarios retain native delegation without decisions.

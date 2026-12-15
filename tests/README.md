@@ -2780,8 +2780,14 @@ and discovered catalogs, unchanged managed model restrictions, foreign-reference
 user/global/dry-run scopes, source-based hook ownership, stale sessions/configuration,
 workspace selectors, explicit/encrypted calls, and in-flight invalidation. Catalog preparation
 uses an isolated native-command seam; on/off never repair catalogs. The Windows-only module
-executes generated hooks through real cmd.exe with a spaced Python path. Native macOS/Windows
+executes generated hooks through real cmd.exe with spaces and shell metacharacters in paths. Native macOS/Windows
 inference and rendering remain separate live checks; no local pass establishes those outcomes.
+
+`test_codex_hook_approval.py` covers the interactive default-No review, exact native
+handler/key/hash approval, verification, changed/foreign/disabled handlers, and
+noninteractive/unavailable fallbacks with controlled native API responses. It never
+changes real hook trust. Configure scope and discovery journeys distinguish the Desktop
+catalog from the CLI catalog and retain exact managed model restrictions and user settings.
 
 Smart-routing scenarios use checked-in model menus assigned to the explicit CI
 workspace. Codex uses one fixture (GPT-6 Sol / Luna) in both CI workspaces. Claude uses DeepSeek V4.1 Flash / Sonnet 5.5 / GLM 5.3 Flash / Sonnet 4.6.

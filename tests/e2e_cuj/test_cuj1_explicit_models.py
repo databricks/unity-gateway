@@ -233,7 +233,12 @@ def _assert_generated_configs(session, claude_headers: dict[str, str], workspace
         model["slug"] for model in codex_catalog["models"] if model.get("visibility") == "list"
     ] == CODEX_MODELS, codex_catalog
     codex_app_config = tomllib.loads((session.home / ".codex" / "config.toml").read_text())
-    assert codex_app_config["model_catalog_json"] == str(codex_catalog_path), codex_app_config
+    desktop_path = session.home / ".ucode" / "codex-model-catalog-desktop.json"
+    assert codex_app_config["model_catalog_json"] == str(desktop_path), codex_app_config
+    desktop_catalog = json.loads(desktop_path.read_text())
+    assert [
+        m["slug"] for m in desktop_catalog["models"] if m.get("visibility") == "list"
+    ] == CODEX_MODELS
 
 
 def _trace_pair_count(

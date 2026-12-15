@@ -221,7 +221,7 @@ def test_on_off_preserve_all_configuration_and_other_hooks(device):
     path.write_text(json.dumps({"hooks": {"PreToolUse": [other], "SessionStart": []}}))
     files = [device.home / "config.toml", codex._desktop_catalog_path()]
     before = [file.read_bytes() for file in files]
-    assert command("on", "--user").exit_code == 0
+    assert command("on").exit_code == 0
     installed = path.read_bytes()
     assert command("on").exit_code == 0 and path.read_bytes() == installed
     assert "preference: on" in command("status").stdout
@@ -239,7 +239,7 @@ def test_on_and_status_offer_native_user_approval_without_changing_trust(device)
         output = " ".join(result.stdout.split())
         assert result.exit_code == 0
         assert "Review hooks" in output and "Settings > Hooks" in output
-        assert "UG's PreToolUse handler" in output and "codex://settings" in output
+        assert "UG's PreToolUse handler" in output and "codex://settings" not in output
     assert path.read_bytes() == before
 
 
@@ -390,15 +390,19 @@ def test_pending_selection_is_discarded(device, routed, monkeypatch, change):
 
 @pytest.mark.parametrize("failure", ["token", "router", "unknown"])
 def test_routing_failures_preserve_native_input(device, routed, monkeypatch, failure):
-    if failure == "token":
-        monkeypatch.setattr(cli, "_router_hook_token", lambda *args: None)
-    elif failure == "router":
+    tokens = []
+    monkeypatch.setattr(
+        cli,
+        "_router_hook_token",
+        lambda *args: tokens.append(args) or (None if failure == "token" else "synthetic-token"),
+    )
+    if failure == "router":
         monkeypatch.setattr(
             routing.urllib.request,
             "urlopen",
             lambda *args, **kwargs: (_ for _ in ()).throw(OSError("unavailable")),
         )
-    else:
+    elif failure == "unknown":
         monkeypatch.setattr(
             routing,
             "request_routing_decision",
@@ -409,6 +413,7 @@ def test_routing_failures_preserve_native_input(device, routed, monkeypatch, fai
         )
     result = invoke(payload(device))
     assert result.exit_code == 0 and result.stdout == ""
+    assert tokens == [(WS, "eng", False)]
     assert not routing.DECISIONS_PATH.exists()
 
 
@@ -509,17 +514,26 @@ def test_managed_candidates_are_authoritative(device, monkeypatch, models):
     result = command("on")
     if models == [CHILD]:
         assert result.exit_code == 0, result.output
-        assert desktop._installed_binding()["models"] == [CHILD]
+        assert desktop._catalog_candidates(device.state) == [CHILD]
     else:
         assert result.exit_code == 1 and not desktop.hooks_path().exists()
 
 
 @pytest.mark.parametrize("flags", [[], ["--user"], ["--global"]])
-def test_real_configure_scopes_prepare_catalog_without_installing_hook(device, monkeypatch, flags):
+@pytest.mark.parametrize("static", [False, True])
+def test_real_configure_scopes_prepare_catalog_without_installing_hook(
+    device, monkeypatch, flags, static
+):
     from ucode import published_agent_config
 
     managed_path = device.root / "managed.toml"
+    system_path = device.root / "system.toml"
+    if static:
+        device.state["codex_static_models"] = [PARENT, CHILD]
     monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+    monkeypatch.setattr(desktop, "codex_managed_config_path", lambda: managed_path)
+    monkeypatch.setattr(codex, "codex_system_config_path", lambda: system_path, raising=False)
+    monkeypatch.setattr(desktop, "codex_system_config_path", lambda: system_path)
     monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
     monkeypatch.setattr(managed_files, "managed_files_supported", lambda: True)
     monkeypatch.setattr(managed_files, "managed_writes_allowed", lambda **kwargs: True)
@@ -530,6 +544,7 @@ def test_real_configure_scopes_prepare_catalog_without_installing_hook(device, m
         path.write_text(text)
 
     monkeypatch.setattr(managed_files, "_privileged_replace", install)
+    monkeypatch.setattr(managed_files, "_sudo_replace", install)
     monkeypatch.setattr(managed_config, "get_databricks_token", lambda *args: "synthetic-token")
     monkeypatch.setattr(managed_config, "get_managed_config", lambda *args: (None, None))
     monkeypatch.setattr(cli, "install_databricks_cli", lambda: None)
@@ -550,16 +565,35 @@ def test_real_configure_scopes_prepare_catalog_without_installing_hook(device, m
     )
     assert result.exit_code == 0, result.output
     assert not desktop.hooks_path().exists()
+    if static and flags != ["--user"]:
+        managed_settings = tomlkit.parse(managed_path.read_text())
+        managed_reference = (
+            managed_settings.get("model_catalog_json")
+            or tomlkit.parse(system_path.read_text())["model_catalog_json"]
+        )
+        rows = json.loads(Path(managed_reference).read_bytes())["models"]
+        assert {row["slug"] for row in rows if row.get("visibility") == "list"} == {PARENT, CHILD}
+        assert all(
+            row["multi_agent_tools_in_code_mode"]
+            for row in rows
+            if row.get("multi_agent_version") == "v2" and row.get("tool_mode") == "code_mode_only"
+        )
+        assert all(
+            "multi_agent_tools_in_code_mode" not in row
+            for row in rows
+            if row.get("multi_agent_version") != "v2"
+        )
     if flags == ["--global"]:
         assert (catalog.read_bytes(), catalog.stat().st_mtime_ns) == before
     else:
         rows = json.loads(catalog.read_bytes())["models"]
         assert all(row["multi_agent_tools_in_code_mode"] for row in rows)
+        assert command("on").exit_code == 0
 
 
 @pytest.mark.parametrize("static", [False, True])
 def test_configure_preserves_foreign_reference_and_cli_launch_preserves_desktop_catalog(
-    device, static
+    device, static, capsys
 ):
     if static:
         device.state["codex_static_models"] = [PARENT, CHILD]
@@ -567,16 +601,15 @@ def test_configure_preserves_foreign_reference_and_cli_launch_preserves_desktop_
     path = device.home / "config.toml"
     catalog = codex._desktop_catalog_path()
     before = catalog.read_bytes()
+    capsys.readouterr()
     codex._explicit_configure = False
     codex.write_tool_config(copy.deepcopy(device.state))
+    assert "custom model catalog" not in capsys.readouterr().err
     assert tomlkit.parse(path.read_text())["model_catalog_json"] == str(catalog)
     assert catalog.read_bytes() == before
     if static:
         rows = json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_bytes())["models"]
-        assert all(row["multi_agent_tools_in_code_mode"] for row in rows)
-    if static:
-        rows = json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_bytes())["models"]
-        assert all(row["multi_agent_tools_in_code_mode"] for row in rows)
+        assert all(row.get("multi_agent_tools_in_code_mode") is not True for row in rows)
     codex._explicit_configure = True
     foreign = device.root / "foreign.json"
     foreign.write_text('{"models":[]}')
@@ -586,6 +619,71 @@ def test_configure_preserves_foreign_reference_and_cli_launch_preserves_desktop_
     codex.write_tool_config(copy.deepcopy(device.state))
     assert tomlkit.parse(path.read_text())["model_catalog_json"] == str(foreign)
     assert foreign.read_text() == '{"models":[]}'
+
+
+def test_hook_binding_size_does_not_grow_with_native_catalog(device):
+    path = codex._desktop_catalog_path()
+    catalog = json.loads(path.read_bytes())
+    catalog["models"] += [{"slug": f"other-{index}", "visibility": "list"} for index in range(2000)]
+    path.write_text(json.dumps(catalog))
+    assert command("on").exit_code == 0
+    handler = read_hooks()["hooks"]["PreToolUse"][-1]["hooks"][0]
+    assert len(handler["command_windows"]) < 8191
+    assert "other-1999" not in handler["command"]
+
+
+def test_status_reports_stale_binding_after_configure(device):
+    assert command("on").exit_code == 0
+    device.state["codex_models"] = [CHILD]
+    assert desktop.status(device.state) == (True, False)
+    assert "stale" in command("status").stdout
+
+
+@pytest.mark.parametrize("kind", ["malformed", "symlink"])
+def test_off_preserves_unreadable_hooks_and_does_not_block_revert(device, kind):
+    path = desktop.hooks_path()
+    if kind == "symlink":
+        target = device.root / "dotfile.json"
+        target.write_text('{"hooks":{}}')
+        path.symlink_to(target)
+    else:
+        path.write_text("{malformed")
+    original = path.read_bytes()
+    assert command("off").exit_code == 0
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("desktop_reference", [False, True])
+def test_catalog_invalidation_detaches_only_owned_references(device, desktop_reference):
+    path = device.home / "config.toml"
+    settings = tomlkit.parse(path.read_text())
+    if not desktop_reference:
+        settings["model_catalog_json"] = str(codex.CODEX_MODEL_CATALOG_PATH)
+        path.write_text(tomlkit.dumps(settings))
+    assert codex.detach_app_model_catalog()
+    settings = tomlkit.parse(path.read_text())
+    assert "model_catalog_json" not in settings
+    assert settings["user_setting"] == "preserved"
+
+
+def test_failed_reconfigure_detaches_stale_desktop_catalog(device, monkeypatch):
+    monkeypatch.setattr(
+        codex,
+        "prepare_codex_catalog",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("unavailable")),
+    )
+    codex.write_tool_config(copy.deepcopy(device.state))
+    settings = tomlkit.parse((device.home / "config.toml").read_text())
+    assert "model_catalog_json" not in settings
+    assert settings["user_setting"] == "preserved"
+
+
+@pytest.mark.parametrize("source", ["provider", "parent_schema"])
+def test_reconfigure_to_dynamic_source_detaches_desktop_catalog(device, source):
+    codex.write_tool_config(copy.deepcopy(device.state), **{source: "main.team.source"})
+    settings = tomlkit.parse((device.home / "config.toml").read_text())
+    assert "model_catalog_json" not in settings
+    assert settings["user_setting"] == "preserved"
 
 
 def test_configure_on_http_selection_off_journey(device, monkeypatch):

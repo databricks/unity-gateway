@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -24,6 +26,7 @@ from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import build_tool_base_url
 from ucode.managed_files import codex_system_config_path, machine_wide_only
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
+from ucode.os_compatibility.system_cross_os import windows_system32_dir
 from ucode.smart_routing.codex_hooks import routing_models
 from ucode.smart_routing.codex_routing import codex_model_id, route_pre_tool_use
 from ucode.smart_routing.routing import explicit_spawn_model, spawn_assignment
@@ -37,7 +40,7 @@ TRANSCRIPT_TAIL_LIMIT = 4_194_304
 
 class RoutingStatus(NamedTuple):
     enabled: bool
-    hook_installed: bool
+    current: bool
 
 
 def hooks_path() -> Path:
@@ -243,7 +246,7 @@ def _configuration(state: dict) -> dict:
     }
     policy = managed_config.load_managed_state(workspace.state_workspace_key(state))
     digest = hashlib.sha256(
-        json.dumps([selected, policy], sort_keys=True).encode() + (data or b"")
+        json.dumps([selected, policy, models], sort_keys=True).encode() + (data or b"")
     ).hexdigest()
     return {
         "home": str(home),
@@ -275,13 +278,25 @@ def _hook_group(binding: dict) -> dict:
     ]
     if binding.get("workspace_id"):
         argv += ["--workspace-id", binding["workspace_id"]]
+    script = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
+    script += "; exit $LASTEXITCODE"
+    powershell = windows_system32_dir() / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    windows_command = subprocess.list2cmdline(
+        [
+            str(powershell),
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            base64.b64encode(script.encode("utf-16-le")).decode("ascii"),
+        ]
+    )
     return {
         "matcher": "|".join(f"^{re.escape(name)}$" for name in binding["tools"]),
         "hooks": [
             {
                 "type": "command",
                 "command": shlex.join(argv),
-                "command_windows": subprocess.list2cmdline(argv),
+                "command_windows": windows_command,
                 "timeout": 35,
                 "statusMessage": "Routing subagent model",
             }
@@ -317,15 +332,30 @@ def _installed_binding() -> dict | None:
     return _owned_binding(groups[0]) if len(groups) == 1 else None
 
 
-def status() -> RoutingStatus:
-    installed = _installed_binding() is not None
-    return RoutingStatus(installed, installed)
+def status(state: dict | None = None) -> RoutingStatus:
+    installed = _installed_binding()
+    if installed is None:
+        return RoutingStatus(False, False)
+    try:
+        current = state is None or all(
+            installed.get(key) == value
+            for key, value in _binding_configuration(_configuration(state)).items()
+        )
+    except (OSError, RuntimeError, ValueError):
+        current = False
+    return RoutingStatus(True, current)
+
+
+def _binding_configuration(configuration: dict) -> dict:
+    return {
+        key: value for key, value in configuration.items() if key not in {"models", "native_models"}
+    }
 
 
 def configure(state: dict) -> None:
     if config_io.is_dry_run() or machine_wide_only():
         return
-    configuration = _configuration(state)
+    configuration = _binding_configuration(_configuration(state))
     with _locked():
         document, before = _read_hooks()
         groups = _groups(document)
@@ -357,7 +387,11 @@ def remove() -> bool:
     if config_io.is_dry_run() or machine_wide_only() or not hooks_path().exists():
         return False
     with _locked():
-        document, before = _read_hooks()
+        try:
+            document, before = _read_hooks()
+        except (RuntimeError, ValueError) as exc:
+            print_warning(f"Codex hooks were preserved: {exc} Remove any UG handler manually.")
+            return False
         groups = _groups(document)
         kept = [
             group
@@ -416,17 +450,21 @@ def runtime_models(payload: dict, state: dict, binding: dict | None = None) -> l
     binding = binding or installed
     if binding is None or installed != binding:
         return []
-    if any(binding.get(key) != value for key, value in _configuration(state).items()):
+    metadata, context = _session_context(payload, hooks_path().parent)
+    if metadata.get("originator") != "Codex Desktop":
+        return []
+    configuration = _configuration(state)
+    if any(
+        binding.get(key) != value for key, value in _binding_configuration(configuration).items()
+    ):
         return []
     if payload.get("tool_name") not in binding["tools"]:
         return []
-    metadata, context = _session_context(payload, hooks_path().parent)
     if (
-        metadata.get("originator") != "Codex Desktop"
-        or metadata.get("model_provider") != "Databricks"
+        metadata.get("model_provider") != "Databricks"
         or context.get("multi_agent_version") not in {"v1", "v2"}
         or context.get("model") != payload.get("model")
-        or payload.get("model") not in binding["native_models"]
+        or payload.get("model") not in configuration["native_models"]
     ):
         return []
     created = datetime.fromisoformat(metadata["timestamp"].replace("Z", "+00:00"))
@@ -442,7 +480,7 @@ def runtime_models(payload: dict, state: dict, binding: dict | None = None) -> l
         if ancestor / ".codex" != hooks_path().parent
     ):
         return []
-    return binding["native_models"]
+    return configuration["native_models"]
 
 
 def route_hook(
@@ -485,12 +523,19 @@ def route_hook(
             payload,
             workspace=host,
             token=token,
-            available_models=configuration["models"],
+            available_models=[
+                model
+                for model in _catalog_candidates(state_loader())
+                if codex_model_id(model) in native
+            ],
             native_models=native,
             audit_decision=True,
             show_notice=False,
-            subagent_only=True,
+            skip_orchestrator=True,
             route_is_current=lambda: current_models() == native,
         )
-    except Exception:
+    except Exception as exc:
+        logging.getLogger(__name__).debug(
+            "Codex Desktop routing failed (%s); preserving native delegation", type(exc).__name__
+        )
         return None

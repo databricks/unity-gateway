@@ -1794,7 +1794,11 @@ def _codex_routing_catalog(
     workspace: str,
     get_token: Callable[[], str],
 ) -> str:
-    from ucode.agents.codex_catalog import enable_code_mode_collaboration, prepare_codex_catalog
+    from ucode.agents.codex_catalog import (
+        enable_code_mode_collaboration,
+        prepare_codex_catalog,
+        routing_catalog_entries,
+    )
 
     managed_path = codex_managed_config_path()
     managed_catalog = None
@@ -1812,13 +1816,7 @@ def _codex_routing_catalog(
             binary, models, workspace=workspace, get_token=get_token, include_bundled=True
         )
     )
-    entries = catalog.get("models") if isinstance(catalog, dict) else None
-    if (
-        not isinstance(entries, list)
-        or not entries
-        or not all(isinstance(m, dict) for m in entries)
-    ):
-        raise RuntimeError("Cannot load the Codex model catalog for plaintext task routing.")
+    entries = routing_catalog_entries(catalog)
     if managed_catalog:
         if any(model.get("multi_agent_tools_in_code_mode") is False for model in entries):
             refresh = (

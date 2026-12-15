@@ -13,6 +13,9 @@ was selected. Unrestricted catalogs retain the native bundled menu; static manag
 lists stay restrictive, and routing only offers configured workspace candidates.
 GPT v2 models keep their native protocol/tool mode and expose collaboration
 to code mode. Configure does not enable routing or approve hooks.
+The user CLI catalog retains native metadata. UG-owned machine-wide catalogs also
+expose collaboration, because native managed settings take precedence over the
+Desktop reference; their exact admin model restrictions remain unchanged.
 
 For an existing native gateway setup, `configure --user` refreshes the user catalog
 without changing machine settings. A fresh installation needs ordinary configure to
@@ -25,13 +28,19 @@ unchanged opt-in catalog edits while its backup still applies. Then run configur
 as above. If already upgraded, use the old build's off command, or remove only its old
 UG hook manually; manual removal does not restore catalogs.
 
-On installs one user-level `PreToolUse` hook. Choose **Review hooks** in the composer
-when offered, or **Settings > Hooks**, and allow only UG's `PreToolUse` handler.
-The CLI offers a user-initiated `codex://settings` link to general Codex settings;
-it does not launch the app, approve hooks, or link directly to the Hooks page.
-Restart Desktop and start a fresh conversation. If Desktop has no hook approval UI,
-launch its bundled Codex CLI and type `/hooks` interactively. The usual macOS path is
+On installs one user-level `PreToolUse` hook. In an interactive terminal, UG asks native
+Codex for that handler's command and trigger, displays both, and asks for approval
+(default **No**). Only an explicit **Yes** lets Codex save approval for that exact
+handler and native hash. UG then verifies that Codex reports it trusted. Other hooks
+and their approvals remain unchanged; an already trusted handler needs no new approval.
+This uses the installed Codex app-server's hook API (verified with Codex 0.177.4).
+
+Declining, noninteractive setup, disabled hooks, or an unavailable API leaves approval
+manual and says so. Choose **Review hooks** in the composer when offered, or
+**Settings > Hooks**, and allow only UG's `PreToolUse` handler. If Desktop has no hook
+approval UI, launch its bundled Codex CLI and type `/hooks` interactively. The usual macOS path is
 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`.
+Restart Desktop and start a fresh conversation after approval.
 
 Leave the child's model unspecified. The hook calls the existing router and rewrites
 only the native model field. Parent model, task text, native nicknames, and explicit
@@ -48,8 +57,10 @@ The installed, unchanged hook is the opt-in. Off removes it while preserving oth
 hooks. Edited handlers remain on disk but cannot route. On refuses conflicting edits
 or older handlers; remove those manually before enabling again. There is no separate
 preference database, catalog backup, or specialized diagnostic command. Status checks
-hook presence, not native trust or inference. `--user` is optional; `--global` is
-rejected and root `ug --dry-run ...` makes no changes. Revert includes hook cleanup.
+hook presence and stale configuration, not native trust or inference. Routing commands
+are user-only and accept neither `--user` nor `--global`; root `ug --dry-run ...` makes
+no changes. Revert includes hook cleanup. Unreadable or symlinked hook files are
+preserved with manual cleanup guidance. The shared hook lock stays to protect concurrent setup.
 
 On/off never edit, repair, replace, or restore model catalogs. Configure preserves
 foreign user references. If native configuration is incompatible or its catalog is

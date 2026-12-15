@@ -71,16 +71,21 @@ _HOSTED_DEFAULTS = {
 }
 
 
-def enable_code_mode_collaboration(catalog: dict) -> None:
-    """Expose native collaboration to code mode without changing model protocols."""
-    entries = catalog.get("models")
+def routing_catalog_entries(catalog: dict) -> list[dict]:
+    """Validate models before inspecting or enabling collaboration."""
+    entries = catalog.get("models") if isinstance(catalog, dict) else None
     if (
         not isinstance(entries, list)
         or not entries
         or not all(isinstance(model, dict) for model in entries)
     ):
-        raise RuntimeError("Cannot load the Codex model catalog for plaintext task routing.")
-    for model in entries:
+        raise RuntimeError("Cannot load the Codex model catalog for subagent routing.")
+    return entries
+
+
+def enable_code_mode_collaboration(catalog: dict) -> None:
+    """Expose native collaboration to code mode without changing model protocols."""
+    for model in routing_catalog_entries(catalog):
         model["multi_agent_tools_in_code_mode"] = True
 
 
@@ -108,7 +113,11 @@ def _reasoning_levels(efforts) -> list[dict]:
 def _normalize_hosted_label(model: dict) -> None:
     slug = model["slug"]
     key = _model_key(slug)
-    if key in _HOSTED_CAPABILITIES and model.get("display_name") in {None, slug, key}:
+    if key.startswith(("kimi-", "glm-", "deepseek-")) and model.get("display_name") in {
+        None,
+        slug,
+        key,
+    }:
         model["display_name"] = model_picker_label(key)
 
 

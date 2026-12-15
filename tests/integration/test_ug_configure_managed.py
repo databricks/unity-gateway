@@ -79,8 +79,12 @@ def test_ug_configure_managed_codex(live_session, workspace):
 
     shared_config = tomllib.loads((session.home / ".codex" / "config.toml").read_text())
     assert shared_config.get("model_catalog_json") == str(
-        session.home / ".ucode" / "codex-model-catalog.json"
+        session.home / ".ucode" / "codex-model-catalog-desktop.json"
     ), shared_config
+    desktop_catalog = json.loads(Path(shared_config["model_catalog_json"]).read_text())
+    assert [m["slug"] for m in desktop_catalog["models"] if m.get("visibility") == "list"] == [
+        MANAGED_CODEX_MODEL
+    ]
     bare_models = session.codex_model_ids(
         ["app-server", "--listen", "stdio://"],
         name="bare-managed-codex-models",

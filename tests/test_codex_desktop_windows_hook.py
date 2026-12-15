@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -43,7 +44,10 @@ def run_python(device, *args: str, input_text: str = ""):
 def run_windows_hook(device, payload: dict | str, *, help_requested: bool = False):
     command = device.handler["command_windows"]
     if help_requested:
-        command += " --help"
+        prefix, encoded = command.rsplit(" ", 1)
+        script = base64.b64decode(encoded).decode("utf-16-le")
+        script = script.replace("; exit $LASTEXITCODE", " '--help'; exit $LASTEXITCODE")
+        command = prefix + " " + base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     shell = device.env["COMSPEC"]
     # Codex command_runner.rs uses /C followed by raw_arg(format!(r#""{command_line}""#)).
     return subprocess.run(
@@ -62,7 +66,7 @@ def run_windows_hook(device, payload: dict | str, *, help_requested: bool = Fals
 
 @pytest.fixture(scope="module")
 def spaced_python(tmp_path_factory):
-    directory = tmp_path_factory.mktemp("desktop hook") / "Python runtime with spaces"
+    directory = tmp_path_factory.mktemp("desktop hook") / "Python runtime R&D %PATH% ^ '"
     venv.EnvBuilder(with_pip=False).create(directory)
     python = directory / "Scripts" / "python.exe"
     assert python.is_file()
@@ -72,7 +76,7 @@ def spaced_python(tmp_path_factory):
 
 @pytest.fixture
 def windows_hook(tmp_path, spaced_python):
-    home = tmp_path / "User home with spaces"
+    home = tmp_path / "User home R&D %PATH% ^ '"
     work = tmp_path / "Project with spaces"
     work.mkdir()
     temporary = tmp_path / "Temporary files"

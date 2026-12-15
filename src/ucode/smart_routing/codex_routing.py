@@ -155,7 +155,7 @@ def route_pre_tool_use(
     provider: str | None = None,
     show_notice: bool = True,
     native_models: list[str] | None = None,
-    subagent_only: bool = False,
+    skip_orchestrator: bool = False,
     route_is_current: Callable[[], bool] | None = None,
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
@@ -199,7 +199,7 @@ def route_pre_tool_use(
                 AGENT_CODEX, payload, task, logged, requested, routing_ms=routing_ms
             )
 
-    if subagent_only:
+    if skip_orchestrator:
         name_suffix = ""
         policy_version = None
         user_instruction = None
@@ -220,7 +220,7 @@ def route_pre_tool_use(
         nonlocal decline
         pinned = (
             None
-            if subagent_only
+            if skip_orchestrator
             else (
                 orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
                 or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
@@ -250,7 +250,7 @@ def route_pre_tool_use(
         # a failed router call likewise leaves the original delegation unchanged.
         decline = (
             orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
-            if decision is not None and not subagent_only
+            if decision is not None and not skip_orchestrator
             else None
         )
         return decision, reason

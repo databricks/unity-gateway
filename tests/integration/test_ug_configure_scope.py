@@ -90,7 +90,15 @@ def _check_scope(request, session, workspace, scope, *, agent, launch):
     )
 
     def assert_user_file_kept():
-        if scope == "default":
+        if agent == "codex" and scope != "global":
+            current_text = user_file.read_text()
+            current = tomllib.loads(current_text)
+            catalog_path = session.home / ".ucode/codex-model-catalog-desktop.json"
+            assert current.pop("model_catalog_json") == str(catalog_path)
+            assert current == tomllib.loads(original)
+            assert "# user comment" in current_text
+            assert json.loads(catalog_path.read_text())["models"]
+        elif scope == "default":
             # The default may add ug's Codex app settings; the user's own keys stay.
             loads = json.loads if agent == "claude" else tomllib.loads
             current = loads(user_file.read_text())
@@ -146,8 +154,8 @@ def test_ug_configure_scope_codex(request, live_session, workspace, scope):
 
     Expected: default writes `~/.codex/ucode.config.toml` and the managed file; `--user` and
     `UG_SKIP_OS_SETTINGS` write only the per-user file; `--global` writes only the managed file,
-    whose auth command is the shared installation. `~/.codex/config.toml` is unchanged
-    (default keeps the user's keys), the saved scope is `user` only after `--user`, and the
+    whose auth command is the shared installation. User settings and comments remain;
+    per-user configure also attaches the dedicated Desktop catalog. Saved scope is `user` only after `--user`, and the
     launch answers through the gateway without changing the managed file.
     """
     _check_scope(
