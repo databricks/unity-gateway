@@ -114,7 +114,7 @@ class Target:
     sandbox: str | None
     directory: str
     resume: bool = False
-    ug_version: cloud_version.UgVersionSpec = cloud_version.UgVersionSpec("local")
+    ug_version: cloud_version.UgVersionSpec = cloud_version.UgVersionSpec("auto")
 
     @property
     def key(self) -> str:
@@ -480,12 +480,14 @@ def options(
         help="Remote working directory. Local files are not uploaded.",
     ),
     ug_version: str = typer.Option(
-        cloud_version.LOCAL_SPEC,
+        cloud_version.AUTO_SPEC,
         "--ug-version",
         envvar=cloud_version.ENV_VAR,
         help=(
-            "ug in the Sandbox: local (default; install this machine's ug build), image (use the "
-            "Sandbox image's ug), an exact release such as 0.2.1, or git:<branch, tag or commit>."
+            "ug in the Sandbox: auto (default; use the image's ug when it can report its config, "
+            "else install this machine's build), local (always this machine's build, for testing "
+            "unreleased code), image (the Sandbox image's ug), an exact release such as 0.2.1, or "
+            "git:<branch, tag or commit>."
         ),
     ),
 ) -> None:
@@ -506,7 +508,7 @@ def options(
         sandbox,
         directory,
         False,
-        ug_version if launches else cloud_version.LOCAL_SPEC,
+        ug_version if launches else cloud_version.AUTO_SPEC,
     )
     if ctx.invoked_subcommand is None:
         _launch_default_agent(ctx)
@@ -1365,6 +1367,24 @@ def _local_policy(t: Target, agent: str) -> dict | None:
     return receipt
 
 
+def _configs_match(local: dict, remote: dict) -> bool:
+    """Whether both receipts describe the same workspace config.
+
+    The server-assigned revision (``update_time``) is compared, not the ug-computed ``sha``:
+    each ug version normalizes a config slightly differently, so two ugs that apply the same
+    config can hash it differently. Both sides resolve per-user overrides as the same Sandbox
+    identity, so equal revisions on the same workspace mean the same config. The sha stays in the
+    receipt for display and debugging, and is compared only when a receipt predates
+    ``update_time``.
+    """
+    if local.get("workspace") != remote.get("workspace"):
+        return False
+    local_rev, remote_rev = local.get("update_time"), remote.get("update_time")
+    if local_rev and remote_rev:
+        return local_rev == remote_rev
+    return local["sha"] == remote["sha"]
+
+
 def _verify_sandbox_policy(
     local: dict | None, remote: RemoteStatus, *, managed: bool = False
 ) -> None:
@@ -1414,7 +1434,7 @@ def _verify_sandbox_policy(
             "applies none. Launch refused before the agent started. The Sandbox's ug may not "
             "have read the workspace config; run `ug configure` inside the Sandbox, then retry."
         )
-    if remote.cac["sha"] == local["sha"]:
+    if _configs_match(local, remote.cac):
         ui.print_important(
             f"Sandbox applied coding agent config {receipt_revision(remote.cac)}, matches local",
             stderr=True,
@@ -1688,19 +1708,24 @@ def _run(
         # Before any Sandbox exists, so a refusal here creates nothing to clean up.
         with timer.phase("local-policy"):
             local_receipt = _local_policy(t, agent)
-        ug_label = (
-            "Matching Sandbox ug to yours..."
-            if t.ug_version.kind == "local"
-            else f"Installing Sandbox ug {t.ug_version}..."
-        )
-        with (
-            timer.phase("ug-install"),
-            _status_spinner(ug_label, show_progress and t.ug_version.kind != "image"),
-        ):
-            try:
-                ug_plan = cloud_version.resolve_plan(t.ug_version, cleanup)
-            except cloud_version.VersionSpecError as exc:
-                raise RuntimeError(str(exc)) from None
+        # `auto` resolves its fallback plan only after probing the Sandbox image's ug, further
+        # below, so an image whose ug needs no install never builds a local wheel.
+        ug_plan: cloud_version.InstallPlan | None = None
+        ug_label = ""
+        if t.ug_version.kind != "auto":
+            ug_label = (
+                "Matching Sandbox ug to yours..."
+                if t.ug_version.kind == "local"
+                else f"Installing Sandbox ug {t.ug_version}..."
+            )
+            with (
+                timer.phase("ug-install"),
+                _status_spinner(ug_label, show_progress and t.ug_version.kind != "image"),
+            ):
+                try:
+                    ug_plan = cloud_version.resolve_plan(t.ug_version, cleanup)
+                except cloud_version.VersionSpecError as exc:
+                    raise RuntimeError(str(exc)) from None
         if not headless:
             sid, args, session = choose_previous(t, agent, args, region)
             resumed = t.resume and sid is not None and not t.sandbox
@@ -1755,6 +1780,7 @@ def _run(
             return _remote_output(endpoint, result)
 
         managed = False
+        status: RemoteStatus | None = None
         if ug_plan is not None:
             with timer.phase("ug-install"), _status_spinner(ug_label, show_progress):
                 remote_ug = cloud_version.ensure_remote_ug(run_in_sandbox, ug_plan)
@@ -1768,8 +1794,37 @@ def _run(
                 "matched": "already matched",
             }[remote_ug.how]
             typer.echo(f"Sandbox ug {remote_ug.version} ({how})", err=True)
-        with timer.phase("probe"), _status_spinner("Checking Sandbox...", show_progress):
-            status = remote_status(t, endpoint, managed=managed)
+        elif t.ug_version.kind == "auto":
+            # `auto` probes the image's own ug first (with ~/.local/bin off its PATH) and installs
+            # nothing when that ug can report its config; an image too old for that falls back to
+            # this machine's build, resolved only now so no wheel is built for an image that needs
+            # none.
+            with timer.phase("probe"), _status_spinner("Checking Sandbox...", show_progress):
+                status = remote_status(t, endpoint)
+            reached = True
+            if status.protocol < cloud_probe.CAC_PROTOCOL:
+                with (
+                    timer.phase("ug-install"),
+                    _status_spinner("Matching Sandbox ug to yours...", show_progress),
+                ):
+                    try:
+                        ug_plan = cloud_version.resolve_plan(
+                            cloud_version.UgVersionSpec("local"), cleanup
+                        )
+                    except cloud_version.VersionSpecError as exc:
+                        raise RuntimeError(str(exc)) from None
+                    assert ug_plan is not None  # Only `image` resolves to no plan.
+                    remote_ug = cloud_version.ensure_remote_ug(run_in_sandbox, ug_plan)
+                managed = True
+                typer.echo(
+                    f"Sandbox ug {remote_ug.version} (installed: the image's ug "
+                    f"{status.version or 'unknown'} predates ug cloud)",
+                    err=True,
+                )
+                status = None  # The managed ug, not the image's, must be probed below.
+        if status is None:
+            with timer.phase("probe"), _status_spinner("Checking Sandbox...", show_progress):
+                status = remote_status(t, endpoint, managed=managed)
         reached = True
         if managed and not status.executable.endswith(cloud_version.MANAGED_UG_SUFFIX):
             raise RuntimeError(
@@ -1782,8 +1837,8 @@ def _run(
             # on PATH another way cannot quietly run a managed ug as the image's.
             raise RuntimeError(
                 "The Sandbox resolves ug to a copy under ~/.local/bin, not the image's. Launch "
-                "refused before the agent started. Use the default --ug-version local, or remove "
-                "~/.local/bin/ug inside the Sandbox (ug cloud shell) and retry."
+                "refused before the agent started. Use --ug-version local to install a matching "
+                "ug, or remove ~/.local/bin/ug inside the Sandbox (ug cloud shell) and retry."
             )
         if not managed:
             typer.echo(f"Sandbox ug {status.version or 'unknown'} (from image)", err=True)
