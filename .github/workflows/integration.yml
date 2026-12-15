@@ -743,6 +743,17 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
+      # ug's Copilot seat relay runs in ug's per-user background service, a systemd user unit; a
+      # hosted runner has no user manager until the runner user lingers.
+      - name: Start a systemd user manager for ug's background service
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          runtime_dir="/run/user/$(id -u)"
+          for _ in $(seq 1 40); do [ -S "$runtime_dir/bus" ] && break; sleep 0.5; done
+          echo "XDG_RUNTIME_DIR=$runtime_dir" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime_dir/bus" >> "$GITHUB_ENV"
+          XDG_RUNTIME_DIR="$runtime_dir" systemctl --user is-system-running || true
       - *live-steps-checkout
       - uses: ./.ug-ci-trusted/.github/actions/live-steps
         with:
