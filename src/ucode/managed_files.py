@@ -55,6 +55,9 @@ MANAGED_FINGERPRINT_VERSION = 1
 _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH = Path("/etc/unitygateway/agents-state.json")
 CODEX_SYSTEM_REQUIREMENTS_PATH = Path("/etc/codex/requirements.toml")
 CODEX_SYSTEM_CONFIG_PATH = Path("/etc/codex/config.toml")
+# ug's machine-wide Codex catalog file name, the one constant every OS derives its catalog path
+# from (``codex.MANAGED_MODEL_CATALOG_NAME`` aliases it).
+CODEX_MODEL_CATALOG_NAME = "ug-model-catalog.json"
 _MISSING = object()
 _managed_write_batch: tuple[str, ...] = ()
 _managed_write_notice_shown = False
@@ -486,6 +489,17 @@ def codex_system_config_path() -> Path | None:
     if os_kind is OS.WINDOWS:
         return windows_codex_system_config_path()
     return None
+
+
+def codex_model_catalog_path(system_config: Path | None = None) -> Path | None:
+    """ug's machine-wide Codex model catalog beside the system ``config.toml`` that names it."""
+    path = codex_system_config_path() if system_config is None else system_config
+    return path.with_name(CODEX_MODEL_CATALOG_NAME) if path is not None else None
+
+
+def windows_codex_model_catalog_path() -> Path:
+    """ug's machine-wide Codex model catalog beside the Windows system ``config.toml``."""
+    return windows_codex_system_config_path().with_name(CODEX_MODEL_CATALOG_NAME)
 
 
 def read_managed_file(path: Path) -> str | None:
@@ -1141,7 +1155,9 @@ def _reconcile_managed_file(
                 f"Refusing to update {display} managed settings at {path} non-interactively. "
                 "Run the command from an interactive terminal."
             )
-        raise RuntimeError(_windows_admin_required_message(display, path, "ug configure"))
+        raise ManagedFileWriteUnavailable(
+            _windows_admin_required_message(display, path, "ug configure")
+        )
     if current_text == desired_text:
         return "unchanged"
     if current_text is not None:
@@ -1302,6 +1318,7 @@ def revert_managed_file(
     parser: ManagedParser,
     dumper: ManagedDumper,
     companion_reference: tuple[str, Path] | None = None,
+    companion_referenced_elsewhere: bool = False,
 ) -> str:
     """Restore one managed file from its baseline while preserving later external edits."""
     manifest = _load_manifest()
@@ -1362,7 +1379,7 @@ def revert_managed_file(
             # Preserve a later writer's catalog, just as we preserve their TOML edits.
             if fingerprint == snapshot.get("last_applied_sha256"):
                 desired_doc = parser(desired_text) if desired_text is not None else {}
-                if desired_doc.get(key) == str(companion_path):
+                if desired_doc.get(key) == str(companion_path) or companion_referenced_elsewhere:
                     original = _original_text(snapshot)
                     if original is not None:
                         companion = (companion_path, original)
@@ -2119,6 +2136,7 @@ def _windows_codex_targets() -> tuple[Path, ...]:
     return (
         windows_codex_managed_settings_path(),
         windows_codex_system_config_path(),
+        windows_codex_model_catalog_path(),
     )
 
 
