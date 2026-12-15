@@ -66,9 +66,16 @@ evidence and the delivery rule. Pass established findings, decisions, locations 
 validation commands. Repeat in every brief: no recursive teams, return to the named owner,
 the role constraints, and these research rules.
 
+Preserve the caller's requested depth and urgency in the brief. For a quick or
+approximate question, seek the smallest useful sourced answer and state its coverage
+and uncertainty. Do not add broader inventories, time windows, regional breakdowns
+or a long research budget unless needed to answer the question. Deliver that answer
+before offering optional deeper research. Explicit completeness and correctness
+requirements still apply.
+
 Research: resolve caller requirements from named entrypoints and connected callers. Batch
 independent lookups; expand only for a specific gap. Stop when claims have evidence and
-checks pass; cover inventories fully. Require sources and a deadline or budget. Name tools
+checks pass; cover requested inventories fully. Require sources and a deadline or budget. Name tools
 exactly with verified auth. After auth failure or denial, stop that operation, report the
 tool and redacted error, and await the supervisor: no unchanged retries or evasion. After a
 404, find the real link via permitted search or report it unavailable. Return partial
