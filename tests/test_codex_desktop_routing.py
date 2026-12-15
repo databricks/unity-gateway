@@ -880,6 +880,27 @@ def test_cli_refresh_removes_unavailable_workspace_models(device):
     assert "gpt-6.3-astra" in slugs
 
 
+@pytest.mark.parametrize("static", [False, True])
+def test_cli_router_uses_workspace_services_with_desktop_catalog(device, monkeypatch, static):
+    launches = []
+    monkeypatch.setattr(codex, "custom_catalog_path", lambda: codex._desktop_catalog_path())
+    monkeypatch.setattr(
+        codex,
+        "custom_catalog_models",
+        lambda: [
+            row["slug"] for row in json.loads(codex._desktop_catalog_path().read_bytes())["models"]
+        ],
+    )
+    monkeypatch.setattr(
+        codex.smart_routing_v2, "launch_codex", lambda *args, **kw: launches.append(kw)
+    )
+    if static:
+        device.state["codex_static_models"] = [CHILD]
+    codex._launch_smart_routing(device.state, [])
+    assert launches[0]["available_models"] == ([CHILD] if static else [PARENT, CHILD])
+    assert "gpt-6.3-astra" not in launches[0]["available_models"]
+
+
 def test_cli_refresh_does_not_change_another_workspace_desktop_catalog(device):
     path = codex._desktop_catalog_path()
     before = path.read_bytes()

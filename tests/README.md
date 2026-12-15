@@ -2792,7 +2792,8 @@ workspace selectors, explicit/encrypted calls, and in-flight invalidation. Catal
 uses an isolated native-command seam; on/off never repair catalogs. The Windows-only module
 executes generated hooks through real cmd.exe with spaces and shell metacharacters in paths,
 including an enabled selection against a loopback router. Matching workspace discovery refreshes
-the Desktop catalog without widening static lists or changing explicit off. Native macOS/Windows
+the Desktop catalog without widening static lists or changing explicit off. CLI routing keeps
+workspace service IDs instead of offering bundled Desktop picker aliases. Native macOS/Windows
 inference and rendering remain separate live checks; no local pass establishes those outcomes.
 
 The macOS file-approval guard requires one pending `exec_command` for an exact `cat` of the

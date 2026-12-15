@@ -28,6 +28,7 @@ from ucode.codex_config import (
     codex_config_args,
     codex_managed_config_path,
     custom_catalog_models,
+    custom_catalog_path,
     first_config_value,
     is_codex_app_server_launch,
     report_default_model,
@@ -3065,12 +3066,22 @@ def _launch_smart_routing(
     """Launch the Codex TUI through the smart-routing interposer."""
     binary = SPEC["binary"]
     settings_model = settings_default_model(state)
-    # Prefer the custom catalog if it exists.
-    models = (
-        available_models
-        if available_models is not None
-        else custom_catalog_models() or routing_models(state)
-    )
+    desktop_catalog = available_models is None and custom_catalog_path() == _desktop_catalog_path()
+    if desktop_catalog:
+        native_models = set(custom_catalog_models() or [])
+        static = state.get("codex_static_models")
+        candidates = static if isinstance(static, list) and static else routing_models(state)
+        models = [
+            model
+            for model in candidates
+            if isinstance(model, str) and codex_model_id(model) in native_models
+        ]
+    else:
+        models = (
+            available_models
+            if available_models is not None
+            else custom_catalog_models() or routing_models(state)
+        )
     configured_model = settings_model
     if launch_config is not None:
         configured_model = (
@@ -3088,11 +3099,8 @@ def _launch_smart_routing(
         start_model=start_model,
         configured_model=settings_model or None,
         render_overlay=_render_launch_overlay,
-        **(
-            {"launch_config": launch_config, "available_models": models}
-            if launch_config is not None
-            else {}
-        ),
+        **({"launch_config": launch_config} if launch_config is not None else {}),
+        **({"available_models": models} if launch_config is not None or desktop_catalog else {}),
     )
 
 
