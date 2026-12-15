@@ -201,7 +201,7 @@ class TokenCache:
             if self._fresh_enough():  # another thread refreshed while we waited
                 return
             try:
-                self._refresh(force=self._force_refresh_near_expiry)
+                self._refresh(force=False)
             except RuntimeError as exc:
                 # Keep serving the current token; a request that then 401s triggers
                 # a forced refresh + retry (see _ProxyHandler._handle).

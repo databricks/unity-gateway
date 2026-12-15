@@ -8473,3 +8473,144 @@ def test_gateway_catalog_invalid_utf8_returns_failure(monkeypatch):
     models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
     assert models is None
     assert reason and "UTF-8" in reason
+
+
+class TestMinimumRemainingLifetime:
+    def test_token_below_minimum_lifetime_is_refetched_forced(self, monkeypatch):
+        from ucode import token_expiry
+
+        fetches = []
+
+        def fetch(workspace, profile, *, force_refresh, **_):
+            fetches.append(force_refresh)
+            token = "forced" if force_refresh else "cached"
+            token_expiry.record(token, 300 if not force_refresh else 3600)
+            return token
+
+        monkeypatch.setattr(db_mod, "_fetch_databricks_token", fetch)
+
+        token = db_mod.get_databricks_token("https://ws.example.com", "p", min_remaining_s=900)
+
+        assert token == "forced"
+        assert fetches == [False, True]
+
+    def test_token_with_enough_lifetime_is_not_refetched(self, monkeypatch):
+        from ucode import token_expiry
+
+        fetches = []
+
+        def fetch(workspace, profile, *, force_refresh, **_):
+            fetches.append(force_refresh)
+            token_expiry.record("long", 3000)
+            return "long"
+
+        monkeypatch.setattr(db_mod, "_fetch_databricks_token", fetch)
+
+        assert (
+            db_mod.get_databricks_token("https://ws.example.com", "p", min_remaining_s=900)
+            == "long"
+        )
+        assert fetches == [False]
+
+    def test_unknown_lifetime_is_accepted(self, monkeypatch):
+        fetches = []
+
+        def fetch(workspace, profile, *, force_refresh, **_):
+            fetches.append(force_refresh)
+            return "bearer-without-expiry"
+
+        monkeypatch.setattr(db_mod, "_fetch_databricks_token", fetch)
+
+        assert db_mod.get_databricks_token("https://ws.example.com", "p", min_remaining_s=900) == (
+            "bearer-without-expiry"
+        )
+        assert fetches == [False]
+
+
+class TestTokenRefreshLock:
+    def test_calls_for_one_profile_are_serialized(self, monkeypatch, tmp_path):
+        import threading
+        import time as time_mod
+
+        monkeypatch.setattr(db_mod, "APP_DIR", tmp_path)
+        events: list[tuple[str, int]] = []
+
+        def worker(name: int) -> None:
+            with db_mod.token_refresh_lock("profile"):
+                events.append(("in", name))
+                time_mod.sleep(0.05)
+                events.append(("out", name))
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(3)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        for index in range(0, len(events), 2):
+            assert events[index][0] == "in"
+            assert events[index + 1] == ("out", events[index][1])
+
+    def test_a_waiter_that_times_out_proceeds_unlocked(self, monkeypatch, tmp_path):
+        import threading
+
+        monkeypatch.setattr(db_mod, "APP_DIR", tmp_path)
+        monkeypatch.setattr(db_mod, "_TOKEN_REFRESH_LOCK_TIMEOUT_S", 0.1)
+        entered = threading.Event()
+        release = threading.Event()
+
+        def holder() -> None:
+            with db_mod.token_refresh_lock("profile"):
+                entered.set()
+                release.wait(5)
+
+        thread = threading.Thread(target=holder)
+        thread.start()
+        entered.wait(5)
+        try:
+            with db_mod.token_refresh_lock("profile"):
+                reached = True
+        finally:
+            release.set()
+            thread.join()
+        assert reached
+
+    def test_lock_is_per_profile(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(db_mod, "APP_DIR", tmp_path)
+        assert db_mod._token_refresh_lock_path("a") != db_mod._token_refresh_lock_path("b")
+        assert db_mod._token_refresh_lock_path("a").parent == tmp_path
+
+    def test_browser_login_gives_up_when_its_lock_is_busy(self, monkeypatch, tmp_path):
+        import threading
+
+        from ucode.os_compatibility.file_lock_cross_os import (
+            acquire_exclusive_file_lock,
+            release_file_lock,
+        )
+
+        lock_path = tmp_path / "auth-login.lock"
+        monkeypatch.setattr(db_mod, "_BROWSER_LOGIN_LOCK_PATH", lock_path)
+        monkeypatch.setattr(db_mod, "_BROWSER_LOGIN_TIMEOUT_SECONDS", 0.1)
+        fetches = []
+        held = threading.Event()
+        release = threading.Event()
+
+        def holder() -> None:
+            with lock_path.open("a+b") as lock_file:
+                acquire_exclusive_file_lock(lock_file)
+                held.set()
+                release.wait(5)
+                release_file_lock(lock_file)
+
+        thread = threading.Thread(target=holder)
+        thread.start()
+        held.wait(5)
+        try:
+            token, lifetime = db_mod._browser_login(
+                "https://ws.example.com", "p", {}, lambda: fetches.append(1) or ("", None)
+            )
+        finally:
+            release.set()
+            thread.join()
+        assert (token, lifetime) == ("", None)
+        assert fetches == []

@@ -23,9 +23,10 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -58,7 +59,10 @@ from ucode.constants import (
 )
 from ucode.env import env_bool
 from ucode.os_compatibility import subprocess_cross_os
-from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock
+from ucode.os_compatibility.file_lock_cross_os import (
+    acquire_exclusive_file_lock,
+    release_file_lock,
+)
 from ucode.string_utils import unqualified_model_name
 from ucode.telemetry import ucode_user_agent, ug_version
 from ucode.ug_headers import ug_headers
@@ -125,6 +129,10 @@ _TOKEN_MEMO_FAILURE_TTL_S = 60
 # End browser login before Codex's 180 s helper timeout.
 _BROWSER_LOGIN_TIMEOUT_SECONDS = 150
 _BROWSER_LOGIN_LOCK_PATH = APP_DIR / "auth-login.lock"
+# `databricks auth token` refreshes a single-use refresh token. Two processes refreshing at once can
+# both spend it, and the loser gets invalid_grant. ug serializes its own CLI token calls per profile.
+# The wait stays below the 15 s CLI call timeout; a waiter that times out proceeds unlocked.
+_TOKEN_REFRESH_LOCK_TIMEOUT_S = 10
 # 429 is a rate limit; 499, 502, 503 and 504 are transient gateway/proxy statuses that the
 # Unity Catalog endpoints return intermittently under load. 500 is left out: it usually means a
 # deterministic server bug that a retry won't fix. Retries back off 1 s, 2 s, 4 s (capped at
@@ -2125,6 +2133,27 @@ def _auth_login_supports_no_browser(cli: str) -> bool:
         return supported
 
 
+def _token_refresh_lock_path(profile: str | None) -> Path:
+    digest = hashlib.sha256((profile or "").encode()).hexdigest()[:16]
+    return APP_DIR / f"token-refresh-{digest}.lock"
+
+
+@contextmanager
+def token_refresh_lock(profile: str | None) -> Iterator[None]:
+    path = _token_refresh_lock_path(profile)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as lock_file:
+        try:
+            acquire_exclusive_file_lock(lock_file, timeout=_TOKEN_REFRESH_LOCK_TIMEOUT_S)
+        except TimeoutError:
+            yield
+            return
+        try:
+            yield
+        finally:
+            release_file_lock(lock_file)
+
+
 def _browser_login(
     workspace: str,
     profile: str | None,
@@ -2135,7 +2164,10 @@ def _browser_login(
     started = time.monotonic()
     _BROWSER_LOGIN_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with _BROWSER_LOGIN_LOCK_PATH.open("a+b") as lock_file:
-        acquire_exclusive_file_lock(lock_file)
+        try:
+            acquire_exclusive_file_lock(lock_file, timeout=_BROWSER_LOGIN_TIMEOUT_SECONDS)
+        except TimeoutError:
+            return "", None
         # Another helper may have signed in while we waited.
         token, lifetime_s = fetch()
         if token:
@@ -2289,14 +2321,15 @@ def _fetch_databricks_token_for_profile(
         nonlocal transient_failure
         transient_failure = True
         try:
-            result = run(
-                cmd,
-                check=False,
-                capture_output=True,
-                text=True,
-                env=env,
-                timeout=15,
-            )
+            with token_refresh_lock(profile):
+                result = run(
+                    cmd,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=15,
+                )
             _debug("auth token", _format_subprocess_result(result))
             if result.returncode == 0:
                 payload = json.loads(result.stdout or "{}")

@@ -403,24 +403,30 @@ class TestTokenCache:
         _ = cache.token  # now fresh again
         assert state["forces"] == [False, False]
 
-    def test_near_expiry_can_force_refresh(self):
+    def test_near_expiry_refresh_is_not_forced(self):
         state, provider = _fake_token_provider([100, 5000])
-        cache = gateway_proxy.TokenCache(provider, force_refresh_near_expiry=True)
+        cache = gateway_proxy.TokenCache(provider)
         _ = cache.token
-        assert state["forces"] == [True, True]
+        assert state["forces"] == [False, False]
+
+    def test_rejected_token_refresh_is_forced(self):
+        state, provider = _fake_token_provider([5000, 5000])
+        cache = gateway_proxy.TokenCache(provider)
+        cache.refresh()
+        assert state["forces"] == [False, True]
 
     def test_refresh_is_single_flighted(self):
         # A burst of concurrent requests at the expiry boundary must trigger ONE
         # refresh, not a thundering herd on the shared token cache.
         state, provider = _fake_token_provider([100, 5000], delay=0.05)
-        cache = gateway_proxy.TokenCache(provider, force_refresh_near_expiry=True)
+        cache = gateway_proxy.TokenCache(provider)
         threads = [threading.Thread(target=lambda: cache.token) for _ in range(10)]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        # 1 forced init + exactly 1 forced refresh shared by all 10 readers.
-        assert state["forces"] == [True, True]
+        # 1 init + exactly 1 refresh shared by all 10 readers.
+        assert state["forces"] == [False, False]
 
     def test_ensure_fresh_keeps_token_when_refresh_fails(self):
         state, provider = _fake_token_provider([5000])
