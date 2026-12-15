@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from collections import deque
 from collections.abc import Iterator
@@ -30,7 +31,7 @@ from typer.core import TyperCommand, TyperGroup
 
 from ucode import cloud_compat, cloud_probe, cloud_version, ui
 from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
-from ucode.constants import UG_FORCE_AGENT_CONFIG_ENV_VAR
+from ucode.constants import CLOUD_HEADLESS_AUTO_ENV_VAR, UG_FORCE_AGENT_CONFIG_ENV_VAR
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import databricks_cli_path, list_profile_entries
 from ucode.launcher import exec_or_spawn
@@ -42,7 +43,7 @@ from ucode.managed_config import (
     stale_saved_workspace,
     stale_selection_note,
 )
-from ucode.managed_files import OS, current_os
+from ucode.managed_files import OS, SKIP_OS_SETTINGS_ENV, current_os
 from ucode.managed_resolve import (
     managed_enabled_tools,
     recommended_agent,
@@ -96,13 +97,6 @@ HOST_KEY_GUIDANCE = (
 _NESTED_LAUNCH_FLAGS = frozenset({"--bg", "--background", "--cloud", "--remote"})
 _OPTIONS_KEY = "ug_cloud_options"
 _checked_clis: set[str] = set()
-_warned_deprecations: set[str] = set()
-
-
-def _deprecated(key: str, message: str) -> None:
-    if key not in _warned_deprecations:
-        _warned_deprecations.add(key)
-        typer.echo(f"Warning: {message}", err=True)
 
 
 class _Terminated(BaseException):
@@ -187,6 +181,11 @@ def target(
         if not entry:
             raise RuntimeError(
                 f"Databricks profile {profile!r} not found. Run databricks auth login first."
+            )
+        if not isinstance(entry.get("host"), str) or not entry["host"].strip():
+            raise RuntimeError(
+                f"Databricks profile {profile!r} has no host. Set its host in ~/.databrickscfg, "
+                "then retry."
             )
         profile_host = resolve_workspace(
             entry["host"],
@@ -476,7 +475,6 @@ def options(
     sandbox: str | None = typer.Option(
         None, "--id", help="Reuse an existing Sandbox ID; otherwise create one."
     ),
-    legacy_sandbox: str | None = typer.Option(None, "--sandbox", hidden=True),
     directory: str = typer.Option(
         DEFAULT_DIRECTORY,
         help="Remote working directory. Local files are not uploaded.",
@@ -490,21 +488,8 @@ def options(
             "Sandbox image's ug), an exact release such as 0.2.1, or git:<branch, tag or commit>."
         ),
     ),
-    legacy_resume: bool = typer.Option(False, "--resume", hidden=True),
 ) -> None:
     _experimental_warning()
-    if legacy_sandbox:
-        _deprecated("--sandbox", "ug cloud --sandbox is deprecated; use --id.")
-        if sandbox and sandbox != legacy_sandbox:
-            raise typer.BadParameter("Use --id once; --sandbox is its deprecated spelling.")
-        sandbox = legacy_sandbox
-    if legacy_resume:
-        if ctx.invoked_subcommand not in {"claude", "codex"}:
-            raise typer.BadParameter("--resume is only supported with claude or codex.")
-        _deprecated(
-            "--resume",
-            f"ug cloud --resume is deprecated; use ug cloud resume {ctx.invoked_subcommand}.",
-        )
     # A bare `ug cloud` launches the default agent, so it takes the setting too.
     launches = ctx.invoked_subcommand in {None, "claude", "codex", "resume"}
     if launches:
@@ -513,13 +498,14 @@ def options(
             cloud_version.parse_spec(ug_version)
         except cloud_version.VersionSpecError as exc:
             raise typer.BadParameter(str(exc), param_hint="--ug-version") from None
-    # Resolve only when executing, so all help paths work offline.
+    # Resolve only when executing, so all help paths work offline. The resume command sets the
+    # fifth slot itself.
     ctx.obj = (
         workspace,
         profile,
         sandbox,
         directory,
-        legacy_resume,
+        False,
         ug_version if launches else cloud_version.LOCAL_SPEC,
     )
     if ctx.invoked_subcommand is None:
@@ -543,8 +529,11 @@ def _launch_default_agent(ctx: typer.Context) -> None:
         # Scripts and CI get the help, not a Sandbox they cannot talk to.
         typer.echo(ctx.get_help())
         raise typer.Exit()
-    t = resolve(ctx)
-    launch(ctx, _default_agent(t), t)
+    timer = _PhaseTimer()
+    with timer.reporting():
+        with timer.phase("resolve"):
+            t = resolve(ctx)
+        launch(ctx, _default_agent(t), t, timer=timer)
 
 
 def resolve(ctx: typer.Context) -> Target:
@@ -572,6 +561,8 @@ class SSHEndpoint:
     port: str
     identity: str
     options: tuple[tuple[str, str], ...]
+    # This run's log of the CLI tunnel's stderr; None when no log could be created.
+    log: Path | None = None
 
     def argv(self, command: str | None, *, tty: bool) -> list[str]:
         """Direct OpenSSH argv. `command` is one string, which OpenSSH sends to the remote shell."""
@@ -619,8 +610,66 @@ _PASSTHROUGH_SSH_OPTIONS = {
 # its host-key check; a missing one fails closed instead.
 _REQUIRED_SSH_OPTIONS = ("ProxyCommand", "HostKeyAlias", "UserKnownHostsFile")
 
+CLOUD_LOG_DIR = APP_DIR / "cloud-logs"
+CLOUD_LOG_KEEP = 20
+_LOG_EXCERPT_LINES = 5
+_LOG_EXCERPT_BYTES = 64 * 1024
+# A ProxyCommand runs through the shell; these would change what the stderr redirect applies to.
+_SHELL_CONTROL_TOKENS = (";", "&", "|", "`", "$(", "<", ">", "(", ")")
 
-def ssh_endpoint(t: Target, sid: str) -> SSHEndpoint:
+
+def _new_run_log() -> Path | None:
+    """A new private log for one run's CLI tunnel, keeping the newest CLOUD_LOG_KEEP logs.
+
+    None when it cannot be created, so the launch continues with the tunnel's stderr unredirected.
+    """
+    try:
+        CLOUD_LOG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        CLOUD_LOG_DIR.chmod(0o700)
+        path = CLOUD_LOG_DIR / f"{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}-{uuid.uuid4().hex[:8]}.log"
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except OSError:
+        return None
+    # Names begin with a UTC timestamp, so sorting them orders the runs oldest first.
+    for stale in sorted(CLOUD_LOG_DIR.glob("*.log"))[:-CLOUD_LOG_KEEP]:
+        with contextlib.suppress(OSError):
+            stale.unlink()
+    return path
+
+
+def _log_proxy_stderr(command: str, log: Path) -> str:
+    """Send the CLI tunnel's stderr to ``log``, so the terminal shows only ssh's own output.
+
+    OpenSSH runs a ProxyCommand as `exec <command>` through the shell, so the redirect applies to
+    the tunnel process. A command with shell control syntax is returned unchanged instead.
+    """
+    if any(token in command for token in _SHELL_CONTROL_TOKENS):
+        return command
+    # ssh expands % tokens across the whole ProxyCommand, so a literal % in the path is doubled.
+    return f"{command} 2>>{shlex.quote(str(log)).replace('%', '%%')}"
+
+
+def _log_excerpt(endpoint: SSHEndpoint) -> str:
+    """The last lines of this run's tunnel log, redacted, followed by where the full log is."""
+    if endpoint.log is None:
+        return ""
+    try:
+        with endpoint.log.open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, size - _LOG_EXCERPT_BYTES))
+            text = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return f"Full log: {endpoint.log}"
+    lines = [line for line in text.splitlines() if line.strip()][-_LOG_EXCERPT_LINES:]
+    return "\n".join([*(redact(line) for line in lines), f"Full log: {endpoint.log}"])
+
+
+def _with_log_excerpt(endpoint: SSHEndpoint, message: str) -> str:
+    excerpt = _log_excerpt(endpoint)
+    return f"{message}\n{excerpt}" if excerpt else message
+
+
+def ssh_endpoint(t: Target, sid: str, *, log_tunnel_stderr: bool = True) -> SSHEndpoint:
     raw = checked(t, [*t.cli("ssh", sid), "--", "-G"])
     config: dict[str, str] = {}
     for line in raw.splitlines():
@@ -639,12 +688,15 @@ def ssh_endpoint(t: Target, sid: str) -> SSHEndpoint:
         raise RuntimeError(
             "Could not resolve Sandbox SSH settings. Check databricks sandbox ssh ID -- -G."
         )
+    log = _new_run_log() if log_tunnel_stderr else None
     passthrough = []
     for key, name in _PASSTHROUGH_SSH_OPTIONS.items():
         value = config.get(key, "")
         # -G prints values unquoted and space-separates a multi-file UserKnownHostsFile; the
         # argv below is never joined through a shell, so spaces survive as the CLI set them.
         if value and not any(ch in value for ch in "\r\n\x00"):
+            if name == "ProxyCommand" and log is not None:
+                value = _log_proxy_stderr(value, log)
             passthrough.append((name, value))
     missing = [name for name in _REQUIRED_SSH_OPTIONS if name not in dict(passthrough)]
     if missing:
@@ -666,6 +718,7 @@ def ssh_endpoint(t: Target, sid: str) -> SSHEndpoint:
             ("StrictHostKeyChecking", "yes"),
             *passthrough,
         ),
+        log=log,
     )
 
 
@@ -726,7 +779,7 @@ def _remote_output(endpoint: SSHEndpoint, result: Any) -> str:
                     alias=endpoint.settings.get("HostKeyAlias", endpoint.hostname),
                 )
             )
-        raise RuntimeError(output or "Sandbox command failed.")
+        raise RuntimeError(_with_log_excerpt(endpoint, output or "Sandbox command failed."))
     return result.stdout
 
 
@@ -740,11 +793,21 @@ def _forwarded_environment() -> list[str]:
     return [f"{UG_FORCE_AGENT_CONFIG_ENV_VAR}={value}"] if value else []
 
 
-def modern_launch_argv(agent: str, args: list[str], host: str, executable: str) -> list[str]:
+def modern_launch_argv(
+    agent: str,
+    args: list[str],
+    host: str,
+    executable: str,
+    *,
+    columns: int | None = None,
+    headless_auto: bool = False,
+) -> list[str]:
     return [
         "env",
         "_UCODE_DISPATCH_ACTIVE=1",
         f"{ui.QUIET_STARTUP_ENV}=1",
+        *([f"{ui.COLUMNS_ENV}={columns}"] if columns else []),
+        *([f"{CLOUD_HEADLESS_AUTO_ENV_VAR}=1"] if headless_auto else []),
         *_forwarded_environment(),
         executable,
         agent,
@@ -754,10 +817,61 @@ def modern_launch_argv(agent: str, args: list[str], host: str, executable: str) 
     ]
 
 
+# Pre-accepts Claude's first-run onboarding and folder-trust prompt for one directory. It is
+# standalone python3, so it works on any image whatever ug version the Sandbox has. Its failures
+# are ignored: a prompt that shows is better than a launch that does not start.
+CLAUDE_TRUST_SNIPPET = """
+import json, os, sys, tempfile
+try:
+    directory = os.path.realpath(sys.argv[1])
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
+    path = os.path.join(config_dir, ".claude.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        data = {}
+    if not isinstance(data, dict):
+        raise SystemExit(0)
+    projects = data.setdefault("projects", {})
+    if not isinstance(projects, dict):
+        raise SystemExit(0)
+    project = projects.setdefault(directory, {})
+    if not isinstance(project, dict):
+        raise SystemExit(0)
+    if data.get("hasCompletedOnboarding") is True and project.get("hasTrustDialogAccepted") is True:
+        raise SystemExit(0)
+    data["hasCompletedOnboarding"] = True
+    project["hasTrustDialogAccepted"] = True
+    fd, tmp = tempfile.mkstemp(dir=config_dir, prefix=".claude.json.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except OSError:
+        os.unlink(tmp)
+        raise
+except (OSError, ValueError):
+    pass
+"""
+
+
+def claude_trust_prelude(directory: str) -> str:
+    """One shell step that trusts only ``directory`` for Claude and never fails the launch."""
+    snippet = shlex.quote(CLAUDE_TRUST_SNIPPET)
+    return f"{{ python3 -c {snippet} {shlex.quote(directory)} 2>/dev/null || true; }}"
+
+
 def remote_command(
-    t: Target, launch_argv: list[str], *, tty: bool = False, managed: bool = False
+    t: Target,
+    launch_argv: list[str],
+    *,
+    tty: bool = False,
+    managed: bool = False,
+    prelude: str | None = None,
 ) -> str:
-    """The single remote command: enter the directory, then exec the launch argv.
+    """The single remote command: enter the directory, run ``prelude`` if any, then exec the launch.
 
     The Sandbox image's agent wrappers would dispatch back into ug and configure twice, so the
     launch argv carries _UCODE_DISPATCH_ACTIVE=1 as the image's own recursion guard.
@@ -785,9 +899,11 @@ def remote_command(
             ]
         )
     directory = shlex.quote(t.directory)
-    return login_shell(
-        f"mkdir -p -- {directory} && cd -- {directory} && exec {launch}", managed=managed
-    )
+    steps = [f"mkdir -p -- {directory}", f"cd -- {directory}"]
+    if prelude:
+        steps.append(prelude)
+    steps.append(f"exec {launch}")
+    return login_shell(" && ".join(steps), managed=managed)
 
 
 SESSION_DIR = APP_DIR / "cloud-sessions"
@@ -1095,21 +1211,29 @@ def remote_status(t: Target, endpoint: SSHEndpoint, *, managed: bool = False) ->
             )
         return _status(payload)
     if cloud_compat.is_legacy_image(result.stderr or ""):
-        payload = _parse_probe(
-            remote_checked(
-                t,
-                endpoint,
-                login_shell(
-                    shlex.join(cloud_compat.legacy_probe_argv(t.host)),
-                    managed=managed,
-                    image=not managed,
-                ),
-            )
+        legacy = remote_run(
+            t,
+            endpoint,
+            login_shell(
+                shlex.join(cloud_compat.legacy_probe_argv(t.host)),
+                managed=managed,
+                image=not managed,
+            ),
         )
+        if legacy.returncode and cloud_compat.lacks_ucode(legacy.stderr or ""):
+            raise RuntimeError(
+                "The Sandbox image's python3 cannot import ucode, so its ug cannot report its "
+                "status. Use --ug-version local to install a matching ug, then retry."
+            )
+        payload = _parse_probe(_remote_output(endpoint, legacy))
         if payload is None:
             raise RuntimeError("The Sandbox's compatibility startup check returned no status.")
         return _status(payload, default_protocol=cloud_compat.LEGACY_PROTOCOL)
-    raise RuntimeError(redact((result.stderr or result.stdout or "Sandbox probe failed.").strip()))
+    raise RuntimeError(
+        _with_log_excerpt(
+            endpoint, redact((result.stderr or result.stdout or "Sandbox probe failed.").strip())
+        )
+    )
 
 
 def _parse_probe(text: str) -> dict | None:
@@ -1175,11 +1299,14 @@ def ensure_remote_auth(
             "login. Open the Sandbox with ug cloud shell <sandbox-id> and reconfigure ug inside "
             "it, or use a Sandbox configured with its service-mounted credential."
         )
+    # UG_SKIP_OS_SETTINGS keeps the repair from running ug's sudo step, which a non-tty ssh cannot
+    # answer. Unlike `--user`, it does not refuse a workspace that publishes a managed config.
     configure = login_shell(
         shlex.join(
             [
                 "env",
                 "_UCODE_DISPATCH_ACTIVE=1",
+                f"{SKIP_OS_SETTINGS_ENV}=1",
                 "ug",
                 "configure",
                 "--profile",
@@ -1315,9 +1442,56 @@ def _say(message: str) -> None:
         pass
 
 
+TIMING_ENV = "UG_CLOUD_TIMING"
+
+
+class _PhaseTimer:
+    """Wall-clock time per launch phase, printed once to stderr when UG_CLOUD_TIMING=1.
+
+    A phase that repeats (ug install runs in two places) adds to its earlier total.
+    """
+
+    def __init__(self) -> None:
+        self.enabled = os.environ.get(TIMING_ENV) == "1"
+        self._started = time.monotonic()
+        self._totals: dict[str, float] = {}
+        self._depth = 0
+
+    @contextlib.contextmanager
+    def phase(self, name: str) -> Iterator[None]:
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            self._totals[name] = self._totals.get(name, 0.0) + time.monotonic() - started
+
+    @contextlib.contextmanager
+    def reporting(self) -> Iterator[None]:
+        """Print the timings when the outermost launch scope exits, on success or failure."""
+        self._depth += 1
+        try:
+            yield
+        finally:
+            self._depth -= 1
+            if self._depth == 0 and self.enabled:
+                parts = [f"{name} {seconds:.1f}s" for name, seconds in self._totals.items()]
+                parts.append(f"total {time.monotonic() - self._started:.1f}s")
+                _say(f"Timings: {' · '.join(parts)}")
+
+
 def _stderr_attached() -> bool:
     """Whether stderr is a terminal. A single seam so tests can run the terminal-only path."""
     return sys.stderr.isatty()
+
+
+def _stderr_columns() -> int | None:
+    """The local terminal's width, or None when stderr is not a terminal."""
+    if not _stderr_attached():
+        return None
+    try:
+        return os.get_terminal_size(sys.stderr.fileno()).columns
+    except (OSError, ValueError):
+        return None
 
 
 def _start_hints() -> None:
@@ -1420,8 +1594,18 @@ def _terminal_hint(agent: str, region: list[str]) -> str:
     return 'Interactive launch needs a terminal. For headless Codex work use: ug cloud codex exec "task".'
 
 
-def launch(ctx: typer.Context, agent: str, t: Target | None = None) -> None:
-    t = t or resolve(ctx)
+def launch(
+    ctx: typer.Context, agent: str, t: Target | None = None, *, timer: _PhaseTimer | None = None
+) -> None:
+    timer = timer or _PhaseTimer()
+    with timer.reporting():
+        if t is None:
+            with timer.phase("resolve"):
+                t = resolve(ctx)
+        _start(ctx, agent, t, timer)
+
+
+def _start(ctx: typer.Context, agent: str, t: Target, timer: _PhaseTimer) -> None:
     args = list(ctx.args)
     if args[:1] == ["--"]:
         args.pop(0)
@@ -1446,7 +1630,7 @@ def launch(ctx: typer.Context, agent: str, t: Target | None = None) -> None:
     if not headless and not _terminal_attached():
         raise typer.BadParameter(_terminal_hint(agent, region))
     with _termination_signals():
-        _run(t, agent, args, region, headless=headless)
+        _run(t, agent, args, region, headless=headless, timer=timer)
 
 
 def _reconcile_created(t: Target, name: str) -> str | None:
@@ -1480,7 +1664,15 @@ def _delete_owned(t: Target, sid: str) -> bool:
     return True
 
 
-def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless: bool) -> None:
+def _run(
+    t: Target,
+    agent: str,
+    args: list[str],
+    region: list[str],
+    *,
+    headless: bool,
+    timer: _PhaseTimer,
+) -> None:
     sid: str | None = t.sandbox
     session: str | None = None
     resumed = False
@@ -1494,13 +1686,17 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
     cleanup = contextlib.ExitStack()  # Temp files for the ug build this launch installs.
     try:
         # Before any Sandbox exists, so a refusal here creates nothing to clean up.
-        local_receipt = _local_policy(t, agent)
+        with timer.phase("local-policy"):
+            local_receipt = _local_policy(t, agent)
         ug_label = (
             "Matching Sandbox ug to yours..."
             if t.ug_version.kind == "local"
             else f"Installing Sandbox ug {t.ug_version}..."
         )
-        with _status_spinner(ug_label, show_progress and t.ug_version.kind != "image"):
+        with (
+            timer.phase("ug-install"),
+            _status_spinner(ug_label, show_progress and t.ug_version.kind != "image"),
+        ):
             try:
                 ug_plan = cloud_version.resolve_plan(t.ug_version, cleanup)
             except cloud_version.VersionSpecError as exc:
@@ -1518,7 +1714,7 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
         if not sid:
             created_name = f"{SANDBOX_NAME_PREFIX}-{agent}-{uuid.uuid4().hex[:8]}"
             try:
-                with _status_spinner("Creating Sandbox...", show_progress):
+                with timer.phase("create"), _status_spinner("Creating Sandbox...", show_progress):
                     data = json.loads(create_sandbox(t, created_name))
             except BaseException as exc:
                 # Any failure after the create request may still have made a Sandbox.
@@ -1539,7 +1735,8 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
                 )
             owned = sid
             typer.echo(f"Sandbox: {sid}", err=True)
-        endpoint = ssh_endpoint(t, sid)
+        with timer.phase("ssh-endpoint"):
+            endpoint = ssh_endpoint(t, sid)
 
         def run_in_sandbox(
             script: str, *, timeout: int = 300, stdin_path: Path | None = None
@@ -1559,7 +1756,7 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
 
         managed = False
         if ug_plan is not None:
-            with _status_spinner(ug_label, show_progress):
+            with timer.phase("ug-install"), _status_spinner(ug_label, show_progress):
                 remote_ug = cloud_version.ensure_remote_ug(run_in_sandbox, ug_plan)
             managed = remote_ug.managed
             how = {
@@ -1571,7 +1768,7 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
                 "matched": "already matched",
             }[remote_ug.how]
             typer.echo(f"Sandbox ug {remote_ug.version} ({how})", err=True)
-        with _status_spinner("Checking Sandbox...", show_progress):
+        with timer.phase("probe"), _status_spinner("Checking Sandbox...", show_progress):
             status = remote_status(t, endpoint, managed=managed)
         reached = True
         if managed and not status.executable.endswith(cloud_version.MANAGED_UG_SUFFIX):
@@ -1596,8 +1793,10 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
                 "This Sandbox image's ug predates ug cloud-probe. Using the compatibility "
                 "startup; upgrade ug in the image to remove this warning."
             )
-        status = ensure_remote_auth(t, endpoint, agent, status, managed=managed)
-        _verify_sandbox_policy(local_receipt, status, managed=managed)
+        with timer.phase("auth"):
+            status = ensure_remote_auth(t, endpoint, agent, status, managed=managed)
+        with timer.phase("policy-verify"):
+            _verify_sandbox_policy(local_receipt, status, managed=managed)
         if resumed and agent == "claude" and session:
             _require_saved_transcript(t, endpoint, sid, session)
         if status.protocol > cloud_probe.PROBE_PROTOCOL:
@@ -1607,27 +1806,48 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
             )
         # The CLI reads the selected workspace from the environment for list, delete and ssh.
         apply_environment(t)
+        # Interactive Claude only: a headless run has no prompt to skip, and Codex has its own.
+        onboarding = (
+            claude_trust_prelude(t.directory) if agent == "claude" and not headless else None
+        )
         if status.protocol >= cloud_probe.MODERN_LAUNCH_PROTOCOL:
+            # A headless run's stderr is a pipe, so the remote Rich output would wrap at 80 columns.
+            # Interactive sessions already size the remote terminal with stty.
             remote = remote_command(
                 t,
-                modern_launch_argv(agent, args, t.host, status.executable),
+                modern_launch_argv(
+                    agent,
+                    args,
+                    t.host,
+                    status.executable,
+                    columns=_stderr_columns() if headless else None,
+                    # The Sandbox's ug decides; an image's ug predates the variable and ignores it.
+                    headless_auto=headless and agent == "claude",
+                ),
                 tty=not headless,
                 managed=managed,
+                prelude=onboarding,
             )
         else:
             remote = remote_command(
-                t, cloud_compat.legacy_launch_argv(agent, args, t.host), tty=not headless
+                t,
+                cloud_compat.legacy_launch_argv(agent, args, t.host),
+                tty=not headless,
+                prelude=onboarding,
             )
         if headless:
             handed_off = True
             # Stay alive to clean up after the child exits; interactive launches run a session.
             # A terminal's stdin has nothing to forward, and Claude waits seconds for piped
             # input before warning; real piped input is the agent's and stays forwarded.
-            exit_code = run(
-                endpoint.argv(remote, tty=False),
-                env=t.env(),
-                stdin=subprocess.DEVNULL if _terminal_attached() else None,
-            ).returncode
+            with timer.phase("agent"):
+                exit_code = run(
+                    endpoint.argv(remote, tty=False),
+                    env=t.env(),
+                    stdin=subprocess.DEVNULL if _terminal_attached() else None,
+                ).returncode
+            if exit_code == 255 and (excerpt := _log_excerpt(endpoint)):
+                _say(excerpt)
         else:
             forked = _forks_session(agent, region)
             # A forked conversation has its own ID, which the launcher cannot read back, so the
@@ -1651,7 +1871,7 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
             # Spawn the session instead of exec-ing into it, so the hints can print locally
             # after it ends — on a normal exit and on a lost connection alike — without
             # wrapping on a narrow terminal (a remote printf inherits the TUI's columns).
-            with _session_terminal():
+            with timer.phase("agent"), _session_terminal():
                 try:
                     session_process = popen(endpoint.argv(remote, tty=True))
                 except OSError:
@@ -1673,6 +1893,8 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
             _start_hints()
             if wait_code == 255 or wait_code < 0:
                 _say("The connection to the Sandbox was lost; the Sandbox keeps running.")
+                if excerpt := _log_excerpt(endpoint):
+                    _say(excerpt)
             # The agent prints its own resume hint with remote-only paths; ours is the one
             # that works from this machine.
             _say("To continue from this machine:")
@@ -1692,7 +1914,8 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
         # A second signal must not abort the delete or the Sandbox hints.
         with _cleanup_signals():
             if owned and (headless or not handed_off):
-                deleted = _delete_owned(t, owned)
+                with timer.phase("delete"):
+                    deleted = _delete_owned(t, owned)
                 exit_code = exit_code or (0 if deleted else 1)
             elif sid and sid != owned and not session_hints:
                 if reached:
@@ -1818,7 +2041,8 @@ def shell(ctx: typer.Context, sandbox_id: str) -> None:
     if not SANDBOX_ID_RE.fullmatch(sandbox_id):
         raise typer.BadParameter("Invalid Sandbox ID.")
     apply_environment(t)
-    endpoint = ssh_endpoint(t, sandbox_id)
+    # The exec handoff cannot print a failure excerpt, so keep tunnel diagnostics visible.
+    endpoint = ssh_endpoint(t, sandbox_id, log_tunnel_stderr=False)
     # Land where the agent's files are, falling back to the home directory when the
     # project directory does not exist yet.
     directory = shlex.quote(t.directory)
@@ -1826,13 +2050,6 @@ def shell(ctx: typer.Context, sandbox_id: str) -> None:
         f'cd -- {directory} 2>/dev/null || cd --; exec "${{SHELL:-/bin/bash}}" -l'
     )
     exec_or_spawn(endpoint.argv(command, tty=True))
-
-
-@app.command("ssh", hidden=True)
-def ssh(ctx: typer.Context, sandbox_id: str) -> None:
-    """Deprecated spelling of ug cloud shell."""
-    _deprecated("ssh", "ug cloud ssh is deprecated; use ug cloud shell.")
-    shell(ctx, sandbox_id)
 
 
 @app.command()

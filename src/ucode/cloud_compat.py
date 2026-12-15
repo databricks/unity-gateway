@@ -7,6 +7,7 @@ image lacks `ug cloud-probe`.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 # Reported for an image whose probe answer carries no protocol field.
@@ -21,15 +22,21 @@ _LEGACY_PROBE = """
 import configparser, json, pathlib, sys
 from importlib import metadata
 from ucode.state import load_state
+def norm(url):
+    # Same rule as ucode.ui.normalize_workspace_url, inline: an image's ug may predate ucode.ui.
+    url = url.strip()
+    if not url.startswith(('http://', 'https://')):
+        url = 'https://' + url
+    return url.rstrip('/').lower()
 cfg = configparser.ConfigParser(interpolation=None)
 cfg.read(pathlib.Path.home() / '.databrickscfg')
 profile = cfg.defaults()
-host = sys.argv[1].rstrip('/')
-credential = bool(profile.get('token', '').strip()) and profile.get('host', '').rstrip('/') == host
+host = norm(sys.argv[1]) if sys.argv[1].strip() else ''
+credential = bool(profile.get('token', '').strip()) and bool(host) and norm(profile.get('host', '')) == host
 state = load_state()
 workspace = state.get('workspace') if isinstance(state.get('workspace'), str) and state.get('workspace') else None
 saved_profile = state.get('profile') if isinstance(state.get('profile'), str) else None
-ready = credential and state.get('use_pat') is True and saved_profile == 'DEFAULT' and workspace is not None and workspace.rstrip('/') == host
+ready = credential and state.get('use_pat') is True and saved_profile == 'DEFAULT' and workspace is not None and norm(workspace) == host
 version = None
 for dist in ('unity-gateway', 'ucode'):
     try:
@@ -48,6 +55,11 @@ def is_legacy_image(stderr: str) -> bool:
 
 def legacy_probe_argv(host: str) -> list[str]:
     return ["python3", "-c", _LEGACY_PROBE, host]
+
+
+def lacks_ucode(stderr: str) -> bool:
+    """Whether the compatibility probe's python3 cannot import ucode, so it reports nothing."""
+    return re.search(r"No module named ['\"]?ucode\b", stderr) is not None
 
 
 def legacy_launch_argv(agent: str, args: list[str], host: str) -> list[str]:

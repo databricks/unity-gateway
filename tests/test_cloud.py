@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 from importlib import metadata
@@ -161,6 +162,8 @@ class FakeCloud:
         # The existing scenarios model the image's own ug; the managed-ug scenarios opt in.
         monkeypatch.setenv(cloud_version.ENV_VAR, "image")
         monkeypatch.setattr(cloud, "SESSION_DIR", tmp_path / "sessions")
+        # cloud.py binds APP_DIR at import, so the test state dir does not reach its run logs.
+        monkeypatch.setattr(cloud, "CLOUD_LOG_DIR", tmp_path / "cloud-logs")
         monkeypatch.setattr(cloud, "load_state", lambda: self.state)
         monkeypatch.setattr(cloud.shutil, "which", lambda name: SSH if name == "ssh" else None)
         monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
@@ -407,7 +410,11 @@ def test_ssh_endpoint_keeps_cli_routing_and_host_key_policy(fake):
     endpoint = cloud.ssh_endpoint(fake.target(), "test-sbx")
     argv = endpoint.argv("true", tty=False)
     assert endpoint.user == "sandbox-agent"
-    assert "ProxyCommand=databricks sandbox ssh test-sbx --proxy --profile test" in argv
+    # The tunnel's stderr goes to this run's log, so only ssh's own output reaches the terminal.
+    proxy = endpoint.settings["ProxyCommand"]
+    assert proxy.startswith("databricks sandbox ssh test-sbx --proxy --profile test 2>>")
+    assert endpoint.log is not None and endpoint.log.parent == cloud.CLOUD_LOG_DIR
+    assert f"ProxyCommand={proxy}" in argv
     assert "StrictHostKeyChecking=yes" in argv
     assert f"HostKeyAlias=sandbox-{SANDBOX_ALIAS}" in argv
     assert "UserKnownHostsFile=/home/u/.ssh/sandbox/known_hosts" in argv
@@ -513,6 +520,101 @@ def test_terminal_type_fallback(monkeypatch):
         t, cloud.modern_launch_argv("claude", [], t.host, "/usr/local/bin/ug"), tty=True
     )
     assert "TERM=xterm-256color" in command
+
+
+@_POSIX_ONLY
+def test_tunnel_stderr_is_redirected_into_the_run_log_by_the_shell(tmp_path):
+    """Scenario: the CLI tunnel's progress lines land in the run log, and its stdout still flows."""
+    tunnel = tmp_path / "bin dir" / "tunnel"
+    tunnel.parent.mkdir()
+    tunnel.write_text(
+        f"#!{sys.executable} -I\n"
+        "import sys\n"
+        "sys.stderr.write('Waiting for sandboxes/x to be running...\\n')\n"
+        "print('tunnel-bytes')\n"
+    )
+    tunnel.chmod(0o755)
+    log = tmp_path / "logs dir" / "run%.log"
+    log.parent.mkdir()
+    log.touch()
+    command = cloud._log_proxy_stderr(f"{shlex.quote(str(tunnel))} --proxy", log)
+    # OpenSSH expands % tokens in the whole ProxyCommand, so ssh's expansion is simulated here.
+    result = subprocess.run(
+        ["sh", "-c", "exec " + command.replace("%%", "%")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "tunnel-bytes\n"
+    assert "Waiting for sandboxes" not in result.stderr
+    assert "Waiting for sandboxes" in log.read_text()
+
+
+@pytest.mark.parametrize(
+    "command", ["tunnel --a; rm x", "tunnel | tee", "tunnel $(id)", "tunnel `id`", "tunnel > out"]
+)
+def test_proxy_command_with_shell_syntax_is_left_unredirected(tmp_path, command):
+    assert cloud._log_proxy_stderr(command, tmp_path / "run.log") == command
+
+
+@_POSIX_ONLY
+def test_run_logs_are_private_and_only_the_newest_twenty_are_kept(fake):
+    cloud.CLOUD_LOG_DIR.mkdir(parents=True)
+    for day in range(1, 26):
+        (cloud.CLOUD_LOG_DIR / f"2020-01-{day:02d}.log").touch()
+    created = cloud._new_run_log()
+    kept = sorted(path.name for path in cloud.CLOUD_LOG_DIR.glob("*.log"))
+    assert len(kept) == cloud.CLOUD_LOG_KEEP
+    assert created is not None and created.name == kept[-1]
+    assert "2020-01-06.log" not in kept and "2020-01-07.log" in kept
+    assert stat.S_IMODE(cloud.CLOUD_LOG_DIR.stat().st_mode) == 0o700
+    assert stat.S_IMODE(created.stat().st_mode) == 0o600
+
+
+def test_failed_remote_command_shows_the_redacted_tunnel_log_tail(tmp_path):
+    log = tmp_path / "run.log"
+    log.write_text(
+        "Waiting for sandboxes/x to be running...\n"
+        "Error: tunnel closed; token=dapi0123456789abcdef0123\n"
+    )
+    endpoint = cloud.SSHEndpoint(
+        ssh=SSH, user="u", hostname="h", port="22", identity="/k", options=(), log=log
+    )
+    with pytest.raises(RuntimeError) as error:
+        cloud._remote_output(
+            endpoint, _ok(returncode=255, stderr="Connection closed by UNKNOWN port 65535\n")
+        )
+    message = str(error.value)
+    assert "Connection closed by UNKNOWN port 65535" in message
+    assert "Waiting for sandboxes/x to be running..." in message
+    assert "dapi0123456789abcdef0123" not in message
+    assert f"Full log: {log}" in message
+
+
+def test_headless_tunnel_failure_points_at_the_run_log(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    logs = []
+
+    def tunnel_failed():
+        log = max(cloud.CLOUD_LOG_DIR.glob("*.log"))
+        log.write_text("Preparing sandbox SSH server (checking or uploading the CLI executable)\n")
+        logs.append(log)
+
+    fake.on_child = tunnel_failed
+    fake.child_returncode = 255
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 255
+    assert "Preparing sandbox SSH server" in result.output
+    assert f"Full log: {logs[0]}" in result.output
+
+
+def test_interactive_tunnel_loss_points_at_the_run_log(fake, monkeypatch):
+    interactive(monkeypatch)
+    fake.session_returncode = 255
+    result = invoke("--profile", "test", "claude")
+    assert "The connection to the Sandbox was lost" in result.output
+    assert "Full log: " in result.output
 
 
 # Launch lifecycle: Sandboxes this run creates are removed unless the agent takes them.
@@ -947,14 +1049,12 @@ def _save_claude_pointer(fake, *, sandbox="existing", directory="/tmp/project"):
     [
         ["resume", "claude"],
         ["resume"],
-        ["--resume", "claude"],
     ],
-    ids=["resume-command", "bare-resume", "deprecated-flag"],
+    ids=["resume-command", "bare-resume"],
 )
 def test_claude_resume_sends_only_the_saved_session_id(fake, monkeypatch, argv):
     """B1: a fresh --session-id alongside --resume is rejected by claude, so never add one."""
     interactive(monkeypatch)
-    monkeypatch.setattr(cloud, "_warned_deprecations", set())
     target, session = _save_claude_pointer(fake)
     result = invoke("--profile", "test", "--directory", "/tmp/project", *argv)
     assert result.exit_code == 0, result.output
@@ -1297,45 +1397,33 @@ def test_resume_subcommand_forwards_remaining_arguments_to_the_agent(fake, monke
     assert "resume --last --model m" in fake.session_argv[-1]
 
 
-# Deprecated spellings keep working with one warning.
-
-
-def test_deprecated_sandbox_flag_selects_the_sandbox_with_a_warning(fake, monkeypatch):
-    interactive(monkeypatch, False)
-    monkeypatch.setattr(cloud, "_warned_deprecations", set())
-    result = invoke("--profile", "test", "--sandbox", "existing", "claude", "-p", "hi")
-    assert result.exit_code == 0, result.output
-    assert "--sandbox is deprecated; use --id" in result.output
-    assert fake.created_names == []
-    assert fake.deleted == []
+# Spellings that never shipped are refused; --sandbox after the agent name is the agent's option.
 
 
 def test_sandbox_after_agent_name_goes_to_the_agent(fake, monkeypatch):
     interactive(monkeypatch, False)
-    monkeypatch.setattr(cloud, "_warned_deprecations", set())
     result = invoke("--profile", "test", "codex", "--sandbox", "read-only", "exec", "hi")
     assert result.exit_code == 0, result.output
-    assert "deprecated" not in result.output
     assert len(fake.created_names) == 1
     assert "--sandbox read-only exec hi" in fake.child_commands[-1]
 
 
-def test_deprecated_resume_flag_still_resumes_with_a_warning(fake, monkeypatch):
-    interactive(monkeypatch)
-    monkeypatch.setattr(cloud, "_warned_deprecations", set())
-    target = fake.target()
-    cloud.atomic_write_json(cloud.session_path(target, "codex"), {"sandbox": "existing"})
-    fake.rows = [{"name": "sandboxes/existing"}]
-    result = invoke("--profile", "test", "--resume", "codex")
-    assert result.exit_code == 0, result.output
-    assert "use ug cloud resume codex" in result.output
-    assert fake.created_names == []
-
-
-def test_cloud_resume_is_not_silently_ignored_by_list(fake):
-    result = invoke("--profile", "test", "--resume", "list")
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--sandbox", "existing", "claude", "-p", "hi"],
+        ["--resume", "codex"],
+        ["--resume", "list"],
+        ["ssh", "test-sbx"],
+    ],
+    ids=["sandbox-flag", "resume-flag", "resume-flag-before-list", "ssh-command"],
+)
+def test_unshipped_spellings_are_refused_before_any_sandbox_work(fake, monkeypatch, argv):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", *argv)
     assert result.exit_code != 0
-    assert "only supported with claude or codex" in result.output
+    assert fake.created_names == [] and fake.child_commands == []
+    assert fake.session_argv is None and fake.exec_argv is None
 
 
 def test_shell_opens_in_the_agent_directory_with_login_shell(fake, monkeypatch):
@@ -1351,16 +1439,21 @@ def test_shell_opens_in_the_agent_directory_with_login_shell(fake, monkeypatch):
     assert '"${SHELL:-/bin/bash}" -l' in script
 
 
-def test_deprecated_ssh_command_opens_a_shell_with_a_warning(fake, monkeypatch):
-    handoff = Mock()
-    monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
-    monkeypatch.setattr(cloud, "_warned_deprecations", set())
-    result = invoke("--profile", "test", "ssh", "test-sbx")
+@_POSIX_ONLY
+def test_shell_keeps_tunnel_errors_on_stderr(fake, monkeypatch, tmp_path):
+    tunnel = tmp_path / "failing-tunnel"
+    tunnel.write_text("#!/bin/sh\nprintf 'Sandbox not found\\n' >&2\nexit 1\n")
+    tunnel.chmod(0o700)
+    config = G_CONFIG.replace(
+        "databricks sandbox ssh test-sbx --proxy --profile test", shlex.quote(str(tunnel))
+    )
+    monkeypatch.setattr(cloud, "checked", lambda _target, _args: config)
+    result = invoke("--profile", "test", "shell", "test-sbx")
     assert result.exit_code == 0, result.output
-    assert "use ug cloud shell" in result.output
-    argv = handoff.call_args.args[0]
-    assert argv[0] == SSH
-    assert f"sandbox-agent@sandbox-{SANDBOX_ALIAS}" in " ".join(argv)
+    proxy = next(arg.split("=", 1)[1] for arg in fake.exec_argv if arg.startswith("ProxyCommand="))
+    error = subprocess.run(["/bin/sh", "-c", proxy], capture_output=True, text=True, timeout=10)
+    assert error.returncode == 1
+    assert "Sandbox not found" in error.stderr
 
 
 def test_detached_launch_not_misclassified(fake):
@@ -1483,7 +1576,7 @@ def test_codex_terminal_hint_is_actionable_for_ambiguous_options(fake):
     assert "ug cannot tell whether an unknown option" in result.output
 
 
-def test_codex_fork_does_not_overwrite_saved_resume_pointer(fake, monkeypatch):
+def test_claude_fork_does_not_overwrite_saved_resume_pointer(fake, monkeypatch):
     interactive(monkeypatch)
     target = fake.target()
     previous = {"sandbox": "previous", "session": "12345678-1234-1234-1234-123456789abc"}
@@ -1540,6 +1633,18 @@ def test_remote_auth_repairs_only_an_unconfigured_sandbox(fake, configured):
         assert "auth login" not in fake.configure_commands[0]
 
 
+def test_sandbox_auth_repair_skips_machine_wide_writes(fake):
+    """A non-tty ssh cannot answer sudo, so the repair must never reach ug's machine-wide step."""
+    fake.probe = dict(MODERN_PAYLOAD, configured=False, workspace=None)
+    fake.probe_after_configure = dict(MODERN_PAYLOAD)
+    target = fake.target()
+    endpoint = cloud.ssh_endpoint(target, "test-sbx")
+    status = cloud.remote_status(target, endpoint)
+    cloud.ensure_remote_auth(target, endpoint, "claude", status)
+    assert len(fake.configure_commands) == 1
+    assert "UG_SKIP_OS_SETTINGS=1" in fake.configure_commands[0]
+
+
 def test_missing_remote_credential_blocks_agent_launch(fake):
     fake.credentials_missing = True
     target = fake.target()
@@ -1590,8 +1695,7 @@ def test_modern_sandbox_starts_with_quiet_startup_and_absolute_ug(fake, monkeypa
     invoke("--profile", "test", "claude")
     script = fake.session_argv[-1]
     assert "UCODE_QUIET_STARTUP=1" in script
-    assert "/usr/local/bin/ug" in script
-    assert "python3" not in script
+    assert "/usr/local/bin/ug claude --workspace" in script
 
 
 def test_headless_stdout_holds_only_the_agent_output(fake, monkeypatch, capsys):
@@ -1690,6 +1794,47 @@ def test_legacy_probe_reports_saved_workspace_and_tolerates_null(
     }
 
 
+@_POSIX_ONLY
+def test_legacy_probe_matches_a_scheme_less_host_like_the_modern_probe(
+    monkeypatch, tmp_path, capsys
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".databrickscfg").write_text(
+        "[DEFAULT]\nhost = test.cloud.databricks.com/\ntoken = dapi-secret-value-0123456789\n"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(
+        "ucode.state.load_state",
+        lambda: {"workspace": "test.cloud.databricks.com", "profile": "DEFAULT", "use_pat": True},
+    )
+    argv = cloud_compat.legacy_probe_argv("https://test.cloud.databricks.com")
+    monkeypatch.setattr(sys, "argv", ["-c", *argv[3:]])
+    exec(compile(argv[2], "<legacy-probe>", "exec"), {})
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["credential_available"] is True
+    assert payload["configured"] is True
+
+
+def test_legacy_probe_without_ucode_on_python3_points_at_a_local_ug(fake, monkeypatch):
+    """A legacy image's python3 that cannot import ucode gets an actionable message, not a traceback."""
+    target = fake.target()
+    endpoint = cloud.ssh_endpoint(target, "test-sbx")
+    real_run = fake.run
+
+    def run(args, **kwargs):
+        if args[0] == SSH and "python3 -c" in args[-1]:
+            return _ok(returncode=1, stderr="ModuleNotFoundError: No module named 'ucode'\n")
+        if args[0] == SSH and "cloud-probe" in args[-1]:
+            return _ok(returncode=2, stderr="Error: No such command 'cloud-probe'.\n")
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(cloud, "run", run)
+    with pytest.raises(RuntimeError, match="--ug-version local") as error:
+        cloud.remote_status(target, endpoint)
+    assert "Traceback" not in str(error.value)
+
+
 def test_unreadable_probe_output_is_reported_as_version_skew(fake, monkeypatch):
     target = fake.target()
     endpoint = cloud.ssh_endpoint(target, "test-sbx")
@@ -1728,6 +1873,28 @@ def test_cloud_probe_reports_readiness_without_credentials(monkeypatch, tmp_path
     assert payload["credential_available"] is True
     assert payload["protocol"] == cloud_probe.PROBE_PROTOCOL
     assert "dapi-secret-value" not in json.dumps(payload)
+
+
+@_POSIX_ONLY
+def test_cloud_probe_matches_a_scheme_less_profile_host(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".databrickscfg").write_text(
+        "[DEFAULT]\nhost = test.cloud.databricks.com\ntoken = dapi-secret-value-0123456789\n"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(
+        cloud_probe,
+        "load_state",
+        lambda: {
+            "workspace": "https://test.cloud.databricks.com/",
+            "profile": "DEFAULT",
+            "use_pat": True,
+        },
+    )
+    payload = cloud_probe.status("https://test.cloud.databricks.com")
+    assert payload["credential_available"] is True
+    assert payload["configured"] is True
 
 
 def test_legacy_detection_only_matches_unknown_cloud_probe(fake):
@@ -1818,6 +1985,97 @@ def test_quiet_startup_is_not_inherited_by_the_agent(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
+def test_headless_remote_output_wraps_to_the_local_terminal_width(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    monkeypatch.setattr(cloud, "_stderr_columns", lambda: 132)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert "UCODE_COLUMNS=132" in fake.child_commands[0]
+
+
+def test_interactive_session_keeps_its_own_terminal_size(fake, monkeypatch):
+    interactive(monkeypatch)
+    monkeypatch.setattr(cloud, "_stderr_columns", lambda: 132)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    assert "UCODE_COLUMNS" not in fake.session_argv[-1]
+
+
+def test_stderr_width_is_read_only_from_a_terminal(monkeypatch):
+    monkeypatch.setattr(cloud, "_stderr_attached", lambda: False)
+    assert cloud._stderr_columns() is None
+    monkeypatch.setattr(cloud, "_stderr_attached", lambda: True)
+    monkeypatch.setattr(cloud.os, "get_terminal_size", lambda _fd: os.terminal_size((132, 40)))
+    assert cloud._stderr_columns() == 132
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("132", "132"), ("5", "default"), ("wide", "default"), ("99999", "default")],
+)
+def test_columns_request_is_applied_once_and_never_reaches_the_agent(raw, expected):
+    """The width a launcher passes applies to both consoles and is removed before any agent runs."""
+    script = (
+        "import os\n"
+        "from rich.console import Console\n"
+        "from ucode import ui\n"
+        f"expected = {expected!r}\n"
+        "default = Console(highlight=False).width\n"
+        "want = int(expected) if expected != 'default' else default\n"
+        "assert ui.console.width == ui.err_console.width == want, (ui.console.width, want)\n"
+        "assert ui.COLUMNS_ENV not in os.environ\n"
+    )
+    env = {**os.environ, ui.COLUMNS_ENV: raw}
+    result = subprocess.run(
+        [sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_phase_timings_print_once_when_requested(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    monkeypatch.setenv(cloud.TIMING_ENV, "1")
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    timings = [line for line in result.output.splitlines() if line.startswith("Timings: ")]
+    assert len(timings) == 1
+    names = [name for name, _seconds in re.findall(r"([a-z-]+) (\d+\.\d)s", timings[0])]
+    assert {"create", "ssh-endpoint", "probe", "auth", "policy-verify", "agent", "delete"} <= set(
+        names
+    )
+    assert names[-1] == "total"
+
+
+def test_bare_cloud_reports_one_complete_timing_summary(fake, monkeypatch):
+    interactive(monkeypatch)
+    _managed_default(monkeypatch, None)
+    monkeypatch.setenv(cloud.TIMING_ENV, "1")
+    result = invoke("--profile", "test")
+    assert result.exit_code == 0, result.output
+    timings = [line for line in result.output.splitlines() if line.startswith("Timings: ")]
+    assert len(timings) == 1
+    names = [name for name, _seconds in re.findall(r"([a-z-]+) (\d+\.\d)s", timings[0])]
+    assert {"resolve", "create", "agent"} <= set(names)
+    assert names[-1] == "total"
+
+
+def test_phase_timings_are_silent_unless_requested(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    monkeypatch.delenv(cloud.TIMING_ENV, raising=False)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert "Timings:" not in result.output
+
+
+def test_phase_timings_still_print_when_the_launch_fails(fake, monkeypatch):
+    interactive(monkeypatch)
+    monkeypatch.setenv(cloud.TIMING_ENV, "1")
+    fake.credentials_missing = True
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 1
+    assert "Timings: " in result.output and " total " in result.output
+
+
 def test_status_spinner_is_interactive_only(fake, monkeypatch):
     spinner = Mock(side_effect=lambda message: contextlib.nullcontext())
     monkeypatch.setattr(cloud.ui, "spinner", spinner)
@@ -1828,6 +2086,206 @@ def test_status_spinner_is_interactive_only(fake, monkeypatch):
     invoke("--profile", "test", "claude")
     messages = [call.args[0] for call in spinner.call_args_list]
     assert "Creating Sandbox..." in messages
+
+
+# Claude's first-run onboarding and folder trust, pre-accepted for the launch directory only.
+
+# Root reads a file whatever its mode, so the unreadable-file case only means something otherwise.
+_PROTECTED_FILES_ENFORCED = os.name != "nt" and os.geteuid() != 0
+
+
+def run_trust_snippet(home: Path, directory: Path, *, config_dir: Path | None = None):
+    """Run the Sandbox snippet with this interpreter, as the Sandbox's python3 would."""
+    env = {**os.environ, "HOME": str(home)}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    if config_dir is not None:
+        env["CLAUDE_CONFIG_DIR"] = str(config_dir)
+    env["PATH"] = os.pathsep.join([os.path.dirname(sys.executable), env.get("PATH", "")])
+    return subprocess.run(
+        [sys.executable, "-c", cloud.CLAUDE_TRUST_SNIPPET, str(directory)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+TRUSTED_PROJECT = {"hasTrustDialogAccepted": True}
+
+
+@_POSIX_ONLY
+def test_trust_snippet_creates_the_config_when_missing(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "my project"
+    project.mkdir()
+    result = run_trust_snippet(home, project)
+    assert result.returncode == 0, result.stderr
+    assert json.loads((home / ".claude.json").read_text()) == {
+        "hasCompletedOnboarding": True,
+        "projects": {os.path.realpath(project): TRUSTED_PROJECT},
+    }
+
+
+@_POSIX_ONLY
+def test_trust_snippet_keeps_every_other_setting_and_project(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "my project"
+    project.mkdir()
+    existing = {
+        "theme": "dark",
+        "numStartups": 4,
+        "projects": {
+            "/elsewhere": {"allowedTools": ["Bash"]},
+            os.path.realpath(project): {"allowedTools": ["Read"]},
+        },
+    }
+    (home / ".claude.json").write_text(json.dumps(existing))
+    result = run_trust_snippet(home, project)
+    assert result.returncode == 0, result.stderr
+    config = json.loads((home / ".claude.json").read_text())
+    assert config["theme"] == "dark" and config["numStartups"] == 4
+    assert config["hasCompletedOnboarding"] is True
+    assert config["projects"]["/elsewhere"] == {"allowedTools": ["Bash"]}
+    assert config["projects"][os.path.realpath(project)] == {
+        "allowedTools": ["Read"],
+        "hasTrustDialogAccepted": True,
+    }
+
+
+@_POSIX_ONLY
+def test_trust_snippet_honours_claude_config_dir_and_writes_privately(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    config_dir = tmp_path / "claude config"
+    config_dir.mkdir()
+    (config_dir / ".claude.json").write_text("{}")
+    (config_dir / ".claude.json").chmod(0o644)
+    project = tmp_path / "project"
+    project.mkdir()
+    result = run_trust_snippet(home, project, config_dir=config_dir)
+    assert result.returncode == 0, result.stderr
+    assert not (home / ".claude.json").exists()
+    config = json.loads((config_dir / ".claude.json").read_text())
+    assert config["hasCompletedOnboarding"] is True
+    if os.name != "nt":
+        assert stat.S_IMODE((config_dir / ".claude.json").stat().st_mode) == 0o600
+    assert sorted(path.name for path in config_dir.iterdir()) == [".claude.json"]
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("contents", ["[1, 2]", '"just a string"', "not json", '{"projects": []}'])
+def test_trust_snippet_leaves_a_config_it_cannot_safely_extend_untouched(tmp_path, contents):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    (home / ".claude.json").write_text(contents)
+    result = run_trust_snippet(home, project)
+    assert result.returncode == 0, result.stderr
+    assert (home / ".claude.json").read_text() == contents
+    assert sorted(path.name for path in home.iterdir()) == [".claude.json"]
+
+
+@_POSIX_ONLY
+@pytest.mark.skipif(not _PROTECTED_FILES_ENFORCED, reason="needs a non-root POSIX user")
+def test_trust_snippet_leaves_an_unreadable_config_untouched(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    config = home / ".claude.json"
+    config.write_text("{}")
+    config.chmod(0)
+    try:
+        result = run_trust_snippet(home, project)
+        assert result.returncode == 0, result.stderr
+        assert stat.S_IMODE(config.stat().st_mode) == 0
+    finally:
+        config.chmod(0o600)
+    assert json.loads(config.read_text()) == {}
+
+
+@_POSIX_ONLY
+def test_trust_prelude_runs_in_the_sandbox_shell_before_the_launch(tmp_path):
+    """Scenario: the single remote command trusts the directory, then the launch runs in it."""
+    recorded = tmp_path / "launched.json"
+    fake_ug = tmp_path / "ug"
+    fake_ug.write_text(
+        f"#!{sys.executable} -I\n"
+        "import json, sys\n"
+        f"open({str(recorded)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+    )
+    fake_ug.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".claude.json").write_text('{"theme": "dark"}')
+    project = tmp_path / "my project"
+    t = cloud.Target(WORKSPACE, None, None, str(project))
+    command = cloud.remote_command(
+        t,
+        cloud.modern_launch_argv("claude", ["-p", "hi"], t.host, str(fake_ug)),
+        prelude=cloud.claude_trust_prelude(str(project)),
+    )
+    argv = fake_endpoint(command)
+    joined = " ".join(argv[argv.index("sandbox-agent@sandbox-x") + 1 :])
+    env = {**os.environ, "HOME": str(home)}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    env["PATH"] = os.pathsep.join([os.path.dirname(sys.executable), env.get("PATH", "")])
+    result = subprocess.run(
+        ["sh", "-c", joined], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(recorded.read_text()) == ["claude", "--workspace", t.host, "-p", "hi"]
+    config = json.loads((home / ".claude.json").read_text())
+    assert config["theme"] == "dark" and config["hasCompletedOnboarding"] is True
+    assert config["projects"][os.path.realpath(project)] == TRUSTED_PROJECT
+
+
+def test_interactive_claude_runs_the_trust_prelude_before_the_launch(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    script = shlex.split(fake.session_argv[-1])[2]
+    assert "python3 -c" in script
+    assert script.index("python3 -c") < script.index("exec ")
+    assert shlex.quote("/home/sandbox-agent/project") in script
+
+
+def test_interactive_codex_skips_the_trust_prelude(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "codex")
+    assert result.exit_code == 0, result.output
+    assert "python3 -c" not in shlex.split(fake.session_argv[-1])[2]
+
+
+def test_headless_claude_skips_the_trust_prelude(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert "python3 -c" not in fake.child_commands[0]
+
+
+def test_headless_claude_asks_the_sandbox_ug_for_auto_permission_mode(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert "UCODE_CLOUD_HEADLESS_AUTO=1" in fake.child_commands[0]
+
+
+def test_interactive_claude_does_not_ask_for_auto_permission_mode(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    assert "UCODE_CLOUD_HEADLESS_AUTO" not in fake.session_argv[-1]
+
+
+def test_headless_codex_does_not_ask_for_auto_permission_mode(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "codex", "exec", "hi")
+    assert result.exit_code == 0, result.output
+    assert "UCODE_CLOUD_HEADLESS_AUTO" not in fake.child_commands[0]
 
 
 # Sandbox creation, CLI support and error surfaces.
@@ -1970,7 +2428,15 @@ def test_invalid_sandbox_id_is_rejected_before_any_call(fake):
         cloud.target("https://test.cloud.databricks.com", "test", "bad id", "/tmp/project")
 
 
-def test_list_and_shell_stay_on_the_profile(monkeypatch, fake):
+def test_profile_without_a_host_is_a_clear_error_not_a_crash(fake, monkeypatch):
+    monkeypatch.setattr(cloud, "list_profile_entries", lambda: [{"name": "nohost"}])
+    result = invoke("--profile", "nohost", "claude")
+    assert result.exit_code == 1
+    assert "has no host" in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def test_list_stays_on_the_profile(monkeypatch, fake):
     handoff = Mock()
     monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
     assert invoke("--profile", "test", "list").exit_code == 0

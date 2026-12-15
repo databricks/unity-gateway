@@ -19,7 +19,7 @@ to the agent unchanged. Two flags therefore mean different things by position:
 
 - `--profile` before `claude` or `codex` selects the Databricks profile. After the agent name it
   is the agent's own profile option.
-- `--resume` before the agent name is deprecated; use `ug cloud resume`. After the agent name it is
+- `--resume` before the agent name is rejected; use `ug cloud resume`. After the agent name it is
   always the agent's native resume option.
 
 `ug cloud` alone, with or without `--profile`, `--workspace`, `--id` or `--directory`, starts the
@@ -49,9 +49,8 @@ terminal, `ug cloud` prints its help and creates nothing.
 | `ug cloud shell ID` | Open a login shell in the Sandbox, in the agent's working directory |
 | `ug cloud delete ID` | Delete; ug asks for confirmation, `--yes` skips it |
 
-Deprecated spellings still work with a warning: `--sandbox` for `--id`, `ug cloud --resume AGENT`
-for `ug cloud resume AGENT`, and `ug cloud ssh` for `ug cloud shell`. `--sandbox` after the agent
-name is always the agent's option (for Codex, its sandbox policy).
+Use `--id` to select a Sandbox and `ug cloud shell` to open one. `--sandbox` after the agent name is
+always the agent's option (for Codex, its sandbox policy).
 
 Use `--directory /absolute/remote/path` to select a remote project, for the agent and for
 `ug cloud shell`. Codex global options may precede its command, for example
@@ -152,6 +151,11 @@ host key before every connection, so a key mismatch is a real warning sign, not 
 the launch stops and tells you to create a new Sandbox and report a persistent mismatch, never to
 remove the pinned key.
 
+The Databricks CLI's tunnel prints progress lines to stderr. For agent launches, ug writes them to a
+private log under `~/.ucode/cloud-logs` (the newest 20 are kept) instead of your terminal. A failed
+connection shows the last few lines of that log, redacted, and the log's path. `ug cloud shell` keeps
+tunnel output on stderr so authentication and connection errors remain visible after handoff to SSH.
+
 ## Coding agent configuration
 
 A Sandbox applies the same workspace coding agent configuration (the managed config your admin
@@ -194,12 +198,42 @@ local launches do. The `ug cloud` check also asks the workspace for the config o
 refuse a config the Sandbox's ug cannot read. Skills are downloaded only by `ug configure`; a launch refreshes skills already downloaded,
 at most once per update interval.
 
+## Headless Claude permission mode
+
+A headless `ug cloud claude -p "task"` runs Claude with `--permission-mode auto` in the Sandbox. The
+default applies only when you did not choose a mode: no `--permission-mode` or
+`--dangerously-skip-permissions` on the command line, and no `permissions.defaultMode` in the settings
+that apply (managed, project, user, ucode's settings, or a `--settings` value). A mode set in the
+workspace config therefore wins. `--allow-dangerously-skip-permissions` only makes bypass available;
+it does not select a mode, so the auto default still applies. BOM-prefixed native settings are read
+like Claude reads them; if a settings file cannot be inspected, ug does not add the auto override.
+
+The default needs the Sandbox to run a ug that reads the request: `--ug-version local` (the default)
+or a release or git build that includes it. A Sandbox image's own ug ignores it, so `--ug-version
+image` runs Claude in its default mode. Interactive sessions and Codex are unaffected.
+
+## Claude onboarding and folder trust
+
+Only in a Sandbox, and only for an interactive `ug cloud claude` run, ug writes Claude's onboarding
+flag and folder-trust flag before Claude starts. It trusts the launch directory (`--directory`, by
+default `/home/sandbox-agent/project`) and no other: not your home directory, not `/`, and no other
+project. The edit goes to `$CLAUDE_CONFIG_DIR/.claude.json`, or `~/.claude.json`, inside the
+Sandbox, and keeps every other key and project. Headless runs, Codex and your local Claude are
+unaffected. If the file cannot be read or is not a JSON object, it is left unchanged and the launch
+continues.
+
 ## Terminal and limits
 
 Terminal type, color variables and initial dimensions are forwarded; credentials and other local
-environment variables are not. Native onboarding and trust prompts remain. Quota rejections stop
+environment variables are not. Claude's onboarding and folder-trust prompts are pre-accepted for the
+launch directory only (see [Claude onboarding and folder trust](#claude-onboarding-and-folder-trust)).
+Quota rejections stop
 with the service's configured limit. Debug output from the Databricks CLI is inspected in memory
-and never printed.
+and never printed. A headless run's remote output wraps to your terminal's width when stderr is a
+terminal.
+
+Set `UG_CLOUD_TIMING=1` to print one stderr line with how long each launch phase took (also when the
+launch fails), for example `Timings: resolve 0.1s · create 12.3s · ... · total 39.4s`.
 
 Not in this preview: live resize, detached or background runs, disconnect survival, shared-host
 workspace routing, automatic project sync, and Windows.
