@@ -11096,6 +11096,19 @@ class TestCodexCallerCatalog:
         assert launches[0][-len(last) :] == last
         assert 'model="main.default.last"' in launches[0]
 
+    def test_invalid_attached_catalog_overrides_are_removed(self, gateways, monkeypatch, tmp_path):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        config = f"model_catalog_json={tmp_path / 'missing.json'}"
+        args = [f"-c={config}", f"--config={config}", f"-c{config}", "-c", "other=true"]
+
+        result = runner.invoke(app, ["codex", "--", *args])
+
+        assert result.exit_code == 0, result.output
+        assert not any("model_catalog_json=" in arg for arg in launches[0])
+        assert launches[0][-2:] == ["-c", "other=true"]
+        assert gateway.probes()
+
     def test_standalone_launch_keeps_discovery(self, gateways, monkeypatch, tmp_path):
         gateway = gateways()
         self._setup(gateway, monkeypatch, tmp_path)
