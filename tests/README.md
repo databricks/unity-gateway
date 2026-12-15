@@ -25,7 +25,7 @@ container images install tools separately. Workflow contracts check pins, setup 
 Windows PATH and cache gates. Recovery workflow contracts also check planner outputs,
 matrices, and empty Cowork lanes; native runner behavior still requires CI.
 
-The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. Standalone live suites using `--confcutdir` do not load the root plugin.
+The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. The shared product-selector fixture isolates the prompt-route flag, including direct preset writes during Codex launch tests. Standalone live suites using `--confcutdir` do not load the root plugin.
 
 `native_claude/mod_tests/background-wait.test.ts` covers the headless wait, native-limit precedence, authenticated inspection bounds, nested work, lookup failures and cleanup.
 The savings tests cover complete accounting when an inspection step is stopped before inference.
@@ -3099,9 +3099,18 @@ saves until the next main turn. Existing `test_claude_statusline.py` tests retai
 compatibility coverage for older launchers. These component
 checks use controlled responses and do not establish a live UI pass.
 
+For the native custom-main journey, see
+[Custom-model usage in CUJ7](e2e_cuj/README.md#custom-model-usage-in-cuj7).
+`test_cuj_evidence.py` retains its report negative controls through the shared reader.
+Its offline HTML and invalid UTF-8 cases verify that CUJ accounting diagnostics
+retain non-JSON gateway errors alongside native usage without waiting for unfinished requests.
+CUJ4 and CUJ7 share decision, routing-response and served-child correlation. Offline
+checks reject missing routes and bad later responses or selections after an earlier success.
+CUJ7 uses the existing native-retry reader for both parent and child inference.
+
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
-suppression, reasoning output,
+suppression, missing served models with positive cache writes, reasoning output,
 deduplication, routed/unrouted child attribution through both v2 activity and legacy
 collaboration receipts, disabled turns, first-prompt baselines,
 nested spawns, model changes while children run, extra cost, workspace/session isolation,
@@ -3109,9 +3118,63 @@ absent child events, cold-resume suppression, malformed snapshots, recovery afte
 collector startup failures, footer write failures and queue overflow, delayed controls
 reads, missing/expired rates, and reuse of workspace prices across app-server launches with a
 partial cache miss. Unpriced services are cached per workspace until expiry; failed fetches are not.
+App-server launches share one timeout allowance across metadata and hosted rates.
+Interactive prompt-route launches cap custom metadata at half their wait while keeping
+the background rates request's full timeout. Controlled-clock checks exercise both launch
+paths: metadata that times out leaves time for fast hosted prices before the launch yields.
+Repeated launches with several custom services price the selected main first, then
+make progress on missing prices before revalidating warm entries, within the same budgets.
+`test_claude_smart_routing_v2.py` also checks that rates arriving after the launch stops
+waiting still populate both price caches and clear the temporary failure stamp.
+Trickling metadata and rates can outlast their socket timeouts; a separate launch bound
+keeps the app-server wait bounded. Failed lookups and rate requests remain retryable.
+Cache-copy and prompt-route launch tests verify that a changed custom billing model
+invalidates its persistent price during a rates outage. Older cache copies cannot restore
+that price, and later successful refreshes can replace the retryable invalidation.
+Early child events retain their original baseline, event time and
+controls until native parentage and the hook receipt arrive, including errors while
+routing is enabled, disabled or unknown. Cases cover nested model mismatches from
+thread starts and settings received before a child turn and its late receipt.
+Conflicting replay suppresses both the footer and usage report through repeated
+receipts; matching replay retains exact costs. Unrouted children and session isolation
+are also covered. Events carrying only metadata from unknown threads stay buffered
+without hiding known totals in the footer or usage report; received usage still
+requires attribution. Non-spawn activity and collaboration items are discarded before
+queueing; repeated updates from an untracked thread cannot exhaust the deferred buffer.
+Spawn, model and compaction metadata remain available for later accounting.
+Buffer overflow preserves prior
+savings when only disabled usage was lost. Losing model or parentage metadata, or an
+enabled or unknown-state event, suppresses existing estimates. Pending session-start
+requests survive either case, and fully observed work after disabled-usage-only overflow
+remains priceable.
 Asynchronous footer polls retry transient read-sharing errors
 within their unchanged four-second deadline, preserve persistent permission errors, and still fail
 invalid JSON immediately. Fresh-session checks use one polled snapshot for both identity and values.
+Collector tests join their background worker before fixture teardown releases the shared locks.
+
+Custom-service coverage in `test_codex_savings.py` resolves every primary, error fallback and
+budget fallback to the same hosted billing model before using its endpoint prices. A completed
+GPT/GLM task remains priceable when metadata arrives after the native usage events. External
+services, differing fallback models and failed lookups without verified cached prices remain
+unpriced; custom namespaces remain distinct in the cache. Lookup failures retain previously
+verified prices only until their original expiry; confirmed unpriceable destinations remove old
+prices. HTTP 403/404 metadata responses mark a service unpriceable and complete the refresh;
+rejected credentials remain retryable. If the rates API fails, confirmed changed or unpriceable billing still removes the old
+custom price; unchanged verified billing preserves its original expiry.
+Dotted hosted destination IDs are sent unchanged to endpoint-rates; the failed-lookup
+retention cases also verify fallback telemetry for failed and timed-out lookups.
+Native GPT and Claude IDs with numeric dotted versions match their hosted prices while
+custom namespaces, including numeric schemas and names, retain distinct prices and costs.
+Native cost checks keep custom namespaces such as `glm-5.3.1-flash` separate from the
+hosted service `system.ai.glm-5-3-1-flash`, even when their prices differ.
+Older caches with ambiguous numeric keys are discarded before refreshing prices.
+Verified non-GPT billing does not price unknown cache-write TTLs, and an external destination
+with a hosted-looking name remains unpriced.
+
+`test_codex_smart_routing_v2.py` covers launch lifecycle cases with explicit custom
+`--model` and `-m` values in the asynchronous price refresh without adding them to
+the foreground catalog lookup.
+
 `test_codex_metadata.py` checks registered hook receipts, opt-in raw events,
 preserved native subscriptions, colliding server-request IDs, invalid startup requests
 and continued forwarding while accounting or its controls read stalls. Auto coverage retains
@@ -3123,7 +3186,6 @@ including the main-model comparison label,
 warning priority, toggles, expiry, wrong-thread suppression and a validation update
 during rendering. These checks use controlled native events; they do not establish
 live Codex savings or Windows rendering coverage.
-Collector tests join their background worker before fixture teardown releases the shared locks.
 
 `$smart-router usage` has component coverage through the native `ug_smart_router`
 tool, including an Auto session with real model identities behind its display alias.

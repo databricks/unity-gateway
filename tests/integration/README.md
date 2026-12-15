@@ -1,7 +1,8 @@
 # Integration tests
 
-Headless inactivity-policy and savings-accounting component coverage is described
-in [the test index](../README.md). No live waiting-policy CI journey is claimed.
+Headless inactivity-policy and savings-accounting component coverage is described in
+[the test index](../README.md).
+No live waiting-policy CI journey is claimed.
 
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
 then requires current-launch readiness before every actual test prompt. MCP tasks also
@@ -35,7 +36,7 @@ Component-only startup wait assertions are in [test_metrics.py](../test_metrics.
 [test_interactive_picker.py](../test_interactive_picker.py). The metrics checks simulate terminal
 sudo with and without a password; they do not exercise a live sudo policy.
 
-Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
+Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. The shared product-selector fixture also isolates direct preset writes to the prompt-route flag in Codex launch tests. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
 the saved Claude policy enables plugin generation and routing without an enable command;
@@ -3133,20 +3134,13 @@ Untimed rows cannot crowd out new responses; malformed zero-token history rows
 mark the history incomplete without changing valid session totals.
 Native component startup checks cover resolved aliases and empty initial request history;
 they do not make live model calls.
-Codex savings accounting and footer component coverage includes
-stalled-accounting/controls forwarding, native raw-event subscriptions, colliding
-server-request IDs, invalid startup requests, exact response usage, hosted GPT base
-cache-write pricing (including dotted native aliases), Auto display rewriting with real
-billing models and delayed accounting, registered hook
-receipts, nested v2 and legacy spawns, absent child events, idle main-model switches,
-suppression after collector startup failures, recovery after footer write failures and
-queue overflow, non-GPT price aliases and dotted `system.ai` service names,
-delayed controls reads, failed saves during idle refresh, cold-resume suppression and warnings
-during validation updates. A real routed child, completed file task, correlated usage
-and native color recording are required for live savings evidence; the ordinary
-routing journeys alone do not establish it. See the
-[footer guide](../../docs/codex-smart-router-statusline.md#savings-estimate).
-Component collector cleanup joins the worker before fixture-owned accounting closes.
+Codex savings component coverage is described in the
+[detailed test index](../README.md#smart-routing-savings).
+These component tests use controlled native events. CUJ7 separately requires a
+completed native task with a custom main model, hosted children, correlated gateway
+responses and a readable usage report; see the [CUJ guide](../e2e_cuj/README.md).
+Custom-child billing remains component-only. A passing current-revision native run
+and its color recording are required for live savings evidence.
 `$smart-router usage` currently has component coverage, including the native tool
 request and response through the interposer, completed-turn pricing that excludes
 the requesting command, request-history limits and unchanged routing controls.
