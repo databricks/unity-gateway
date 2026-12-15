@@ -106,11 +106,39 @@ class TestClaudeFile:
         ]
 
     def test_model_sources_let_ug_write_the_model_list(self):
-        # `models.sources` is the newer static model list; ug writes availableModels for it.
+        # `models.sources` populates modelPicker without locking availableModels/enforceAvailableModels.
         manifest = _manifest(_raw_config(claude_config={"models": {"sources": ["cat.sch.svc.*"]}}))
         doc = machine.build_claude(manifest, WS).doc
-        assert doc["availableModels"] == ["cat.sch.svc.*"]
-        assert doc["enforceAvailableModels"] is True
+        assert [o["model"] for o in doc["modelPicker"]["options"]] == ["cat.sch.svc.*"]
+        assert "availableModels" not in doc
+        assert "enforceAvailableModels" not in doc
+
+    def test_admin_allow_list_passes_through_with_model_sources(self):
+        admin_allow_list = ["system.ai.claude-sonnet-5", "system.ai.claude-opus-5"]
+        manifest = _manifest(
+            _raw_config(
+                claude_config={
+                    "models": {"sources": ["system.ai.claude-sonnet-5"]},
+                    "agent_native_config": {
+                        "claude_code": {
+                            "managed_settings": {
+                                "availableModels": admin_allow_list,
+                                "enforceAvailableModels": True,
+                            }
+                        }
+                    },
+                }
+            )
+        )
+        composed = machine.build_claude(manifest, WS)
+        assert [o["model"] for o in composed.doc["modelPicker"]["options"]] == [
+            "system.ai.claude-sonnet-5"
+        ]
+        assert composed.doc["availableModels"] == admin_allow_list
+        assert composed.doc["enforceAvailableModels"] is True
+        outcomes = {item.path: item.outcome for item in composed.items}
+        assert outcomes["availableModels"] == "applied"
+        assert outcomes["enforceAvailableModels"] == "applied"
 
     def test_no_admin_allowlist_means_ug_adds_none(self):
         doc = machine.build_claude(
@@ -174,10 +202,12 @@ class TestClaudeFile:
         # Pinned family, and the newest Sonnet in the explicit list for the unpinned one.
         assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "system.ai.claude-opus-5-5[1m]"
         assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "system.ai.claude-sonnet-5-5[1m]"
-        assert doc["availableModels"] == [
+        assert [o["model"] for o in doc["modelPicker"]["options"]] == [
             "system.ai.claude-sonnet-4-6",
             "system.ai.claude-sonnet-5-5",
         ]
+        assert "availableModels" not in doc
+        assert "enforceAvailableModels" not in doc
         assert env["OTEL_TRACES_EXPORTER"] == "otlp"
         assert doc["otelHeadersHelper"] == f"{UG} otel-headers --host {WS}"
         assert doc["permissions"]["deny"] == ["Bash(curl *)", "WebSearch"]
@@ -719,11 +749,11 @@ class TestRun:
             "system.ai.claude-sonnet-5-5",
             "main.default.ks_ug_anthropic.claude-x",
         ]
-        assert doc["availableModels"] == models
+        assert "availableModels" not in doc
         assert [option["model"] for option in doc["modelPicker"]["options"]] == [
             claude.maybe_add_gpt_1m_suffix(model) for model in models
         ]
-        assert "*" not in json.dumps([doc["availableModels"], doc["modelPicker"]])
+        assert "*" not in json.dumps(doc["modelPicker"])
         assert saved[0][0][1] == raw
 
     def test_family_pins_name_listed_models(self, monkeypatch, writes):
@@ -778,8 +808,9 @@ class TestRun:
         _run(raw, agents=["claude"])
         text = written[claude.managed_settings_path()]
         doc = json.loads(text)
-        assert doc["availableModels"] == expected
-        assert "*" not in json.dumps([doc["availableModels"], doc["modelPicker"]])
+        assert "availableModels" not in doc
+        assert [option["model"] for option in doc["modelPicker"]["options"]] == expected
+        assert "*" not in json.dumps(doc["modelPicker"])
 
     @pytest.mark.parametrize("token", [None, "run-token"], ids=["from-file", "signed-in"])
     def test_claude_and_codex_wildcards_are_expanded_with_one_sign_in(
@@ -809,10 +840,11 @@ class TestRun:
         )
         _run(raw, token=token)
         doc = json.loads(written[claude.managed_settings_path()])
-        assert doc["availableModels"] == claude_models
+        assert "availableModels" not in doc
+        assert [option["model"] for option in doc["modelPicker"]["options"]] == claude_models
         catalog = written[machine.CODEX_MANAGED_CATALOG_PATH]
         assert [model["slug"] for model in json.loads(catalog)["models"]] == codex_models
-        assert "*" not in json.dumps(doc["availableModels"]) + catalog
+        assert "*" not in json.dumps(doc["modelPicker"]) + catalog
         assert len(fetched) == (1 if token is None else 0)
         assert set(tokens) == {token or "t"}
 
