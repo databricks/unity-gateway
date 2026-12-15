@@ -395,6 +395,7 @@ async function readEnvironment($: EngineInterface): Promise<Environment> {
     ENABLE_SMART_ROUTER_AUTO_MODE: await $.env.get('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI'),
     ENABLE_SMART_ROUTING_EFFORT: await $.env.get('ENABLE_SMART_ROUTING_EFFORT'),
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE: await $.env.get('ENABLE_SMART_ROUTER_PROMPT_ROUTE'),
     ROUTER_POLICIES_VERSION: await $.env.get('ROUTER_POLICIES_VERSION'),
   };
 }
@@ -413,6 +414,7 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
         'ENABLE_SMART_ROUTER_AUTO_MODE',
         'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI',
         'ENABLE_SMART_ROUTING_EFFORT',
+        'ENABLE_SMART_ROUTER_PROMPT_ROUTE',
         'ROUTER_POLICIES_VERSION',
       ]) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
@@ -492,6 +494,7 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
   await $.env.set('ENABLE_SMART_ROUTER_AUTO_MODE', env.ENABLE_SMART_ROUTER_AUTO_MODE);
   await $.env.set('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI', env.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI);
   await $.env.set('ENABLE_SMART_ROUTING_EFFORT', env.ENABLE_SMART_ROUTING_EFFORT);
+  await $.env.set('ENABLE_SMART_ROUTER_PROMPT_ROUTE', env.ENABLE_SMART_ROUTER_PROMPT_ROUTE);
   await $.env.set('ROUTER_POLICIES_VERSION', env.ROUTER_POLICIES_VERSION);
   // `CLAUDE_CODE_EXTRA_BODY` is never written here: the guard denies that variable to the user
   // tier, and ug's managed recipe mod owns it at the policy tier instead.
@@ -538,6 +541,7 @@ async function setRouting(
     ENABLE_SMART_ROUTER_AUTO_MODE: original('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: enabled ? original('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI') : '0',
     ENABLE_SMART_ROUTING_EFFORT: enabled ? original('ENABLE_SMART_ROUTING_EFFORT') : '0',
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE: enabled ? original('ENABLE_SMART_ROUTER_PROMPT_ROUTE') : '0',
     // The preset-scoped policy version is preserved across toggles, never cleared.
     ROUTER_POLICIES_VERSION: original('ROUTER_POLICIES_VERSION'),
   };
@@ -749,6 +753,26 @@ function scheduleAutoFallback($: EngineInterface, auto: AutoPicker, state: Routi
       $.ui.toast(`Could not leave Auto: ${String(error)}. Select a model in /model.`);
     }
   });
+}
+
+// The stream router takes the few calls it needs. Claude's mod validator lets `$`
+// pass only into functions declared in this file, so this io is declared here and
+// must stay in sync with subagent-routing's `routeIo`.
+export function streamRouteIo($: any) {
+  return {
+    session: {id: () => $.session.id(), model: () => $.session.model()},
+    settings: {read: () => $.settings.read()},
+    readTask: () => readSessionUserTask({
+      sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
+    }),
+    routingEnabled: async () => isRoutingEnabled({
+      ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
+      ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
+    }),
+    process: {run: (command: readonly string[], init: {stdin: string; timeoutMs: number}) => $.process.run(command, init)},
+    clock: {now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick)},
+    ui: {invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text)},
+  };
 }
 
 export function register(on: On, options: PluginOptions): void {
@@ -1023,13 +1047,8 @@ export function register(on: On, options: PluginOptions): void {
     const model = routedModels.model(e.agentId)
       ?? (auto && !e.agentId && await autoSelected($, auto) ? await mainModel($, auto) : undefined)
       ?? (auto ? autoTarget(auto, e.model) : undefined);
-    // The stream router takes the few calls it needs, as the validator follows `$` no further.
     const routing = {
-      session: {id: () => $.session.id(), model: () => $.session.model()},
-      settings: {read: () => $.settings.read()},
-      readTask: () => readSessionUserTask({
-        sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: path => $.fs.read(path),
-      }),
+      ...streamRouteIo($),
       reviewableSpawn: async () => {
         try {
           return canReviewRewrittenSpawn({
@@ -1050,13 +1069,6 @@ export function register(on: On, options: PluginOptions): void {
           return hasReviewGate(original.decision, rewritten.decision);
         } catch { return false; }
       },
-      routingEnabled: async () => isRoutingEnabled({
-        ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
-        ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
-      }),
-      process: {run: (command: readonly string[], init: {stdin: string; timeoutMs: number}) => $.process.run(command, init)},
-      clock: {now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick)},
-      ui: {invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text)},
     };
     return yield* routeAgentStream(routing, e, trackedStep(model ? {...e, model} : e));
   });

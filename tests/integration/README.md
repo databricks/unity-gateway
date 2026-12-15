@@ -32,9 +32,11 @@ HTTP across shared relay, OTLP, and gateway-auth handlers. Node fetch's lone mod
 accepted only for inference; other browser markers remain rejected. No live agent or
 Desktop validation is claimed.
 
-Component-only startup wait assertions are in [test_metrics.py](../test_metrics.py) and [test_interactive_picker.py](../test_interactive_picker.py).
+Component-only startup wait assertions are in [test_metrics.py](../test_metrics.py) and
+[test_interactive_picker.py](../test_interactive_picker.py). The metrics checks simulate terminal
+sudo with and without a password; they do not exercise a live sudo policy.
 
-Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
+Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. The shared product-selector fixture also isolates direct preset writes to the prompt-route flag in Codex launch tests. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
 the saved Claude policy enables plugin generation and routing without an enable command;
@@ -838,6 +840,11 @@ both Claude and Codex. Two parameterized tests run all six
 context in inference input, and a completed explicitly requested native subagent, and a
 Claude-only one checking the status band and hint row at launch and across off/on toggles.
 This is not automatic orchestrator-delegation coverage. No workspace configuration is modified.
+The named-model bypass case requests Claude's native `sonnet` alias and Codex's offered
+`system.ai.gpt-6-luna` ID: Codex does not accept the family shorthand `luna` on `spawn_agent`.
+Both still require completed child and parent turns, served inference on the named model, and
+no route-selection request. Offline completion checks cover the full Codex ID, missing or
+wrong-model children, and incomplete parent turns; they do not prove live spawning.
 The `subagent_orch_v2` selector is covered offline only as an alias of the V1 flag set; it has
 no live run in this CUJ.
 CUJ4 matches both Codex 0.154.0's top-level tools and 0.162.1's Responses Lite
@@ -2294,7 +2301,7 @@ It uploads `integration-headless-windows-claude` evidence and is part of the
 required gate. Codex's Windows CI
 journey is deferred while the npm proxy rejects its package metadata; the runner
 still supports explicitly selecting it once the requested package is available.
-Desktop model-service subscription relay has component coverage for the login service and
+Desktop model-service subscription relay has component coverage for the background service and
 credential selection. The macOS and Windows GUI inference jobs do not configure a subscription
 relay. There is no live Desktop GUI relay journey.
 
@@ -3087,6 +3094,11 @@ Configure loading indicators: skill download component coverage verifies the sha
 starts before bundle requests and reports completed/total downloads. MCP and skill
 reconciliation behavior retains existing component coverage; terminal appearance is not an E2E claim.
 
+## Cloud Sandbox launcher
+
+`ug cloud` component coverage lives in [tests/README.md](../README.md#cloud-sandbox-launcher).
+The opt-in live driver `tests/cloud_live.py` creates billable Sandboxes and is not part of this suite.
+
 GitHub Copilot seat relay journeys carry the `copilot_seat` marker and run in their own non-blocking
 lane. They need `main.ucode.ci_e2e_copilot_seat_relay_mps`, a Model Provider Service that relays
 Copilot seats and must exist on the e2e workspace (override it with `--copilot-seat-provider`), and
@@ -3139,6 +3151,8 @@ Overflow preserves complete totals only when all lost events were disabled.
 Positive cache writes with no served model suppress earlier savings.
 Component cases also cover a shared startup price-refresh timeout so slow custom
 metadata leaves time to fetch hosted rates. They make no live network requests.
+Cache-copy and prompt-route component cases preserve retryable custom-price invalidations
+across launches during a rates outage; live cache invalidation is not covered here.
 Numeric UC namespaces retain distinct prices and costs in component tests, which also
 reject older ambiguous price caches. Deferred child errors preserve the routing state
 when received: disabled errors leave prior totals intact; enabled or unknown errors suppress them.

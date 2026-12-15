@@ -420,6 +420,55 @@ def test_rates_failure_preserves_custom_prices_only_for_verified_billing(
     }
 
 
+def test_prompt_route_refresh_invalidates_persistent_custom_prices(tmp_path, monkeypatch):
+    """A changed billing model stays unpriced on later launches during a rates outage."""
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
+    monkeypatch.setattr(v2, "_prompt_route_launch", lambda _agent: True)
+    custom = "team.models.worker"
+    old_price = ModelPrice(input=Decimal(1), billing_model=f"system.ai.{CHEAP}")
+    hosted_price = ModelPrice(input=Decimal(10))
+    persistent = price_cache_path(v2.APP_DIR / "price-cache", WORKSPACE)
+    write_price_cache(persistent, {custom: old_price, MAIN: hosted_price})
+    previous_hosted = pricing.read_price_cache_with_expiry(persistent)[MAIN]
+    services = [custom, f"system.ai.{MAIN}"]
+    cache = tmp_path / "launch" / "prices.json"
+    plan = v2._prepare_launch_price_refresh("codex", WORKSPACE, services, cache)
+    assert read_price_cache(cache)[custom] == old_price
+    monkeypatch.setattr(
+        v2,
+        "get_model_service",
+        lambda *_args, **_kwargs: (
+            {
+                "config": {
+                    "routing": {
+                        "destinations": [{"pay_per_token_config": {"model": f"system.ai.{MAIN}"}}]
+                    }
+                }
+            },
+            None,
+        ),
+    )
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_args, **_kwargs: ([], "HTTP 503"))
+
+    v2._start_savings_price_refresh(
+        WORKSPACE,
+        "existing-token",
+        services,
+        cache,
+        join_timeout=5,
+        persistent_cache=plan.persistent_cache,
+    )
+
+    assert v2._refresh_failed_recently(persistent)
+    assert pricing.read_price_cache_with_expiry(persistent) == {MAIN: previous_hosted}
+    assert custom not in pricing.read_price_cache_keys(persistent)
+    next_cache = tmp_path / "next-launch" / "prices.json"
+    next_plan = v2._prepare_launch_price_refresh("codex", WORKSPACE, services, next_cache)
+    assert next_plan.join_timeout is None
+    assert read_price_cache(next_cache) == {MAIN: hosted_price}
+    assert custom not in pricing.read_price_cache_keys(next_cache)
+
+
 @pytest.mark.parametrize(
     ("model", "billing_model"),
     [

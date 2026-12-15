@@ -122,6 +122,7 @@ class TestConfigure:
                     "api": "anthropic",
                     "maxInputTokens": 872_000,
                     "maxOutputTokens": 128_000,
+                    "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
                 },
                 {
                     "id": "system.ai.gpt-6-luna",
@@ -130,6 +131,7 @@ class TestConfigure:
                     "api": "responses",
                     "maxInputTokens": 794_000,
                     "maxOutputTokens": 128_000,
+                    "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
                 },
             ],
         }
@@ -207,6 +209,7 @@ class TestConfigure:
                 "api": "anthropic",
                 "maxInputTokens": 872_000,
                 "maxOutputTokens": 128_000,
+                "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
             },
             {
                 "id": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
@@ -242,7 +245,13 @@ class TestConfigure:
         assert vscode.configure(STATE, provider="main.default.openai")
 
         assert code.config["models"] == [
-            {"id": "gpt-5.5", "name": "gpt-5.5", "family": "gpt-5.5", "api": "responses"},
+            {
+                "id": "gpt-5.5",
+                "name": "gpt-5.5",
+                "family": "gpt-5.5",
+                "api": "responses",
+                "reasoningEfforts": ["none", "low", "medium", "high", "xhigh"],
+            },
             {"id": "gpt-4.1", "name": "gpt-4.1", "family": "gpt-4.1", "api": "completions"},
         ]
 
@@ -300,6 +309,7 @@ class TestConfigure:
                 "api": "anthropic",
                 "maxInputTokens": 136_000,
                 "maxOutputTokens": 64_000,
+                "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
             },
             {
                 "id": "main.models.team-assistant",
@@ -1411,6 +1421,24 @@ def test_configuring_copilot_alone_sets_up_vscode_only_from_configure(monkeypatc
     agents_mod.configure_single_tool("copilot", dict(STATE), with_vscode=True)
 
     assert configured == [{"provider": None, "location": None}]
+
+
+def test_a_launch_that_configures_copilot_sets_up_the_seat_relay(monkeypatch):
+    from ucode import copilot_seat_relay
+    from ucode.agents import copilot
+
+    configured = _stub_copilot_setup(monkeypatch)
+    relays = []
+    monkeypatch.setattr(copilot, "uses_seat_relay", lambda state, provider: True)
+    monkeypatch.setattr(
+        copilot_seat_relay, "configure", lambda state, provider: relays.append(provider)
+    )
+
+    # The first-run auto-configure of `ug copilot`, which leaves VS Code alone.
+    agents_mod.configure_single_tool("copilot", dict(STATE), provider="main.ai.copilot_seats")
+
+    assert relays == ["main.ai.copilot_seats"]
+    assert configured == []
 
 
 @pytest.mark.parametrize("skip", ["no_vscode", "dry_run"])

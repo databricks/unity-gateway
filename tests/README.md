@@ -25,7 +25,7 @@ container images install tools separately. Workflow contracts check pins, setup 
 Windows PATH and cache gates. Recovery workflow contracts also check planner outputs,
 matrices, and empty Cowork lanes; native runner behavior still requires CI.
 
-The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. Standalone live suites using `--confcutdir` do not load the root plugin.
+The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. The shared product-selector fixture isolates the prompt-route flag, including direct preset writes during Codex launch tests. Standalone live suites using `--confcutdir` do not load the root plugin.
 
 `native_claude/mod_tests/background-wait.test.ts` covers the headless wait, native-limit precedence, authenticated inspection bounds, nested work, lookup failures and cleanup.
 The savings tests cover complete accounting when an inspection step is stopped before inference.
@@ -562,6 +562,13 @@ Native Claude registration component checks distinguish the Agent model enum fro
 Smart Router catalog, preserve the host description in routing-only mode, append the same
 receipt-based guidance after orchestrator instructions and Usage notes, and leave the
 description unchanged when routing is off.
+Python component tests gate the routed level against the selected model's levels
+and cover both router opt-in states. Native component tests cover the routed level
+the mod applies: the proven levels only, inherited-effort replacement including an
+omitted subagent_type and GPT targets, an explicit call effort winning, a record
+without effort leaving the spawn untouched, and a fallback launch model or missing
+parent keeping the spawn's own effort.
+These tests use controlled router responses, not live model requests.
 Native routing components check the streamed parent reply on both sides of the fallback
 gate: with Claude's local auto-mode fallback check on, parallel Agent calls are routed once
 and only their `description` becomes `<animal> · <model> · <task>` while other arguments,
@@ -1779,11 +1786,11 @@ external discovery and the Claude CLI; they do not establish live search coverag
 including blank/non-string names, whitespace normalization, and an entirely invalid list.
 
 `test_metrics.py` covers interactive prompt labels on nested configuration/dependency timings
-and startup handoff/finish, non-interactive input, terminal/nonterminal sudo, and unmarked
-root/dry-run sudo paths. `test_interactive_picker.py` drives the real Questionary checkbox
-with space/Enter input and checks startup/configuration wait labels, nonterminal input,
-and unmarked construction/skipped questions. These component checks do not verify live
-telemetry uploads.
+and startup handoff/finish, non-interactive input, terminal sudo with and without a password,
+and unmarked nonterminal, root, and dry-run sudo paths. `test_interactive_picker.py` drives the
+real Questionary checkbox with space/Enter input and checks startup/configuration wait labels,
+nonterminal input, and unmarked construction/skipped questions. These component checks do not
+verify live telemetry uploads.
 
 `test_agent_claude.py`, `test_agent_codex.py`, and `test_managed_files.py` cover headless repair of
 conflicting managed settings, compatible/absent no-ops, policy and backup preservation, denied
@@ -3122,6 +3129,9 @@ Bounded refreshes share one timeout allowance across custom-service metadata and
 rates; metadata that times out within its allowance leaves time for hosted prices.
 Trickling metadata and rates can outlast their socket timeouts; a separate launch bound
 keeps the app-server wait bounded. Failed lookups and rate requests remain retryable.
+Cache-copy and prompt-route launch tests verify that a changed custom billing model
+invalidates its persistent price during a rates outage. Older cache copies cannot restore
+that price, and later successful refreshes can replace the retryable invalidation.
 Early child events retain their original baseline, event time and
 controls until native parentage and the hook receipt arrive, including errors while
 routing is enabled, disabled or unknown. Cases cover nested model
@@ -3318,3 +3328,19 @@ failures remain fatal. PAT tests cover safe phase diagnostics, the parent timeou
 DNS-only creation retries; quarantine/workflow contracts distinguish unavailable lists from
 valid empty lists and bound independent cleanup steps. These Linux component checks do not
 establish native macOS recovery or identify the observed PAT timeout's network cause.
+
+## Cloud Sandbox launcher
+
+`tests/test_cloud.py` is component coverage for `ug cloud` and does not establish live inference.
+It drives a fake Databricks CLI, OpenSSH argv and remote ug in-process. The transport test
+simulates OpenSSH joining argv with spaces and runs the remote command through a shell, so quoting
+of prompts with spaces, quotes, `$` and newlines is checked by behavior. Covered: lifecycle (headless
+Sandboxes created by a run are deleted on success, failure, Ctrl-C and SIGTERM/SIGHUP; reused
+Sandboxes are never deleted; interactive setup failures before handoff delete only what the run
+created); create timeouts reconciled by unique name; quota and redacted create errors; the Databricks
+CLI version gate; SSH settings from `ssh -G` (ProxyCommand, host-key alias and strict checking kept,
+host-key changes explained); remote auth repair limited to unconfigured Sandboxes; quiet remote
+startup and the compatibility path for older images; resume scope and pointers (forks do not
+overwrite them); normalized workspace comparisons in saved state and hints; and the option boundary
+around `--` and nested-launch flags. `tests/cloud_live.py` is the opt-in live driver. It is not run
+by the unit suite.

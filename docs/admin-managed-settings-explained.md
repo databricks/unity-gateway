@@ -72,10 +72,11 @@ anything a launch passes with `-c`, so the per-launch routing headers travel in 
 variables that the provider names in `env_http_headers`. The lock first appears in Codex 0.156.0.
 
 `/etc/codex/managed_config.toml` would also work, but Codex calls it legacy, and its values outrank
-the settings that `ug codex` passes per launch. So the run writes it only for a static model list:
-there it names the model catalog `/etc/codex/ug-model-catalog.json`, the one setting that must
-outrank the developer's, because `requirements.toml` can't name a catalog. `ug codex` passes the
-same list per launch, so the catalog changes nothing for it.
+every user's own settings and per-launch `-c` flags. So the run never writes `managed_config.toml`
+(and removes any legacy copy an earlier Unity Gateway wrote): for a static model list, it writes
+`ug-model-catalog.json` beside the system `config.toml` and names it there as an overridable machine
+default. Developers can still override `model_catalog_json` in `~/.codex/config.toml` or via
+`-c model_catalog_json=...`.
 
 ## Unpublishing leaves the files in place
 

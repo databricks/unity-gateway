@@ -356,7 +356,9 @@ CLAUDE_BLANKED_CREDENTIAL_PATHS = [["env", key] for key in CLAUDE_BLANKED_CREDEN
 CLAUDE_BLANKED_PROVIDER_ENV_KEYS = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")
 CLAUDE_BLANKED_ENV_KEYS = CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS + CLAUDE_BLANKED_PROVIDER_ENV_KEYS
 CLAUDE_BLANKED_ENV_PATHS = [["env", key] for key in CLAUDE_BLANKED_ENV_KEYS]
-CLAUDE_MANAGED_PICKER_KEYS = ("availableModels", "enforceAvailableModels", "modelPicker")
+CLAUDE_MANAGED_PICKER_KEYS = ("modelPicker",)
+_LEGACY_ALLOW_LIST_KEYS = ("availableModels", "enforceAvailableModels")
+_LEGACY_ALLOW_LIST_PATHS = [[key] for key in _LEGACY_ALLOW_LIST_KEYS]
 CLAUDE_PERMISSIONS_DENY_PATH = ["permissions", "deny"]
 CLAUDE_ALLOWED_MCP_SERVERS_KEY = "allowedMcpServers"
 # The managed config's harness-native settings (resolved from the manifest), and the leaves last
@@ -911,10 +913,8 @@ def render_overlay(
         overlay["permissions"] = {"deny": ["WebSearch"]}
         keys.append(["permissions", "deny"])
 
-    # A relayed launch from a static list (no provider) still owes the admin's allow-list.
+    # A relayed launch from a static list (no provider) still owes the admin's model list.
     if static_models and not provider and not parent_schema:
-        overlay["availableModels"] = list(static_models)
-        overlay["enforceAvailableModels"] = True
         overlay["modelPicker"] = {
             "replaceBuiltInOptions": True,
             "options": [
@@ -2017,7 +2017,7 @@ def write_tool_config(
     # written by this launch, and remove only previously owned picker keys that no longer apply.
     stale_picker_keys = [
         key
-        for key in CLAUDE_MANAGED_PICKER_KEYS
+        for key in (*CLAUDE_MANAGED_PICKER_KEYS, *_LEGACY_ALLOW_LIST_KEYS)
         if [key] in previous_keys and key not in overlay and (provider or parent_schema)
     ]
     # ug owns the OTLP trace keys (and drops an admin's OTEL passthrough) only while it writes
@@ -2036,6 +2036,8 @@ def write_tool_config(
     ):
         if path not in managed_file_keys:
             managed_file_keys.append(path)
+
+    removed_legacy_allow_list: list[str] = []
 
     # V2 installs routing hooks in a transient per-launch settings file. Persistent settings must
     # contain no ucode routing hooks; surgically strip legacy ones while preserving user hooks.
@@ -2082,7 +2084,15 @@ def write_tool_config(
                     managed_overlay.get("claude_models") or state.get("claude_models") or {}
                 )
 
-            enforced_models = overlay_for_merge.get("availableModels")
+            static_models = state.get("claude_static_models")
+            enforced_models = (
+                list(static_models)
+                if isinstance(static_models, list)
+                and static_models
+                and not provider
+                and not parent_schema
+                else None
+            )
             last_applied_env = {}
             if (
                 managed_settings_snapshots is not None
@@ -2164,23 +2174,35 @@ def write_tool_config(
             if written is None:
                 written = _presumed_ug_trace_leaves(merged, state["workspace"])
             merged = withdraw_ug_written_paths(merged, managed_settings_snapshots, written)
-        if not any(key in overlay_for_merge for key in CLAUDE_MANAGED_PICKER_KEYS):
-            if managed_settings_snapshots is None:
+        if managed_settings_snapshots is None:
+            for key in _LEGACY_ALLOW_LIST_KEYS:
+                merged.pop(key, None)
+            if not any(key in overlay_for_merge for key in CLAUDE_MANAGED_PICKER_KEYS):
                 for key in CLAUDE_MANAGED_PICKER_KEYS:
                     merged.pop(key, None)
-            else:
+        else:
+            ug_picker = managed_settings_snapshots.ug_picker or {}
+            baseline = managed_settings_snapshots.original_before_ug or {}
+            if not any(key in overlay_for_merge for key in CLAUDE_MANAGED_PICKER_KEYS):
                 # Revert only the picker ug recorded writing, and only while it is untouched as a
                 # unit; last-applied snapshots also hold foreign pickers ug merely preserved.
-                ug_picker = managed_settings_snapshots.ug_picker or {}
                 if ug_picker and all(merged.get(key) == ug_picker[key] for key in ug_picker):
-                    baseline = managed_settings_snapshots.original_before_ug or {}
-                    for key in ug_picker:
-                        if key in baseline:
-                            merged[key] = baseline[key]
-                        else:
-                            merged.pop(key, None)
+                    _restore_ug_picker_keys(merged, baseline, ug_picker)
                 elif not ug_picker:
                     _warn_unrecorded_allow_list(merged, managed_settings_snapshots)
+            elif ug_picker:
+                # Withdraw stale allow-list keys written by an older ug as a single unit while
+                # keeping any baseline, hand-edited policy, or admin-authored values intact.
+                legacy_recorded = [key for key in _LEGACY_ALLOW_LIST_KEYS if key in ug_picker]
+                if legacy_recorded and all(
+                    merged.get(key) == ug_picker[key] for key in legacy_recorded
+                ):
+                    _restore_ug_picker_keys(merged, baseline, legacy_recorded)
+                    removed_legacy_allow_list[:] = [
+                        key for key in legacy_recorded if key not in baseline
+                    ]
+            else:
+                _warn_unrecorded_allow_list(merged, managed_settings_snapshots)
         sync_smart_routing_hooks(merged, state, enabled=False)
         if _explicit_configure and not auto_configuration_enabled(managed_manifest):
             from ucode.agents.claude_auto import remove_auto_configuration
@@ -2214,7 +2236,9 @@ def write_tool_config(
             *(
                 path
                 for path in managed_file_keys
-                if path[0] != "hooks" and path != CLAUDE_PERMISSIONS_DENY_PATH
+                if path[0] != "hooks"
+                and path != CLAUDE_PERMISSIONS_DENY_PATH
+                and path not in _LEGACY_ALLOW_LIST_PATHS
             ),
             *(
                 [[key] for key in CLAUDE_MANAGED_PICKER_KEYS]
@@ -2242,7 +2266,7 @@ def write_tool_config(
         and explicit_managed_writes()
         and "WebSearch" not in passthrough.items_at(CLAUDE_PERMISSIONS_DENY_PATH)
     )
-    _reconcile_managed_settings(
+    managed_persisted = _reconcile_managed_settings(
         state,
         lambda base: _allow_ug_mcp_servers(
             apply_settings_passthrough(
@@ -2303,6 +2327,15 @@ def write_tool_config(
             is True
         ),
     )
+    removed_unreplaced = [
+        key for key in removed_legacy_allow_list if [key] not in passthrough.paths
+    ]
+    if managed_persisted and removed_unreplaced:
+        print_note(
+            f"Removed Unity Gateway's default {'/'.join(removed_unreplaced)} restriction; "
+            "set them in agent_native_config.claude_code.managed_settings if you "
+            "want strict allow-list enforcement."
+        )
 
     web_search_profile = state_cli_profile(state)
     # Ownership describes the installed registration, even when no search model is available.
@@ -2784,6 +2817,14 @@ def _warn_if_settings_disable_smart_routing(
         )
 
 
+def _restore_ug_picker_keys(merged: dict, baseline: dict, keys: Iterable[str]) -> None:
+    for key in keys:
+        if key in baseline:
+            merged[key] = baseline[key]
+        else:
+            merged.pop(key, None)
+
+
 def _warn_unrecorded_allow_list(merged: dict, snapshots: ManagedFileSnapshots) -> None:
     """Flag an enforced model allow-list ug may have written before it recorded its pickers.
 
@@ -2810,23 +2851,24 @@ def _reconcile_managed_settings(
     auto_picker: bool = False,
     managed_auto_catalog: bool = False,
     tracing_paths: Sequence[list[str]] = (),
-) -> None:
+) -> bool:
     """Reconcile Claude Code's OS-managed settings so a bare ``claude`` uses the gateway.
 
     The managed file is root-owned and the highest-precedence scope, so every normal Claude
     configuration mirrors ucode's settings there. The same compose operation that produced the
     private file is applied to the existing managed file, preserving unrelated IT-authored keys.
 
-    `ug configure` updates gateway-owned fields in this file. It writes the picker
-    (`availableModels`/`modelPicker`) for a static managed list and removes the picker keys it
-    previously wrote when it no longer manages one, leaving an administrator's own picker untouched.
+    `ug configure` updates gateway-owned fields in this file. It writes the picker (`modelPicker`)
+    for a static managed list and removes the picker keys it previously wrote when it no longer
+    manages one, leaving an administrator's own picker untouched.
 
     Relayed launches are skipped: they depend on a per-session loopback refresh proxy that only runs
-    during `ucode claude`, so a bare `claude` could not reach the gateway anyway.
+    during `ucode claude`, so a bare `claude` could not reach the gateway anyway. Returns True when
+    the managed file was created or updated.
     """
     if managed_settings_skipped():
         # Opted out: trust whatever OS-managed file exists and leave it untouched.
-        return
+        return False
     path = _managed_settings_path()
     if path is None and machine_wide_only():
         raise RuntimeError(
@@ -2838,7 +2880,7 @@ def _reconcile_managed_settings(
             "Machine-wide Claude settings aren't supported on this platform; skipped the managed "
             "settings."
         )
-        return
+        return False
     if path.is_symlink():
         raise RuntimeError(
             f"Refusing to use Claude Code managed settings through symlink {path}. Replace it "
@@ -2854,7 +2896,7 @@ def _reconcile_managed_settings(
                 "created them, run `ug revert` first."
             )
         mark_managed_file_verified(state, "claude", path, scope="relay-compatible")
-        return
+        return False
 
     current_text = read_managed_file(path)
     try:
@@ -2946,9 +2988,9 @@ def _reconcile_managed_settings(
                 )
             except ManagedFileWriteUnavailable as exc:
                 print_warning(str(exc))
-        return
+        return False
     try:
-        reconcile_managed_file(
+        outcome = reconcile_managed_file(
             path,
             _dump_managed_settings(desired_settings),
             tool="claude",
@@ -2965,7 +3007,7 @@ def _reconcile_managed_settings(
             f"local settings at {CLAUDE_SETTINGS_PATH}."
         )
         mark_managed_file_verified(state, "claude", path, scope="local-compatible")
-        return
+        return False
     mark_managed_file_verified(state, "claude", path)
     record_ug_picker("claude", {key: desired_settings[key] for key in picker_keys})
     record_ug_tracing(
@@ -2977,6 +3019,7 @@ def _reconcile_managed_settings(
         ],
     )
     record_settings_passthrough("claude", passthrough_leaves or [])
+    return outcome in ("created", "written") and not is_dry_run()
 
 
 def _preserve_permission_denies(

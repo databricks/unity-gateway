@@ -222,6 +222,21 @@ class TestCopilotAppCheck:
             "plugin installed, models registered (app 1.6.2), Copilot runtime 1.0.119-3"
         )
 
+    def test_the_managed_inference_url_says_it_is_machine_wide(self):
+        from ucode.agents.desktop import copilot_inference_url
+        from ucode.agents.desktop.setup import CopilotAppStatus
+
+        check = self._check(
+            CopilotAppStatus(
+                "plugin installed, models through copilot-seats (copilotInferenceUrl)",
+                notes=(copilot_inference_url.MACHINE_WIDE_NOTE,),
+            )
+        )
+
+        assert check.status == "ok"
+        assert check.detail.endswith(copilot_inference_url.MACHINE_WIDE_NOTE)
+        assert "every user of this machine" in check.detail
+
     def test_a_refusal_warns_with_its_reason(self):
         from ucode.agents.desktop.setup import CopilotAppStatus
 

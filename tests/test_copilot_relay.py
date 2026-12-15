@@ -558,12 +558,13 @@ class TestDirectCalls:
         assert DATABRICKS_TOKEN not in json.dumps(sent["headers"])
         assert direct == [(method, path.split("?", 1)[0])]
 
-    def test_github_mcp_goes_direct_without_the_secret(self, gateway, github):
+    def test_github_mcp_goes_direct_below_its_own_path(self, gateway, github):
         with _relay(gateway, github) as (http, _port, direct):
-            resp = http.post("/mcp/readonly", headers=_auth(), content=b"{}")
+            resp = http.post(f"/{SECRET}/github-mcp/readonly", headers=_auth(), content=b"{}")
 
         assert resp.status_code == 200
         assert [r["path"] for r in github.requests] == ["/mcp/readonly"]
+        assert not [name for name in github.requests[0]["names"] if "databricks" in name]
         assert gateway.requests == []
         assert direct == [("POST", "/mcp/readonly")]
 
@@ -605,6 +606,7 @@ class TestGate:
             f"/{SECRET}%2fchat/completions",
             f"/{SECRET}/chat%5ccompletions",
             f"/{SECRET}/%63hat/completions",
+            "/mcp/readonly",
             "/mcp/readonly/extra",
         ],
     )

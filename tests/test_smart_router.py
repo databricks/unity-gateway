@@ -731,16 +731,18 @@ def test_named_claude_completion_requires_child_handback_and_later_parent_answer
 
 
 def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
+    from tests.e2e_cuj.helpers.constants import CODEX_LUNA_MODEL
     from tests.e2e_cuj.test_cuj4_smart_routing import _named_codex_child_completion
 
-    prompt = "pls spawn a luna subagent to run 1+1"
+    requested_model = CODEX_LUNA_MODEL
+    prompt = f"pls spawn a {requested_model} subagent to run 1+1"
     assignment = "Compute 1+1 and return the result."
     parent = "parent.jsonl"
     child = "child.jsonl"
     parent_rows = [
         {"type": "session_meta", "payload": {"id": "parent", "source": "vscode"}},
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn1"}},
-        {"type": "turn_context", "payload": {"turn_id": "turn1", "model": "system.ai.gpt-6-luna"}},
+        {"type": "turn_context", "payload": {"turn_id": "turn1", "model": requested_model}},
         {
             "type": "response_item",
             "payload": {
@@ -759,7 +761,7 @@ def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
                     "kind": "started",
                     "agent_thread_id": "child1",
                     "agent_path": "/root/sum",
-                    "model": "system.ai.gpt-6-luna",
+                    "model": requested_model,
                 },
             },
         },
@@ -794,7 +796,7 @@ def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
         },
     ]
     sessions = {parent: parent_rows, child: child_rows}
-    assert _named_codex_child_completion(sessions, set(), prompt, "luna") is None
+    assert _named_codex_child_completion(sessions, set(), prompt, requested_model) is None
     parent_rows.append(
         {
             "type": "event_msg",
@@ -810,7 +812,7 @@ def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
             },
         }
     )
-    assert _named_codex_child_completion(sessions, set(), prompt, "luna") is None
+    assert _named_codex_child_completion(sessions, set(), prompt, requested_model) is None
     parent_rows.append(
         {
             "type": "event_msg",
@@ -821,10 +823,12 @@ def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
             },
         }
     )
-    assert _named_codex_child_completion(sessions, set(), prompt, "luna") == assignment
-    assert _named_codex_child_completion({parent: parent_rows}, set(), prompt, "luna") is None
+    assert _named_codex_child_completion(sessions, set(), prompt, requested_model) == assignment
+    assert (
+        _named_codex_child_completion({parent: parent_rows}, set(), prompt, requested_model) is None
+    )
     assert _named_codex_child_completion(sessions, set(), prompt, "opus") is None
-    assert _named_codex_child_completion(sessions, {parent}, prompt, "luna") is None
+    assert _named_codex_child_completion(sessions, {parent}, prompt, requested_model) is None
 
 
 @pytest.mark.parametrize("contents", ["{corrupt", None])
@@ -1160,9 +1164,12 @@ def test_core_parallel_owner_pin_arbitrates_model_and_effort(
     def select(*_args, **_kwargs):
         name = threading.current_thread().name
         barrier.wait(timeout=5)
+        first = name.endswith("_0")
         return routing.RoutingDecision(
-            model="model" if same_model else name,
-            reasoning_effort="high" if name.endswith("_0") else None,
+            # Real gateway slugs: the route record gates the effort against the
+            # selected model's levels, and a thread name is no model.
+            model="system.ai.claude-sonnet-5" if same_model or first else "system.ai.glm-5-3",
+            reasoning_effort="high" if first else None,
         ), None
 
     monkeypatch.setattr(v2, "request_claude_routing_decision", select)
@@ -1193,7 +1200,10 @@ def test_core_owner_effort_override_preserves_pin(monkeypatch, core_owner_case):
 
     def select(*_args, **_kwargs):
         calls.append(1)
-        return routing.RoutingDecision(model="model", reasoning_effort="high"), None
+        return (
+            routing.RoutingDecision(model="system.ai.claude-sonnet-5", reasoning_effort="high"),
+            None,
+        )
 
     monkeypatch.setattr(v2, "request_claude_routing_decision", select)
     explicit = {**payload, "tool_input": {**payload["tool_input"], "effort": "low"}}
