@@ -1287,6 +1287,7 @@ def run(
     # through restores every file, and the machine never mixes two runs' files.
     snapshot = _snapshot(actions)
     clean_claude_auto = not claude_agent.auto_configuration_enabled()
+    claude_cleanup_path: Path | None = None
     if clean_claude_auto:
         claude_path = claude_agent.managed_settings_path()
         if claude_path is not None and claude_path not in snapshot:
@@ -1298,6 +1299,7 @@ def run(
                 ) from exc
             if claude_text is not None:
                 snapshot[claude_path] = claude_text
+                claude_cleanup_path = claude_path
     try:
         _write_files(plans)
         if clean_claude_auto:
@@ -1305,6 +1307,12 @@ def run(
                 claude_agent.cleanup_auto_configuration()
             except RuntimeError as exc:
                 raise ManagedRunError(EXIT_WRITE, str(exc)) from exc
+            if (
+                claude_cleanup_path is not None
+                and claude_cleanup_path not in actions
+                and read_managed_file(claude_cleanup_path) != snapshot.get(claude_cleanup_path)
+            ):
+                actions[claude_cleanup_path] = REPLACE
         try:
             save_managed_state(key, raw, allow_sudo=True, sets_machine_workspace=True)
             reconcile_privileged_files({marker_path: marker_text}, display="Unity Gateway")

@@ -700,7 +700,13 @@ def _managed_prepend_plugins() -> list:
 
 def _managed_relayed_conflicts(path: Path) -> list[str]:
     """Return managed settings that would override Claude subscription relay auth."""
-    text = read_managed_file(path)
+    try:
+        text = read_managed_file(path)
+    except UnicodeError as exc:
+        raise RuntimeError(
+            f"Cannot safely inspect Claude Code managed settings at {path}: {exc}. Repair the "
+            "file or contact your administrator."
+        ) from exc
     if text is None:
         return []
     try:

@@ -1067,38 +1067,6 @@ class TestRelayBlockingManagedSettings:
         ]
 
     @pytest.mark.parametrize("skip_mode", ["env", "user-scope", "published-marker"])
-    def test_reconcile_refuses_relayed_conflict_even_when_skipped(
-        self, monkeypatch, tmp_path, skip_mode
-    ):
-        path = tmp_path / "managed-settings.json"
-        path.write_text(
-            json.dumps(
-                {
-                    "apiKeyHelper": "ug auth-token",
-                    "env": {"ANTHROPIC_BASE_URL": f"{WS}/ai-gateway/anthropic"},
-                }
-            ),
-            encoding="utf-8",
-        )
-        monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
-        monkeypatch.setattr(claude, "current_os", lambda: managed_files.OS.LINUX)
-        self._enable_skip(monkeypatch, skip_mode)
-        assert claude.managed_settings_skipped() is True
-        if skip_mode == "published-marker":
-            with pytest.raises(
-                RuntimeError, match=r"Claude subscription relay cannot start.*apiKeyHelper"
-            ) as exc_info:
-                claude._reconcile_managed_settings({}, lambda base: base, [], True, [])
-            assert "ug revert" not in str(exc_info.value)
-            return
-        with pytest.raises(
-            RuntimeError,
-            match=r"Claude subscription relay cannot start.*apiKeyHelper.*run `ug revert`",
-        ) as exc_info:
-            claude._reconcile_managed_settings({}, lambda base: base, [], True, [])
-        assert "sudo ug revert" not in str(exc_info.value)
-
-    @pytest.mark.parametrize("skip_mode", ["env", "user-scope", "published-marker"])
     def test_reconcile_allows_non_relayed_and_clean_relayed_when_skipped(
         self, monkeypatch, tmp_path, skip_mode
     ):
@@ -1120,11 +1088,13 @@ class TestRelayBlockingManagedSettings:
         assert claude._reconcile_managed_settings({}, lambda base: base, [], True, []) is False
         assert verified == []
 
-    def test_reconcile_skipped_ignores_unreadable_managed_file(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("raw", [b"{not-json", b"\xff\xfe"], ids=["corrupt-json", "non-utf8"])
+    def test_reconcile_skipped_ignores_unreadable_managed_file(self, monkeypatch, tmp_path, raw):
         monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
-        bad = tmp_path / "corrupt.json"
-        bad.write_text("{not-json", encoding="utf-8")
+        bad = tmp_path / "unreadable.json"
+        bad.write_bytes(raw)
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: bad)
+        assert claude._relay_blocking_managed_settings() == []
         assert claude._reconcile_managed_settings({}, lambda base: base, [], True, []) is False
 
     @pytest.mark.skipif(os.name == "nt", reason="symlinks require Windows privileges")

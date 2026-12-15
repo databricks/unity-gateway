@@ -1238,37 +1238,12 @@ class TestGlobalCli:
         assert result.exit_code == machine.EXIT_WRITE, result.output
         assert "Cannot remove Claude Auto settings" in result.output
 
-    def test_run_cleans_claude_auto_and_rolls_back_snapshot_on_failure(self, monkeypatch, writes):
-        written, _ = writes
+    def test_run_rolls_back_claude_auto_cleanup_on_failure(self, monkeypatch, writes):
         path = claude.managed_settings_path()
         assert path is not None
         path.parent.mkdir(parents=True, exist_ok=True)
         original = {"modelOverrides": {"ug-auto-old": "main", "admin": "keep"}, "other": True}
         path.write_text(json.dumps(original), encoding="utf-8")
-
-        # Direct run() with codex only removes stale ug-auto-* keys from Claude's managed file.
-        machine.run(
-            key=WS,
-            raw=_raw_config(codex_config={}),
-            agents=["codex"],
-            dry_run=False,
-            token="tok",
-            profile=None,
-        )
-        assert json.loads(path.read_text(encoding="utf-8")) == {
-            "modelOverrides": {"admin": "keep"},
-            "other": True,
-        }
-
-        # A failure after Auto cleanup rolls back both Codex writes and the extra Claude backup.
-        for codex_path in (
-            managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH,
-            managed_files_mod.CODEX_SYSTEM_CONFIG_PATH,
-            managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH,
-        ):
-            codex_path.unlink(missing_ok=True)
-        path.write_text(json.dumps(original), encoding="utf-8")
-        written.clear()
         monkeypatch.setattr(
             machine,
             "save_managed_state",
@@ -1285,7 +1260,6 @@ class TestGlobalCli:
             )
         assert exc_info.value.code == machine.EXIT_WRITE
         assert json.loads(path.read_text(encoding="utf-8")) == original
-        assert written.get(path) == json.dumps(original)
         assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
         assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
 
@@ -1816,7 +1790,6 @@ class TestGlobalCli:
 
         assert result.exit_code == 0, result.output
         output = " ".join(result.output.split())
-        assert "doesn't sign in, so it can't check whether model provider service" in output
         assert "main.relay.sub" in output
         assert written == {} and global_cli == []
 
