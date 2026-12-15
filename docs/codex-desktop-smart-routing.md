@@ -144,6 +144,18 @@ at most 100 session files with bounded tails and reports scan limits, historical
 and actual parent models. Catalog mode summaries and recent decisions remain available even when
 no parent matches. A marker does not prove inference completed, and no match does not prove no route.
 
+When delegation is confirmed but routing has no decision, use
+`scripts/diagnose_codex_desktop_hook_admission.py SESSION_ID` with the installed UG tool's
+Python. It uses the app's bundled native executable and the recorded parent workspace for one
+bounded `hooks/list` RPC. It reports only the owned handler's effective `enabled`, `trustStatus`,
+matcher, and discovery error/warning counts. No approval, configuration write, thread resume,
+or inference is requested. Native app-server startup may create its normal local logs/state.
+This is fresh native configuration discovery, not the running Desktop thread's loaded snapshot.
+An enabled but `untrusted` or `modified` handler is not admitted; saved approval hashes alone
+cannot establish admission. A trusted result still does not prove invocation or readable input.
+Native 0.177.4 does not persist `HookStarted` or `HookCompleted` events in rollouts, so missing
+rollout hook events cannot establish a dispatch bypass.
+
 This is the manual macOS procedure. The repository's macOS integration journey automates native
 handler approval, routed child completion, explicit-model bypass, and off fallback; this section
 adds the user-level controlled router-failure check.

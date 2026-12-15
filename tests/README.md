@@ -2813,6 +2813,9 @@ model, and HTTP-error fallbacks without decisions. Catalog cases verify code-mod
 preserving GPT v2/tool-mode metadata, upgrading an existing owned catalog without discovery, and
 leaving managed catalog collaboration settings unchanged. These cases do not establish live GPT
 v2 routing or native v2 preview rendering.
+Native hook-admission diagnostic cases preserve the native enabled/trust result and redact
+commands, unrelated hooks, source paths, hashes, and discovery message bodies. This covers report
+handling, not native nested code-mode dispatch or the running Desktop thread's admission state.
 Read-only diagnostic cases cover secret/prompt redaction, unchanged files and mtimes, native
 spawn/hook evidence, pre-file-mtime decisions, stale-thread rejection, exact custom GPT parents,
 managed code-mode exclusions, saved trust versus runtime guards, and malformed catalogs. They

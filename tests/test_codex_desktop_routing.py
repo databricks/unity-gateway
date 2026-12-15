@@ -36,6 +36,80 @@ def diagnostic_report(device, test_file, parent=PARENT):
     return runpy.run_path(str(script))["build_report"](test_file, parent, device.state)
 
 
+@pytest.mark.parametrize(
+    "enabled,trust", [(True, "untrusted"), (True, "trusted"), (False, "trusted")]
+)
+def test_native_admission_report_preserves_effective_status_and_redacts_commands(enabled, trust):
+    script = (
+        Path(__file__).resolve().parents[1] / "scripts" / "diagnose_codex_desktop_hook_admission.py"
+    )
+    report = runpy.run_path(str(script))["hook_report"]
+    command = "/private/python -m ucode.cli --secret-value"
+    native_result = {
+        "data": [
+            {
+                "cwd": "/private/workspace",
+                "warnings": ["private warning contents"],
+                "errors": [{"message": "private error contents"}],
+                "hooks": [
+                    {
+                        "handlerType": "command",
+                        "command": command,
+                        "eventName": "preToolUse",
+                        "matcher": "^spawn_agent$",
+                        "enabled": enabled,
+                        "trustStatus": trust,
+                        "isManaged": False,
+                        "sourcePath": "/private/hooks.json",
+                        "currentHash": "private-hash",
+                    },
+                    {
+                        "handlerType": "command",
+                        "command": "/foreign/command",
+                        "enabled": True,
+                        "trustStatus": "managed",
+                    },
+                ],
+            }
+        ]
+    }
+    result = report(native_result, command)
+    assert result["owned_handler_found"]
+    assert result["owned_handlers"] == [
+        {
+            "eventName": "preToolUse",
+            "matcher": "^spawn_agent$",
+            "enabled": enabled,
+            "trustStatus": trust,
+            "isManaged": False,
+        }
+    ]
+    assert result["discovery_warning_count"] == result["discovery_error_count"] == 1
+    assert "private" not in json.dumps(result)
+    assert "foreign" not in json.dumps(result)
+
+
+def test_native_admission_report_does_not_treat_other_hooks_as_owned():
+    script = (
+        Path(__file__).resolve().parents[1] / "scripts" / "diagnose_codex_desktop_hook_admission.py"
+    )
+    report = runpy.run_path(str(script))["hook_report"]
+    result = report(
+        {
+            "data": [
+                {
+                    "hooks": [
+                        {"handlerType": "mcpTool", "server": "private", "tool": "private"},
+                    ]
+                }
+            ]
+        },
+        "/expected/command",
+    )
+    assert not result["owned_handler_found"]
+    assert result["owned_handlers"] == []
+
+
 def test_read_only_diagnostic_reports_spawn_timing_and_redacts_content(device, routed):
     payload = transcript(device, version="v2")
     path = Path(payload["transcript_path"])
