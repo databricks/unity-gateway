@@ -577,7 +577,8 @@ main() {
         if command -v code >/dev/null 2>&1; then code --uninstall-extension databricks.unity-gateway || :; fi
         for path in "$HOME/.claude/settings.json" "$HOME/.claude/settings.local.json" "$HOME/.claude/skills" \
           "$HOME/.claude.json" "$HOME/Library/Application Support/Claude-3p" "$HOME/.codex/config.toml" \
-          "$HOME/.codex/skills" "$HOME/.copilot/mcp-config.json" "$HOME/.gemini/config/skills.json" \
+          "$HOME/.codex/skills" "$HOME/.copilot/mcp-config.json" "$HOME/.genie/config.toml" \
+          "$HOME/.gemini/config/skills.json" \
           "$HOME/.gemini/config/mcp_config.json" "$HOME/.cursor/mcp.json" "$HOME/.agents/skills" \
           "$HOME/.vscode/extensions/databricks.unity-gateway-"* "$HOME/.vscode-insiders/extensions/databricks.unity-gateway-"*; do
           [ ! -e "$path" ] && [ ! -L "$path" ] || rm -rf -- "$path"

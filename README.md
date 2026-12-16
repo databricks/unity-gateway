@@ -99,6 +99,11 @@ servers use UG's selected workspace, so check both selections when switching wor
 `ug --workspace … genie` is unsupported. `--global` skips Genie because its configuration
 is user-scoped. Use `ug genie -- --help` for its options.
 
+UG excludes `system.ai.genie_one_mcp` from Genie's managed MCP registrations to avoid
+duplicating Genie's native Genie One integration. Other agents still receive that service.
+Genie Code CLI v0.5.1 predates the native integration, so this setup does not provide
+Genie One to that version; use a Genie release with native Genie One support when available.
+
 When Claude Code or Codex is older than the minimum version `ug` supports, `ug`
 asks before upgrading it in place. Set `UG_AUTO_UPGRADE_AGENT=1` to upgrade
 without asking, for example from a launcher that manages the agent install.

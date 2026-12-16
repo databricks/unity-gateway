@@ -4,6 +4,10 @@
 independent workspace selection, configuration scopes, MCP and skill preservation, and
 revert. `test_e2e.py::TestGenieConfigureLaunch` exercises the CLI configure and
 launch journey with isolated configuration and simulated external dependencies.
+Genie component coverage also checks that managed Genie One is omitted only for Genie,
+other MCP services and clients are retained, reconfigure removes an old UG-owned copy,
+and global configure leaves user entries untouched. Native Genie One support depends on
+the Genie version and is not exercised by these component checks.
 
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
 then requires current-launch readiness before every actual test prompt. MCP tasks also

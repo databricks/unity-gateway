@@ -605,6 +605,9 @@ integration. Explicit `ug configure --agents genie` registers workspace MCP serv
 in Genie's user skills directory. Project downloads use `.agents/skills`. `--global` skips Genie.
 Genie selects its own workspace and models and may require onboarding or OAuth sign-in. UG cannot
 set or verify Genie's model workspace. MCP servers use UG's saved workspace.
+Managed MCP delivery excludes `system.ai.genie_one_mcp` for Genie only, leaving it to
+Genie's native integration. Older Genie versions without native support do not receive
+Genie One through managed setup. Reconfigure removes unchanged UG-owned duplicates.
 
 | Field | Behavior | Notes |
 |-------|----------|-------|

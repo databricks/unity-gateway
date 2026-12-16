@@ -192,6 +192,60 @@ def test_managed_mcp_configures_genie_without_binary(monkeypatch, genie_home):
     assert "workspace-data" in config["mcp_servers"]
 
 
+@pytest.mark.parametrize("scope", ["default", "user", "global"])
+@pytest.mark.parametrize("previously_registered", [False, True])
+def test_managed_genie_one_uses_native_genie_only(
+    monkeypatch, genie_home, scope, previously_registered
+):
+    from ucode import mcp
+
+    workspace = "https://example.databricks.com"
+    native_name = "system.ai.genie_one_mcp"
+    native_entry = native_name.replace(".", "-")
+    state = {"workspace": workspace, "profile": "work", "mcp_clients": ["genie", "cursor"]}
+    servers = mcp._named_mcp_server_entries(
+        [native_name, "system.ai.github", "main.team.genie_one_mcp"],
+        workspace,
+        ["genie", "cursor"],
+    )
+    if previously_registered:
+        state["managed_mcp_servers"] = servers
+        genie.write_user_mcp_servers({native_entry: {"command": "ug", "args": []}}, set())
+    original = genie.config_path().read_text() if genie.config_path().exists() else None
+    monkeypatch.setattr(mcp, "load_state", lambda: state)
+    monkeypatch.setattr(mcp, "save_state", lambda value: None)
+    monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["genie", "cursor"])
+    monkeypatch.setattr(
+        mcp, "setup_mcp_clients", lambda *args, **kwargs: (workspace, "work", ["genie", "cursor"])
+    )
+    monkeypatch.setattr(mcp, "_resolve_managed_mcp_servers", lambda *args: servers)
+    monkeypatch.setattr(mcp, "_managed_connection_login_requirements", lambda *args: {})
+    monkeypatch.setattr(mcp, "machine_wide_only", lambda: scope == "global")
+    # Observe the other client without requiring its native executable or user config.
+    cursor_entries = []
+    monkeypatch.setattr(
+        mcp.cursor,
+        "write_user_mcp_servers",
+        lambda add, remove: cursor_entries.append(add) or set(),
+    )
+
+    mcp.reconcile_managed_mcp_servers(
+        {"mcp_servers": {"sources": ["system.ai.*"]}}, {"genie", "cursor"}
+    )
+
+    if scope == "global":
+        assert (
+            genie.config_path().read_text() if genie.config_path().exists() else None
+        ) == original
+        assert not cursor_entries
+    else:
+        config = tomllib.loads(genie.config_path().read_text())
+        assert native_entry not in config["mcp_servers"]
+        assert "system-ai-github" in config["mcp_servers"]
+        assert "main-team-genie_one_mcp" in config["mcp_servers"]
+        assert native_entry in cursor_entries[0]
+
+
 def test_sync_keeps_foreign_skill_with_same_name(monkeypatch, tmp_path, genie_home):
     from ucode import config_io, skills_download, skills_state
     from ucode.skills_api import SkillRef

@@ -1518,6 +1518,17 @@ def reconcile_managed_mcp_servers(
         if not workspace:
             return []
         profile, clients, working = state.get("profile"), [], []
+    # Leave Genie One to Genie's native integration to avoid exposing its tools twice.
+    # Keep the previous set intact so reconfigure removes any UG-owned duplicate.
+    working = _servers_without_clients(
+        working,
+        {
+            (name, "genie")
+            for server in working
+            if server.get("url") == build_mcp_service_url(workspace, "system.ai.genie_one_mcp")
+            if (name := _server_name(server))
+        },
+    )
     delivery_key = state_workspace_key(state) or workspace
     use_pat = bool(state.get("use_pat"))
 
