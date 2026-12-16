@@ -90,3 +90,11 @@ def test_disabled_without_directory(tmp_path):
     result = run_plugin(tmp_path, "    time.sleep(0.6)\n", None)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not list(tmp_path.glob("**/hang-*.log"))
+
+
+def test_unusable_directory_leaves_the_test_running(tmp_path):
+    taken = tmp_path / "hang"
+    taken.write_text("", encoding="utf-8")
+    result = run_plugin(tmp_path, "    pass\n", taken)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 passed" in result.stdout

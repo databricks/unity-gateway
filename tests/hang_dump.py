@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+# None until opened; False when the directory is unusable.
 _log = None
 
 
@@ -27,9 +28,15 @@ def pytest_runtest_protocol(item, nextitem):
     global _log
     if _log is None:
         worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
-        Path(directory).mkdir(parents=True, exist_ok=True)
-        # faulthandler writes to the descriptor, so the file stays open for the session.
-        _log = open(Path(directory) / f"hang-{worker}-{os.getpid()}.log", "a", encoding="utf-8")
+        try:
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            # faulthandler writes to the descriptor, so the file stays open for the session.
+            _log = open(Path(directory) / f"hang-{worker}-{os.getpid()}.log", "a", encoding="utf-8")
+        except OSError:
+            # An unusable directory must not stop the tests it observes.
+            _log = False
+    if not _log:
+        return (yield)
     _log.write(f"{time.strftime('%H:%M:%S')} start {item.nodeid}\n")
     _log.flush()
     faulthandler.dump_traceback_later(
