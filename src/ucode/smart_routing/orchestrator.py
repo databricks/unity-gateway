@@ -1870,11 +1870,11 @@ def owner_task_digest(payload: dict) -> str | None:
         return None
 
 
-# The owner roles the delegate instructions name. A Codex spawn with no role, or the
-# native "default" role, is also the owner: the root often omits agent_type, and
+# The owner roles the delegate instructions name. A spawn with no role, or with the
+# agent's native default role, is also the owner: roots often omit the role, and
 # re-routing that spawn would undo the prompt-time pick.
 _OWNER_ROLES = ("worker", "reviewer")
-_CODEX_UNNAMED_ROLES = ("default",)
+_UNNAMED_ROLES = {AGENT_CLAUDE: ("general-purpose",), AGENT_CODEX: ("default",)}
 
 
 def _owner_spawn(payload: dict, agent: str) -> bool:
@@ -1886,10 +1886,8 @@ def _owner_spawn(payload: dict, agent: str) -> bool:
     """
     if payload.get("agent_id"):
         return False
-    roles = spawn_roles(payload)
-    if agent == AGENT_CODEX:
-        return all(role in _OWNER_ROLES + _CODEX_UNNAMED_ROLES for role in roles)
-    return bool(roles) and all(role in _OWNER_ROLES for role in roles)
+    owner_roles = _OWNER_ROLES + _UNNAMED_ROLES.get(agent, ())
+    return all(role in owner_roles for role in spawn_roles(payload))
 
 
 def pinned_pick(
