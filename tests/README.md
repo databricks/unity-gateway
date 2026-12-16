@@ -16,6 +16,8 @@ Component tests in `test_agent_claude.py` cover changing a UG-written provider o
 selecting subscription auth for static models under matching machine policy.
 `test_background_service.py` covers saved and explicit port conflicts, including
 reconfiguration when existing clients still use the reserved port.
+`test_gateway_proxy_integration.py` checks that the shared helper refreshes its
+Databricks token after a 401 while preserving Claude's subscription credentials on retry.
 
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
 then requires current-launch readiness before every actual test prompt. MCP tasks also
