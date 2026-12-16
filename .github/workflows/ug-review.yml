@@ -184,7 +184,7 @@ jobs:
           effort: medium
           review_concurrency: "2"
           review_task_timeout: "15"
-          max_tokens_budget: "600000"
+          max_tokens_budget: "12000000"
           sticky_summary: "false"
           incremental: "true"
           upload_artifacts: "false"

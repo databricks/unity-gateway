@@ -143,12 +143,16 @@ from ucode.managed_config import (
     managed_state_workspace,
     mdm_os_requested,
     normalize_managed_config,
+    policy_receipt,
+    receipt_revision,
     refresh_managed_config,
     request_managed_config_target,
     request_mdm_os,
     requested_managed_config_target,
     revert_machine_policy,
     save_requested_mdm_os,
+    stale_saved_workspace,
+    stale_selection_note,
 )
 from ucode.managed_files import (
     MANAGED_FILES_SUPPORTED_OSES,
@@ -183,6 +187,9 @@ from ucode.managed_resolve import (
     managed_unservable_models,
     recommended_agent,
     resolve_state,
+)
+from ucode.managed_resolve import (
+    reject_disabled_agent as _reject_disabled_agent,
 )
 from ucode.mcp import (
     CONFIG_WRITABLE_MCP_CLIENTS,
@@ -1287,18 +1294,11 @@ def _launch_workspace_state(workspace: str | None) -> dict:
     if requested and requested == state.get("workspace"):
         # The bare host of a multi-workspace host keeps its saved workspace.
         requested = saved
-    installed = managed_state_workspace()
-    stale = bool(
-        not requested
-        and saved
-        and installed
-        and normalize_workspace_url(saved) != normalize_workspace_url(installed)
-    )
+    switched = stale_saved_workspace(requested, saved)
+    stale = switched is not None
+    if switched and saved:
+        print_note(stale_selection_note(switched, saved))
     if stale:
-        print_note(
-            f"This machine is managed for {normalize_workspace_url(installed)}; switching your "
-            f"workspace from {saved}."
-        )
         saved = None
     # The flag wins over the saved selection; it is refused if it isn't the installed one.
     target = managed_launch_workspace(requested or saved)
@@ -3426,9 +3426,22 @@ def copilot_seat_runtime_cmd(
 
 @app.command("cowork-smart-routing")
 def cowork_smart_routing_cmd(
-    action: Annotated[str, typer.Argument(help="on, off, or status for the configured workspace.")],
+    ctx: typer.Context,
+    action: Annotated[
+        str | None, typer.Argument(help="on, off, or status for the configured workspace.")
+    ] = None,
 ) -> None:
-    """Enable or disable subagent Smart Routing in Claude Desktop Cowork."""
+    """Enable or disable subagent Smart Routing in Claude Desktop Cowork.
+
+    \b
+    Examples:
+      ug cowork-smart-routing on
+      ug cowork-smart-routing off
+      ug cowork-smart-routing status
+    """
+    if action is None:
+        typer.echo(ctx.get_help())
+        return
     from ucode.agents.desktop import cowork, cowork_routing
 
     if action not in {"on", "off", "status"}:
@@ -3983,9 +3996,15 @@ def smart_router_logs_cmd(
     as_markdown = output_format == "markdown"
     as_text = output_format in ("table", "markdown")
 
+    def write_output(text: str) -> None:
+        if harness == COWORK_HARNESS and as_markdown:
+            sys.stdout.buffer.write((text + "\n").encode("utf-8", errors="replace"))
+        else:
+            sys.stdout.write(text + "\n")
+
     def fail(message: str) -> typer.Exit:
         if as_text:
-            sys.stdout.write(f"error: {message}\n")
+            write_output(f"error: {message}")
         else:
             sys.stdout.write(json.dumps({"v": 1, "error": message}) + "\n")
         return typer.Exit(1)
@@ -4028,10 +4047,10 @@ def smart_router_logs_cmd(
             output = render(record, markdown=as_markdown)
         except (LookupError, ValueError) as exc:
             raise fail(str(exc)) from exc
-        sys.stdout.write(output + "\n")
+        write_output(output)
         return
     if as_text:
-        sys.stdout.write(session_log.render_table(records, markdown=as_markdown) + "\n")
+        write_output(session_log.render_table(records, markdown=as_markdown))
         return
     if decision is None:
         sys.stdout.write(
@@ -4122,6 +4141,7 @@ def claude_router_hook_cmd(
         output = first_prompt_hook_output(response)
         if output is not None:
             sys.stdout.write(json.dumps(output))
+        # An unanswered hold emits nothing; the orchestrator's own hook covers this event.
         return
     if event == "session-start":
         record_session_start(payload)
@@ -4554,23 +4574,6 @@ def _launches_self_managed(managed: dict | None, state: dict, tool: str) -> bool
     """True when ``tool`` runs outside a published managed config because the developer added it
     via ``ug agents add`` and the admin hasn't enabled it."""
     return managed is not None and _agent_management(managed, state, tool) is AgentManagement.SELF
-
-
-def _reject_disabled_agent(managed: dict | None, tool: str) -> None:
-    """Refuse to launch ``tool`` when the managed config enables other agents but not this one.
-
-    A soft default, not a restriction: the developer can opt out per agent with ``ug agents add``
-    (see :func:`_launches_self_managed`). Stopping by default keeps an unlisted agent from silently
-    running without the admin's models or provider. A config that names no agents blocks nothing.
-    """
-    enabled = managed_enabled_tools(managed or {})
-    if enabled and tool not in enabled:
-        names = ", ".join(TOOL_SPECS[name]["display"] for name in enabled)
-        raise RuntimeError(
-            f"Your workspace's managed config doesn't enable {TOOL_SPECS[tool]['display']}. "
-            f"Enabled: {names}. "
-            f"Run `ug agents add {tool}` to use it self-managed."
-        )
 
 
 def _reject_managed_launch_source_options(
@@ -5111,6 +5114,11 @@ def _launch_tool(
             raise RuntimeError("--model-location must be `<catalog>.<schema>`.")
         # Checked before discovery, which can take tens of seconds, so a blocked launch fails fast.
         _reject_disabled_agent(managed, tool)
+        # Taken before expansion, which adds per-run model lists that the Sandbox never sees.
+        # Without a workspace there is nothing to name in a receipt, and reading the key the
+        # fallback used would raise instead.
+        workspace_key_ = state_workspace_key(state)
+        applied_receipt = policy_receipt(workspace_key_, managed) if workspace_key_ else None
         if managed is not None:
             managed, _ = _expand_managed_model_sources(
                 managed, state, tool, fallbacks=get_managed_model_source_expansions(state, tool)
@@ -5281,6 +5289,13 @@ def _launch_tool(
             )
         elif not coding_agent_config_feature_disabled:
             print_important("No managed coding agent config found; using your own settings")
+        if applied_receipt is not None:
+            # A Sandbox launcher reads the receipt from the probe and prints its own match line,
+            # so quiet startup hides this one.
+            print_note(
+                f"Coding agent config: {applied_receipt['workspace']} "
+                f"{receipt_revision(applied_receipt)}"
+            )
         if family_defaults is not None:
             # Launch on the picker owner's models; the overlay keeps the cached ones in state.json.
             state.setdefault(MANAGED_OVERLAY_KEY, {}).setdefault(

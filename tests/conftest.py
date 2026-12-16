@@ -134,6 +134,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "ENABLE_PROMPT_CACHING_1H",
         "ENABLE_SMART_ROUTER_AUTO_MODE",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR",
+        "ENABLE_SMART_ROUTER_PROMPT_ROUTE",
         "ENABLE_SMART_ROUTING_EFFORT",
         "ENABLE_SMART_ROUTING_SAVINGS",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY",
@@ -206,6 +207,23 @@ def _isolate_route_validation(request, monkeypatch):
         "_http_post_json",
         lambda *args, **kwargs: ({"is_supported": True}, None),
     )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_attachment_resolver(monkeypatch, tmp_path):
+    """Keep a machine's attachment resolver out of every routing request body."""
+    from ucode.constants import ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR
+    from ucode.smart_routing import attachment_context
+
+    # The resolver wraps the standard streams; restore them so no test inherits the wrapper.
+    monkeypatch.setattr(sys, "stdout", sys.stdout)
+    monkeypatch.setattr(sys, "stderr", sys.stderr)
+
+    monkeypatch.setattr(attachment_context, "_loaded", None)
+    monkeypatch.setattr(attachment_context, "_active", None)
+    monkeypatch.delitem(sys.modules, attachment_context.RESOLVER_MODULE, raising=False)
+    monkeypatch.delenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, raising=False)
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(tmp_path / "resolver-absent"))
 
 
 @pytest.fixture(autouse=True)

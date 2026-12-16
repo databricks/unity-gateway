@@ -509,7 +509,12 @@ class TestLaunchCodex:
     @pytest.mark.parametrize("first_prompt", [False, True])
     @pytest.mark.parametrize(
         "model_args",
-        [[], ["--model", "gpt-caller"], ["--model=gpt-caller"], ["-m", "gpt-caller"]],
+        [
+            [],
+            ["--model", "team.models.custom"],
+            ["--model=team.models.custom"],
+            ["-m", "team.models.custom"],
+        ],
         ids=["default-model", "split-model", "equals-model", "short-model"],
     )
     def test_owns_app_server_interposer_and_tui_lifecycle(
@@ -523,6 +528,23 @@ class TestLaunchCodex:
         validation_starts = []
         startup_check_sent = threading.Event()
         start_validation = v2.route_validation.start
+        price_refreshes = []
+        catalog_models = []
+        prepare_catalog = codex_catalog.prepare_codex_catalog
+
+        def catalog(binary, models, **kwargs):
+            catalog_models.extend(models)
+            return prepare_catalog(binary, models, **kwargs)
+
+        monkeypatch.setattr(codex_catalog, "prepare_codex_catalog", catalog)
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1")
+        monkeypatch.setattr(
+            v2,
+            "_start_savings_price_refresh",
+            lambda _workspace, _token, models, _cache, **_kwargs: price_refreshes.append(
+                set(models)
+            ),
+        )
 
         def track_validation_start(*args, **kwargs):
             validation_starts.append(True)
@@ -611,6 +633,11 @@ class TestLaunchCodex:
             )
 
         assert exc.value.code == 7
+        expected_prices = {"system.ai.gpt-5-6-sol", "system.ai.glm-5-2"}
+        if model_args:
+            expected_prices.add("team.models.custom")
+        assert price_refreshes == [expected_prices]
+        assert set(catalog_models) == {"system.ai.gpt-5-6-sol", "system.ai.glm-5-2", "gpt-start"}
         if omnigent:
             assert validation_starts == []
             assert not startup_check_sent.is_set()
@@ -2117,7 +2144,7 @@ class TestInterposerSession:
         session = codex_interposer._Session(
             None,
             log=lambda _m: None,
-            route_decision=lambda _prompt: (
+            route_decision=lambda _prompt, _session_id=None: (
                 codex_interposer.routing.RoutingDecision(model="system.ai.glm-5-3"),
                 None,
             ),
@@ -2134,7 +2161,7 @@ class TestInterposerSession:
     def test_failed_or_missing_first_selection_keeps_launch_model(self, orchestrated_root, prompt):
         calls = []
 
-        def fail_selection(text):
+        def fail_selection(text, _session_id=None):
             calls.append(text)
             return None, "selection failed"
 
@@ -2230,7 +2257,7 @@ class TestInterposerSession:
     def test_routes_first_prompt_and_uses_returned_model_and_rationale(self):
         calls = []
 
-        def select(prompt):
+        def select(prompt, _session_id=None):
             calls.append(prompt)
             return (
                 codex_interposer.routing.RoutingDecision(
@@ -2256,7 +2283,7 @@ class TestInterposerSession:
         assert "Task classified as bugfix." in sess.switch_message
 
     def test_maps_selected_uc_gpt_model_and_shows_routing_notice(self):
-        def select(_prompt):
+        def select(_prompt, _session_id=None):
             return (
                 codex_interposer.routing.RoutingDecision(
                     model="system.ai.gpt-5-6-luna",
@@ -2285,7 +2312,7 @@ class TestInterposerSession:
         assert "Selected Model : gpt-5.6-luna" in (injected[1]["params"]["item"]["text"])
 
     def test_routes_first_prompt_to_oss_model(self):
-        def select(_prompt):
+        def select(_prompt, _session_id=None):
             return (
                 codex_interposer.routing.RoutingDecision(
                     model="system.ai.glm-5-2",
@@ -2312,7 +2339,7 @@ class TestInterposerSession:
         sess = codex_interposer._Session(
             None,
             log=lambda _m: None,
-            route_decision=lambda prompt: (None, "router unavailable"),
+            route_decision=lambda prompt, _session_id=None: (None, "router unavailable"),
         )
         frame = self._turn_start("gpt-start")
 
@@ -2328,7 +2355,7 @@ class TestInterposerSession:
         sess = codex_interposer._Session(
             None,
             log=lambda _m: None,
-            route_decision=lambda _p: (
+            route_decision=lambda _p, _session_id=None: (
                 codex_interposer.routing.RoutingDecision(
                     model="gpt-5.6-luna",
                     rationale="trivial",
@@ -2370,7 +2397,7 @@ class TestInterposerSession:
         include_model_list=True,
         switch_message_fn=v2._switch_message,
     ):
-        def select(_prompt):
+        def select(_prompt, _session_id=None):
             return (
                 codex_interposer.routing.RoutingDecision(
                     model=routed_model,
@@ -2925,7 +2952,7 @@ def test_interposer_restores_routed_effort_when_completion_arrives_immediately(m
     monkeypatch.setattr(
         codex_interposer,
         "_first_turn_route_decision",
-        lambda *args, **kwargs: lambda _prompt: (decision, None),
+        lambda *args, **kwargs: lambda _prompt, _session_id=None: (decision, None),
     )
 
     async def exercise():
@@ -3022,7 +3049,7 @@ def test_routing_request_uses_models_prompt_and_same_token(monkeypatch):
     logged = []
 
     def select_route(
-        workspace, token, task, route_options, *, router_name, timeout, attribution_headers
+        workspace, token, task, route_options, *, router_name, timeout, attribution_headers, **_
     ):
         captured.update(
             workspace=workspace,
@@ -3090,7 +3117,7 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
     captured = {}
 
     def select_route(
-        workspace, token, task, route_options, *, router_name, timeout, attribution_headers
+        workspace, token, task, route_options, *, router_name, timeout, attribution_headers, **_
     ):
         captured["route_options"] = list(route_options)
         return None, "not selected"

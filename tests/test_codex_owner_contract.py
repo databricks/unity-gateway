@@ -785,7 +785,7 @@ def test_the_interposer_records_the_first_prompt_decision(monkeypatch):
     session = codex_interposer._Session(
         target_model=None,
         log=lambda _message: None,
-        route_decision=lambda _prompt: (
+        route_decision=lambda _prompt, _session_id=None: (
             routing.RoutingDecision(model="system.ai.glm-5-3-flash"),
             None,
         ),

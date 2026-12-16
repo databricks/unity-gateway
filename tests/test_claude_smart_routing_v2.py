@@ -1050,7 +1050,7 @@ class TestFirstPromptHook:
         ready = threading.Event()
         claude_pty.serve_first_prompt_socket(
             socket_path,
-            lambda _prompt: claude_pty.FirstPromptRoute(
+            lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
                 model="sonnet", display_model="sonnet", rationale="Selected for a narrow task."
             ),
             lambda prompt, model: blocked.append((prompt, model)),
@@ -1091,7 +1091,7 @@ class TestFirstPromptHook:
         ready = threading.Event()
         claude_pty.serve_first_prompt_socket(
             socket_path,
-            lambda _prompt: claude_pty.FirstPromptRoute(
+            lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
                 model="sonnet", display_model="sonnet", rationale="Selected for a narrow task."
             ),
             lambda _prompt, _model: None,
@@ -1550,7 +1550,7 @@ class TestV2Launch:
         monkeypatch.setattr(
             v2,
             "_route_claude_prompt",
-            lambda *_args: v2.routing.RoutingDecision(
+            lambda *_args, **_kwargs: v2.routing.RoutingDecision(
                 model="system.ai.claude-sonnet-5",
                 rationale="Selected for the parser task.",
             ),
@@ -1617,7 +1617,7 @@ class TestV2Launch:
         monkeypatch.setattr(
             v2,
             "_route_claude_prompt",
-            lambda *_args: v2.routing.RoutingDecision(
+            lambda *_args, **_kwargs: v2.routing.RoutingDecision(
                 model="system.ai.claude-sonnet-5",
                 rationale="Selected for the parser task.",
             ),
@@ -3000,7 +3000,7 @@ class TestPtyFlow:
         with pytest.raises(v2.ClaudeRoutingSetupError, match="prompt-routing socket"):
             claude_pty.run_claude_pty(
                 ["claude"],
-                route_prompt=lambda _prompt: claude_pty.FirstPromptRoute(
+                route_prompt=lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
                     model="sonnet", display_model="sonnet", rationale=""
                 ),
                 socket_path=tmp_path / "missing.sock",
@@ -3060,7 +3060,7 @@ capture_path.write_text(json.dumps({
                 str(capture),
                 str(restored),
             ],
-            route_prompt=lambda _prompt: claude_pty.FirstPromptRoute(
+            route_prompt=lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
                 model="system.ai.claude-sonnet-5",
                 display_model="system.ai.claude-sonnet-5",
                 rationale="",
@@ -5304,34 +5304,52 @@ def test_refresh_success_clears_the_stamp(monkeypatch, tmp_path):
     assert not persistent.with_suffix(".refresh-failed").exists()
 
 
-def test_refresh_past_its_deadline_writes_the_stamp(monkeypatch, tmp_path):
-    """A refresh still running at the deadline stamps, so the next launch skips the wait."""
+def test_refresh_past_its_deadline_clears_the_stamp_after_late_rates(monkeypatch, tmp_path):
+    """The launch stops waiting, but a later response still warms prices and clears its stamp."""
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     persistent = pricing.price_cache_path(v2.APP_DIR / "price-cache", "workspace.example")
+    session = tmp_path / "session.json"
     release = threading.Event()
+    started = threading.Event()
+    workers = []
 
-    def hanging_fetch(*_args, **_kwargs):
-        release.wait(5)
-        return [], None
+    def delayed_fetch(*_args, timeout, **_kwargs):
+        workers.append(threading.current_thread())
+        started.set()
+        # Model a one-second response after the 50 ms launch wait, without sleeping for it.
+        if not release.wait(5) or timeout < 1:
+            return [], "endpoint rates timed out"
+        return [
+            {
+                "model_service": "system.ai.claude-opus-5-5",
+                "costs": [
+                    {"unit": "USD", "token_costs": [{"token_type": "TOKEN_TYPE_INPUT", "cost": 1}]}
+                ],
+            }
+        ], None
 
-    monkeypatch.setattr(v2, "fetch_endpoint_rates", hanging_fetch)
-    started_before = set(threading.enumerate())
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", delayed_fetch)
     try:
         v2._start_savings_price_refresh(
             "workspace.example",
             "token",
             ["system.ai.claude-opus-5-5"],
-            tmp_path / "session.json",
+            session,
             join_timeout=0.05,
             persistent_cache=persistent,
         )
+        assert started.wait(2)
         assert persistent.with_suffix(".refresh-failed").exists()
+        assert pricing.read_price_cache(session) is None
     finally:
         release.set()
-        # Let the refresh finish before monkeypatch undoes its patches.
-        for thread in set(threading.enumerate()) - started_before:
-            if thread.name == "ug-savings-prices":
-                thread.join(5)
+        for worker in workers:
+            worker.join(5)
+            assert not worker.is_alive()
+    expected = {"claude-opus-5-5": pricing.ModelPrice(input=Decimal(1))}
+    assert pricing.read_price_cache(session) == expected
+    assert pricing.read_price_cache(persistent) == expected
+    assert not persistent.with_suffix(".refresh-failed").exists()
 
 
 def test_answered_refresh_with_a_slow_session_write_does_not_write_the_stamp(monkeypatch, tmp_path):

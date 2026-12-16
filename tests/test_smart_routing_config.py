@@ -9,6 +9,7 @@ import pytest
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
@@ -151,6 +152,7 @@ _EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1] =
 for _preset in _EXPECTED_PRESETS.values():
     _preset.setdefault(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "0")
     _preset.setdefault(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR, "0")
+    _preset.setdefault(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "0")
 _EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0] = {
     **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
@@ -564,6 +566,7 @@ def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabl
             ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
             ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
             ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
+            ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
             ROUTER_POLICIES_VERSION_ENV_VAR: "",
         },
     )
@@ -577,6 +580,7 @@ def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabl
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
+        ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     }
     assert config.resolve_environment(source, agent=agent) == expected

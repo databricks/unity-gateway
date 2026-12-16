@@ -32,8 +32,24 @@ from ucode.ui.interactive_picker import merge_new_choices as merge_new_choices
 from ucode.ui.interactive_picker import picker_style as picker_style
 from ucode.ui.interactive_picker import scrolling_checkbox as scrolling_checkbox
 
-console = Console(highlight=False)
-err_console = Console(stderr=True, highlight=False)
+# Set by a Sandbox launcher to its local terminal's width, so a headless run's output wraps as it
+# would there. Read and removed here, like QUIET_STARTUP_ENV, so the agent never inherits it.
+COLUMNS_ENV = "UCODE_COLUMNS"
+_MIN_COLUMNS = 20
+_MAX_COLUMNS = 1000
+
+
+def _requested_columns(raw: str | None) -> int | None:
+    try:
+        columns = int(raw) if raw else None
+    except ValueError:
+        return None
+    return columns if columns is not None and _MIN_COLUMNS <= columns <= _MAX_COLUMNS else None
+
+
+_columns_requested = _requested_columns(os.environ.pop(COLUMNS_ENV, None))
+console = Console(highlight=False, width=_columns_requested)
+err_console = Console(stderr=True, highlight=False, width=_columns_requested)
 
 # Set to "1" by a Sandbox launcher for the remote ug it starts. Routine status is hidden; warnings,
 # errors and prompts still print, and the agent's own terminal output is untouched.
@@ -190,9 +206,11 @@ def print_note(text: str) -> None:
     console.print(f"[dim]•[/dim] {text}")
 
 
-def print_important(text: str) -> None:
-    """A note quiet startup keeps: fail-open fallbacks must stay visible in Sandboxes too."""
-    console.print(f"[dim]•[/dim] {text}")
+def print_important(text: str, *, stderr: bool = False) -> None:
+    """A note quiet startup keeps: fail-open fallbacks must stay visible in Sandboxes too.
+    ``stderr`` keeps it off a stdout that a headless launch hands to its agent; otherwise it follows
+    the status stream, which a child that owns stdout redirects."""
+    (err_console if stderr else console).print(f"[dim]•[/dim] {escape(text)}")
 
 
 def encodable_glyph(glyph: str, fallback: str) -> str:

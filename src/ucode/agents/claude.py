@@ -10,6 +10,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -18,6 +19,7 @@ import traceback
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlparse
@@ -41,6 +43,7 @@ from ucode.constants import (
     AGENT_CLAUDE,
     AI_GATEWAY_REQUEST_TAGS_HEADER,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
+    CLOUD_HEADLESS_AUTO_ENV_VAR,
     LOOPBACK_HOST,
     MCP_CLEANUP_SCOPES,
     MCP_USER_SCOPE,
@@ -138,6 +141,7 @@ from ucode.smart_routing.claude_hooks import (
     remove_smart_routing_hooks,
     sync_smart_routing_hooks,
 )
+from ucode.smart_routing.claude_routing import CLAUDE_VALUE_OPTIONS
 from ucode.smart_routing.config import auto_mode_enabled, version_chosen, with_default_version
 from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 from ucode.state import (
@@ -150,7 +154,7 @@ from ucode.state import (
 from ucode.string_utils import model_picker_label
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ug_headers import published_agent_config_headers_warning
-from ucode.ui import print_note, print_success, print_warning
+from ucode.ui import is_quiet_startup, print_note, print_success, print_warning
 from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     WORKSPACE_ID_ENV_VAR,
@@ -1572,10 +1576,14 @@ def _register_web_search_mcp(
         existing is not None
         and (existing != previous_entry or not _generated_search_entry(existing))
     ):
-        print_warning(
+        message = (
             "Preserving web_search: its Claude configuration is unreadable or its entry is not "
             "an unchanged ug-generated registration. Review it before reconfiguring search."
         )
+        # In a Sandbox nobody is there to review it, and the image's own registration is the
+        # expected cause, so a quiet-startup launch hides the message instead of warning.
+        if not is_quiet_startup():
+            print_warning(message)
         return False
     if existing is not None:
         try:
@@ -3795,13 +3803,97 @@ def _configure_gpt_cache_boundary(state: dict) -> None:
     )
 
 
+_PERMISSION_MODE_FLAGS = frozenset(
+    {
+        "--permission-mode",
+        "--dangerously-skip-permissions",
+    }
+)
+
+
+def _headless_auto_args(tool_args: list[str]) -> list[str]:
+    """Run a headless Sandbox Claude in auto permission mode, unless a permission mode was chosen.
+
+    The caller's flags win, and so does any settings file that sets ``permissions.defaultMode``
+    (the workspace config included), so this only supplies a default.
+    """
+    if any(
+        arg in _PERMISSION_MODE_FLAGS or arg.startswith("--permission-mode=") for arg in tool_args
+    ):
+        return tool_args
+    caller_values, _ = _extract_caller_settings(tool_args)
+    settings = []
+    for path in (*native_settings_paths(), CLAUDE_SETTINGS_PATH):
+        try:
+            settings.append(read_native_settings(path))
+        except (RuntimeError, OSError, ValueError):
+            # Never override a permission mode in settings we could not inspect.
+            return tool_args
+    for value in caller_values:
+        try:
+            settings.append(_load_caller_settings(value))
+        except RuntimeError:
+            # An unreadable --settings value fails in _build_claude_argv with its own message.
+            continue
+    for source in settings:
+        mode = _settings_path_value(source, ["permissions", "defaultMode"])
+        if isinstance(mode, str) and mode:
+            return tool_args
+    return ["--permission-mode", "auto", *tool_args]
+
+
+# Omnigent uses this marker to attribute Claude launch attempts to Unity Gateway.
+def _write_launch_marker(tool_args: list[str]) -> None:
+    try:
+        path = None
+        args = iter(tool_args)
+        for arg in args:
+            if arg == "--":
+                break
+            if arg == "--debug-file":
+                value = next(args, "")
+                if value == "--":
+                    break
+                if value:
+                    path = value
+            elif arg.startswith("--debug-file="):
+                path = arg.partition("=")[2] or path
+            elif arg in CLAUDE_VALUE_OPTIONS and next(args, "") == "--":
+                break
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        if not path or not nofollow or not stat.S_ISREG(os.lstat(path).st_mode):
+            return
+        flags = (
+            os.O_WRONLY
+            | os.O_APPEND
+            | nofollow
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
+        fd = os.open(path, flags)
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                timestamp = (
+                    datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                )
+                os.write(fd, f"{timestamp} [DEBUG] Launching Claude with Unity Gateway\n".encode())
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def launch(
     state: dict,
     tool_args: list[str],
     *,
     options: LaunchOptions,
 ) -> None:
+    # Read and removed here, so the agent this launch starts never inherits the request.
+    headless_auto = os.environ.pop(CLOUD_HEADLESS_AUTO_ENV_VAR, None) == "1"
     tool_args = _external_web_search_args(state, tool_args)
+    if headless_auto:
+        tool_args = _headless_auto_args(tool_args)
     workspace = state.get("workspace")
     ensure_hooks_modules_gate()
     _warn_if_launch_headers_dropped()
@@ -3811,6 +3903,7 @@ def launch(
         # than persisting it in Claude's private or OS-managed settings.
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
     with _relayed_proxy(state) if state.get("claude_relayed") else nullcontext():
+        _write_launch_marker(tool_args)
         _launch_configured_claude(state, tool_args, options=options)
 
 

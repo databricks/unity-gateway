@@ -4066,8 +4066,10 @@ def _model_service_fallback_destinations(service: dict) -> list | None:
     return destinations
 
 
-def model_service_destination_models(service: dict) -> list[str] | None:
-    """Backing model IDs for every usable primary and fallback, or None when unresolved."""
+def model_service_destination_models(
+    service: dict, *, pay_per_token_only: bool = False
+) -> list[str] | None:
+    """Backing IDs for every primary and fallback, optionally requiring hosted billing."""
     destinations = _model_service_primary_destinations(service)
     fallbacks = _model_service_fallback_destinations(service)
     if destinations is None or fallbacks is None:
@@ -4088,6 +4090,8 @@ def model_service_destination_models(service: dict) -> list[str] | None:
             if key in destination
         ]
         if len(configs) != 1 or not isinstance(configs[0], dict):
+            return None
+        if pay_per_token_only and "pay_per_token_config" not in destination:
             return None
         target = configs[0]
         if "external_model_config" in destination:
