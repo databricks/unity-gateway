@@ -1039,6 +1039,7 @@ def test_caller_agent_takeover_disables_delegation_gates(monkeypatch, tmp_path):
         "tool_input": {"subagent_type": "explorer", "prompt": "inspect"},
     }
     orchestrator._delegation_marker(worker).write_text(json.dumps({"delegate": True}))
+    orchestrator._session_file(worker, "attach").write_text("1")
     orchestrator._session_file(worker, "pick").write_text(json.dumps({"model": "pinned"}))
     orchestrator._session_file(worker, "task").write_text("private request")
 
@@ -1105,6 +1106,7 @@ def test_current_long_or_reminder_request_retains_verbatim_brief(monkeypatch, tm
     payload = {"session_id": "s1", "transcript_path": _user_transcript(tmp_path, task)}
     orchestrator._remember_user_task({**payload, "prompt": task}, agent=AGENT_CLAUDE)
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator._session_file(payload, "attach").write_text("1")
     spawn = {**payload, "tool_input": {"subagent_type": "worker", "prompt": "implement"}}
     assert (
         orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
@@ -1161,6 +1163,7 @@ def test_explicit_owner_model_keeps_selection_and_gets_composed_brief(monkeypatc
         },
     }
     orchestrator._remember_user_task({**payload, "prompt": "ship the change"}, agent=AGENT_CLAUDE)
+    orchestrator._session_file(payload, "attach").write_text("1")
 
     result = v2.route_claude_subagent(
         payload, workspace="https://example.com", token="token", available_models=["sonnet"]
@@ -1315,6 +1318,7 @@ def core_owner_case(monkeypatch, tmp_path):
         },
     }
     orchestrator._remember_user_task({**payload, "prompt": "ship it"}, agent=AGENT_CLAUDE)
+    orchestrator._session_file(payload, "attach").write_text("1")
     kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["model"]}
     return payload, kwargs
 
@@ -1616,6 +1620,7 @@ def test_core_stale_exact_cap_request_is_not_composed(monkeypatch, core_owner_ca
     orchestrator._remember_user_task({**payload, "prompt": old}, agent=AGENT_CLAUDE)
     marker = orchestrator._delegation_marker(payload)
     marker.write_text(json.dumps({"delegate": True}))
+    orchestrator._session_file(payload, "attach").write_text("1")
     with transcript.open("a") as output:
         output.write(
             json.dumps({"type": "user", "message": {"content": "new instruction " + old}}) + "\n"
@@ -1691,6 +1696,7 @@ def test_owner_brief_contains_the_current_user_request(monkeypatch, tmp_path):
     prompt = {"session_id": "s1", "prompt": "original request"}
     orchestrator._remember_user_task(prompt, agent=AGENT_CLAUDE)
     orchestrator._delegation_marker(prompt).write_text(json.dumps({"delegate": True}))
+    orchestrator._session_file(prompt, "attach").write_text("1")
     spawn = {
         "session_id": "s1",
         "transcript_path": _user_transcript(tmp_path, "original request"),
@@ -1774,6 +1780,7 @@ def test_spawn_event_uses_the_pinned_owner_pick(monkeypatch, tmp_path):
         {"session_id": "s1", "prompt": "ship the release"}, agent=AGENT_CLAUDE
     )
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator._session_file(payload, "attach").write_text("1")
     orchestrator._session_file(payload, "pick").write_text(
         json.dumps(
             {
@@ -1821,6 +1828,7 @@ def test_spawn_event_declines_a_reviewer_at_or_above_root_cost(monkeypatch, tmp_
         "tool_use_id": "toolu-r1",
     }
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator._session_file(payload, "attach").write_text("1")
     monkeypatch.setattr(
         orchestrator,
         "_orchestrator_context",
@@ -2069,6 +2077,7 @@ def test_composed_user_request_is_not_saved_in_routing_logs(monkeypatch, tmp_pat
         {"session_id": "s1", "prompt": "PRIVATE-MARKER-735"}, agent=AGENT_CLAUDE
     )
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator._session_file(payload, "attach").write_text("1")
     monkeypatch.setattr(
         v2,
         "request_claude_routing_decision",
@@ -2116,6 +2125,7 @@ def test_failed_reviewer_route_is_declined_when_cheaper_model_is_not_established
         "tool_input": {"subagent_type": "reviewer", "prompt": "review"},
     }
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator._session_file(payload, "attach").write_text("1")
 
     result = v2.route_claude_subagent(
         payload, workspace="https://example.com", token="token", available_models=["model"]
@@ -2148,6 +2158,7 @@ def test_ug_owner_spawn_publishes_delegation_and_pinned_model(monkeypatch, tmp_p
         "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
     }
     orchestrator._remember_user_task({"session_id": "s1", "prompt": "build it"}, agent=AGENT_CLAUDE)
+    orchestrator._session_file(payload, "attach").write_text("1")
 
     first = v2.route_claude_subagent(
         payload, workspace="https://example.com", token="token", available_models=["model"]
@@ -2221,6 +2232,7 @@ def test_failed_new_request_write_never_reuses_old_user_task(
     orchestrator._remember_user_task({**payload, "prompt": old_request}, agent=AGENT_CLAUDE)
     marker = orchestrator._delegation_marker(payload)
     marker.write_text(json.dumps({"delegate": True}))
+    orchestrator._session_file(payload, "attach").write_text("1")
     write_turn(new_request)
     monkeypatch.setattr(
         orchestrator, "_write_private_text", lambda *_args: (_ for _ in ()).throw(PermissionError())
@@ -2489,6 +2501,7 @@ def test_owner_pick_is_not_published_without_a_current_task(monkeypatch, tmp_pat
         "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
     }
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator._session_file(payload, "attach").write_text("1")
     monkeypatch.setattr(
         v2,
         "request_claude_routing_decision",
@@ -2785,6 +2798,7 @@ def test_claude_brief_does_not_compose_into_unforwarded_fields(monkeypatch, tmp_
     prompt = {"session_id": "s1", "prompt": "private request"}
     orchestrator._remember_user_task(prompt, agent=AGENT_CLAUDE)
     orchestrator._delegation_marker(prompt).write_text(json.dumps({"delegate": True}))
+    orchestrator._session_file(prompt, "attach").write_text("1")
     spawn = {
         "session_id": "s1",
         "transcript_path": _user_transcript(tmp_path, "private request"),

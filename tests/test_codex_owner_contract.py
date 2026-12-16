@@ -409,6 +409,7 @@ def test_prompt_routed_through_the_module_hook(monkeypatch, agent):
         "session_id": "s1",
         "turn_id": "turn1",
         "prompt": "fix the parser",
+        "permission_mode": "auto",
     }
     output = orchestrator.hook_output(payload, agent=agent, launch=launch)
     assert calls == [("fix the parser", launch["models"])]
@@ -1488,7 +1489,66 @@ def _prompt_event() -> dict:
         "session_id": "s1",
         "turn_id": "turn1",
         "prompt": "fix the parser",
+        "permission_mode": "auto",
     }
+
+
+@pytest.mark.parametrize(
+    ("permission_mode", "attaches"),
+    [
+        ("auto", True),
+        ("plan", True),
+        ("default", False),
+        ("acceptEdits", False),
+        ("dontAsk", False),
+        ("bypassPermissions", False),
+        ("somethingNew", False),
+        (None, False),
+    ],
+)
+def test_claude_attach_promise_follows_the_permission_mode(monkeypatch, permission_mode, attaches):
+    """The root is told UG attaches the request only where the mod's review gate can.
+
+    Claude Code 2.1.325 answers Agent permission checks with "ask" only in auto and plan
+    mode; elsewhere the mod cannot attach, so the root must write the full brief. An
+    unknown or missing mode fails safe to the full brief.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    if permission_mode is None:
+        del payload["permission_mode"]
+    else:
+        payload["permission_mode"] = permission_mode
+    output = orchestrator.hook_output(
+        payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+    )
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    delegate = orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+    full_brief = orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CLAUDE]
+    assert (delegate in additional) is attaches
+    assert (full_brief in additional) is not attaches
+    assert (
+        orchestrator.brief_attachment_available(agent=AGENT_CLAUDE, permission_mode=permission_mode)
+        is attaches
+    )
+    # The owner spawn composes the request only on a turn that promised the attach;
+    # elsewhere it runs exactly as the root wrote it, so the mod has nothing to refuse.
+    spawn = {
+        **payload,
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "Do the task."},
+    }
+    monkeypatch.setattr(orchestrator, "_claude_request_matches", lambda *_a, **_k: True)
+    brief = orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
+    expected = (
+        f"fix the parser\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Do the task."
+        if attaches
+        else "Do the task."
+    )
+    assert brief == expected
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])

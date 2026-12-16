@@ -1142,7 +1142,7 @@ def _remember_user_task(payload: dict, *, agent: str) -> bool:
         # A claimed route belongs to this turn and must survive the standing hook. A
         # prompt without any turn identity cannot carry a claim, so its previous
         # markers are always cleared: a stale pick must never pin a later spawn.
-        for kind in ("delegated", "pick"):
+        for kind in ("delegated", "pick", "attach"):
             previous = _session_file(payload, kind)
             if previous is not None:
                 _remove_state_file(previous)
@@ -1318,7 +1318,7 @@ def reset_turn(payload: dict) -> None:
     until the next prompt's reset, because a duplicate hook for this event may still
     arrive and a held first prompt's replay reuses its recorded pick.
     """
-    for kind in ("delegated", "pick", "task"):
+    for kind in ("delegated", "pick", "task", "attach"):
         path = _session_file(payload, kind)
         if path is None:
             continue
@@ -1645,12 +1645,21 @@ def prompt_route_output(
         # leftover delegate state.
         reset_turn(payload)
         return _native_turn_output(honors_request=prompt_route_revision)
-    instruction = (
-        PROMPT_DELEGATE_CONTEXT[agent]
-        if agent == AGENT_CLAUDE
-        and brief_attachment_available(agent=agent, permission_mode=payload.get("permission_mode"))
-        else PROMPT_FULL_BRIEF_CONTEXT[agent]
+    attaches = agent == AGENT_CLAUDE and brief_attachment_available(
+        agent=agent, permission_mode=payload.get("permission_mode")
     )
+    promise = _session_file(payload, "attach")
+    if attaches and promise is not None:
+        # The spawn composes the brief only on a turn that promised it, so a full-brief
+        # turn's owner spawn is never composed, and so never refused for a missing attach.
+        try:
+            _write_private_text(promise, "1")
+        except OSError as error:
+            _log_state_failure("attach promise write", error)
+            attaches = False
+    elif promise is not None:
+        _remove_state_file(promise)
+    instruction = PROMPT_DELEGATE_CONTEXT[agent] if attaches else PROMPT_FULL_BRIEF_CONTEXT[agent]
     return {
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
@@ -2138,6 +2147,11 @@ def with_verbatim_brief(
     except (OSError, UnicodeError) as error:
         _log_state_failure("task read", error)
         return payload
+    if agent == AGENT_CLAUDE:
+        promise = _session_file(payload, "attach")
+        if promise is None or not promise.is_file():
+            # The turn told the root to write the full brief; its spawn runs as written.
+            return payload
     note = tool_input[field].strip()
     if not task or note == task or note.startswith(f"{task}\n\n{VERBATIM_BRIEF_NOTE} "):
         return payload
@@ -2495,6 +2509,7 @@ def hook_output(payload: object, *, agent: str, launch: dict | None = None) -> d
                 "task",
                 "pick",
                 "delegated",
+                "attach",
                 "root-model",
                 "spawned-tool-uses",
                 "explorer-filter",
