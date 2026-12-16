@@ -394,7 +394,8 @@ def _missing_estimate_reason(document: dict, price_cache: Path) -> str:
         return "unsupported usage snapshot"
     try:
         if document.get("incomplete_usage") is True:
-            return "usage incomplete"
+            why = document.get("incomplete_reason")
+            return f"usage incomplete: {why}" if isinstance(why, str) else "usage incomplete"
         if pending:
             return f"{pending} request(s) still pending"
         cached = read_price_cache_with_expiry(price_cache)

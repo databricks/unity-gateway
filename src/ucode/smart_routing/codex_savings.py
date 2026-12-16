@@ -377,6 +377,7 @@ class Accounting:
             # A live model switch has no per-response request-start event. Its
             # in-flight model/baseline is ambiguous, even with complete tokens.
             document["incomplete_usage"] = True
+            document.setdefault("incomplete_reason", "model switched mid-turn")
         if thread == document["session_id"]:
             native = document["codex"]
             if not routed and native["first_prompt_seen"]:
@@ -425,6 +426,7 @@ class Accounting:
             model = _text(thread_info.get("model"))
             if selected and model and model_key(selected) != model_key(model):
                 document["incomplete_usage"] = True
+                document.setdefault("incomplete_reason", "subagent model differs from selected")
             self._model(tid, _text(thread_info.get("model")))
             self._replay(tid)
         elif requested and tid and not parent:
@@ -462,6 +464,9 @@ class Accounting:
                     ):
                         for doc in self.roots.values():
                             doc["incomplete_usage"] = True
+                            doc.setdefault(
+                                "incomplete_reason", "usage event deferred while savings toggled"
+                            )
                     self.deferred.clear()
                 else:
                     self.deferred.setdefault(thread, []).append(
@@ -488,6 +493,7 @@ class Accounting:
                 self._spawn(params, document)
         elif method == "model/rerouted" and enabled is not False:
             document["incomplete_usage"] = True
+            document.setdefault("incomplete_reason", "server rerouted the model")
         elif method == "turn/started":
             turn = _text(_object(params.get("turn")).get("id"))
             if turn:
@@ -520,9 +526,13 @@ class Accounting:
                     or not (pending.responses or pending.compaction_response)
                 ):
                     document["incomplete_usage"] = True
+                    document.setdefault(
+                        "incomplete_reason", "turn not completed or had no responses"
+                    )
                 self._finish(key)
         elif method == "error" and enabled is not False:
             document["incomplete_usage"] = True
+            document.setdefault("incomplete_reason", "error event")
 
     def _replay(self, thread: str) -> None:
         for event in self.deferred.pop(thread, []):
@@ -592,6 +602,7 @@ class Accounting:
         if response is None:
             if enabled is not False and (pending is None or pending.enabled is not False):
                 document["incomplete_usage"] = True
+                document.setdefault("incomplete_reason", "response without an id")
             return
         usage = message_usage(params.get("usage"))
         seen = document["codex"]["responses"]
@@ -600,6 +611,7 @@ class Accounting:
         if key in seen:
             if seen[key] != digest:
                 document["incomplete_usage"] = True
+                document.setdefault("incomplete_reason", "duplicate response with different usage")
             return
         if thread in self.compacting:
             # Keep identities for replays, but never price the unidentified model.
@@ -610,6 +622,7 @@ class Accounting:
         if pending is None:
             if enabled is not False:
                 document["incomplete_usage"] = True
+                document.setdefault("incomplete_reason", "response outside a tracked turn")
             return
         seen[key] = digest
         pending.responses.append((response, usage, enabled, at))
@@ -644,6 +657,9 @@ class Accounting:
                 or not baseline
             ):
                 document["incomplete_usage"] = True
+                document.setdefault(
+                    "incomplete_reason", "response missing usage, model or baseline"
+                )
                 continue
             agent = "main" if thread == document["session_id"] else thread
             entry: dict | None = next(
@@ -775,6 +791,7 @@ class Accounting:
     def invalidate(self) -> None:
         for document in self.roots.values():
             document["incomplete_usage"] = True
+            document.setdefault("incomplete_reason", "invalidated after controls changed")
         self.deferred.clear()
         # A lost startup response cannot establish a complete new session either.
         self.requests.clear()
