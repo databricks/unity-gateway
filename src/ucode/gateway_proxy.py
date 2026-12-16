@@ -339,6 +339,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     # synthetic 200; 0 disables. Only the gateway-auth handler implements it.
     early_headers_after_s: float = 0.0
     early_keepalive_s: float = 15.0
+    # Seconds of early-header waiting after which one parallel upstream request is sent; 0 disables.
+    early_hedge_after_s: float = 0.0
     _early_headers_sent = False
 
     def log_message(self, format: str, *args: object) -> None:
@@ -886,32 +888,42 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
             return
         ready = threading.Event()
         lock = threading.Lock()
-        state: dict[str, Any] = {"abandoned": False}
+        # The first attempt to open (or fail) wins; later ones close their stream on arrival.
+        state: dict[str, Any] = {"done": False}
 
         def open_stream() -> None:
             stream = super(_GatewayAuthProxyHandler, self)._open_upstream(
                 url, headers, body, extensions, on_connect_retry
             )
             try:
-                state["resp"] = stream.__enter__()
+                resp = stream.__enter__()
             except BaseException as exc:
-                state["error"] = exc
-                ready.set()
+                with lock:
+                    won = not state["done"]
+                    if won:
+                        state.update(done=True, error=exc)
+                if won:
+                    ready.set()
                 return
             with lock:
-                state["stream"] = stream
-                abandoned = state["abandoned"]
-            if abandoned:
+                won = not state["done"]
+                if won:
+                    state.update(done=True, stream=stream, resp=resp)
+            if won:
+                ready.set()
+            else:
                 stream.__exit__(None, None, None)
-            ready.set()
 
         threading.Thread(target=open_stream, daemon=True).start()
+        waited_s = 0.0
+        hedged = False
         try:
             wait_s = (
                 self.early_keepalive_s if self._early_headers_sent else self.early_headers_after_s
             )
             keepalives = 0
             while not ready.wait(wait_s):
+                waited_s += wait_s
                 if not self._early_headers_sent:
                     self._send_early_headers()
                     log_proxy_diagnostic(
@@ -922,11 +934,17 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
                     self.wfile.flush()
                     keepalives += 1
                     log_proxy_diagnostic("early_stream_keepalive_sent", count=keepalives)
+                if not hedged and 0 < self.early_hedge_after_s <= waited_s:
+                    # The client never sees this wait end on its own (keepalives defeat its
+                    # header timeout), so a stalled gateway request gets one parallel twin.
+                    hedged = True
+                    log_proxy_diagnostic("upstream_hedge_start", after_s=round(waited_s, 3))
+                    threading.Thread(target=open_stream, daemon=True).start()
                 wait_s = self.early_keepalive_s
         except BaseException:
             # The client went away while waiting; release the upstream when it opens.
             with lock:
-                state["abandoned"] = True
+                state["done"] = True
                 stream = state.pop("stream", None)
             if stream is not None:
                 stream.__exit__(None, None, None)
@@ -1313,6 +1331,7 @@ def start_gateway_auth_proxy(
     discarded_paths: Iterable[str] = (),
     early_headers_after_s: float = 0.0,
     early_keepalive_s: float = 15.0,
+    early_hedge_after_s: float = 0.0,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start a per-session proxy for agents that only hold a static credential.
 
@@ -1327,7 +1346,9 @@ def start_gateway_auth_proxy(
     with an empty 200 and never forwarded. With ``early_headers_after_s`` > 0, a Gemini
     ``:streamGenerateContent?alt=sse`` request whose upstream headers take longer than that gets
     a synthetic ``200 text/event-stream`` plus an SSE comment every ``early_keepalive_s``, and a
-    later upstream failure is sent as an in-stream error event. Binds an OS-assigned port, read from ``server.server_address[1]``.
+    later upstream failure is sent as an in-stream error event; once that wait reaches
+    ``early_hedge_after_s`` (> 0), one parallel upstream request is sent and the first to answer
+    is relayed. Binds an OS-assigned port, read from ``server.server_address[1]``.
     """
     return _start_proxy(
         workspace,
@@ -1356,6 +1377,7 @@ def start_gateway_auth_proxy(
             "discarded_paths": frozenset(discarded_paths),
             "early_headers_after_s": early_headers_after_s,
             "early_keepalive_s": early_keepalive_s,
+            "early_hedge_after_s": early_hedge_after_s,
         },
         on_refresh_failure=on_refresh_failure,
     )

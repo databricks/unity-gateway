@@ -85,6 +85,9 @@ GEMINI_GATEWAY_PATH = "/ai-gateway/gemini/"
 EARLY_HEADERS_ENV = "UG_ANTIGRAVITY_EARLY_HEADERS_AFTER_S"
 DEFAULT_EARLY_HEADERS_AFTER_S = 30.0
 EARLY_KEEPALIVE_S = 15.0
+# Keepalives also stop Antigravity from retrying a gateway request that never answers, so the
+# proxy sends one parallel request itself after this long; above typical long-thinking latency.
+EARLY_HEDGE_AFTER_S = 90.0
 
 
 def early_headers_after_s() -> float:
@@ -541,6 +544,7 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
         body_rewriter=rewrite_request_body,
         early_headers_after_s=early_headers_after_s(),
         early_keepalive_s=EARLY_KEEPALIVE_S,
+        early_hedge_after_s=EARLY_HEDGE_AFTER_S,
     )
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
