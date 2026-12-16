@@ -87,18 +87,28 @@ DEFAULT_EARLY_HEADERS_AFTER_S = 30.0
 EARLY_KEEPALIVE_S = 15.0
 # Keepalives also stop Antigravity from retrying a gateway request that never answers, so the
 # proxy sends one parallel request itself after this long; above typical long-thinking latency.
-EARLY_HEDGE_AFTER_S = 90.0
+EARLY_HEDGE_ENV = "UG_ANTIGRAVITY_EARLY_HEDGE_AFTER_S"
+DEFAULT_EARLY_HEDGE_AFTER_S = 90.0
+
+
+def _env_seconds(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return default
 
 
 def early_headers_after_s() -> float:
     """Seconds to wait for gateway headers before answering early; 0 disables."""
-    raw = os.environ.get(EARLY_HEADERS_ENV, "").strip()
-    if not raw:
-        return DEFAULT_EARLY_HEADERS_AFTER_S
-    try:
-        return max(0.0, float(raw))
-    except ValueError:
-        return DEFAULT_EARLY_HEADERS_AFTER_S
+    return _env_seconds(EARLY_HEADERS_ENV, DEFAULT_EARLY_HEADERS_AFTER_S)
+
+
+def early_hedge_after_s() -> float:
+    """Seconds of early-header waiting before one parallel gateway request; 0 disables."""
+    return _env_seconds(EARLY_HEDGE_ENV, DEFAULT_EARLY_HEDGE_AFTER_S)
 
 
 SPEC: ToolSpec = {
@@ -544,7 +554,7 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
         body_rewriter=rewrite_request_body,
         early_headers_after_s=early_headers_after_s(),
         early_keepalive_s=EARLY_KEEPALIVE_S,
-        early_hedge_after_s=EARLY_HEDGE_AFTER_S,
+        early_hedge_after_s=early_hedge_after_s(),
     )
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:

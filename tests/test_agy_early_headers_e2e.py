@@ -100,7 +100,7 @@ def _upstream_and_proxy(fake: FakeGemini, early_after_s: float):
         allowed_path_prefixes=(antigravity.GEMINI_GATEWAY_PATH,),
         early_headers_after_s=early_after_s,
         early_keepalive_s=antigravity.EARLY_KEEPALIVE_S,
-        early_hedge_after_s=antigravity.EARLY_HEDGE_AFTER_S,
+        early_hedge_after_s=antigravity.DEFAULT_EARLY_HEDGE_AFTER_S,
     )
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:

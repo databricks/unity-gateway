@@ -888,8 +888,25 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
             return
         ready = threading.Event()
         lock = threading.Lock()
-        # The first attempt to open (or fail) wins; later ones close their stream on arrival.
-        state: dict[str, Any] = {"done": False}
+        # A successful (< 400) open wins at once; a failure wins only when no other attempt is
+        # still pending, so a fast-failing hedge cannot discard a healthy original.
+        state: dict[str, Any] = {"done": False, "pending": 0}
+
+        def settle(stream: Any, resp: httpx.Response | None, exc: BaseException | None) -> None:
+            with lock:
+                state["pending"] -= 1
+                ok = resp is not None and resp.status_code < 400
+                if state["done"]:
+                    discard = stream
+                elif ok or state["pending"] == 0:
+                    discard = state.pop("held", None)
+                    state.update(done=True, stream=stream, resp=resp, error=exc)
+                    ready.set()
+                else:
+                    discard = state.pop("held", None)
+                    state["held"] = stream
+            if discard is not None:
+                discard.__exit__(None, None, None)
 
         def open_stream() -> None:
             stream = super(_GatewayAuthProxyHandler, self)._open_upstream(
@@ -898,23 +915,16 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
             try:
                 resp = stream.__enter__()
             except BaseException as exc:
-                with lock:
-                    won = not state["done"]
-                    if won:
-                        state.update(done=True, error=exc)
-                if won:
-                    ready.set()
+                settle(None, None, exc)
                 return
-            with lock:
-                won = not state["done"]
-                if won:
-                    state.update(done=True, stream=stream, resp=resp)
-            if won:
-                ready.set()
-            else:
-                stream.__exit__(None, None, None)
+            settle(stream, resp, None)
 
-        threading.Thread(target=open_stream, daemon=True).start()
+        def start_attempt() -> None:
+            with lock:
+                state["pending"] += 1
+            threading.Thread(target=open_stream, daemon=True).start()
+
+        start_attempt()
         waited_s = 0.0
         hedged = False
         try:
@@ -939,17 +949,18 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
                     # header timeout), so a stalled gateway request gets one parallel twin.
                     hedged = True
                     log_proxy_diagnostic("upstream_hedge_start", after_s=round(waited_s, 3))
-                    threading.Thread(target=open_stream, daemon=True).start()
+                    start_attempt()
                 wait_s = self.early_keepalive_s
         except BaseException:
             # The client went away while waiting; release the upstream when it opens.
             with lock:
                 state["done"] = True
-                stream = state.pop("stream", None)
-            if stream is not None:
-                stream.__exit__(None, None, None)
+                streams = [state.pop("stream", None), state.pop("held", None)]
+            for stream in streams:
+                if stream is not None:
+                    stream.__exit__(None, None, None)
             raise
-        if "error" in state:
+        if state["error"] is not None:
             raise state["error"]
         try:
             yield state["resp"]

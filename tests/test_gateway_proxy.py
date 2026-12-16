@@ -1205,8 +1205,10 @@ class _SlowUpstream:
         status: int = 200,
         body: bytes = b'data: {"ok": 1}\n\n',
         later_delay_s: float | None = None,
+        later_status: int | None = None,
+        later_body: bytes | None = None,
     ):
-        """``later_delay_s`` (when set) replaces ``delay_s`` for every request after the first."""
+        """``later_*`` (when set) replace ``delay_s``/``status``/``body`` after the first request."""
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         outer = self
@@ -1221,13 +1223,15 @@ class _SlowUpstream:
                 later = outer.requests > 1 and later_delay_s is not None
                 self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
                 time.sleep(later_delay_s if later else delay_s)
-                self.send_response(status)
+                code = later_status if later and later_status is not None else status
+                payload = later_body if later and later_body is not None else body
+                self.send_response(code)
                 self.send_header(
-                    "Content-Type", "text/event-stream" if status == 200 else "application/json"
+                    "Content-Type", "text/event-stream" if code == 200 else "application/json"
                 )
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
-                self.wfile.write(body)
+                self.wfile.write(payload)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -1348,7 +1352,7 @@ class TestEarlyStreamHeaders:
     ):
         monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
         monkeypatch.delenv("UCODE_RELAYED_PROXY_DIAGNOSTICS_FILE", raising=False)
-        upstream = _SlowUpstream(delay_s=8.0, later_delay_s=0)
+        upstream = _SlowUpstream(delay_s=2.0, later_delay_s=0)
         headers_after, raw = self._run(
             upstream, early_headers_after_s=0.1, early_keepalive_s=0.1, early_hedge_after_s=0.3
         )
@@ -1358,6 +1362,26 @@ class TestEarlyStreamHeaders:
         assert raw.count(b'data: {"ok": 1}') == 1
         assert upstream.requests == 2
         assert capsys.readouterr().err.count('"event":"upstream_hedge_start"') == 1
+
+    def test_fast_failing_hedge_does_not_discard_the_pending_original(self):
+        error = b'{"error": {"code": 429, "message": "hedge rejected"}}'
+        upstream = _SlowUpstream(delay_s=1.0, later_delay_s=0, later_status=429, later_body=error)
+        _, raw = self._run(
+            upstream, early_headers_after_s=0.1, early_keepalive_s=0.1, early_hedge_after_s=0.2
+        )
+        assert raw.endswith(b'data: {"ok": 1}\n\n')
+        assert b"hedge rejected" not in raw
+        assert upstream.requests == 2
+
+    def test_both_attempts_failing_relays_an_in_stream_error(self):
+        error = b'{"error": {"code": 503, "message": "still down"}}'
+        upstream = _SlowUpstream(delay_s=0.6, status=503, body=error, later_delay_s=0)
+        _, raw = self._run(
+            upstream, early_headers_after_s=0.1, early_keepalive_s=0.1, early_hedge_after_s=0.2
+        )
+        assert b" 200 " in raw.split(b"\r\n", 1)[0]
+        assert b'data: {"error": {"code": 503, "message": "still down"' in raw
+        assert upstream.requests == 2
 
     def test_upstream_answering_before_the_hedge_threshold_gets_one_request(self):
         upstream = _SlowUpstream(delay_s=0.6)
