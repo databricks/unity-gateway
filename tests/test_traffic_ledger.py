@@ -635,3 +635,10 @@ def test_unmapped_lane_error_names_the_unmapped_case(tmp_path):
         )
     with pytest.raises(ValueError, match="unmapped case evidence: unmapped_case$"):
         ledger.finish_lane(tmp_path, lane="smart")
+
+
+def test_lane_ledger_reports_missing_cases_when_setup_never_created_output(tmp_path):
+    output = tmp_path / "ug-integration"
+    with pytest.raises(ValueError, match="no case ledgers found"):
+        ledger.finish_lane(output, lane="desktop")
+    assert json.loads((output / "model-ledger.json").read_text())["case_count"] == 0
