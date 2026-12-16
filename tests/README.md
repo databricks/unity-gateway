@@ -855,7 +855,11 @@ never used, calls still routing waiting for a later reply, cards kept across a t
 ends while a background agent runs and dropped on abort), distinct IDs for identical tasks,
 nothing above the prompt, pending row and turn-spinner routing timers, and disabled/failed
 routing. Brief tests cover fresh task-file reads, session changes, aborts, routing toggles,
-and user text copied from an inspection. Python tests cover the inspection provenance signal.
+and user text copied from an inspection. They cover a refused step's parallel brief-less spawns
+(all denied), a later step passing, and the refusal ending with its turn; a hidden main TUI
+holds no brief. Python tests cover the inspection provenance signal and the permission-mode
+promise: the root is told the request is attached only in auto and plan mode, with the main TUI
+on and no Auto models.
 These checks do not establish live parallel-agent TUI or gateway coverage.
 
 The bottom-bar regression in the native mod suite checks the spawn's returned child ID

@@ -42,7 +42,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
     release_file_lock,
 )
 from ucode.smart_routing.claude_routing import is_spawn_agent_tool
-from ucode.smart_routing.config import resolve_environment
+from ucode.smart_routing.config import resolve_environment, subagent_model_visible
 from ucode.smart_routing.hooks import sync_managed_hooks
 from ucode.smart_routing.session_env import (
     effective_environment,
@@ -1515,17 +1515,20 @@ BRIEF_ATTACHMENT_PERMISSION_MODES = frozenset({"auto", "plan"})
 def brief_attachment_available(*, agent: str, permission_mode: object = None) -> bool:
     """Whether the spawn path can attach the verbatim request to the owner's brief.
 
-    Claude uses its mod's review and telemetry gates plus the hook's permission mode.
+    Claude uses its mod's review and telemetry gates, its permission mode, and the
+    resolved routing environment. The mod never rewrites a spawn while the main TUI hides
+    subagent models or while Auto models are active, so no brief attaches there either.
     Codex keeps native permission review when routing is skipped, so the root writes
     the full brief itself.
     """
     if agent != AGENT_CLAUDE or permission_mode not in BRIEF_ATTACHMENT_PERMISSION_MODES:
         return False
+    source = effective_environment(agent=agent)
+    auto_models = source.get(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR) == "1"
+    if auto_models or not subagent_model_visible(source):
+        return False
     flags = {flag: os.environ.get(flag) for flag in BRIEF_ATTACHMENT_FLAGS}
-    if (
-        flags["CLAUDE_CODE_AUTO_MODE_SERVER"] == "1"
-        or os.environ.get(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR) == "1"
-    ):
+    if flags["CLAUDE_CODE_AUTO_MODE_SERVER"] == "1":
         return False
     if flags["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] or flags["DISABLE_TELEMETRY"]:
         return False

@@ -1,5 +1,5 @@
 import { expect, mock, test as nativeTest } from 'claude-code/testing';
-import { isRoutedTaskNotification, noteSpawnedToolUse, registerSubagentRouting, rememberSessionUserPrompt as rememberLegacyPrompt, routeAgentStream, servingRootModel } from '../hooks/subagent-routing.ts';
+import { BRIEF_NOT_ATTACHED_DENY, isRoutedTaskNotification, noteSpawnedToolUse, registerSubagentRouting, rememberSessionUserPrompt as rememberLegacyPrompt, routeAgentStream, servingRootModel } from '../hooks/subagent-routing.ts';
 import { carriesInspectionText } from '../hooks/background-wait.ts';
 import { register } from '../hooks/register.ts';
 import { canReviewRewrittenSpawn, hasReviewGate } from '../hooks/routing-state.ts';
@@ -77,19 +77,42 @@ async function reviewedStreamInput(engine: any, input: Record<string, unknown>, 
   return JSON.parse(chunks.find((chunk) => chunk.kind === 'input').json);
 }
 
-async function registeredStreamInput($: any, turnId: string): Promise<any> {
+async function registeredStepChunks($: any, turnId: string, index = 0): Promise<any[]> {
   if (!fixtureActive || fixtureTurn !== turnId) {
     fixtureActive = true;
     fixtureTurn = turnId;
     const next = fixtureQueue.shift();
     if (next !== undefined) fixtureTask = next;
   }
-  const stream = $.turn.step({ turnId, index: 0, model: 'claude-opus-4-8', messageCount: 1, agentId: undefined });
+  const stream = $.turn.step({ turnId, index, model: 'claude-opus-4-8', messageCount: 1, agentId: undefined });
   const chunks: any[] = [];
   let step = await stream.next();
   while (!step.done) { chunks.push(step.value); step = await stream.next(); }
   for (const chunk of chunks) if (chunk.kind === 'tool' && chunk.id) fixtureSpawns.add(chunk.id);
+  return chunks;
+}
+
+async function registeredStreamInput($: any, turnId: string): Promise<any> {
+  const chunks = await registeredStepChunks($, turnId);
   return JSON.parse(chunks.find((chunk) => chunk.kind === 'input').json);
+}
+
+// One model step's Agent calls, streamed as the model writes them.
+function spawnStep(spawns: [string, Record<string, unknown>][]): any[] {
+  const chunks: any[] = [];
+  spawns.forEach(([id, input], index) => {
+    chunks.push({ kind: 'tool', index, id, name: 'Agent' }, { kind: 'input', index, json: JSON.stringify(input) });
+  });
+  chunks.push({ kind: 'stop', stopReason: 'tool_use', usage: null });
+  return chunks;
+}
+
+// Each Agent call of a step as the reviewed stream released it, with its tool_use_id.
+function releasedSpawns(chunks: any[]): [string, Record<string, any>][] {
+  return chunks.filter((chunk) => chunk.kind === 'tool').map((tool) => [
+    tool.id,
+    JSON.parse(chunks.find((chunk) => chunk.kind === 'input' && chunk.index === tool.index).json),
+  ]);
 }
 
 test('an incomplete or absent review guard fails closed and opt-outs normalize', () => {
@@ -1669,4 +1692,77 @@ test('a dropped notice mid-turn queues no slot', {
   await $.turn.complete({ answer: '', isAborted: false });
   const next = await registeredStreamInput($, 'two');
   expect(next.prompt).toBe('write the docs\n\nParent note: inspect the parser');
+});
+
+test('a refused step denies every parallel brief-less spawn, and the next step passes', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  const request = 'fix the parser\n\nParent note: inspect the parser';
+  // The review approves only the brief itself, so every composed brief is refused on the stream.
+  on('tool.check', (_$, e) => ({ decision: JSON.stringify(e.input ?? {}).includes('Parent note') ? 'allow' : 'ask' }));
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task', prompt: request,
+  }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  const calls: any[] = [];
+  on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.complete', () => ({ text: '' }));
+  const steps = [
+    spawnStep([['batch-a', originalInput], ['batch-b', originalInput]]),
+    spawnStep([['respawn', { ...originalInput, prompt: request }]]),
+    spawnStep([['next-turn', originalInput]]),
+  ];
+  on('turn.step', async function* (_$, e) {
+    for (const chunk of steps.shift() ?? []) yield chunk;
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await $.prompt.submit({ text: 'fix the parser' });
+  const batch = releasedSpawns(await registeredStepChunks($, 'refused-turn'));
+  expect(batch.map(([id]) => id)).toEqual(['batch-a', 'batch-b']);
+  const batchResults = [];
+  for (const [id, input] of batch) batchResults.push(await $.tool.call({ tool: 'Agent', tool_use_id: id, ...input }));
+  expect(batchResults.map((result) => result.deny)).toEqual([BRIEF_NOT_ATTACHED_DENY, BRIEF_NOT_ATTACHED_DENY]);
+  expect(calls).toEqual([]);
+  const [[respawnId, respawnInput]] = releasedSpawns(await registeredStepChunks($, 'refused-turn', 1));
+  const respawn = await $.tool.call({ tool: 'Agent', tool_use_id: respawnId, ...respawnInput });
+  expect(respawn.deny).toBeUndefined();
+  expect(calls.at(-1).tool_use_id).toBe('respawn');
+  // The refusal ends with its turn: the next turn's first brief-less spawn is refused again.
+  await $.turn.complete({ answer: '', isAborted: false });
+  await $.prompt.submit({ text: 'fix the parser' });
+  const [[nextId, nextInput]] = releasedSpawns(await registeredStepChunks($, 'next-turn'));
+  expect((await $.tool.call({ tool: 'Agent', tool_use_id: nextId, ...nextInput })).deny).toBe(BRIEF_NOT_ATTACHED_DENY);
+});
+
+test('a hidden main TUI holds no brief, so a bare spawn is never refused', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' },
+}, async ($, on) => {
+  mock.clock(on);
+  // The router answers with the routed model and no composed brief, as it does once the hook
+  // has withheld the request from the turn.
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+  }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  const calls: any[] = [];
+  on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.step', async function* (_$, e) {
+    for (const chunk of spawnStep([['bare-a', originalInput], ['bare-b', originalInput]])) yield chunk;
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await $.prompt.submit({ text: 'fix the parser' });
+  for (const [id, input] of releasedSpawns(await registeredStepChunks($, 'hidden-turn'))) {
+    expect((await $.tool.call({ tool: 'Agent', tool_use_id: id, ...input })).deny).toBeUndefined();
+  }
+  expect(calls.map((call) => call.prompt)).toEqual([originalInput.prompt, originalInput.prompt]);
 });

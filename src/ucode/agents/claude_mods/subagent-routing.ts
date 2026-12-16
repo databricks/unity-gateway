@@ -489,17 +489,26 @@ const attempted = new Set<string>()
 // Refusals by tool_use_id, so a call the stream rewrite routed is still refused at tool.call;
 // each goes with its `attempted` mark when the calling agent's turn ends.
 const denials = new Map<string, { reason: string; owner: string }>()
-// Agents already refused once this turn for a brief the mod could not attach. Their next
-// spawn runs as written, so a root that cannot quote the request verbatim never loops.
-const briefRefused = new Set<string>()
+// Agents refused for a brief the mod could not attach, with the model step of that refusal.
+// Every brief-less spawn of that step is refused too; the agent's later steps run as written,
+// so a root that cannot quote the request verbatim never loops.
+const briefRefused = new Map<string, number>()
+// The model step each agent is on, advanced by every turn.step.
+const briefSteps = new Map<string, number>()
+export function noteBriefStep(agentId: string | undefined): void {
+  const owner = agentId ?? ''
+  briefSteps.set(owner, (briefSteps.get(owner) ?? 0) + 1)
+}
 export const BRIEF_NOT_ATTACHED_DENY = "Smart Router could not attach the user's request to this "
   + "brief. Re-spawn now with the user's full request written into the prompt, followed by your note."
 
-// A composed brief the spawn cannot carry is refused, once per agent and turn, rather than
-// letting the child start from a bare note the router never saw.
+// A composed brief the spawn cannot carry is refused rather than letting the child start from
+// a bare note the router never saw. The refusing step's parallel calls are all refused.
 function refuseUnattachedBrief(id: string, owner: string): string | undefined {
-  if (briefRefused.has(owner)) return undefined
-  briefRefused.add(owner)
+  const step = briefSteps.get(owner) ?? 0
+  const refusedStep = briefRefused.get(owner)
+  if (refusedStep !== undefined && refusedStep !== step) return undefined
+  briefRefused.set(owner, step)
   denials.set(id, { reason: BRIEF_NOT_ATTACHED_DENY, owner })
   return BRIEF_NOT_ATTACHED_DENY
 }
@@ -771,6 +780,7 @@ export const registerSubagentRouting = (
   for (const state of [grouped, seen, attempted]) state.clear()
   denials.clear()
   briefRefused.clear()
+  briefSteps.clear()
   unusedNames.splice(0, unusedNames.length, ...ANIMALS)
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {

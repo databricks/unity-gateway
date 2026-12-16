@@ -1494,26 +1494,35 @@ def _prompt_event() -> dict:
 
 
 @pytest.mark.parametrize(
-    ("permission_mode", "attaches"),
+    ("main_tui", "permission_mode", "attaches"),
     [
-        ("auto", True),
-        ("plan", True),
-        ("default", False),
-        ("acceptEdits", False),
-        ("dontAsk", False),
-        ("bypassPermissions", False),
-        ("somethingNew", False),
-        (None, False),
+        # The revision inherits ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI=0, which the mod never rewrites.
+        ("0", "auto", False),
+        ("0", "plan", False),
+        # A session control turns the main TUI on, as a toggle does for a live session.
+        ("1", "auto", True),
+        ("1", "plan", True),
+        ("1", "default", False),
+        ("1", "acceptEdits", False),
+        ("1", "dontAsk", False),
+        ("1", "bypassPermissions", False),
+        ("1", "somethingNew", False),
+        ("1", None, False),
     ],
 )
-def test_claude_attach_promise_follows_the_permission_mode(monkeypatch, permission_mode, attaches):
+def test_claude_attach_promise_follows_the_permission_mode(
+    monkeypatch, main_tui, permission_mode, attaches
+):
     """The root is told UG attaches the request only where the mod's review gate can.
 
     Claude Code 2.1.325 answers Agent permission checks with "ask" only in auto and plan
-    mode; elsewhere the mod cannot attach, so the root must write the full brief. An
-    unknown or missing mode fails safe to the full brief.
+    mode; elsewhere the mod cannot attach, so the root must write the full brief. The mod
+    also never rewrites while the main TUI hides subagent models, and an unknown or missing
+    mode fails safe to the full brief.
     """
     _prompt_route_revision_on(monkeypatch)
+    if main_tui == "1":
+        session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
     _priced_root(monkeypatch, AGENT_CLAUDE)
     _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
     payload = _prompt_event()
@@ -1566,12 +1575,9 @@ def test_prompt_route_revision_routes_the_root(monkeypatch, agent):
     output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
     assert calls == ["fix the parser"]
     additional = output["hookSpecificOutput"]["additionalContext"]
-    instruction = (
-        orchestrator.PROMPT_DELEGATE_CONTEXT[agent]
-        if agent == AGENT_CLAUDE
-        else orchestrator.PROMPT_FULL_BRIEF_CONTEXT[agent]
-    )
-    assert instruction in additional
+    # The revision inherits a main TUI that hides subagent models, so no Claude spawn
+    # attaches the request and the root writes the full brief itself.
+    assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[agent] in additional
     assert orchestrator._prompt_route_claimed(payload)
     pick = json.loads(orchestrator._session_file(payload, "pick").read_text("utf-8"))
     assert pick["model"] == "system.ai.gpt-6-luna"
