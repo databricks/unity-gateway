@@ -1,5 +1,6 @@
 """CUJ: configure Copilot through ug, then use the Databricks models in the GitHub Copilot app."""
 
+import configparser
 import os
 import re
 import time
@@ -17,6 +18,7 @@ from utils.copilot_app import (
     installed_version,
     open_model_rows,
     pick_model,
+    row_label,
     saved_turn,
     send,
     wait_for_restart,
@@ -28,6 +30,18 @@ pytestmark = [pytest.mark.live, pytest.mark.copilot, pytest.mark.copilot_app]
 
 CLAUDE_ROUTE = "/ai-gateway/anthropic/v1/messages"
 GPT_ROUTE = "/ai-gateway/mlflow/v1/responses"
+
+
+def _point_profile_at(session, profile: str, url: str) -> None:
+    # `databricks configure` refuses the recorder's http URL, and ug requires the profile's host
+    # to match the workspace. auth_type keeps it a PAT profile without the CLI validating it.
+    path = session.home / ".databrickscfg"
+    config = configparser.ConfigParser(interpolation=None)
+    config.read(path, encoding="utf-8")
+    config[profile]["host"] = url
+    config[profile]["auth_type"] = "pat"
+    with path.open("w", encoding="utf-8") as file:
+        config.write(file)
 
 
 def _ug_status(session) -> str:
@@ -68,7 +82,9 @@ def test_ug_configure_copilot_app_adds_databricks_models(
 ):
     """Scenario: a developer signed in to the GitHub Copilot app (Linux, the pinned build) opens it,
     finishes onboarding, runs `ug configure --agents copilot` with a saved token profile, then quits
-    and reopens the app as configure tells them. They chat on the Databricks Claude test model, then
+    and reopens the app as configure tells them. The profile is user-owned input: saved with
+    `databricks configure` for the workspace, then pointed at a recording forwarder by editing its
+    host in ~/.databrickscfg. They chat on the Databricks Claude test model, then
     on the GPT test model, and finally run `ug revert` with the app open.
 
     Expected: onboarding goes through its visible "Continue as" and Skip buttons; nothing is seeded
@@ -95,6 +111,7 @@ def test_ug_configure_copilot_app_adds_databricks_models(
 
     with TuiRequestRecorder(workspace) as recorder:
         profile = configure_databricks_token_profile(session, workspace, "copilot-app-ci")
+        _point_profile_at(session, profile, recorder.url)
         configured = session.run(
             "configure",
             "--agents",
@@ -131,7 +148,7 @@ def test_ug_configure_copilot_app_adds_databricks_models(
             time.sleep(5)
         assert "plugin installed" in status, status
 
-        picker = {row["name"] for row in open_model_rows(desktop)}
+        picker = {row_label(row) for row in open_model_rows(desktop)}
         desktop.key("Escape", "Escape")
         assert set(labels.values()) <= picker, picker
 
@@ -156,7 +173,7 @@ def test_ug_configure_copilot_app_adds_databricks_models(
         after = open_model_rows(desktop, r".")
         desktop.key("Escape", "Escape")
         session.record("copilot-app-rows-after-revert.json", after)
-        assert not [row for row in after if row["name"].endswith(APP_LABEL_SUFFIX)], after
+        assert not [row for row in after if row_label(row).endswith(APP_LABEL_SUFFIX)], after
         assert installed_version() == PINNED_VERSION
 
     desktop.quit()
