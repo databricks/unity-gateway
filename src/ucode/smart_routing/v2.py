@@ -528,7 +528,8 @@ def _savings_model_service(model: str) -> str | None:
         return "system.ai." + name.removeprefix("databricks-")
     if name.startswith("system.ai."):
         return name
-    return name if len(name.split(".")) == 3 else None
+    # Three parts name a UC model service; four name a Model Provider Service source.
+    return name if len(name.split(".")) in (3, 4) else None
 
 
 def _savings_model_services(models: list[str | None], settings: dict) -> list[str]:
@@ -564,6 +565,11 @@ def _savings_billing_models(
     unavailable = set(custom)
     deadline = time.monotonic() + timeout
     for name in custom:
+        if len(name.split(".")) == 4:
+            # A Model Provider Service source has no model-service metadata to resolve to
+            # a hosted billing model; the rates query prices it from its own rate.
+            unavailable.remove(name)
+            continue
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             metrics.failure(
@@ -667,13 +673,14 @@ def _refresh_savings_prices(
         rates_timeout = (
             deadline - time.monotonic() if deadline is not None else routing.REQUEST_TIMEOUT_S
         )
-        rates, reason = [], None
-        if hosted:
-            rates, reason = (
-                fetch_endpoint_rates(workspace, token, sorted(hosted), timeout=rates_timeout)
-                if rates_timeout > 0
-                else ([], "endpoint rates lookup timed out")
-            )
+        # Every requested name travels in one query call: the endpoint prices custom
+        # services and MPS sources from their own rates, not only hosted services.
+        sources = sorted(set(model_services) | set(aliases.values()))
+        rates, reason = (
+            fetch_endpoint_rates(workspace, token, sources, timeout=rates_timeout)
+            if rates_timeout > 0
+            else ([], "endpoint rates lookup timed out")
+        )
         if reason is not None:
             metrics.failure(
                 metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -681,11 +688,16 @@ def _refresh_savings_prices(
                 continued_with_fallback=True,
                 workspace=workspace,
             )
+        prices = pricing.prices_from_endpoint_rates(rates) if reason is None else {}
+        by_model = {pricing.model_key(name): price for name, price in prices.items()}
+        # A service the query endpoint priced from its own rate answered the price
+        # question even when no single hosted billing model could be resolved.
+        unavailable -= {name for name in unavailable if pricing.model_key(name) in by_model}
         fetched = reason is None and not unavailable
         if fetched and on_answered is not None:
             on_answered()
-        prices = pricing.prices_from_endpoint_rates(rates) if reason is None else {}
-        by_model = {pricing.model_key(name): price for name, price in prices.items()}
+        # The hosted alias rate carries the billing model that native cache-write
+        # accounting needs, so a resolvable service keeps it over an own query rate.
         for name, model in aliases.items():
             if (price := by_model.get(pricing.model_key(model))) is not None:
                 prices[name] = replace(price, billing_model=model)

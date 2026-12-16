@@ -3426,7 +3426,9 @@ def _fetch_hosted_endpoint_rates(
     """Fetch rates through the legacy ``batchGet`` GET, which accepts only ``system.ai`` names."""
     hosted = sorted({name for name in names if name.startswith(_SYSTEM_AI_MODEL_PREFIX)})
     if not hosted:
-        return [], "no system.ai model services to price"
+        # The legacy GET cannot price the remaining names; that is an empty result, not a
+        # failure, so callers keep treating a flag-off fallback as answered.
+        return [], None
     query = urlencode([("databricks_hosted_model_services", name) for name in hosted])
     url = f"{origin}{_LEGACY_ENDPOINT_RATES_API_PATH}?{query}"
     payload, reason = _http_get_json(url, token, timeout=timeout)

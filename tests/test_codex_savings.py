@@ -291,9 +291,20 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(
         assert token == "existing-token"
         assert url == f"{WORKSPACE}/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
         names = payload["model_sources"]
-        assert set(names) == {f"system.ai.databricks-{target}" for target in targets.values()}
+        assert set(names) == {main, child} | {
+            f"system.ai.databricks-{target}" for target in targets.values()
+        }
+        # `main` answers with empty costs, so it keeps its hosted-alias rate; the other
+        # names are priced from their own query rate.
         return {
-            "endpoint_rates": [{"model_source": name, "costs": costs_for(name)} for name in names]
+            "endpoint_rates": [
+                {"model_source": main, "costs": []},
+                *(
+                    {"model_source": name, "costs": costs_for(name)}
+                    for name in names
+                    if name != main
+                ),
+            ]
         }, None
 
     monkeypatch.setattr(databricks, "_http_get_json", get_json)
@@ -317,6 +328,118 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(
     assert "Est. saved: $9.90 (44%)" in report
     assert main in report and child in report
     assert any("/model-services/" in path for path in requested)
+
+
+def _usd_costs(input_cost, output_cost, cache_read):
+    return {
+        "unit": "USD",
+        "token_costs": [
+            {"token_type": "TOKEN_TYPE_INPUT", "cost": input_cost},
+            {"token_type": "TOKEN_TYPE_OUTPUT", "cost": output_cost},
+            {"token_type": "TOKEN_TYPE_CACHE_READ", "cost": cache_read},
+        ],
+    }
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+def test_external_custom_service_prices_from_its_own_discounted_rate(events, monkeypatch):
+    custom = "team.models.external"
+
+    def get_json(url, _token, **_kwargs):
+        assert "/model-services/" in url
+        return {
+            "config": {
+                "routing": {
+                    "destinations": [
+                        {
+                            "external_model_config": {"target": {"model": "gpt-9-external"}},
+                            "traffic_percentage": 100,
+                        }
+                    ]
+                }
+            }
+        }, None
+
+    def post_json(_url, _token, payload, **_kwargs):
+        assert payload == {"model_sources": [custom]}
+        # The destination is external, so the query endpoint answers with the discounted
+        # catalog list price in USD only — no hosted alias could price this service.
+        return {
+            "endpoint_rates": [{"model_source": custom, "costs": [_usd_costs(3, 6, "0.3")]}]
+        }, None
+
+    monkeypatch.setattr(databricks, "_http_get_json", get_json)
+    monkeypatch.setattr(databricks, "_http_post_json", post_json)
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+    events.spawn(model=custom)
+    events.child_turn()
+    # .8m*3 + .2m*.3 + .1m*6 = $3.06 against the $11 main-model baseline.
+    assert events.display()["savings"] == {"saved": True, "amount": "$7.94", "percent": "72%"}
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+def test_mps_source_prices_from_its_own_query_rate(events, monkeypatch):
+    mps = "catalog.models.provider.gpt-9"
+    lookups = []
+
+    def get_json(url, _token, **_kwargs):
+        lookups.append(url)
+        return None, "not readable"
+
+    def post_json(_url, _token, payload, **_kwargs):
+        assert payload == {"model_sources": [mps]}
+        return {"endpoint_rates": [{"model_source": mps, "costs": [_usd_costs(2, 4, "0.2")]}]}, None
+
+    monkeypatch.setattr(databricks, "_http_get_json", get_json)
+    monkeypatch.setattr(databricks, "_http_post_json", post_json)
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [mps], events.prices)
+    # An MPS source has no model-service metadata to resolve; only the query prices it.
+    assert lookups == []
+    events.spawn(model=mps)
+    events.child_turn()
+    # .8m*2 + .2m*.2 + .1m*4 = $2.04 against the $11 main-model baseline.
+    assert events.display()["savings"] == {"saved": True, "amount": "$8.96", "percent": "81%"}
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+def test_query_endpoint_404_keeps_hosted_alias_pricing(events, monkeypatch):
+    custom = "team.models.worker"
+    hosted = "system.ai.databricks-gpt-6-luna"
+
+    def get_json(url, _token, **_kwargs):
+        if "/model-services/" in url:
+            return {
+                "config": {
+                    "routing": {
+                        "destinations": [
+                            {
+                                "pay_per_token_config": {"model": f"models/{hosted}"},
+                                "traffic_percentage": 100,
+                            }
+                        ]
+                    }
+                }
+            }, None
+        # While the query endpoint's flag is off, batchGet carries the hosted names only.
+        assert url == (
+            f"{WORKSPACE}/api/ai-gateway/v2/endpoint-rates:batchGet"
+            f"?databricks_hosted_model_services={hosted}"
+        )
+        return {
+            "model_service_rates": [{"model_service": hosted, "costs": [_usd_costs(1, 2, "0.5")]}]
+        }, None
+
+    def post_json(_url, _token, _payload, **_kwargs):
+        return None, "HTTP 404 Not Found: ENDPOINT_NOT_FOUND"
+
+    monkeypatch.setattr(databricks, "_http_get_json", get_json)
+    monkeypatch.setattr(databricks, "_http_post_json", post_json)
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+    events.spawn(model=custom)
+    events.child_turn()
+    # The alias rate prices the custom exactly as before the query endpoint existed:
+    # .8m*1 + .2m*.5 + .1m*2 = $1.10 against the $11 main-model baseline.
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
 
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
@@ -363,6 +486,11 @@ def test_custom_service_lookup_failure_preserves_only_retryable_prices(
     else:
         reason = "HTTP 503" if failure == "lookup" else failure
         monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, reason))
+    # The query endpoint answers 404 (its flag is off); with no hosted names the batchGet
+    # fallback is an empty answer, so the metadata failures stay the ones under test.
+    monkeypatch.setattr(
+        databricks, "_http_post_json", lambda *_args, **_kwargs: (None, "HTTP 404 Not Found")
+    )
 
     answered = []
     result = v2._refresh_savings_prices(
@@ -1517,6 +1645,8 @@ def test_bounded_price_refresh_reserves_time_for_hosted_rates(
         now[0] += min(rate_delay, timeout)
         if rate_delay > timeout:
             return [], "endpoint rates timed out"
+        # Only the hosted services answer; the customs price through their hosted
+        # alias once their metadata lookup succeeds on a later launch.
         return [
             {
                 "model_service": model,
@@ -1525,6 +1655,7 @@ def test_bounded_price_refresh_reserves_time_for_hosted_rates(
                 ],
             }
             for model in models
+            if model.startswith("system.ai.")
         ], None
 
     monkeypatch.setattr(v2, "get_model_service", service)
@@ -1777,7 +1908,20 @@ def test_orchestrated_app_server_retries_only_failed_price_fetches(
                 pass
     finally:
         writes.close()
-    assert requests == [{f"system.ai.{MAIN}"}] * (2 if failure == "rates" else 1)
+    # The query call carries the custom name alongside the hosted ones; an unresolved
+    # custom travels alone until its metadata lookup succeeds on a later launch.
+    hosted = f"system.ai.{MAIN}"
+    if model == "team.models.worker":
+        expected_requests = (
+            [{model, hosted}] * 2
+            if failure == "rates"
+            else [{model}, {model, hosted}]
+            if failure == "lookup"
+            else [{model, hosted}]
+        )
+    else:
+        expected_requests = [{hosted}] * (2 if failure == "rates" else 1)
+    assert requests == expected_requests
     assert lookups == ([model] * (1 if definitive else 2) if model == "team.models.worker" else [])
 
 
@@ -1860,7 +2004,6 @@ def test_launch_refreshes_prices_for_savings_or_orchestration(
     requests = []
 
     def endpoint_rates(workspace, token, models, **_kwargs):
-        assert all(model.startswith("system.ai.") for model in models)
         requests.append((workspace, token, set(models)))
         return [
             {
@@ -1909,11 +2052,14 @@ def test_launch_refreshes_prices_for_savings_or_orchestration(
                 savings.usage_directory(tmp_path / "app", WORKSPACE, agent="codex")
             )
             wait_until(lambda: read_price_cache(cache) is not None)
+            # The custom service is priced from its own query rate: its metadata lookup
+            # cannot resolve a hosted billing model, and none is needed.
             assert read_price_cache(cache) == {
                 MAIN: ModelPrice(input=Decimal(1)),
                 CHEAP: ModelPrice(input=Decimal(1)),
                 "gpt-6-1-sol": ModelPrice(input=Decimal(1)),
                 "glm-5-3-flash": ModelPrice(input=Decimal(1)),
+                "catalog.schema.custom": ModelPrice(input=Decimal(1)),
             }
             assert requests == [
                 (
@@ -1924,6 +2070,7 @@ def test_launch_refreshes_prices_for_savings_or_orchestration(
                         "system.ai.gpt-6-luna",
                         "system.ai.gpt-6.1-sol",
                         "system.ai.glm-5-3-flash",
+                        "catalog.schema.custom",
                     },
                 )
             ]

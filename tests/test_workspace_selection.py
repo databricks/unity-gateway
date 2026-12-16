@@ -639,11 +639,12 @@ class TestEndpointRatesTransport:
         )
 
     def test_custom_names_make_no_get_request_while_the_flag_is_off(self, tmp_path):
-        # Names outside system.ai reach only the query endpoint; batchGet would drop them anyway.
+        # Names outside system.ai reach only the query endpoint; batchGet cannot price
+        # them, so its fallback is an empty answer rather than a failure.
         with EndpointRatesTransport(tmp_path / "tls", {}) as transport:
             assert self.fetch(
                 transport, tmp_path / "home", ["custom.model", "claude-sonnet-4-6"]
-            ) == [[], "no system.ai model services to price"]
+            ) == [[], None]
             assert self.fetch(transport, tmp_path / "home", []) == [
                 [],
                 "no system.ai model services to price",
