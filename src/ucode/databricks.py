@@ -3366,34 +3366,75 @@ def fetch_external_model_prices(workspace: str, token: str) -> tuple[list[dict],
     return models, None
 
 
-# Per-token rates for Databricks-hosted (`system.ai`) model services from the gateway's
-# pay-per-token endpoint-rates API, which the smart-routing savings estimate prices usage with.
-# The model names travel as repeated `databricks_hosted_model_services` query parameters.
+# Per-token rates from the gateway's pay-per-token endpoint-rates API, which the smart-routing
+# savings estimate prices usage with. `queryEndpointRates` carries the model names in a POST body
+# and prices custom UC model services and Model Provider Service models too, so it is preferred;
+# `batchGet` takes only `system.ai` names as repeated `databricks_hosted_model_services` query
+# parameters and stays as the fallback while the query endpoint's server flag is still off.
 _ENDPOINT_RATES_API_PATH = "/api/ai-gateway/v2/endpoint-rates:batchGet"
+_ENDPOINT_RATES_QUERY_API_PATH = "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
+# The query endpoint accepts at most this many `model_sources` per request.
+_ENDPOINT_RATES_QUERY_MAX_SOURCES = 200
 _SYSTEM_AI_MODEL_PREFIX = "system.ai."
 
 
 def fetch_endpoint_rates(
     workspace: str, token: str, model_services: list[str], timeout: float = 30
 ) -> tuple[list[dict], str | None]:
-    """Batch-fetch per-token rates for ``system.ai`` model services.
+    """Batch-fetch per-token rates for model services, MPS models, and ``system.ai`` services.
 
-    Returns ``(rates, reason)`` with each rate the raw ``EndpointRate`` entry; models the caller
-    can't see are absent rather than errors. Names outside ``system.ai`` are dropped because the
-    API rejects them. ``reason`` is non-None on failure so callers omit the estimate, not fail.
+    Tries ``queryEndpointRates`` first with every requested name; while its server-side flag is
+    off it answers 404/NOT_FOUND, and the read falls back to the ``batchGet`` GET, which accepts
+    only ``system.ai`` names (others are dropped there, as before). Returns ``(rates, reason)``
+    with each entry carrying ``model_service`` — set from the queried ``model_source`` on the new
+    endpoint — so callers key prices by one field regardless of which endpoint answered. Models
+    the caller can't see are absent rather than errors. ``reason`` is non-None on failure so
+    callers omit the estimate, not fail.
     """
-    names = sorted({name for name in model_services if name.startswith(_SYSTEM_AI_MODEL_PREFIX)})
+    names = sorted({name for name in model_services if name.strip()})
     if not names:
         return [], "no system.ai model services to price"
-    query = urlencode([("databricks_hosted_model_services", name) for name in names])
-    url = f"{workspace_origin(workspace)}{_ENDPOINT_RATES_API_PATH}?{query}"
+    origin = workspace_origin(workspace)
+    rates: list[dict] = []
+    for start in range(0, len(names), _ENDPOINT_RATES_QUERY_MAX_SOURCES):
+        sources = names[start : start + _ENDPOINT_RATES_QUERY_MAX_SOURCES]
+        url = f"{origin}{_ENDPOINT_RATES_QUERY_API_PATH}"
+        payload, reason = _http_post_json(url, token, {"model_sources": sources}, timeout=timeout)
+        if reason is not None:
+            # The query endpoint answers 404/NOT_FOUND until its server-side flag ramps.
+            if "HTTP 404" in reason or "NOT_FOUND" in reason:
+                return _fetch_hosted_endpoint_rates(origin, token, names, timeout=timeout)
+            return [], reason
+        if not isinstance(payload, dict):
+            return [], "endpoint-rates returned an unexpected response shape"
+        entries = payload.get("endpoint_rates", [])
+        # An unidentifiable entry cannot establish which cached prices should be removed.
+        if not isinstance(entries, list) or any(
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("model_source"), str)
+            or not entry["model_source"].strip()
+            for entry in entries
+        ):
+            return [], "endpoint-rates returned an unexpected response shape"
+        rates.extend({**entry, "model_service": entry["model_source"]} for entry in entries)
+    return rates, None
+
+
+def _fetch_hosted_endpoint_rates(
+    origin: str, token: str, names: list[str], *, timeout: float
+) -> tuple[list[dict], str | None]:
+    """Fetch rates through the legacy ``batchGet`` GET, which accepts only ``system.ai`` names."""
+    hosted = sorted({name for name in names if name.startswith(_SYSTEM_AI_MODEL_PREFIX)})
+    if not hosted:
+        return [], "no system.ai model services to price"
+    query = urlencode([("databricks_hosted_model_services", name) for name in hosted])
+    url = f"{origin}{_ENDPOINT_RATES_API_PATH}?{query}"
     payload, reason = _http_get_json(url, token, timeout=timeout)
     if reason is not None:
         return [], reason
     if not isinstance(payload, dict):
         return [], "endpoint-rates returned an unexpected response shape"
     rates = payload.get("model_service_rates", [])
-    # An unidentifiable entry cannot establish which cached prices should be removed.
     if not isinstance(rates, list) or any(
         not isinstance(rate, dict)
         or not isinstance(rate.get("model_service"), str)

@@ -22,8 +22,21 @@ SYNTHETIC_BEARER = "local-endpoint-rates-fixture"
 
 
 class EndpointRatesTransport:
-    def __init__(self, root: Path, payload, *, status=200, hold=False, disconnect=False):
+    def __init__(
+        self,
+        root: Path,
+        payload,
+        *,
+        status=200,
+        # The query POST answers 404/NOT_FOUND by default, like the real endpoint while its
+        # server flag is off, so default uses exercise the batchGet fallback.
+        post_payload=None,
+        post_status=404,
+        hold=False,
+        disconnect=False,
+    ):
         self.requests = []
+        self.post_requests = []
         self.validation_requests = []
         self.validation_finished = threading.Event()
         self.targets = []
@@ -93,6 +106,27 @@ class EndpointRatesTransport:
                 self.close_connection = True
 
             def do_POST(self):
+                if self.path == "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates":
+                    body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                    fixture.post_requests.append(
+                        {
+                            "path": self.path,
+                            "headers": {key.lower(): value for key, value in self.headers.items()},
+                            "body": json.loads(body),
+                        }
+                    )
+                    payload = (
+                        post_payload if post_payload is not None else {"error_code": "NOT_FOUND"}
+                    )
+                    response = json.dumps(payload).encode()
+                    self.send_response(post_status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(response)))
+                    self.end_headers()
+                    self.wfile.write(response)
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
                 if self.path != "/ai-gateway/routing/v1/routes:validate":
                     fixture.errors.append(f"Unexpected POST: {self.path}")
                     self.send_error(404)

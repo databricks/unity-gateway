@@ -8,7 +8,7 @@ from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -250,55 +250,54 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(
     targets = {main: gpt_target, child: "glm-5-3"}
     requested = []
 
+    def costs_for(name):
+        return [
+            {
+                "unit": "USD",
+                "token_costs": [
+                    {"token_type": token_type, "cost": cost}
+                    for token_type, cost in zip(
+                        (
+                            "TOKEN_TYPE_INPUT",
+                            "TOKEN_TYPE_OUTPUT",
+                            "TOKEN_TYPE_CACHE_READ",
+                            "TOKEN_TYPE_CACHE_CREATION",
+                        ),
+                        (10, 20, 5, 12.5) if name.endswith(gpt_target) else (1, 2, 0.5, 1.25),
+                        strict=True,
+                    )
+                ],
+            }
+        ]
+
     def get_json(url, token, **_kwargs):
         assert token == "existing-token"
         request = urlsplit(url)
         requested.append(request.path)
-        if "/model-services/" in request.path:
-            target = targets[unquote(request.path.rsplit("/", 1)[-1])]
-            hosted = {"pay_per_token_config": {"model": f"models/system.ai.databricks-{target}"}}
-            return {
-                "config": {
-                    "routing": {
-                        "destinations": [{**hosted, "traffic_percentage": 100}],
-                        "fallback": {"destinations": [hosted]},
-                        "budget_fallbacks": [{"destination": hosted}],
-                    }
+        assert "/model-services/" in request.path
+        target = targets[unquote(request.path.rsplit("/", 1)[-1])]
+        hosted = {"pay_per_token_config": {"model": f"models/system.ai.databricks-{target}"}}
+        return {
+            "config": {
+                "routing": {
+                    "destinations": [{**hosted, "traffic_percentage": 100}],
+                    "fallback": {"destinations": [hosted]},
+                    "budget_fallbacks": [{"destination": hosted}],
                 }
-            }, None
-        assert request.path.endswith("/endpoint-rates:batchGet")
-        names = parse_qs(request.query)["databricks_hosted_model_services"]
+            }
+        }, None
+
+    def post_json(url, token, payload, **_kwargs):
+        assert token == "existing-token"
+        assert url == f"{WORKSPACE}/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
+        names = payload["model_sources"]
         assert set(names) == {f"system.ai.databricks-{target}" for target in targets.values()}
         return {
-            "model_service_rates": [
-                {
-                    "model_service": name,
-                    "costs": [
-                        {
-                            "unit": "USD",
-                            "token_costs": [
-                                {"token_type": token_type, "cost": cost}
-                                for token_type, cost in zip(
-                                    (
-                                        "TOKEN_TYPE_INPUT",
-                                        "TOKEN_TYPE_OUTPUT",
-                                        "TOKEN_TYPE_CACHE_READ",
-                                        "TOKEN_TYPE_CACHE_CREATION",
-                                    ),
-                                    (10, 20, 5, 12.5)
-                                    if name.endswith(gpt_target)
-                                    else (1, 2, 0.5, 1.25),
-                                    strict=True,
-                                )
-                            ],
-                        }
-                    ],
-                }
-                for name in names
-            ]
+            "endpoint_rates": [{"model_source": name, "costs": costs_for(name)} for name in names]
         }, None
 
     monkeypatch.setattr(databricks, "_http_get_json", get_json)
+    monkeypatch.setattr(databricks, "_http_post_json", post_json)
     events.open(model=main)
     events.start()
     events.response(usage={**USAGE, "cacheWriteInputTokens": 100_000})
@@ -574,6 +573,10 @@ def test_custom_service_with_unresolved_billing_has_no_estimate(events, monkeypa
             return None, "not readable"
         return {"config": {"routing": routing}}, None
 
+    # The query endpoint answers 404 (its flag is off); the failing batchGet GET follows.
+    monkeypatch.setattr(
+        databricks, "_http_post_json", lambda *_args, **_kwargs: (None, "HTTP 404 Not Found")
+    )
     monkeypatch.setattr(databricks, "_http_get_json", get_json)
     write_price_cache(
         events.prices,
@@ -1348,6 +1351,13 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     finished = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            # The query endpoint answers 404 while its flag is off; the trickling GET follows.
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            self.close_connection = True
+
         def do_GET(self):
             self.send_response(200)
             self.end_headers()
