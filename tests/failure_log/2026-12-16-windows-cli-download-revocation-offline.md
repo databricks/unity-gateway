@@ -1,7 +1,7 @@
 - date: 2026-12-16
 - test: Windows Databricks CLI setup (`Agent launch tests · OpenCode · Windows`)
 - kind: test bug
-- PR: pending
+- PR: #2447
 
 Job 153581000161 in scheduled run 49842824071 (main, be8e3dde) failed before tests: all four
 curl.exe attempts to download the Databricks CLI from GitHub releases ended with
