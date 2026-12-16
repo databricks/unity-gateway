@@ -307,7 +307,7 @@ class TestRelayedProxyEndToEnd:
                 timeout=10,
             )
         assert resp.status_code == 401
-        # Init mint isn't forced (force_refresh_near_expiry=False); the first 401 is
+        # Init mint isn't forced (force_initial_refresh=False); the first 401 is
         # what forces a fresh mint before the single retry.
         assert token_fn.calls == [False, True]  # type: ignore[attr-defined]
         assert len(gw.requests) == 2  # original attempt + one retry

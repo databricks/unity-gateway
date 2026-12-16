@@ -761,7 +761,7 @@ def start_copilot_relay_proxy(
         upstream_path="",
         token_header=AI_GATEWAY_TOKEN_HEADER,
         handler_type=handler_type or _CopilotRelayHandler,
-        force_refresh_near_expiry=True,
+        force_initial_refresh=True,
         fallback_on_bind_error=False,
         handler_attrs={
             "session_secret": session_secret,

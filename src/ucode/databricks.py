@@ -130,8 +130,8 @@ _TOKEN_MEMO_FAILURE_TTL_S = 60
 _BROWSER_LOGIN_TIMEOUT_SECONDS = 150
 _BROWSER_LOGIN_LOCK_PATH = APP_DIR / "auth-login.lock"
 # `databricks auth token` refreshes a single-use refresh token. Two processes refreshing at once can
-# both spend it, and the loser gets invalid_grant. ug serializes its own CLI token calls per profile.
-# The wait stays below the 15 s CLI call timeout; a waiter that times out proceeds unlocked.
+# both spend it, and the loser gets invalid_grant. ug serializes its own CLI token calls per host and
+# profile. The wait stays below the 15 s CLI call timeout; a waiter that times out proceeds unlocked.
 _TOKEN_REFRESH_LOCK_TIMEOUT_S = 10
 # 429 is a rate limit; 499, 502, 503 and 504 are transient gateway/proxy statuses that the
 # Unity Catalog endpoints return intermittently under load. 500 is left out: it usually means a
@@ -2133,19 +2133,27 @@ def _auth_login_supports_no_browser(cli: str) -> bool:
         return supported
 
 
-def _token_refresh_lock_path(profile: str | None) -> Path:
-    digest = hashlib.sha256((profile or "").encode()).hexdigest()[:16]
+def _token_refresh_lock_path(host: str, profile: str | None) -> Path:
+    digest = hashlib.sha256(f"{host}\n{profile or ''}".encode()).hexdigest()[:16]
     return APP_DIR / f"token-refresh-{digest}.lock"
 
 
 @contextmanager
-def token_refresh_lock(profile: str | None) -> Iterator[None]:
-    path = _token_refresh_lock_path(profile)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+b") as lock_file:
+def token_refresh_lock(
+    host: str, profile: str | None, timeout: float = _TOKEN_REFRESH_LOCK_TIMEOUT_S
+) -> Iterator[None]:
+    # Best effort: a lock file that can't be opened or locked must not fail the token call.
+    try:
+        path = _token_refresh_lock_path(host, profile)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock_file = path.open("a+b")
+    except OSError:
+        yield
+        return
+    with lock_file:
         try:
-            acquire_exclusive_file_lock(lock_file, timeout=_TOKEN_REFRESH_LOCK_TIMEOUT_S)
-        except TimeoutError:
+            acquire_exclusive_file_lock(lock_file, timeout=timeout)
+        except OSError:
             yield
             return
         try:
@@ -2167,7 +2175,7 @@ def _browser_login(
         try:
             acquire_exclusive_file_lock(lock_file, timeout=_BROWSER_LOGIN_TIMEOUT_SECONDS)
         except TimeoutError:
-            return "", None
+            return fetch()
         # Another helper may have signed in while we waited.
         token, lifetime_s = fetch()
         if token:
@@ -2321,7 +2329,7 @@ def _fetch_databricks_token_for_profile(
         nonlocal transient_failure
         transient_failure = True
         try:
-            with token_refresh_lock(profile):
+            with token_refresh_lock(workspace, profile):
                 result = run(
                     cmd,
                     check=False,

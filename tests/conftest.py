@@ -446,6 +446,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     # Entry points default to the OS trust store; keep that out of the tests that follow.
     request.addfinalizer(_extract_truststore)
     monkeypatch.setattr(config_io_mod, "APP_DIR", state_dir)
+    monkeypatch.setattr(databricks_mod, "APP_DIR", state_dir)
     monkeypatch.setattr(config_io_mod, "_dry_run", False)
     monkeypatch.setattr(claude_mod, "_explicit_configure", False)
     monkeypatch.setattr(codex_mod, "_explicit_configure", False)

@@ -8484,7 +8484,7 @@ class TestTokenRefreshLock:
         events: list[tuple[str, int]] = []
 
         def worker(name: int) -> None:
-            with db_mod.token_refresh_lock("profile"):
+            with db_mod.token_refresh_lock(WS, "profile"):
                 events.append(("in", name))
                 time_mod.sleep(0.05)
                 events.append(("out", name))
@@ -8508,7 +8508,7 @@ class TestTokenRefreshLock:
         release = threading.Event()
 
         def holder() -> None:
-            with db_mod.token_refresh_lock("profile"):
+            with db_mod.token_refresh_lock(WS, "profile"):
                 entered.set()
                 release.wait(5)
 
@@ -8516,19 +8516,30 @@ class TestTokenRefreshLock:
         thread.start()
         entered.wait(5)
         try:
-            with db_mod.token_refresh_lock("profile"):
+            with db_mod.token_refresh_lock(WS, "profile"):
                 reached = True
         finally:
             release.set()
             thread.join()
         assert reached
 
-    def test_lock_is_per_profile(self, monkeypatch, tmp_path):
+    def test_lock_is_per_host_and_profile(self, monkeypatch, tmp_path):
         monkeypatch.setattr(db_mod, "APP_DIR", tmp_path)
-        assert db_mod._token_refresh_lock_path("a") != db_mod._token_refresh_lock_path("b")
-        assert db_mod._token_refresh_lock_path("a").parent == tmp_path
+        path = db_mod._token_refresh_lock_path
+        assert path("https://a", "p") != path("https://b", "p")
+        assert path("https://a", "p") != path("https://a", "q")
+        assert path("https://a", "p").parent == tmp_path
 
-    def test_browser_login_gives_up_when_its_lock_is_busy(self, monkeypatch, tmp_path):
+    def test_unusable_lock_file_proceeds_unlocked(self, monkeypatch, tmp_path):
+        blocked = tmp_path / "not-a-dir"
+        blocked.write_text("")
+        monkeypatch.setattr(db_mod, "APP_DIR", blocked)
+        entered = []
+        with db_mod.token_refresh_lock(WS, "profile"):
+            entered.append(True)
+        assert entered == [True]
+
+    def test_browser_login_fetches_once_when_its_lock_is_busy(self, monkeypatch, tmp_path):
         import threading
 
         from ucode.os_compatibility.file_lock_cross_os import (
@@ -8561,4 +8572,4 @@ class TestTokenRefreshLock:
             release.set()
             thread.join()
         assert (token, lifetime) == ("", None)
-        assert fetches == []
+        assert fetches == [1]

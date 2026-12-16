@@ -419,14 +419,14 @@ class TestTokenCache:
         # A burst of concurrent requests at the expiry boundary must trigger ONE
         # refresh, not a thundering herd on the shared token cache.
         state, provider = _fake_token_provider([100, 5000], delay=0.05)
-        cache = gateway_proxy.TokenCache(provider)
+        cache = gateway_proxy.TokenCache(provider, force_initial_refresh=True)
         threads = [threading.Thread(target=lambda: cache.token) for _ in range(10)]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        # 1 init + exactly 1 refresh shared by all 10 readers.
-        assert state["forces"] == [False, False]
+        # 1 forced init + exactly 1 non-forced refresh shared by all 10 readers.
+        assert state["forces"] == [True, False]
 
     def test_ensure_fresh_keeps_token_when_refresh_fails(self):
         state, provider = _fake_token_provider([5000])

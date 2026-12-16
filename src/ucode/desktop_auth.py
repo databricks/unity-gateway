@@ -277,8 +277,9 @@ def _fetch_token(
     ]
     if force_refresh:
         command.append("--force-refresh")
+    started = time.monotonic()
     try:
-        with token_refresh_lock(profile):
+        with token_refresh_lock(host, profile):
             result = subprocess_cross_os.run(
                 command,
                 check=False,
@@ -286,7 +287,7 @@ def _fetch_token(
                 text=True,
                 stdin=subprocess.DEVNULL,
                 env=build_databricks_cli_env(host, profile),
-                timeout=timeout,
+                timeout=max(timeout - (time.monotonic() - started), 0),
             )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise _subprocess_error(exc) from None
