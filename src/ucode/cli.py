@@ -45,8 +45,8 @@ from ucode.agents import (
     install_databricks_ai_tools_for_agents,
     install_tool_binary,
     normalize_tool,
+    note_user_scope_over_managed_config,
     opencode_family,
-    refuse_user_scope_over_managed_config,
     refuse_user_scope_over_managed_files,
     request_vscode_code,
     request_vscode_with_copilot,
@@ -1388,7 +1388,7 @@ def _setup_single_agent(
         # Other agents only read the policy; they never install it.
         managed, _ = _read_policy_for_other_agent(state, previous_workspace)
     if apply_managed:
-        refuse_user_scope_over_managed_config(state.get("workspace"), managed)
+        note_user_scope_over_managed_config(state.get("workspace"), managed)
     if apply_managed and tool in MODEL_LOCATION_TOOLS:
         _reject_disabled_agent(managed, tool)
         if managed is not None:
@@ -1715,7 +1715,7 @@ def _configure_workspace_command(
     # enabled agent when `--agents` is omitted, or only the requested subset when `--agents` is set.
     # Configure always reads fresh so it never applies a config the admin has since changed.
     managed, _ = _refresh_configured_policy(state, previous_workspace)
-    refuse_user_scope_over_managed_config(state.get("workspace"), managed)
+    note_user_scope_over_managed_config(state.get("workspace"), managed)
     managed_tools = managed_enabled_tools(managed) if managed is not None else []
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)

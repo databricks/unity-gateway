@@ -1715,7 +1715,7 @@ test_ug_claude_managed_model_discovery.py # Claude MPS policy cases (claude_mps.
 test_ug_codex_managed_model_discovery.py  # Codex MPS policy cases (codex_mps.json)
 test_ug_claude_model_discovery.py       # unmanaged scenarios 9, 11, 13
 test_ug_codex_model_discovery.py        # unmanaged scenarios 10, 12, 14
-test_ug_configure_managed.py            # stubbed static model list/catalog pointer, no agent selector, saved-config replay
+test_ug_configure_managed.py            # stubbed static model list/catalog pointer, no agent selector, saved-config replay, --user best-effort apply
 test_ug_configure_managed_models.py     # stubbed model sources, smart-routing banner, Codex fallback metadata
 test_ug_configure_managed_mcp.py        # stubbed managed MCP list
 test_ug_configure_managed_skills.py     # stubbed managed skills: download, coexist, reconcile away
@@ -2553,7 +2553,10 @@ the same cache path as a live read (`published` outcome, no timestamp), so the
 saved-config replay journey holds unchanged. The Codex case also checks stderr guidance to restart the
 daemon after publication, that the shared app config points at the stable catalog, and that a
 fresh bare Codex app-server returns the expected visible model before the existing TUI
-prompt/input assertion. It does not claim GUI rendering or inference coverage.
+prompt/input assertion. It does not claim GUI rendering or inference coverage. The `--user`
+journey configures only Claude under the injected config: it requires the best-effort warning,
+the admin's static models in the user settings, no OS-managed file or machine policy, and a
+launch under the saved user scope.
 
 `test_unmanaged_claude_preserves_preexisting_family_defaults` is a live lifecycle journey against
 one real workspace. A read-only check first proves that the workspace publishes no

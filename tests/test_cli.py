@@ -7846,7 +7846,6 @@ class TestConfigureAgentsSelection:
             [],
             "Codex",
             enabled_agents=("claude", "copilot"),
-            refused="`ug configure --user` can't be used" if scope == "--user" else None,
         )
 
     def test_managed_global_filter_excludes_skipped_per_user_agents_from_summary(self, monkeypatch):
@@ -8238,7 +8237,7 @@ class TestConfigureAgentsSelection:
         monkeypatch.setattr(
             cli_mod, "_refresh_configured_policy", lambda state, *args: (None, None)
         )
-        monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_config", lambda *a: None)
+        monkeypatch.setattr(cli_mod, "note_user_scope_over_managed_config", lambda *a: None)
         monkeypatch.setattr(cli_mod, "configure_single_tool", lambda *a, **k: state)
         monkeypatch.setattr(cli_mod, "_record_unmanaged_configured_agents", lambda s, t: s)
         monkeypatch.setattr(
@@ -9148,35 +9147,73 @@ class TestConfigureScopeFlags:
             yield
 
     @pytest.mark.parametrize("agent_args", [["--agent", "claude"], ["--agent", "gemini"]])
-    def test_managed_config_blocks_user_scope_before_agent_setup(self, agent_args):
+    def test_managed_config_applies_in_user_scope_for_single_agent(self, agent_args):
+        manifest = {
+            "enabled_agents": {
+                "claude": {"agent_native_settings": {"permissions": {"deny": ["WebSearch"]}}}
+            }
+        }
         with (
-            self._single_agent_env({"enabled_agents": {}}),
-            patch("ucode.cli.configure_single_tool") as mock_single,
-            patch("ucode.cli.configure_selected_tools") as mock_selected,
+            self._single_agent_env(manifest),
+            patch("ucode.agents.desktop.setup.configure_claude_desktop"),
+            patch("ucode.cli._configure_managed_mcp_servers", return_value=[]),
+            patch("ucode.cli._configure_managed_skills", return_value=True),
+            patch("ucode.cli._restore_mcp_after_workspace_switch"),
+            patch("ucode.cli._sync_claude_cowork_plugin"),
+            patch("ucode.cli.install_databricks_ai_tools_for_agents"),
+            patch(
+                "ucode.cli.configure_single_tool", side_effect=lambda _tool, state, **_kw: state
+            ) as mock_single,
         ):
             result = runner.invoke(
                 app,
                 ["configure", *agent_args, "--workspace", "https://first.databricks.com", "--user"],
             )
-        output = _strip_ansi(result.output)
-        assert result.exit_code == 1, output
-        assert "`ug configure --user` can't be used with https://first.databricks.com" in output
-        assert "publishes a managed config" in output
-        mock_single.assert_not_called()
-        mock_selected.assert_not_called()
-        assert "config_scope" not in cli_mod.load_full_state()
+        output = " ".join(_strip_ansi(result.output).split())
+        assert result.exit_code == 0, output
+        assert "applying the managed config published by https://first.databricks.com" in output
+        assert "user's settings only" in output
+        assert "Skipped its admin native settings for Claude Code" in output
+        mock_single.assert_called_once()
+        assert cli_mod.load_full_state()["config_scope"] == "user"
 
-    def test_managed_config_blocks_user_scope_for_agents_list(self):
+    def test_managed_config_applies_in_user_scope_for_agents_list(self):
         with (
-            self._single_agent_env({"enabled_agents": {}}),
+            self._single_agent_env({"enabled_agents": {"claude": {}, "codex": {}}}),
             patch("ucode.cli.check_gateway_endpoint", return_value=True),
-            patch("ucode.cli.configure_selected_tools") as mock_selected,
+            patch("ucode.agents.desktop.setup.configure_claude_desktop"),
+            patch("ucode.cli._configure_managed_mcp_servers", return_value=[]),
+            patch("ucode.cli._configure_managed_skills", return_value=True),
+            patch("ucode.cli._restore_mcp_after_workspace_switch"),
+            patch("ucode.cli._sync_claude_cowork_plugin"),
+            patch(
+                "ucode.cli.configure_selected_tools",
+                side_effect=lambda state, tools, **_k: {
+                    **state,
+                    "available_tools": tools,
+                    "last_configured_tools": tools,
+                },
+            ) as mock_selected,
         ):
             result = runner.invoke(app, [*self.ARGS, "--user"])
-        assert result.exit_code == 1, _strip_ansi(result.output)
-        assert "publishes a managed config" in _strip_ansi(result.output)
-        mock_selected.assert_not_called()
-        assert "config_scope" not in cli_mod.load_full_state()
+        output = " ".join(_strip_ansi(result.output).split())
+        assert result.exit_code == 0, output
+        assert "applying the managed config published by https://first.databricks.com" in output
+        assert [tool for call in mock_selected.call_args_list for tool in call.args[1]] == [
+            "claude",
+            "codex",
+        ]
+        assert cli_mod.load_full_state()["config_scope"] == "user"
+
+    def test_launch_after_user_scope_with_managed_config_does_not_refuse(self):
+        # `--user` now applies a published config to this user's settings; the next launch
+        # re-runs configure under the saved user scope and must not refuse because of the config.
+        cli_mod.save_config_scope("user")
+        with _launch_policy_patches({"enabled_agents": {"claude": {}}}) as calls:
+            result = runner.invoke(app, ["claude"])
+        assert result.exit_code == 0, result.output
+        calls["configure"].assert_called_once()
+        calls["launch"].assert_called_once()
 
     @pytest.mark.parametrize(
         "feature_disabled", [False, True], ids=["no_config", "feature_disabled"]
@@ -9294,8 +9331,9 @@ class TestConfigureScopeFlags:
             patch("ucode.cli.install_tool_binary") as mock_install,
             patch("ucode.cli.configure_selected_tools") as mock_selected,
         ):
-            expected = "publishes a managed config" if managed else "managed settings exist"
-            with pytest.raises(RuntimeError, match=expected):
+            # The managed files outrank user settings, so they still refuse `--user` — with a
+            # published managed config too, which `--user` now applies only where it can.
+            with pytest.raises(RuntimeError, match="managed settings exist"):
                 cli_mod._configure_workspace_command(
                     workspaces=[("https://first.databricks.com", None)]
                 )
@@ -10293,7 +10331,7 @@ class TestConfigureSharedStateMcpCleanup:
             cli_mod, "_refresh_configured_policy", lambda state, *args: (None, None)
         )
         monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_files", lambda tools: None)
-        monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_config", lambda *args: None)
+        monkeypatch.setattr(cli_mod, "note_user_scope_over_managed_config", lambda *args: None)
         monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda state, tool: True)
         monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *args, **kwargs: True)
         monkeypatch.setattr(

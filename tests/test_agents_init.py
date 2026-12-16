@@ -1516,24 +1516,44 @@ class TestConfigureToolUserScope:
         with pytest.raises(RuntimeError, match="requirements.toml"):
             agents_mod.refuse_user_scope_over_managed_files(["codex"])
 
-    def test_managed_config_blocks_user_scope(self):
+    def test_managed_config_warns_in_user_scope(self, capsys):
         managed_files.set_config_scope("user")
-        with pytest.raises(
-            RuntimeError,
-            match=r"--user.*publishes a managed config.*without --user.*administrator.*--global",
-        ) as excinfo:
-            agents_mod.refuse_user_scope_over_managed_config("https://ws.example.com", {"x": 1})
-        # `--global` writes only machine-wide settings now, so it is no longer the default.
-        assert "the default" not in str(excinfo.value)
+        agents_mod.note_user_scope_over_managed_config("https://ws.example.com", {"x": 1})
+        out = " ".join(capsys.readouterr().out.split())
+        assert "managed config published by https://ws.example.com" in out
+        assert "user's settings only" in out
+        assert "admin native settings" not in out
+        assert "`ug configure --global`" in out
+
+    def test_user_scope_note_names_admin_native_settings(self, capsys):
+        managed_files.set_config_scope("user")
+        managed = {
+            "enabled_agents": {
+                "claude": {"agent_native_settings": {"permissions": {"deny": ["WebSearch"]}}},
+                "codex": {"claude_code": {"managed_settings": {"env": {"X": "1"}}}},
+                "gemini": {},
+            }
+        }
+        agents_mod.note_user_scope_over_managed_config("https://ws.example.com", managed)
+        out = " ".join(capsys.readouterr().out.split())
+        assert "Skipped its admin native settings for Claude Code, Codex" in out
+
+    def test_user_scope_note_is_silent_under_published_marker(self, monkeypatch, capsys):
+        monkeypatch.setattr(agents_mod, "published_agent_config_used", lambda: True)
+        managed_files.set_config_scope("user")
+        agents_mod.note_user_scope_over_managed_config("https://ws.example.com", {"x": 1})
+        assert capsys.readouterr().out == ""
 
     @pytest.mark.parametrize("scope", ["user", "global"])
-    def test_no_managed_config_does_not_block(self, scope):
+    def test_no_managed_config_stays_silent(self, scope, capsys):
         managed_files.set_config_scope(scope)
-        agents_mod.refuse_user_scope_over_managed_config("https://ws.example.com", None)
+        agents_mod.note_user_scope_over_managed_config("https://ws.example.com", None)
+        assert capsys.readouterr().out == ""
 
-    def test_global_scope_does_not_block_managed_config(self):
+    def test_global_scope_does_not_note_managed_config(self, capsys):
         managed_files.set_config_scope("global")
-        agents_mod.refuse_user_scope_over_managed_config("https://ws.example.com", {"x": 1})
+        agents_mod.note_user_scope_over_managed_config("https://ws.example.com", {"x": 1})
+        assert capsys.readouterr().out == ""
 
     def test_no_managed_path_is_not_checked(self, monkeypatch):
         monkeypatch.setattr(agents_mod.codex, "codex_managed_config_path", lambda: None)

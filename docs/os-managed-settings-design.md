@@ -57,8 +57,10 @@ exists (including Windows `requirements.toml`), whoever wrote it; `ug configure`
 `ug revert`, or removing the file resolves it. Launches don't check: a managed file added later simply takes precedence.
 `UG_SKIP_OS_SETTINGS` doesn't check either: ug trusts the OS-managed files present and leaves them
 untouched. `ug configure` without `--user` and `ug revert` reset the scope to `global`.
-`ug configure --user` also fails when the selected workspace publishes a managed config, since that
-config must be installed machine-wide.
+A workspace that publishes a managed config is applied best effort in `--user`: the enabled
+agents' model choices, MCP servers and skills land in user settings, and machine-wide-only keys
+(admin native settings) are skipped with a warning; an administrator installs those with
+`ug configure --global`.
 
 ## Interactive Detection
 
