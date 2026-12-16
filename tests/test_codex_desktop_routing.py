@@ -189,22 +189,6 @@ def installed_argv():
     return shlex.split(read_hooks()["hooks"]["PreToolUse"][-1]["hooks"][0]["command"])
 
 
-@pytest.mark.parametrize("version", ["encoded", "legacy_windows", "escaped_windows"])
-def test_reconfigure_migrates_only_unedited_legacy_windows_handler(device, version):
-    assert command("on").exit_code == 0
-    binding = desktop._installed_binding()
-    options = {} if version == "encoded" else {version: True}
-    legacy = desktop._hook_group(binding, legacy_user=True, **options)
-    foreign = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo foreign"}]}
-    desktop.hooks_path().write_text(json.dumps({"hooks": {"PreToolUse": [legacy, foreign]}}))
-    assert command("on").exit_code == 0
-    groups = read_hooks()["hooks"]["PreToolUse"]
-    assert foreign in groups
-    assert len(groups) == 2
-    assert desktop._owned_binding(groups[-1]) is not None
-    assert groups[-1] != legacy
-
-
 def test_native_user_hook_ignores_project_import_collision(device):
     assert command("on").exit_code == 0
     package = device.work / "ucode"
@@ -223,16 +207,6 @@ def test_native_user_hook_ignores_project_import_collision(device):
     )
     assert result.returncode == 0, result.stderr
     assert not sentinel.exists()
-
-
-def test_edited_legacy_hook_is_not_migrated(device):
-    assert command("on").exit_code == 0
-    legacy = desktop._hook_group(desktop._installed_binding(), legacy_user=True)
-    legacy["hooks"][0]["timeout"] = 42
-    desktop.hooks_path().write_text(json.dumps({"hooks": {"PreToolUse": [legacy]}}))
-    assert command("on").exit_code != 0
-    assert command("off").exit_code == 0
-    assert read_hooks()["hooks"]["PreToolUse"] == [legacy]
 
 
 def invoke(payload, argv=None):
@@ -571,6 +545,8 @@ def test_fallback_never_authenticates(device, routed, monkeypatch, kind):
         "profile",
         "selector",
         "dynamic",
+        "source",
+        "source_env",
         "catalog",
         "candidates",
         "namespace",
@@ -611,6 +587,12 @@ def test_stale_or_unsupported_context_never_authenticates(device, routed, monkey
             provider["http_headers"]["X-Databricks-Workspace-Id"] = "different"
         elif change == "dynamic":
             provider["env_http_headers"] = {"X-Databricks-Workspace-Id": "WORKSPACE_ID"}
+        elif change == "source":
+            provider["http_headers"][codex.MODEL_PROVIDER_SERVICE_HEADER] = "other-source"
+        elif change == "source_env":
+            provider["env_http_headers"] = {
+                codex.MODEL_SERVICE_PARENT_SCHEMA_HEADER: "other-source"
+            }
         else:
             settings["features"] = {"multi_agent_v2": {"tool_namespace": "other"}}
         settings_path.write_text(tomlkit.dumps(settings))
@@ -900,6 +882,20 @@ def test_cli_refresh_keeps_explicit_desktop_off(device, native_approval):
     assert "system.ai.new-model" in {row["slug"] for row in rows}
     assert not desktop.status(device.state).enabled
     assert len(native_approval) == 1
+
+
+def test_cli_refresh_rebinds_when_only_candidates_change(device, native_approval):
+    assert command("on").exit_code == 0
+    assert desktop.status(device.state) == (True, True)
+    # PARENT is also a bundled native model, so dropping it changes the binding
+    # digest without changing the catalog bytes.
+    device.state["codex_models"] = [CHILD]
+    catalog_before = codex._desktop_catalog_path().read_bytes()
+    codex._explicit_configure = False
+    codex.write_tool_config(copy.deepcopy(device.state))
+    assert codex._desktop_catalog_path().read_bytes() == catalog_before
+    assert desktop.status(device.state) == (True, True)
+    assert len(native_approval) == 2
 
 
 def test_cli_refresh_removes_unavailable_workspace_models(device):

@@ -55,12 +55,6 @@ without changing machine settings. A fresh installation needs ordinary configure
 establish the native gateway provider; on reports missing provider setup rather than
 writing native settings itself.
 
-Upgrading from `e7b3b46e`: run `ug codex-desktop-smart-routing off` with the old build
-before switching builds or reconfiguring. This removes its owned hook and restores
-unchanged opt-in catalog edits while its backup still applies. Then run configure/on
-as above. If already upgraded, use the old build's off command, or remove only its old
-UG hook manually; manual removal does not restore catalogs.
-
 On installs one user-level `PreToolUse` hook. UG asks native Codex to trust only that
 exact handler and native hash, then verifies that Codex reports it trusted. Other hooks
 and their approvals remain unchanged; an already trusted handler needs no new approval.

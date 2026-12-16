@@ -664,17 +664,6 @@ def write_tool_config(
                 refresh_desktop_catalog = settings.get("model_catalog_json") == str(
                     _desktop_catalog_path()
                 ) and codex_routing._provider_matches(settings, state)
-                if refresh_desktop_catalog:
-                    headers = settings["model_providers"]["Databricks"]
-                    source_headers = {
-                        MODEL_PROVIDER_SERVICE_HEADER.casefold(),
-                        MODEL_SERVICE_PARENT_SCHEMA_HEADER.casefold(),
-                    }
-                    refresh_desktop_catalog = not any(
-                        isinstance(name, str) and name.casefold() in source_headers
-                        for kind in ("http_headers", "env_http_headers")
-                        for name in headers.get(kind, {})
-                    )
             except (OSError, RuntimeError, ValueError):
                 refresh_desktop_catalog = False
         if (
@@ -900,11 +889,11 @@ def write_tool_config(
         if before != desktop_catalog:
             _write_model_catalog(_desktop_catalog_path(), desktop_catalog)
             _print_app_catalog_restart_notice()
-            try:
-                if codex_routing.status(state).enabled:
-                    codex_routing.configure_from_policy(state)
-            except (OSError, RuntimeError, ValueError) as exc:
-                print_warning_err(f"Codex Desktop routing could not be refreshed: {exc}")
+        try:
+            if codex_routing.status(state).enabled:
+                codex_routing.configure_from_policy(state)
+        except (OSError, RuntimeError, ValueError) as exc:
+            print_warning_err(f"Codex Desktop routing could not be refreshed: {exc}")
     if _explicit_configure:  # like Claude Desktop, only `ug configure` changes the app
         _sync_desktop_relay(
             state,

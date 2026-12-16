@@ -23,6 +23,7 @@ import tomlkit
 from ucode import config_io, managed_config, managed_files, workspace
 from ucode.agents.codex_catalog import routing_catalog_entries
 from ucode.codex_config import ModelVisibility, catalog_slugs, codex_managed_config_path
+from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import build_tool_base_url
 from ucode.managed_files import codex_system_config_path, machine_wide_only
@@ -164,13 +165,20 @@ def _provider_matches(settings: dict, state: dict) -> bool:
     if provider.get("base_url") != build_tool_base_url("codex", state["workspace"]):
         return False
     selector_names = {name.casefold() for name in workspace.SELECTOR_HEADER_NAMES}
+    source_names = {
+        MODEL_PROVIDER_SERVICE_HEADER.casefold(),
+        MODEL_SERVICE_PARENT_SCHEMA_HEADER.casefold(),
+    }
     dynamic_headers = provider.get("env_http_headers", {})
     if not isinstance(dynamic_headers, Mapping) or any(
-        isinstance(name, str) and name.casefold() in selector_names for name in dynamic_headers
+        isinstance(name, str) and name.casefold() in (selector_names | source_names)
+        for name in dynamic_headers
     ):
         return False
     headers = provider.get("http_headers", {})
-    if not isinstance(headers, Mapping):
+    if not isinstance(headers, Mapping) or any(
+        isinstance(name, str) and name.casefold() in source_names for name in headers
+    ):
         return False
     selectors: dict[str, str] = {}
     for name, value in headers.items():
@@ -275,16 +283,10 @@ def _configuration(state: dict, *, managed: bool = False) -> dict:
     }
 
 
-def _hook_group(
-    binding: dict,
-    *,
-    legacy_windows: bool = False,
-    escaped_windows: bool = False,
-    legacy_user: bool = False,
-) -> dict:
+def _hook_group(binding: dict) -> dict:
     argv = [
         binding["python"],
-        *(["-I"] if binding.get("managed") is True else ([] if legacy_user else ["-P"])),
+        *(["-I"] if binding.get("managed") is True else ["-P"]),
         "-m",
         "ucode.cli",
         "codex-router-hook",
@@ -300,15 +302,8 @@ def _hook_group(
     if binding.get("workspace_id"):
         argv += ["--workspace-id", binding["workspace_id"]]
     windows_argv = argv.copy()
-    if escaped_windows:
-        for index, arg in enumerate(argv[1:], 1):
-            encoded = subprocess.list2cmdline([arg])
-            if not arg or any(char in arg for char in " \t"):
-                encoded = encoded[1:-1]
-            windows_argv[index] = encoded
-    elif not legacy_windows:
-        index = windows_argv.index("--desktop-binding") + 1
-        windows_argv[index] = "base64:" + base64.b64encode(argv[index].encode()).decode("ascii")
+    index = windows_argv.index("--desktop-binding") + 1
+    windows_argv[index] = "base64:" + base64.b64encode(argv[index].encode()).decode("ascii")
     script = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in windows_argv)
     script += "; exit $LASTEXITCODE"
     powershell = windows_system32_dir() / "WindowsPowerShell" / "v1.0" / "powershell.exe"
@@ -354,20 +349,7 @@ def _owned_binding(group: dict) -> dict | None:
         ]:
             return None
         binding = json.loads(argv[7])
-        return (
-            binding
-            if binding["python"] == argv[0]
-            and group
-            in (
-                _hook_group(binding),
-                _hook_group(binding, legacy_windows=True),
-                _hook_group(binding, escaped_windows=True),
-                _hook_group(binding, legacy_user=True),
-                _hook_group(binding, legacy_user=True, legacy_windows=True),
-                _hook_group(binding, legacy_user=True, escaped_windows=True),
-            )
-            else None
-        )
+        return binding if binding["python"] == argv[0] and group == _hook_group(binding) else None
     except (KeyError, IndexError, TypeError, ValueError):
         return None
 
@@ -562,9 +544,12 @@ def configure_from_policy(state: dict) -> None:
     if choice not in (None, True, "policy"):
         return
     preference = True if choice is True or (choice is None and previous) else "policy"
+    installed_before = _installed_binding()
     configure(state, preference=preference)
     from ucode.agents.desktop.codex_hook_approval import approve_hook
 
+    if installed_before is not None and _installed_binding() == installed_before:
+        return  # an unchanged binding keeps its native approval
     if not approve_hook():
         print_warning("Codex Desktop routing hook needs approval in Codex Settings > Hooks.")
 
