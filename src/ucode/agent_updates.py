@@ -6,8 +6,12 @@ import json
 import re
 import shutil
 import subprocess
+from collections.abc import Callable
+
+from rich.markup import escape
 
 from ucode.os_compatibility import subprocess_cross_os
+from ucode.ui import print_warning_err
 
 _BASE_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _STABLE_VERSION_RE = re.compile(r"v?\d+\.\d+\.\d+$")
@@ -32,28 +36,55 @@ def published_versions(package: str) -> list[str]:
     """Return every published version of an npm package, in npm's ascending
     order, or an empty list if the registry can't be reached."""
     if not shutil.which("npm"):
+        print_warning_err("Cannot query published versions: npm not found")
         return []
-    try:
-        result = subprocess_cross_os.run(
-            ["npm", "view", package, "versions", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
+    return _published_versions(package, subprocess_cross_os.run)
+
+
+def _published_versions(
+    package: str, run: Callable[..., subprocess.CompletedProcess[str]]
+) -> list[str]:
+    for attempt in range(2):
+        try:
+            result = run(
+                ["npm", "view", package, "versions", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            break
+        except subprocess.TimeoutExpired:
+            print_warning_err(
+                f"npm version lookup timed out (attempt {attempt + 1} of 2); check registry access"
+            )
+        except OSError as exc:
+            print_warning_err(f"npm version lookup failed to start: {type(exc).__name__}")
+            return []
+    else:
+        return []
+    if result.returncode != 0:
+        print_warning_err(
+            f"npm version lookup exited with status {result.returncode}; check registry access"
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         return []
-    if result.returncode != 0 or not result.stdout.strip():
+    if not result.stdout.strip():
+        print_warning_err("npm version lookup returned empty output")
         return []
     try:
         versions = json.loads(result.stdout)
     except json.JSONDecodeError:
+        print_warning_err("npm version lookup returned invalid JSON")
         return []
     if isinstance(versions, str):
         versions = [versions]
     if not isinstance(versions, list):
+        print_warning_err("npm version lookup returned an unexpected JSON type")
         return []
-    return [v for v in versions if isinstance(v, str)]
+    strings = [v for v in versions if isinstance(v, str)]
+    if not strings:
+        print_warning_err("npm version lookup returned no version strings")
+    return strings
 
 
 def latest_version_below(package: str, ceiling: tuple[int, int, int]) -> str | None:
@@ -63,6 +94,11 @@ def latest_version_below(package: str, ceiling: tuple[int, int, int]) -> str | N
     candidates = [(v, _base_version(v)) for v in published_versions(package)]
     eligible = [(v, base) for v, base in candidates if base is not None and base < ceiling]
     if not eligible:
+        if candidates:
+            ceiling_text = ".".join(map(str, ceiling))
+            print_warning_err(
+                f"No published versions of {escape(package)} fall below {ceiling_text}"
+            )
         return None
     max_base = max(base for _, base in eligible)
     at_max = [v for v, base in eligible if base == max_base]

@@ -79,11 +79,30 @@ ug copilot
 ug pi
 ug antigravity   # Google Antigravity CLI; `ug agy` is an alias
 ug cursor   # Cursor Agent, MCP-only
+ug genie    # Genie Code CLI
 ```
 
 On first launch of a model-backed agent, `ug` prompts for a Databricks
 workspace, authenticates, and writes local agent config. Later launches reuse
 the saved workspace and credentials.
+
+`ug genie` starts [Genie Code CLI](https://docs.databricks.com/aws/en/genie-code/genie-code-cli)
+and forwards its arguments, for example `ug genie resume --last`. If Genie is missing,
+UG offers its official installer. Run `ug configure --agents genie --profile <oauth-profile>`
+to register workspace MCP servers. UG also makes its
+downloaded home skills available in Genie's skills directory, preserving existing
+same-name skills. Project skills use `.agents/skills`. Genie uses its own
+Databricks-provided models and Genie billing. UG's model selection, smart routing and
+managed agent model settings do not configure Genie. Genie independently selects its model
+workspace and requires OAuth user login. UG cannot set or verify that workspace. Its MCP
+servers use UG's selected workspace, so check both selections when switching workspaces.
+`ug --workspace … genie` is unsupported. `--global` skips Genie because its configuration
+is user-scoped. Use `ug genie -- --help` for its options.
+
+UG excludes `system.ai.genie_one_mcp` from Genie's managed MCP registrations to avoid
+duplicating Genie's native Genie One integration. Other agents still receive that service.
+Genie Code CLI v0.5.1 predates the native integration, so this setup does not provide
+Genie One to that version; use a Genie release with native Genie One support when available.
 
 When Claude Code or Codex is older than the minimum version `ug` supports, `ug`
 asks before upgrading it in place. Set `UG_AUTO_UPGRADE_AGENT=1` to upgrade
@@ -856,14 +875,39 @@ arguments include `app-server` as an app-server launch, so other Codex options b
 `app-server` don't turn routing off. Without it, UG recognizes the launch only when
 `app-server` comes first or follows `-c` settings. Set it only on the app-server command.
 
-To disable smart routing without Isaac feedback, launch with
-`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1`. This applies to Claude's
-`/smart-router off`, Codex's `$smart-router off`, and leaving Auto through the
-model picker. The default is `0`: unset or any value other than exactly `1`
-keeps the existing feedback behavior. Manual `/isaac-feedback` remains available.
-Like `ISAAC_SMART_ROUTER_FEEDBACK`, this feedback-policy setting is independent
-of routing presets and session on/off flags. Omnigent's Codex CLI menu-state
-marker is still required independently of feedback.
+### Routing-off feedback
+
+Claude's native `/smart-router off` and Codex's native `$smart-router off` need
+no feedback text or upload wait. When feedback is enabled,
+they hand off session context to `isaac feedback --automatic-observation`, subject
+to Isaac's collection permissions, sampling audience, launch opt-in and limits.
+Isaac sets `ISAAC_SMART_ROUTER_FEEDBACK` from its rollout setting or the user's
+override. Values `1`, `true`, `yes`, and `on` enable it, ignoring case and surrounding
+whitespace; other values disable it. Routing presets and on/off toggles leave it unchanged.
+
+Collection requires an Isaac build supporting `feedback --automatic-observation`. Builds
+without that option still turn routing off but do not capture these events.
+Capture failures never prevent off. Disabled or unavailable collection does not
+open a feedback form.
+Set `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` before launch to suppress the automatic
+handoff in UG as well as capture in Isaac. UG also accepts `true`, `yes`, and `on`
+for this opt-out, ignoring case and surrounding whitespace.
+
+The model picker and direct CLI retain their existing feedback rules.
+`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips their feedback requirement;
+unset or any other value preserves it. The model picker and CLI do not collect
+automatic observations. The prompt exemption does not disable manual `/isaac-feedback`.
+
+Earlier prompt-exempt launches sent no feedback on off. With automatic capture,
+their native off commands can collect session context when the permissions above
+allow it. The prompt exemption alone does not opt out of sampling; use the sampling
+opt-out above. Updating UG does not expand Isaac's audience or grant launch opt-in.
+
+Omnigent launches (`ISAAC_LAUNCH_MODE=omni`) are exempt from the manual-reason
+requirement. Codex's direct CLI still requires `--feedback-collected`, regardless
+of the feedback setting. After Omnigent has saved feedback, Claude's native
+`/smart-router off --feedback-collected` suppresses duplicate automatic capture in
+Omni mode; other launch modes ignore the marker.
 
 Smart Router toggles keep every conversation loaded and do not interrupt any turn.
 The toggle turn finishes normally with its original routing attribution; the next

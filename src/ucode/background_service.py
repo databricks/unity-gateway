@@ -45,6 +45,7 @@ from xml.sax.saxutils import escape
 
 from ucode import config_io
 from ucode.config_io import atomic_write_json, write_text_file
+from ucode.constants import CLAUDE_RELAY_FIXED_PORT
 from ucode.custom_oauth import CUSTOM_OAUTH_CLI_ENV_VAR
 from ucode.managed_files import OS, current_os
 from ucode.os_compatibility import subprocess_cross_os
@@ -578,15 +579,47 @@ def _configured_port() -> int | None:
         return None
     if not value.isdigit() or not 1024 <= int(value) <= 65535:
         raise RuntimeError(f"{PORT_ENV} must be a port from 1024 to 65535, not {value!r}.")
-    return int(value)
+    return _check_requested_port(int(value))
+
+
+def _reserved_for_claude(candidate: int | None) -> bool:
+    if candidate != CLAUDE_RELAY_FIXED_PORT:
+        return False
+    from ucode.agents.claude import managed_relay_is_pinned
+
+    return managed_relay_is_pinned()
+
+
+def _check_requested_port(candidate: int) -> int:
+    if _reserved_for_claude(candidate):
+        raise RuntimeError(
+            f"Port {candidate} is reserved for the managed Claude relay. Choose a different "
+            f"background-service port or unset {PORT_ENV} and {_RENAMED_PORT_ENV}."
+        )
+    return candidate
+
+
+def check_legacy_claude_port_conflict() -> None:
+    config = _load()
+    if config.get("port") == CLAUDE_RELAY_FIXED_PORT and config.get("listeners"):
+        raise RuntimeError(
+            f"Previously configured background-service clients still use port {CLAUDE_RELAY_FIXED_PORT}, "
+            "now reserved for the managed Claude relay. Close those clients and run `ug revert` "
+            "to remove their saved URLs, then rerun `ug configure` with a different "
+            f"background-service port or with {PORT_ENV} and {_RENAMED_PORT_ENV} unset."
+        )
 
 
 def _choose_port(saved: int | None) -> int:
+    if _reserved_for_claude(saved):
+        check_legacy_claude_port_conflict()
+        saved = None
     if (configured := _configured_port()) is not None:
         return configured
     if saved is not None:
         return saved
     taken = _services_ports()
+    taken.add(CLAUDE_RELAY_FIXED_PORT)  # Leave room for a future managed Claude relay.
     candidates = [candidate for candidate in PORT_RANGE if candidate not in taken]
     random.shuffle(candidates)
     for candidate in candidates[:200]:
@@ -631,6 +664,7 @@ def enable(entry: Listener, *, replaces: Iterable[str] = ()) -> int:
     """Register ``entry`` (replacing a listener of the same name, and the listeners named in
     ``replaces``, e.g. its earlier names) and make sure the service runs it. Returns the service's
     port. Raises RuntimeError when the service can't be set up."""
+    chosen = _choose_port(port())
     migrate_renamed()
     config = _load()
     current = {
@@ -658,7 +692,6 @@ def enable(entry: Listener, *, replaces: Iterable[str] = ()) -> int:
                 f"{other.host}, and one process can select only one workspace per host. "
                 "Configure both for the same workspace."
             )
-    chosen = _choose_port(port())
     from ucode.managed_files import explicit_managed_writes
 
     # Only `ug configure` records the shell's settings; a launch from another shell must not
@@ -699,6 +732,7 @@ def _saved_env() -> dict[str, str] | None:
 
 def move_to(chosen: int) -> None:
     """Serve every listener on ``chosen`` from now on, e.g. back on the port a URL still names."""
+    _check_requested_port(chosen)
     migrate_renamed()
     config = _load()
     if not config.get("listeners") or config.get("port") == chosen:

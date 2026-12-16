@@ -37,6 +37,7 @@ class TestModelKey:
             "system.ai.claude-opus-4-8",
             "system.ai.claude-opus-4-8[1m]",
             "databricks-claude-opus-4-8",
+            "system.ai.databricks-claude-opus-4-8",
             "anthropic-aigw-1a2b3c4d-claude-opus-4-8",
             "anthropic-aigw-1a2b3c4-claude-opus-4-8",
             "anthropic-aigw-1A2B3C4-claude-opus-4-8[1m]",
@@ -59,6 +60,10 @@ class TestModelKey:
         [
             ("anthropic.claude-haiku-4-5-20251001-v1:0", "system.ai.claude-haiku-4-5"),
             ("glm-5.3-flash", "system.ai.glm-5-3-flash"),
+            ("gpt-5.1.2-codex", "system.ai.gpt-5-1-2-codex"),
+            ("claude-sonnet-4.5.3", "system.ai.claude-sonnet-4-5-3"),
+            ("databricks-gpt-5.1.2-codex", "system.ai.gpt-5-1-2-codex"),
+            ("databricks-claude-sonnet-4.5.3", "system.ai.claude-sonnet-4-5-3"),
             ("glm-5-3-colo-on-sp-v1", "system.ai.glm-5-3"),
             ("kimi-k3-colo-on-sp-v1", "system.ai.kimi-k3"),
         ],
@@ -141,6 +146,22 @@ class TestTokenCost:
 
 
 class TestPriceCache:
+    def test_custom_service_names_and_verified_billing_model_survive_the_cache(self, tmp_path):
+        path = tmp_path / "model-prices.json"
+        prices = {
+            "team.one-two.codegen": ModelPrice(
+                input=Decimal(1), billing_model="system.ai.gpt-6-luna"
+            ),
+            "team-one.two.codegen": ModelPrice(
+                input=Decimal(2), billing_model="system.ai.gpt-6-sol"
+            ),
+            "team.123.codegen": ModelPrice(input=Decimal(3), billing_model="system.ai.gpt-6-sol"),
+            "proj-1.2.3": ModelPrice(input=Decimal(4), billing_model="system.ai.gpt-6-luna"),
+            "ml-2.0.5-coder": ModelPrice(input=Decimal(5), billing_model="system.ai.gpt-6-sol"),
+        }
+        pricing.write_price_cache(path, prices)
+        assert pricing.read_price_cache(path) == prices
+
     def test_round_trips_distinct_model_versions(self, tmp_path):
         path = tmp_path / "model-prices.json"
         prices = {
@@ -181,12 +202,12 @@ class TestPriceCache:
         [
             "not json",
             json.dumps({"version": 999, "models": {"claude-opus-4-8": {"input": "5"}}}),
-            json.dumps({"version": 2, "models": {}}),
-            json.dumps({"version": 2, "models": []}),
-            json.dumps({"version": 2, "models": {"claude-opus-4-8": {"fetched_at": 100.0}}}),
+            json.dumps({"version": 3, "models": {}}),
+            json.dumps({"version": 3, "models": []}),
+            json.dumps({"version": 3, "models": {"claude-opus-4-8": {"fetched_at": 100.0}}}),
             json.dumps(
                 {
-                    "version": 2,
+                    "version": 3,
                     "models": {"claude-opus-4-8": {"input": "invalid", "fetched_at": 100.0}},
                 }
             ),
@@ -225,6 +246,29 @@ class TestPriceCache:
             )
         )
         assert pricing.read_price_cache(path) is None
+
+    def test_discards_legacy_cache_with_ambiguous_model_keys(self, tmp_path):
+        path = tmp_path / "prices.json"
+        # Version 2 collapsed proj-1.2.3-4 and proj-1-2.3.4 to the same key.
+        path.write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "models": {
+                        "proj-1-2-3-4": {
+                            "input": "5",
+                            "billing_model": "system.ai.gpt-6-sol",
+                            "fetched_at": 100.0,
+                        }
+                    },
+                }
+            )
+        )
+        assert pricing.read_price_cache(path, now=100.0) is None
+        assert pricing.read_price_cache_keys(path, now=100.0) == set()
+        prices = {"proj-1.2.3-4": OPUS}
+        pricing.write_price_cache(path, prices, now=100.0)
+        assert pricing.read_price_cache(path, now=100.0) == prices
 
     def test_missing_cache_reads_as_absent(self, tmp_path):
         assert pricing.read_price_cache(tmp_path / "missing.json") is None
@@ -469,3 +513,30 @@ def test_copy_lets_a_newer_source_entry_replace_an_older_target(tmp_path):
     pricing.write_price_cache(source, {"m": new_price}, now=now)
     pricing.copy_fresh_price_entries(source, target)
     assert pricing.read_price_cache(target)["m"].input == Decimal(2)
+
+
+@pytest.mark.parametrize("invalidation_age", [120, 60], ids=["same-time", "later"])
+def test_invalidated_prices_stay_retryable_across_cache_copies(tmp_path, invalidation_age):
+    """A late cache copy cannot resurrect a price invalidated by a newer refresh."""
+    source = tmp_path / "source.json"
+    target = tmp_path / "target.json"
+    stale = tmp_path / "stale.json"
+    now = time.time()
+    model = "team.models.worker"
+    pricing.write_price_cache(source, {model: OPUS, "other": OPUS}, now=now - 120)
+    pricing.copy_fresh_price_entries(source, stale)
+    pricing.copy_fresh_price_entries(source, target)
+
+    pricing.write_price_cache(source, {}, invalidated_models=[model], now=now - invalidation_age)
+    pricing.copy_fresh_price_entries(source, target)
+    assert pricing.read_price_cache_keys(target) == {"other"}
+    assert pricing.read_price_cache(target) == {"other": OPUS}
+
+    pricing.copy_fresh_price_entries(stale, target)
+    assert pricing.read_price_cache_keys(target) == {"other"}
+
+    # A successful later refresh replaces the invalidation, even if the earlier
+    # invalidated cache is copied again afterwards.
+    pricing.write_price_cache(target, {model: SONNET_4}, now=now - 30)
+    pricing.copy_fresh_price_entries(source, target)
+    assert pricing.read_price_cache(target) == {model: SONNET_4, "other": OPUS}

@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Any
 
 import typer
-from rich.panel import Panel
 from typer import _click
 from typer.core import TyperCommand, TyperGroup
 
@@ -84,6 +83,14 @@ SANDBOX_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 # and no longer have the `sandbox register` step this launcher used to run.
 MIN_CLI_VERSION = (1, 29, 0)
 SANDBOX_NAME_PREFIX = "ug-cloud"
+IMAGE_URI_ENV_VAR = "UG_CLOUD_IMAGE_URI"
+# What `databricks sandbox create` sends for the idle auto-stop. The image path below calls the API
+# directly, so it repeats the value to keep both kinds of Sandbox stopping on the same schedule.
+INACTIVITY_TIMEOUT = "600s"
+IMAGE_URI_EXAMPLE = "main.agents.agent-base:v1"
+# Light on purpose: the API judges the artifact. This only catches input that cannot be one, such
+# as a bare name, a registry path or a stray space, before a Sandbox request is made.
+_IMAGE_URI_RE = re.compile(r"[^\s.:/@]+\.[^\s.:/@]+\.[^\s.:/@]+:[^\s:/@]+")
 CREATE_TIMEOUT_SECONDS = 300
 DEFAULT_DIRECTORY = "/home/sandbox-agent/project"
 HOST_KEY_GUIDANCE = (
@@ -114,7 +121,9 @@ class Target:
     sandbox: str | None
     directory: str
     resume: bool = False
-    ug_version: cloud_version.UgVersionSpec = cloud_version.UgVersionSpec("local")
+    ug_version: cloud_version.UgVersionSpec = cloud_version.parse_spec(cloud_version.AUTO_SPEC)
+    # Unity Catalog artifact a new Sandbox starts from; None means the service's default image.
+    image_uri: str | None = None
 
     @property
     def key(self) -> str:
@@ -163,6 +172,7 @@ def target(
     directory: str,
     resume: bool = False,
     ug_version: str | None = None,
+    image_uri: str | None = None,
 ) -> Target:
     if resume and sandbox:
         raise RuntimeError(
@@ -234,7 +244,7 @@ def target(
         )
     except cloud_version.VersionSpecError as exc:
         raise RuntimeError(str(exc)) from None
-    return Target(host, profile, sandbox, directory, resume, version_spec)
+    return Target(host, profile, sandbox, directory, resume, version_spec, image_uri)
 
 
 def apply_environment(t: Target) -> None:
@@ -373,13 +383,42 @@ def _create_failure(recent: deque[str], returncode: int) -> str:
     )
 
 
+def _create_argv(t: Target, name: str) -> list[str]:
+    """The CLI call that creates the Sandbox.
+
+    `databricks sandbox create` has no image option (checked through CLI 1.31), so a chosen image
+    goes through the same REST call the CLI makes, with `environment.image_uri` added. The reply is
+    the same Sandbox object, and the unique `name` is both the display name and the ID, so the
+    reconcile-by-name and delete paths work unchanged. Without an image the CLI's own path is kept.
+    """
+    if t.image_uri is None:
+        return t.cli("create", "--name", name, "--json", "--debug")
+    body = {
+        "display_name": name,
+        "spec": {
+            "compute": {"inactivity_timeout": INACTIVITY_TIMEOUT},
+            "environment": {"image_uri": t.image_uri},
+        },
+    }
+    return [
+        databricks_cli_path(),
+        "api",
+        "post",
+        f"/api/2.0/sandboxes?sandbox_id={name}",
+        "--json",
+        json.dumps(body),
+        *(["-p", t.profile] if t.profile else []),
+        "--debug",
+    ]
+
+
 def create_sandbox(t: Target, name: str) -> str:
     """Create a Sandbox named `name` and return the CLI's JSON."""
     events: queue.Queue[str | None] = queue.Queue()
     recent: deque[str] = deque(maxlen=200)
     with tempfile.TemporaryFile(mode="w+") as output:
         process = popen(
-            t.cli("create", "--name", name, "--json", "--debug"),
+            _create_argv(t, name),
             env=t.env(),
             stdin=subprocess.DEVNULL,
             stdout=output,
@@ -413,7 +452,11 @@ def create_sandbox(t: Target, name: str) -> str:
                 raise RuntimeError(error)
             returncode = process.wait(timeout=30)
             if returncode:
-                raise RuntimeError(_create_failure(recent, returncode))
+                failure = _create_failure(recent, returncode)
+                if t.image_uri:
+                    # The service's own reason (unknown schema, no access, bad tag) is the useful part.
+                    failure = f"Could not create a Sandbox from image {t.image_uri}: {failure}"
+                raise RuntimeError(failure)
             output.seek(0)
             return output.read()
         finally:
@@ -480,16 +523,28 @@ def options(
         help="Remote working directory. Local files are not uploaded.",
     ),
     ug_version: str = typer.Option(
-        cloud_version.LOCAL_SPEC,
+        cloud_version.AUTO_SPEC,
         "--ug-version",
         envvar=cloud_version.ENV_VAR,
         help=(
-            "ug in the Sandbox: local (default; install this machine's ug build), image (use the "
-            "Sandbox image's ug), an exact release such as 0.2.1, or git:<branch, tag or commit>."
+            "ug in the Sandbox: auto (default; use the image's ug when it can report its config, "
+            "else install this machine's build), local (always this machine's build, for testing "
+            "unreleased code), image (the Sandbox image's ug), an exact release such as 0.2.1, or "
+            "git:<branch, tag or commit>."
+        ),
+    ),
+    image_uri: str | None = typer.Option(
+        None,
+        "--image-uri",
+        envvar=IMAGE_URI_ENV_VAR,
+        help=(
+            "Image for a new Sandbox, as <catalog>.<schema>.<artifact>:<tag> in Unity Catalog; "
+            "otherwise the default agent image. Not valid with --id or resume. The image needs "
+            "uv for ug to install itself, and an agent CLI (claude or codex)."
         ),
     ),
 ) -> None:
-    _experimental_warning()
+    _preview_notice()
     # A bare `ug cloud` launches the default agent, so it takes the setting too.
     launches = ctx.invoked_subcommand in {None, "claude", "codex", "resume"}
     if launches:
@@ -498,6 +553,7 @@ def options(
             cloud_version.parse_spec(ug_version)
         except cloud_version.VersionSpecError as exc:
             raise typer.BadParameter(str(exc), param_hint="--ug-version") from None
+    image_uri = _selected_image(ctx, image_uri, sandbox) if launches else None
     # Resolve only when executing, so all help paths work offline. The resume command sets the
     # fifth slot itself.
     ctx.obj = (
@@ -506,21 +562,51 @@ def options(
         sandbox,
         directory,
         False,
-        ug_version if launches else cloud_version.LOCAL_SPEC,
+        ug_version if launches else cloud_version.AUTO_SPEC,
+        image_uri,
     )
     if ctx.invoked_subcommand is None:
         _launch_default_agent(ctx)
 
 
-EXPERIMENTAL_WARNING = (
-    "EXPERIMENTAL: ug cloud (Cloud Agents preview) is a work in progress. Commands, flags and "
-    "behaviour can change or break without notice."
-)
+def _selected_image(ctx: typer.Context, image_uri: str | None, sandbox: str | None) -> str | None:
+    """The validated image for a launch, or None for the default image.
+
+    Refused before any Sandbox call. `--id` and `resume` reuse a Sandbox whose image is fixed, so
+    an option conflicts with them; a UG_CLOUD_IMAGE_URI default only applies to a new Sandbox, so
+    it never blocks reusing one.
+    """
+    if image_uri is None:
+        return None
+    image_uri = image_uri.strip()
+    if not _IMAGE_URI_RE.fullmatch(image_uri):
+        raise typer.BadParameter(
+            f"{image_uri!r} is not <catalog>.<schema>.<artifact>:<tag>, for example "
+            f"{IMAGE_URI_EXAMPLE}.",
+            param_hint="--image-uri",
+        )
+    if sandbox or ctx.invoked_subcommand == "resume":
+        if ctx.get_parameter_source("image_uri") is _click.core.ParameterSource.ENVIRONMENT:
+            ui.err_console.print(
+                f"[dim]Ignoring {IMAGE_URI_ENV_VAR}: it applies to a new Sandbox only.[/dim]"
+            )
+            return None
+        raise typer.BadParameter(
+            "an existing Sandbox keeps the image it started from; drop --id or resume, or drop "
+            "--image-uri to create a new Sandbox from that image.",
+            param_hint="--image-uri",
+        )
+    return image_uri
 
 
-def _experimental_warning() -> None:
-    # stderr: a headless run's stdout belongs to the agent's output alone.
-    ui.err_console.print(Panel(f"⚠  {EXPERIMENTAL_WARNING}", style="bold yellow", expand=False))
+PREVIEW_NOTICE = "Cloud Agents is in preview; commands and behaviour may change."
+
+
+def _preview_notice() -> None:
+    # One dim line on stderr: stdout belongs to machine-read output such as `list`. Quiet startup
+    # hides routine status, and this notice is routine — the docs carry the fuller caveat.
+    if not ui.is_quiet_startup():
+        ui.err_console.print(f"[dim]{PREVIEW_NOTICE}[/dim]")
 
 
 def _launch_default_agent(ctx: typer.Context) -> None:
@@ -1196,6 +1282,15 @@ def _probe_command(host: str, *, managed: bool = False) -> str:
     )
 
 
+class ImageUgUnusable(RuntimeError):
+    """The Sandbox image's own ug cannot run the startup probe: absent from PATH, or its python3
+    cannot import ucode.
+
+    `--ug-version auto` treats this as the oldest image there is and falls back to installing
+    this machine's build; an explicit `--ug-version image` still refuses with the message.
+    """
+
+
 def remote_status(t: Target, endpoint: SSHEndpoint, *, managed: bool = False) -> RemoteStatus:
     """Read the Sandbox's ug probe; an image whose ug predates it uses the compatibility path.
 
@@ -1221,7 +1316,7 @@ def remote_status(t: Target, endpoint: SSHEndpoint, *, managed: bool = False) ->
             ),
         )
         if legacy.returncode and cloud_compat.lacks_ucode(legacy.stderr or ""):
-            raise RuntimeError(
+            raise ImageUgUnusable(
                 "The Sandbox image's python3 cannot import ucode, so its ug cannot report its "
                 "status. Use --ug-version local to install a matching ug, then retry."
             )
@@ -1229,6 +1324,14 @@ def remote_status(t: Target, endpoint: SSHEndpoint, *, managed: bool = False) ->
         if payload is None:
             raise RuntimeError("The Sandbox's compatibility startup check returned no status.")
         return _status(payload, default_protocol=cloud_compat.LEGACY_PROTOCOL)
+    if result.returncode == 127:
+        # The image-mode probe's own guard exits 127 when the image has no ug on PATH.
+        raise ImageUgUnusable(
+            _with_log_excerpt(
+                endpoint,
+                redact((result.stderr or result.stdout or "Sandbox probe failed.").strip()),
+            )
+        )
     raise RuntimeError(
         _with_log_excerpt(
             endpoint, redact((result.stderr or result.stdout or "Sandbox probe failed.").strip())
@@ -1365,6 +1468,24 @@ def _local_policy(t: Target, agent: str) -> dict | None:
     return receipt
 
 
+def _configs_match(local: dict, remote: dict) -> bool:
+    """Whether both receipts describe the same workspace config.
+
+    The server-assigned revision (``update_time``) is compared, not the ug-computed ``sha``:
+    each ug version normalizes a config slightly differently, so two ugs that apply the same
+    config can hash it differently. Both sides resolve per-user overrides as the same Sandbox
+    identity, so equal revisions on the same workspace mean the same config. The sha stays in the
+    receipt for display and debugging, and is compared only when a receipt predates
+    ``update_time``.
+    """
+    if local.get("workspace") != remote.get("workspace"):
+        return False
+    local_rev, remote_rev = local.get("update_time"), remote.get("update_time")
+    if local_rev and remote_rev:
+        return local_rev == remote_rev
+    return local["sha"] == remote["sha"]
+
+
 def _verify_sandbox_policy(
     local: dict | None, remote: RemoteStatus, *, managed: bool = False
 ) -> None:
@@ -1414,7 +1535,7 @@ def _verify_sandbox_policy(
             "applies none. Launch refused before the agent started. The Sandbox's ug may not "
             "have read the workspace config; run `ug configure` inside the Sandbox, then retry."
         )
-    if remote.cac["sha"] == local["sha"]:
+    if _configs_match(local, remote.cac):
         ui.print_important(
             f"Sandbox applied coding agent config {receipt_revision(remote.cac)}, matches local",
             stderr=True,
@@ -1688,19 +1809,24 @@ def _run(
         # Before any Sandbox exists, so a refusal here creates nothing to clean up.
         with timer.phase("local-policy"):
             local_receipt = _local_policy(t, agent)
-        ug_label = (
-            "Matching Sandbox ug to yours..."
-            if t.ug_version.kind == "local"
-            else f"Installing Sandbox ug {t.ug_version}..."
-        )
-        with (
-            timer.phase("ug-install"),
-            _status_spinner(ug_label, show_progress and t.ug_version.kind != "image"),
-        ):
-            try:
-                ug_plan = cloud_version.resolve_plan(t.ug_version, cleanup)
-            except cloud_version.VersionSpecError as exc:
-                raise RuntimeError(str(exc)) from None
+        # `auto` resolves its fallback plan only after probing the Sandbox image's ug, further
+        # below, so an image whose ug needs no install never builds a local wheel.
+        ug_plan: cloud_version.InstallPlan | None = None
+        ug_label = ""
+        if t.ug_version.kind != "auto":
+            ug_label = (
+                "Matching Sandbox ug to yours..."
+                if t.ug_version.kind == "local"
+                else f"Installing Sandbox ug {t.ug_version}..."
+            )
+            with (
+                timer.phase("ug-install"),
+                _status_spinner(ug_label, show_progress and t.ug_version.kind != "image"),
+            ):
+                try:
+                    ug_plan = cloud_version.resolve_plan(t.ug_version, cleanup)
+                except cloud_version.VersionSpecError as exc:
+                    raise RuntimeError(str(exc)) from None
         if not headless:
             sid, args, session = choose_previous(t, agent, args, region)
             resumed = t.resume and sid is not None and not t.sandbox
@@ -1734,7 +1860,9 @@ def _run(
                     "Sandbox create returned no valid Sandbox name. Inspect databricks sandbox list."
                 )
             owned = sid
-            typer.echo(f"Sandbox: {sid}", err=True)
+            typer.echo(
+                f"Sandbox: {sid}" + (f" (image {t.image_uri})" if t.image_uri else ""), err=True
+            )
         with timer.phase("ssh-endpoint"):
             endpoint = ssh_endpoint(t, sid)
 
@@ -1755,6 +1883,7 @@ def _run(
             return _remote_output(endpoint, result)
 
         managed = False
+        status: RemoteStatus | None = None
         if ug_plan is not None:
             with timer.phase("ug-install"), _status_spinner(ug_label, show_progress):
                 remote_ug = cloud_version.ensure_remote_ug(run_in_sandbox, ug_plan)
@@ -1768,8 +1897,57 @@ def _run(
                 "matched": "already matched",
             }[remote_ug.how]
             typer.echo(f"Sandbox ug {remote_ug.version} ({how})", err=True)
-        with timer.phase("probe"), _status_spinner("Checking Sandbox...", show_progress):
-            status = remote_status(t, endpoint, managed=managed)
+        elif t.ug_version.kind == "auto":
+            # `auto` probes the image's own ug first (with ~/.local/bin off its PATH) and installs
+            # nothing when that ug can report its config. An image too old for that — including one
+            # whose ug cannot run the probe at all — falls back to this machine's build, resolved
+            # only now so no wheel is built for an image that needs none.
+            image_status: RemoteStatus | None = None
+            with timer.phase("probe"), _status_spinner("Checking Sandbox...", show_progress):
+                try:
+                    image_status = remote_status(t, endpoint)
+                except ImageUgUnusable:
+                    pass  # No runnable image ug: the oldest image there is; install ours.
+            reached = True
+            if image_status is not None and image_status.protocol >= cloud_probe.CAC_PROTOCOL:
+                status = image_status
+            else:
+                with (
+                    timer.phase("ug-install"),
+                    _status_spinner("Matching Sandbox ug to yours...", show_progress),
+                ):
+                    try:
+                        ug_plan = cloud_version.resolve_plan(
+                            cloud_version.parse_spec(cloud_version.LOCAL_SPEC), cleanup
+                        )
+                    except cloud_version.VersionSpecError as exc:
+                        raise RuntimeError(str(exc)) from None
+                    assert ug_plan is not None  # Only `image` resolves to no plan.
+                    remote_ug = cloud_version.ensure_remote_ug(run_in_sandbox, ug_plan)
+                managed = True
+                how = "already matched" if remote_ug.how == "matched" else "installed"
+                # No image_status means the image's ug could not run at all (a custom image may
+                # carry none), which "predates ug cloud" would misdescribe.
+                why = (
+                    f"the image's ug {image_status.version or 'unknown'} predates ug cloud"
+                    if image_status is not None
+                    else "the image has no usable ug"
+                )
+                typer.echo(f"Sandbox ug {remote_ug.version} ({how}: {why})", err=True)
+                status = None  # The managed ug, not the image's, must be probed below.
+        if status is None:
+            with timer.phase("probe"), _status_spinner("Checking Sandbox...", show_progress):
+                try:
+                    status = remote_status(t, endpoint, managed=managed)
+                except ImageUgUnusable as exc:
+                    if managed:
+                        raise
+                    # Only `--ug-version image` gets here: `auto` already installed ug for an image
+                    # that has none.
+                    raise RuntimeError(
+                        f"{exc}\n--ug-version image needs an image that provides a working ug. "
+                        "Use --ug-version auto to install one, or choose an image that includes ug."
+                    ) from None
         reached = True
         if managed and not status.executable.endswith(cloud_version.MANAGED_UG_SUFFIX):
             raise RuntimeError(
@@ -1782,8 +1960,8 @@ def _run(
             # on PATH another way cannot quietly run a managed ug as the image's.
             raise RuntimeError(
                 "The Sandbox resolves ug to a copy under ~/.local/bin, not the image's. Launch "
-                "refused before the agent started. Use the default --ug-version local, or remove "
-                "~/.local/bin/ug inside the Sandbox (ug cloud shell) and retry."
+                "refused before the agent started. Use --ug-version local to install a matching "
+                "ug, or remove ~/.local/bin/ug inside the Sandbox (ug cloud shell) and retry."
             )
         if not managed:
             typer.echo(f"Sandbox ug {status.version or 'unknown'} (from image)", err=True)
@@ -2022,7 +2200,7 @@ def resume(ctx: typer.Context) -> None:
         except (RuntimeError, OSError) as exc:
             typer.echo(_error_line(str(exc)), err=True)
             raise typer.Exit(1) from None
-    ctx.obj = (*ctx.obj[:4], True, ctx.obj[5])
+    ctx.obj = (*ctx.obj[:4], True, ctx.obj[5], None)
     launch(ctx, agent)
 
 

@@ -6320,7 +6320,10 @@ class TestAutoConfigureOnFirstRun:
         proxy.assert_not_called()
         run_codex.assert_not_called()
 
-    def test_first_codex_launch_requires_an_available_gateway_model(self, codex_first_run):
+    def test_first_codex_launch_requires_an_available_gateway_model(
+        self, codex_first_run, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty-codex-home"))
         policy, calls = codex_first_run
         calls["state"]["codex_models"] = []
         result = runner.invoke(app, ["codex", "--disable-smart-routing"])
@@ -11578,7 +11581,7 @@ class TestDeniedMachineWorkspaceSwitch:
             "fetch_managed_coding_agent_configs",
             lambda *_a, **_kw: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
         )
-        monkeypatch.setattr(pub_mod, "sign_in", lambda *_a: "tok")
+        monkeypatch.setattr(pub_mod, "sign_in", lambda *_a, **_kw: "tok")
         monkeypatch.setattr(
             pub_mod,
             "fetch_published",
@@ -14429,3 +14432,294 @@ class TestLaunchReceipt:
         assert result.exit_code == 0, result.output
         assert "Coding agent config" not in result.output
         assert "No managed coding agent config found" in result.output
+
+
+class TestExternalCodexConfigCatalog:
+    @staticmethod
+    def _setup_resolver(monkeypatch, tmp_path):
+        config = tmp_path / "config.toml"
+        profile = tmp_path / "ucode.config.toml"
+        profile.write_text('model_provider = "Databricks"\n')
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(cli_mod.codex_agent, "user_mcp_config_path", lambda: config)
+        monkeypatch.setattr(cli_mod.codex_agent, "CODEX_CONFIG_PATH", profile)
+        monkeypatch.setattr(
+            cli_mod.codex_agent, "CODEX_MODEL_CATALOG_PATH", tmp_path / "ug-model-catalog.json"
+        )
+        monkeypatch.setattr(cli_mod.codex_agent, "codex_managed_config_path", lambda: None)
+        monkeypatch.setattr(cli_mod.codex_agent, "_managed_catalog_path", lambda: None)
+        return config
+
+    @staticmethod
+    def _setup(gateway, monkeypatch, tmp_path):
+        real_save_state(
+            {
+                "workspace": gateway.url,
+                "profile": "DEFAULT",
+                "available_tools": ["codex"],
+                "gateway_verified": TestConfigureSharedStateCachedGatewayVerification._record(),
+            }
+        )
+        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+        monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
+        monkeypatch.setattr(cli_mod, "save_state", real_save_state)
+        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda *_a, **_k: "token")
+        monkeypatch.setattr(cli_mod, "ensure_bootstrap_dependencies", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_a, **_k: (None, False))
+        monkeypatch.setattr(cli_mod, "_fetch_budget_recommendation", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "ensure_provider_state", lambda _tool: cli_mod.load_state())
+        monkeypatch.setattr(cli_mod, "configure_tool", lambda _tool, state, *_a, **_k: state)
+        monkeypatch.setattr(cli_mod, "_reconcile_managed_mcp_on_launch", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "refresh_downloaded_skills_on_launch", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "redirect_output_to_stderr", lambda: None)
+        monkeypatch.setattr(
+            cli_mod.codex_agent,
+            "launch_relay_and_routing",
+            lambda *_a, **_k: cli_mod.codex_agent.LaunchAuth(False, False, None),
+        )
+        profile = tmp_path / "ucode.config.toml"
+        profile.write_text('model_provider = "Databricks"\n')
+        monkeypatch.setattr(cli_mod.codex_agent, "CODEX_CONFIG_PATH", profile)
+        monkeypatch.setattr(cli_mod.codex_agent, "codex_managed_config_path", lambda: None)
+        monkeypatch.setattr(cli_mod.codex_agent, "agent_version", lambda _binary: "0.180.0")
+        monkeypatch.setattr(cli_mod.codex_agent, "_launch_token", lambda *_a, **_k: "token")
+        launches = []
+        monkeypatch.setattr(cli_mod.codex_agent, "exec_or_spawn", launches.append)
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        return launches
+
+    @pytest.mark.parametrize("first_launch", [False, True])
+    def test_external_catalog_cold_and_warm(self, gateways, monkeypatch, tmp_path, first_launch):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        state = cli_mod.load_state()
+        state.pop("gateway_verified", None)
+        if first_launch:
+            state["available_tools"] = []
+        real_save_state(state)
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        catalog = tmp_path / "catalog.json"
+        catalog.write_text(json.dumps({"models": [{"slug": "configured-model"}]}))
+        (tmp_path / "config.toml").write_text('model_catalog_json = "catalog.json"\n')
+        monkeypatch.setattr(cli_mod, "configure_tool", agents.configure_tool)
+
+        cold = runner.invoke(app, ["codex"])
+        assert cold.exit_code == 0, cold.output
+        assert gateway.probes() and gateway.requests == gateway.probes()
+        before = len(gateway.requests)
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        warm = runner.invoke(app, ["codex"])
+        assert warm.exit_code == 0, warm.output
+        assert len(gateway.requests) == before
+        assert json.loads(catalog.read_text())["models"][0]["slug"] == "configured-model"
+        assert len(launches) == 2
+
+    @pytest.mark.parametrize("saved_models", [False, True], ids=["empty-state", "stale-state"])
+    def test_all_hidden_catalog_discovers_fresh_models_before_routing(
+        self, gateways, monkeypatch, tmp_path, saved_models
+    ):
+        gateway = gateways()
+        self._setup(gateway, monkeypatch, tmp_path)
+        state = cli_mod.load_state()
+        if saved_models:
+            state["codex_models"] = ["stale-model"]
+        real_save_state(state)
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        catalog = tmp_path / "catalog.json"
+        catalog.write_text(json.dumps({"models": [{"slug": "hidden-model", "visibility": "hide"}]}))
+        (tmp_path / "config.toml").write_text('model_catalog_json = "catalog.json"\n')
+        monkeypatch.setattr(cli_mod, "configure_tool", agents.configure_tool)
+        launches = []
+        monkeypatch.setattr(
+            cli_mod,
+            "launch_agent",
+            lambda tool, state, args, *, options: launches.append((state, options)),
+        )
+
+        result = runner.invoke(app, ["codex", "--enable-smart-routing", "app-server"])
+
+        assert result.exit_code == 0, result.output
+        assert any(
+            request["path"] == _ModelServicesGateway.PATH and "parent" in request["query"]
+            for request in gateway.requests
+        )
+        [(launched_state, options)] = launches
+        assert launched_state["codex_models"] == ["system.ai.gpt-5"]
+        assert options.codex_config_catalog is None
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "missing",
+            "invalid",
+            "empty",
+            "owned",
+            "desktop-symlink",
+            "scoped",
+            "session",
+            "cli",
+            "cli-attached",
+            "provider",
+            "project-provider",
+            "profile",
+            "managed-provider",
+        ],
+    )
+    def test_unsafe_or_owned_catalog_is_ineligible(self, monkeypatch, tmp_path, case):
+        config = self._setup_resolver(monkeypatch, tmp_path)
+        if case == "owned":
+            catalog = cli_mod.codex_agent.CODEX_MODEL_CATALOG_PATH
+        elif case == "desktop-symlink":
+            actual = tmp_path / "actual"
+            actual.mkdir()
+            alias = tmp_path / "alias"
+            try:
+                alias.symlink_to(actual, target_is_directory=True)
+            except OSError:
+                pytest.skip("directory symlinks are unavailable")
+            monkeypatch.setattr(
+                cli_mod.codex_agent, "CODEX_MODEL_CATALOG_PATH", alias / "codex-model-catalog.json"
+            )
+            catalog = actual / "codex-model-catalog-desktop-relay.json"
+        elif case == "scoped":
+            catalog = cli_mod.codex_agent._model_catalog_path(
+                "https://example.databricks.com", "provider:test"
+            )
+        elif case == "session":
+            catalog = tmp_path / "ug-session-env-test" / "env.models.json"
+        else:
+            catalog = tmp_path / "catalog.json"
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        if case not in {"missing", "owned"}:
+            catalog.write_text(
+                "{"
+                if case == "invalid"
+                else json.dumps({"models": [] if case == "empty" else [{"slug": "model"}]})
+            )
+        config.write_text(f"model_catalog_json = {json.dumps(str(catalog))}\n")
+        if case == "project-provider":
+            project = tmp_path / "project" / ".codex"
+            project.mkdir(parents=True)
+            (project / "config.toml").write_text('model_provider = "Other"\n')
+            monkeypatch.chdir(project.parent)
+        if case == "managed-provider":
+            managed = tmp_path / "managed.toml"
+            managed.write_text('model_provider = "Other"\n')
+            monkeypatch.setattr(cli_mod.codex_agent, "codex_managed_config_path", lambda: managed)
+        args = {
+            "cli": ["-c", "model_catalog_json=other.json"],
+            "cli-attached": ["-cmodel_catalog_json=other.json"],
+            "provider": ["-c", 'model_provider="Other"'],
+            "profile": ["--profile=other"],
+        }.get(case, [])
+        assert cli_mod.codex_agent.configured_external_catalog(args) is None
+
+    def test_missing_external_catalog_falls_back_through_launch(
+        self, gateways, monkeypatch, tmp_path
+    ):
+        gateway = gateways()
+        self._setup(gateway, monkeypatch, tmp_path)
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        (tmp_path / "config.toml").write_text('model_catalog_json = "missing.json"\n')
+
+        result = runner.invoke(app, ["codex"])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.probes() and len(gateway.requests) > len(gateway.probes())
+
+    @pytest.mark.parametrize("saved_models", [False, True])
+    def test_late_managed_config_keeps_its_discovery_decision(
+        self, gateways, monkeypatch, tmp_path, saved_models
+    ):
+        gateway = gateways()
+        self._setup(gateway, monkeypatch, tmp_path)
+        state = cli_mod.load_state()
+        state["available_tools"] = []
+        if saved_models:
+            state["codex_models"] = ["admin-model"]
+        real_save_state(state)
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        (tmp_path / "catalog.json").write_text(json.dumps({"models": [{"slug": "external"}]}))
+        (tmp_path / "config.toml").write_text('model_catalog_json = "catalog.json"\n')
+        policy = {"enabled_agents": {"codex": {"model_config": {"default_model": "admin-model"}}}}
+        replies = iter([(None, False), (policy, False)])
+        monkeypatch.setattr(cli_mod, "databricks_cli_installed", lambda: True)
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_a, **_k: next(replies))
+        configure_calls = []
+        configure_shared_state = cli_mod.configure_shared_state
+
+        def configure_once_per_stage(*args, **kwargs):
+            configure_calls.append(kwargs)
+            return configure_shared_state(*args, **kwargs)
+
+        monkeypatch.setattr(cli_mod, "configure_shared_state", configure_once_per_stage)
+
+        result = runner.invoke(app, ["codex"])
+
+        assert result.exit_code == 0, result.output
+        assert len(configure_calls) == 2
+        assert gateway.probes()
+        assert (len(gateway.requests) > len(gateway.probes())) is not saved_models
+
+    def test_codex_home_profile_is_not_the_ug_launch_profile(self, monkeypatch, tmp_path):
+        self._setup_resolver(monkeypatch, tmp_path)
+        home = tmp_path / "private-home"
+        home.mkdir()
+        monkeypatch.setenv("CODEX_HOME", str(home))
+        (home / "catalog.json").write_text(json.dumps({"models": [{"slug": "selected"}]}))
+        (home / "other.json").write_text(json.dumps({"models": [{"slug": "other"}]}))
+        (home / "config.toml").write_text('model_catalog_json = "catalog.json"\n')
+        (home / "ucode.config.toml").write_text('model_catalog_json = "other.json"\n')
+        monkeypatch.setattr(
+            cli_mod.codex_agent, "user_mcp_config_path", lambda: home / "config.toml"
+        )
+
+        catalog = cli_mod.codex_agent.configured_external_catalog([])
+
+        assert catalog is not None
+        assert catalog.path == home / "catalog.json"
+
+    @pytest.mark.parametrize(
+        ("visibility", "expected"),
+        [
+            pytest.param(None, ["implicit-model"], id="visibility-omitted"),
+            pytest.param("hide", None, id="hidden-only"),
+            pytest.param("list", ["shown-model"], id="listed"),
+        ],
+    )
+    def test_only_visible_models_are_routing_candidates(
+        self, monkeypatch, tmp_path, visibility, expected
+    ):
+        config = self._setup_resolver(monkeypatch, tmp_path)
+        row = (
+            {"slug": "implicit-model"}
+            if visibility is None
+            else {
+                "slug": "shown-model" if visibility == "list" else "hidden-model",
+                "visibility": visibility,
+            }
+        )
+        rows = [row]
+        (tmp_path / "catalog.json").write_text(json.dumps({"models": rows}))
+        config.write_text('model_catalog_json = "catalog.json"\n')
+
+        catalog = cli_mod.codex_agent.configured_external_catalog([])
+
+        assert (catalog.models if catalog else None) == expected
+
+    def test_attached_catalog_override_is_consistent(self, monkeypatch, tmp_path):
+        config = self._setup_resolver(monkeypatch, tmp_path)
+        (tmp_path / "catalog.json").write_text(
+            json.dumps({"models": [{"slug": "configured-model"}]})
+        )
+        config.write_text('model_catalog_json = "catalog.json"\n')
+        args = ["-cmodel_catalog_json=caller.json"]
+
+        assert cli_mod.codex_agent.configured_external_catalog(args) is None
+        config.write_text("")
+        monkeypatch.setattr(cli_mod.codex_agent, "codex_system_config_path", lambda: None)
+        assert cli_mod.codex_agent._catalog_supplied_below_launch(args)

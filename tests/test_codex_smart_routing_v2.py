@@ -305,6 +305,9 @@ class TestLaunchCodex:
                     "start_model": "gpt-start",
                     "configured_model": "gpt-start",
                     "render_overlay": codex._render_launch_overlay,
+                    "launch_config": None,
+                    "available_models": None,
+                    "configured_catalog_path": None,
                 },
             )
         ]
@@ -458,6 +461,30 @@ class TestLaunchCodex:
 
         assert calls[0]["start_model"] == "gpt-5.6-luna"
 
+    def test_configured_catalog_reaches_routing_with_its_candidates(self, tmp_path, monkeypatch):
+        source = tmp_path / "external.json"
+        calls = []
+        monkeypatch.setattr(codex, "agent_version", lambda _: "0.171.0")
+        monkeypatch.setattr(codex, "settings_default_model", lambda _state: None)
+        monkeypatch.setattr(codex, "clear_model_preferences", lambda _state: False)
+        monkeypatch.setattr(agents, "ensure_minimum_version", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(v2, "launch_codex", lambda *args, **kwargs: calls.append(kwargs))
+
+        codex.launch(
+            {"workspace": WS},
+            ["app-server"],
+            options=LaunchOptions(
+                launch_smart_routing=True,
+                codex_config_catalog=codex.CodexConfigCatalog(
+                    source, ["external-model", "second-model"]
+                ),
+            ),
+        )
+
+        assert calls[0]["configured_catalog_path"] == source
+        assert calls[0]["available_models"] == ["external-model", "second-model"]
+        assert calls[0]["start_model"] == "external-model"
+
     @pytest.mark.parametrize("custom_home", [False, True])
     @pytest.mark.parametrize(
         "managed,profile,user,expected",
@@ -512,7 +539,12 @@ class TestLaunchCodex:
     @pytest.mark.parametrize("first_prompt", [False, True])
     @pytest.mark.parametrize(
         "model_args",
-        [[], ["--model", "gpt-caller"], ["--model=gpt-caller"], ["-m", "gpt-caller"]],
+        [
+            [],
+            ["--model", "team.models.custom"],
+            ["--model=team.models.custom"],
+            ["-m", "team.models.custom"],
+        ],
         ids=["default-model", "split-model", "equals-model", "short-model"],
     )
     def test_owns_app_server_interposer_and_tui_lifecycle(
@@ -526,6 +558,23 @@ class TestLaunchCodex:
         validation_starts = []
         startup_check_sent = threading.Event()
         start_validation = v2.route_validation.start
+        price_refreshes = []
+        catalog_models = []
+        prepare_catalog = codex_catalog.prepare_codex_catalog
+
+        def catalog(binary, models, **kwargs):
+            catalog_models.extend(models)
+            return prepare_catalog(binary, models, **kwargs)
+
+        monkeypatch.setattr(codex_catalog, "prepare_codex_catalog", catalog)
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1")
+        monkeypatch.setattr(
+            v2,
+            "_start_savings_price_refresh",
+            lambda _workspace, _token, models, _cache, **_kwargs: price_refreshes.append(
+                set(models)
+            ),
+        )
 
         def track_validation_start(*args, **kwargs):
             validation_starts.append(True)
@@ -614,6 +663,11 @@ class TestLaunchCodex:
             )
 
         assert exc.value.code == 7
+        expected_prices = {"system.ai.gpt-5-6-sol", "system.ai.glm-5-2"}
+        if model_args:
+            expected_prices.add("team.models.custom")
+        assert price_refreshes == [expected_prices]
+        assert set(catalog_models) == {"system.ai.gpt-5-6-sol", "system.ai.glm-5-2", "gpt-start"}
         if omnigent:
             assert validation_starts == []
             assert not startup_check_sent.is_set()
@@ -3183,3 +3237,44 @@ def test_codex_session_routing_under_default_and_auto_versions(
     # Routing is never switched off for the session; subagent routing and orchestration stay on.
     assert session_updates == []
     assert os.environ.get("ENABLE_SMART_ROUTING_SUBAGENT_ONLY") != "0"
+
+
+def test_config_catalog_is_enriched_for_routing_without_changing_source(monkeypatch, tmp_path):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
+    source = tmp_path / "catalog.json"
+    original = json.dumps(
+        {
+            "models": [
+                {
+                    "slug": "configured-model",
+                    "multi_agent_tools_in_code_mode": False,
+                    "source": "external-config",
+                }
+            ]
+        }
+    )
+    source.write_text(original)
+    received = []
+
+    def hand_off(argv):
+        override = next(arg for arg in argv if arg.startswith("model_catalog_json="))
+        path = json.loads(override.split("=", 1)[1])
+        received.append(json.loads(Path(path).read_text()))
+        raise SystemExit(0)
+
+    monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
+    with pytest.raises(SystemExit):
+        v2.launch_codex(
+            {"workspace": WS},
+            ["app-server"],
+            binary="codex",
+            start_model="configured-model",
+            render_overlay=codex.render_overlay,
+            available_models=["configured-model"],
+            configured_catalog_path=source,
+        )
+
+    assert received[0]["models"][0]["multi_agent_tools_in_code_mode"] is True
+    assert received[0]["models"][0]["source"] == "external-config"
+    assert source.read_text() == original

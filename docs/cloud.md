@@ -1,16 +1,17 @@
 # Cloud Agents in Databricks Sandbox (preview)
 
-> **Experimental.** `ug cloud` is a work in progress: commands, flags and behaviour can change or
-> break without notice. Every `ug cloud` command prints this warning on stderr.
+> **Preview.** `ug cloud` is a work in progress: commands, flags and behaviour can change or
+> break without notice. Every `ug cloud` command prints a one-line preview notice on stderr.
 
 `ug cloud` runs the whole Claude or Codex process in a Databricks Sandbox while you use your
 local terminal. It uses your configured ug workspace, or an explicit `--profile` or `--workspace`
 before the agent name. Local files and credentials are not uploaded.
 
 Requirements: Linux or macOS, OpenSSH, Databricks CLI 1.29.0 or newer, and a Sandbox image that
-provides the agent on its PATH, `uv` for the default ug setup (see [ug version in the
-Sandbox](#ug-version-in-the-sandbox)), and the Sandbox's service-mounted Databricks credential.
-Windows and shared-host workspace selection are not supported yet.
+provides the agent on its PATH, `uv` for the ug install the default falls back to when the
+image's own ug is too old (see [ug version in the Sandbox](#ug-version-in-the-sandbox)), and the
+Sandbox's service-mounted Databricks credential. Windows and shared-host workspace selection are
+not supported yet.
 
 ## Command boundary
 
@@ -40,6 +41,7 @@ terminal, `ug cloud` prints its help and creates nothing.
 | `ug cloud resume claude` | Resume the last Claude conversation in its retained Sandbox |
 | `ug cloud resume codex` | Resume the latest Codex conversation in the last retained Sandbox |
 | `ug cloud resume` | Resume whichever agent you opened most recently here |
+| `ug cloud --image-uri main.agents.agent-base:v1 claude` | Start a new Claude conversation in a new Sandbox created from that image |
 | `ug cloud --id ID claude` | Start a new Claude conversation in an existing Sandbox |
 | `ug cloud claude -p "task"` | Run headlessly; delete the newly created Sandbox when finished |
 | `ug cloud codex exec "task"` | Run Codex headlessly with the same cleanup behavior |
@@ -98,15 +100,18 @@ conversation in the same Sandbox.
 ## ug version in the Sandbox
 
 A Sandbox image ships its own `ug`, which may be older than yours and unable to report or apply the
-workspace coding agent config. By default (`--ug-version local`) `ug cloud` installs the ug build
-that this machine runs as a uv tool under the Sandbox's `~/.local/bin`, ahead of the image's copy
-(which is left untouched), and uses it for the startup check, configuration and launch. Inside
-`ug cloud shell`, run `~/.local/bin/ug` to use it.
+workspace coding agent config. The default (`--ug-version auto`) probes the image's own ug first:
+when it can report its config (ug 0.2.4 and later), the launch uses it and installs nothing. An
+image whose ug cannot falls back to installing the ug build that this machine runs, as a uv tool
+under the Sandbox's `~/.local/bin`, ahead of the image's copy (which is left untouched), and uses
+it for the startup check, configuration and launch. Inside `ug cloud shell`, run `~/.local/bin/ug`
+to use it.
 
 | Value | Sandbox ug |
 |---|---|
-| `local` (default) | Your build. A clean checkout or `ug upgrade` install whose commit is on GitHub installs that exact commit from `github.com/databricks/unity-gateway`. A plain release installed from a package index (`uv tool install unity-gateway`, see PYPI.md) installs that release's tag from GitHub. A checkout with uncommitted or unpushed changes, or an install from a file, is built locally with `uv build --wheel` and streamed to the Sandbox over SSH. |
-| `image` | The Sandbox image's ug, as before. An image whose ug predates `ug cloud-probe` uses the compatibility startup, and a launch is refused when this machine applies a config the image's ug cannot report. A reused Sandbox that got a managed ug earlier still runs the image's: `ug cloud` removes `~/.local/bin` from the PATH of its own probe, configure and launch commands. |
+| `auto` (default) | The image's own ug when it can report its config; otherwise this machine's build, exactly as `local` below, including the install cache and marker — an image whose ug cannot run the probe at all (no ug on PATH, or a python3 without ucode) also falls back. The fallback's local build is resolved only when needed, so no wheel is built for an image whose ug needs none. |
+| `local` | Your build, always installed — for testing unreleased code. A clean checkout or `ug upgrade` install whose commit is on GitHub installs that exact commit from `github.com/databricks/unity-gateway`. A plain release installed from a package index (`uv tool install unity-gateway`, see PYPI.md) installs that release's tag from GitHub. A checkout with uncommitted or unpushed changes, or an install from a file, is built locally with `uv build --wheel` and streamed to the Sandbox over SSH. |
+| `image` | The Sandbox image's ug only. An image whose ug predates `ug cloud-probe` uses the compatibility startup, and a launch is refused when this machine applies a config the image's ug cannot report. A reused Sandbox that got a managed ug earlier still runs the image's: `ug cloud` removes `~/.local/bin` from the PATH of its own probe, configure and launch commands. |
 | `0.2.1` | Exactly that release (tag `v0.2.1`) from GitHub. |
 | `git:<ref>` | A branch, tag or commit from GitHub. Only a full 40-character commit is reused on later launches; a branch or tag is installed again each time. |
 
@@ -119,8 +124,11 @@ skips the install only when the installed version and that record both match. Af
 checks the version the Sandbox's ug reports and refuses the launch if it differs.
 
 Each launch prints one line to stderr (never stdout), for example
-`Sandbox ug 0.2.1+577.g43750186 (installed to match your local ug)`. The line ends with `already
-matched`, `installed 0.2.1` (or `installed git:main`), or `from image`.
+`Sandbox ug 0.2.1 (from image)`, `Sandbox ug 0.2.1+577.g43750186 (installed: the image's ug 0.2.0
+predates ug cloud)`, or `Sandbox ug 0.2.1+577.g43750186 (installed to match your local ug)`. The
+line ends with `from image`, `installed: the image's ug <version> predates ug cloud` or
+`already matched: the image's ug <version> predates ug cloud` (the `auto` fallback; `installed: the
+image has no usable ug` when the image has none), `already matched`, `installed 0.2.1` (or `installed git:main`), or `installed to match your local ug`.
 
 Timing: a first install takes about 10 seconds from GitHub (about 7 for a release) and a wheel
 install about 2 seconds plus the local build; a warm install is faster, and an already matching ug
@@ -129,13 +137,52 @@ names the source; when the Sandbox cannot reach github.com it says so, and `--ug
 launches with the image's ug instead.
 
 If ug cannot tell which build this machine runs (for example, it was installed from a wheel in a
-temporary directory that is gone), the launch stops before creating a Sandbox. Reinstall ug with
-`ug upgrade`, or pass `--ug-version 0.2.1`, `--ug-version git:<ref>` or `--ug-version image`.
+temporary directory that is gone), the launch stops with that guidance before the agent starts; a
+Sandbox this run created is deleted. An explicit `--ug-version local` stops before creating one.
+Reinstall ug with `ug upgrade`, or pass `--ug-version 0.2.1`, `--ug-version git:<ref>` or
+`--ug-version image`.
 
 ug only ever installs its own source from the public GitHub repository, never from a package
 index, so every build a Sandbox runs traces to an exact commit or tag. Dependencies resolve through
-uv's defaults, as `ug upgrade` does locally. Which image a Sandbox starts from is controlled by the
-Sandbox service, not by `ug cloud`.
+uv's defaults, as `ug upgrade` does locally. Without `--image-uri` (below), the Sandbox service
+chooses the image.
+
+## Sandbox image
+
+`--image-uri <catalog>.<schema>.<artifact>:<tag>` (or `UG_CLOUD_IMAGE_URI`; the option wins) creates
+the new Sandbox from that Unity Catalog image instead of the default agent image:
+
+```
+ug cloud --image-uri main.agents.agent-base:v1 claude
+```
+
+It applies only to a Sandbox this run creates. An existing Sandbox keeps the image it started from,
+so `--image-uri` with `--id` or `resume` is refused before anything is created; a
+`UG_CLOUD_IMAGE_URI` default is ignored in those cases, with a note. The launch prints the image
+beside the Sandbox ID, for example `Sandbox: sunny-dolphin-7669 (image main.agents.agent-base:v1)`.
+ug only checks that the value looks like `a.b.c:tag`; the Sandbox API decides whether the image
+exists and is accessible to you, and its error is shown as `Could not create a Sandbox from image
+...: <reason>`.
+
+`databricks sandbox create` has no image option, so with an image `ug cloud` makes the same
+`POST /api/2.0/sandboxes` call the CLI makes, with `spec.environment.image_uri` added. Without an
+image it still runs `databricks sandbox create`.
+
+What the image must provide, since ug cannot check these cheaply beforehand:
+
+- **ug.** With the default `--ug-version auto`, an image with no ug (or one too old) gets this
+  machine's ug installed, as for any old image. `--ug-version image` on an image without ug is
+  refused with a message to use `auto` or an image that includes ug.
+- **uv and Python.** Installing ug needs `uv` on the image's login PATH. Without it the launch
+  stops with `This Sandbox image has no uv ...` and deletes the Sandbox it created. Use an image
+  based on the default agent image, or one that includes uv; or pass `--ug-version image` when the
+  image already has a working ug.
+- **The agent (`claude` or `codex`) and the Sandbox's service-mounted Databricks credential.** There is no
+  pre-launch check for the agent: a missing one surfaces as the Sandbox's own ug error when the
+  agent starts.
+
+An administrator-set default image through the coding agent configuration is not part of this
+option.
 
 ## Authentication
 
@@ -163,8 +210,12 @@ publishes) that this machine applies for the same workspace. The Sandbox's ug re
 saved when it was configured with the Sandbox's service-mounted credential, so the Sandbox does not
 need your local files.
 
-Before the agent starts, `ug cloud` compares a receipt from each side: the workspace, the config's
-update time (`rev`), and a short hash of its content. A matching Sandbox prints one line:
+Before the agent starts, `ug cloud` compares a receipt from each side: the workspace and the
+config's update time (`rev`), the revision the server assigned when the config was last changed.
+Two receipts match when their workspace and revision are equal — both sides resolve per-user
+overrides as the same Sandbox identity, so an equal revision means the same config. A short hash
+of the config's content stays in the receipt for display and debugging, and is compared only when
+a receipt predates the revision. A matching Sandbox prints one line:
 
     Sandbox applied coding agent config rev 2026-12-01T09:00:00Z (0123456789ab), matches local
 
@@ -180,7 +231,7 @@ The launch is refused before the agent starts when:
   The Sandbox signs in as its own identity, so a per-identity override can make its config differ
   even when the workspace config matches. Run `ug configure` inside the Sandbox to refresh its copy;
 - the Sandbox's ug is too old to report its config and this machine applies one (the default
-  `--ug-version local` installs a ug that can; see below);
+  `--ug-version auto` installs a ug that can when the image's own is too old; see below);
 - this machine's installed policy is for another workspace, or the workspace's config needs a newer
   ug, or the config does not enable the agent you ran. These are checked before any Sandbox is created.
 
@@ -208,9 +259,12 @@ workspace config therefore wins. `--allow-dangerously-skip-permissions` only mak
 it does not select a mode, so the auto default still applies. BOM-prefixed native settings are read
 like Claude reads them; if a settings file cannot be inspected, ug does not add the auto override.
 
-The default needs the Sandbox to run a ug that reads the request: `--ug-version local` (the default)
-or a release or git build that includes it. A Sandbox image's own ug ignores it, so `--ug-version
-image` runs Claude in its default mode. Interactive sessions and Codex are unaffected.
+The default needs the Sandbox to run a ug that reads the request. Under the default `auto`, a
+Sandbox image's ug that supports ug cloud is used as-is, so the mode applies when that ug reads
+the request; an image whose ug is too old falls back to your own build, which does. Pass
+`--ug-version local` (or a release or git build) to always run a ug that includes it. An image's
+ug that predates the request ignores it, so `--ug-version image` runs Claude in its default mode.
+Interactive sessions and Codex are unaffected.
 
 ## Claude onboarding and folder trust
 
@@ -237,3 +291,11 @@ launch fails), for example `Timings: resolve 0.1s · create 12.3s · ... · tota
 
 Not in this preview: live resize, detached or background runs, disconnect survival, shared-host
 workspace routing, automatic project sync, and Windows.
+
+## Live integration tests
+
+`tests/cloud_integration/` drives the installed `ug cloud` against a real Sandbox: list, headless
+Claude and Codex round trips, cleanup after success and failure, `--ug-version` selection, config
+parity with the workspace, and a kept Sandbox's `--id` reuse and `delete`. They are skipped unless
+`UG_CLOUD_IT_PROFILE` names a Databricks CLI profile, create billable Sandboxes (about five per
+run), and delete only the Sandboxes they created. See `tests/cloud_integration/README.md`.

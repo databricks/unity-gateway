@@ -1,10 +1,12 @@
 """Choose, install and verify the ug that a Sandbox runs for `ug cloud`.
 
-By default the Sandbox gets the same ug build as this machine, installed as a uv tool under
-`~/.local/bin`, which a Sandbox image's own ug (in system dist-packages) never shadows. The only
-source is the public GitHub repository: directly, as a wheel built from the local checkout, or —
-for a plain release installed from a package index (see PYPI.md) — as that release's tag. A
-package index is never the install source, so every installed build traces to a commit or tag.
+By default (`auto`) the Sandbox keeps its image's own ug when that ug can report its coding agent
+config; an image whose ug cannot falls back to the same build as this machine, installed as a uv
+tool under `~/.local/bin`, which the image's own ug (in system dist-packages) never shadows. The
+only install source is the public GitHub repository: directly, as a wheel built from the local
+checkout, or — for a plain release installed from a package index (see PYPI.md) — as that
+release's tag. A package index is never the install source, so every installed build traces to a
+commit or tag.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ ENV_VAR = "UG_CLOUD_UG_VERSION"
 GIT_URL = "https://github.com/databricks/unity-gateway"
 DIST_NAME = "unity-gateway"
 INSTALL_TIMEOUT_SECONDS = 300
+AUTO_SPEC = "auto"
 LOCAL_SPEC = "local"
 IMAGE_SPEC = "image"
 
@@ -69,16 +72,17 @@ class VersionSpecError(ValueError):
 
 @dataclass(frozen=True)
 class UgVersionSpec:
-    kind: str  # "local" | "image" | "release" | "git"
-    ref: str | None = None  # release tag or git ref
-    text: str = LOCAL_SPEC  # as the user wrote it, normalized
+    kind: str  # "auto" | "local" | "image" | "release" | "git"
+    ref: str | None  # release tag or git ref
+    text: str  # as the user wrote it, normalized
 
     def __str__(self) -> str:
         return self.text
 
 
 _ACCEPTED = (
-    "Use local (default), image, an exact release such as 0.2.1, or git:<branch, tag or commit>."
+    "Use auto (default), local, image, an exact release such as 0.2.1, or "
+    "git:<branch, tag or commit>."
 )
 
 
@@ -89,10 +93,12 @@ def _valid_ref(ref: str) -> bool:
 def parse_spec(raw: str | None) -> UgVersionSpec:
     """Parse and validate. Everything accepted here may be placed in a remote command."""
     text = (raw or "").strip()
-    if not text or text.lower() == LOCAL_SPEC:
-        return UgVersionSpec("local")
+    if not text or text.lower() == AUTO_SPEC:
+        return UgVersionSpec("auto", None, AUTO_SPEC)
+    if text.lower() == LOCAL_SPEC:
+        return UgVersionSpec("local", None, LOCAL_SPEC)
     if text.lower() == IMAGE_SPEC:
-        return UgVersionSpec("image", text=IMAGE_SPEC)
+        return UgVersionSpec("image", None, IMAGE_SPEC)
     if text.lower().startswith("git:"):
         ref = text[4:]
         if not _valid_ref(ref):
@@ -374,9 +380,13 @@ def _plan_from_local(stack: contextlib.ExitStack) -> InstallPlan:
 def resolve_plan(spec: UgVersionSpec, stack: contextlib.ExitStack) -> InstallPlan | None:
     """What to install for ``spec``, or None to keep the image's ug.
 
-    A wheel built from the local checkout lives in a temp directory that ``stack`` removes.
+    `auto` raises here: the launcher resolves its fallback plan (a `local` spec) itself, only
+    after probing the Sandbox image's ug, so no local wheel is built for an image whose ug needs
+    none. A wheel built from the local checkout lives in a temp directory that ``stack`` removes.
     Raises VersionSpecError when this machine's ug build cannot be identified.
     """
+    if spec.kind == "auto":
+        raise ValueError("auto must be resolved by the launcher after probing the image's ug")
     if spec.kind == "image":
         return None
     if spec.kind == "release":
@@ -465,9 +475,12 @@ def _upload(remote: Remote, plan: InstallPlan) -> str:
     return target
 
 
+_NO_UV_MESSAGE = "uv is not installed in this Sandbox."
+
+
 def _install_script(requirement: str) -> str:
     return (
-        "command -v uv >/dev/null || { echo 'uv is not installed in this Sandbox.' >&2; exit 127; }; "
+        f"command -v uv >/dev/null || {{ echo '{_NO_UV_MESSAGE}' >&2; exit 127; }}; "
         f'export UV_TOOL_BIN_DIR="{MANAGED_BIN_DIR}"; '
         f'rm -f "{MARKER_PATH}"; '
         f"uv tool install --force --reinstall-package {DIST_NAME} {requirement} >&2 && "
@@ -501,6 +514,12 @@ def _install(remote: Remote, plan: InstallPlan) -> str:
             "Sandbox image's ug."
         ) from None
     except RuntimeError as exc:
+        if _NO_UV_MESSAGE in str(exc):
+            raise RuntimeError(
+                "This Sandbox image has no uv, which ug cloud uses to install ug "
+                f"({plan.label}). Use an image based on the default agent image or one that "
+                "includes uv. If the image already has a working ug, pass --ug-version image."
+            ) from None
         raise _install_failure(plan, str(exc)) from None
     lines = [line.strip() for line in output.splitlines() if line.strip()]
     reported = lines[-1] if lines else ""

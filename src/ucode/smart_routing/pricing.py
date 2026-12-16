@@ -32,7 +32,8 @@ from ucode.os_compatibility.file_lock_cross_os import (
     release_file_lock,
 )
 
-_PRICE_CACHE_VERSION = 2
+# Older caches can contain colliding keys for numeric UC namespaces.
+_PRICE_CACHE_VERSION = 3
 # Launches refresh rates; failed refreshes may use each model's last rates for one day.
 _PRICE_CACHE_MAX_AGE_SECONDS = 24 * 60 * 60
 _MILLION = Decimal(1_000_000)
@@ -45,6 +46,10 @@ _PROVIDER_SUFFIX_RE = re.compile(r"(?:-20\d{6})?(?:-v\d+(?::\d+)?)?$")
 # Other served models are reported by a deployment id that drifts from the model service name:
 # `glm-5.3-flash` for `system.ai.glm-5-3-flash`, `glm-5-3-colo-on-sp-v1` for `system.ai.glm-5-3`.
 _DEPLOYMENT_SUFFIX_RE = re.compile(r"-colo-on-[a-z0-9]+(?:-v\d+(?::\d+)?)?$")
+# Only known native version spellings override a possible UC namespace.
+_DEPLOYMENT_VERSION_RE = re.compile(
+    r"(?:databricks-)?(?:gpt|claude-(?:opus|sonnet|haiku))-\d+(?:\.\d+){2}(?:-[\w-]+)?$"
+)
 
 
 def model_key(model: str) -> str:
@@ -52,16 +57,26 @@ def model_key(model: str) -> str:
 
     Mirrors ``routing.unwrap_anthropic_gateway_model`` + ``routing.normalize_model`` without
     importing ``routing``, whose ``urllib.request`` import alone costs ~0.2s of pricer startup.
-    Also drops a ``[1m]`` context-window selector (a window, not a price), and the provider prefix,
-    date/version suffix and deployment spelling of a served id, so it keys the same as the
-    requested model.
+    Also drops a ``[1m]`` context-window selector (a window, not a price), and known provider
+    prefixes and deployment suffixes. Otherwise a three-part name retains its UC namespace:
+    ``glm-5.3.1-flash`` can be a custom service with different prices from
+    ``system.ai.glm-5-3-1-flash``. Native accounting uses the requested service identity;
+    an ambiguous response spelling alone cannot establish its hosted billing identity.
     """
     name = _CONTEXT_SUFFIX_RE.sub("", (model or "").strip().lower())
     name = _ANTHROPIC_AIGW_PREFIX_RE.sub("", name).rsplit("/", 1)[-1]
-    for prefix in ("databricks-", "system.ai."):
+    if (
+        not name.startswith("system.ai.")
+        and not _PROVIDER_PREFIX_RE.match(name)
+        and not _DEPLOYMENT_VERSION_RE.fullmatch(name)
+        and re.fullmatch(r"[\w-]+\.[\w-]+\.[\w-]+", name)
+    ):
+        # Preserve UC namespaces, including numeric schemas, while normalizing served
+        # version IDs such as gpt-5.1.2-codex to the hosted model's dashed spelling.
+        return name
+    for prefix in ("system.ai.", "databricks-"):
         if name.startswith(prefix):
             name = name[len(prefix) :]
-            break
     name, provider = _PROVIDER_PREFIX_RE.subn("", name)
     name = name.split("@", 1)[0]
     if provider:
@@ -80,9 +95,11 @@ class ModelPrice:
     cache_read: Decimal | None = None
     cache_write_5m: Decimal | None = None
     cache_write_1h: Decimal | None = None
+    # Set only after resolving every destination of a custom service to this hosted model.
+    billing_model: str | None = None
 
 
-_RATE_FIELDS = tuple(field.name for field in fields(ModelPrice))
+_RATE_FIELDS = tuple(field.name for field in fields(ModelPrice) if field.name != "billing_model")
 
 
 class TokenUsage(NamedTuple):
@@ -161,16 +178,24 @@ def _rate(raw: object) -> Decimal | None:
 
 
 def _dump_price(price: ModelPrice) -> dict[str, str]:
-    return {
+    values = {
         name: str(value) for name in _RATE_FIELDS if (value := getattr(price, name)) is not None
     }
+    if price.billing_model is not None:
+        values["billing_model"] = price.billing_model
+    return values
 
 
 def load_price(raw: object) -> ModelPrice | None:
     """Read one model's rates from a price-cache entry shape."""
     if not isinstance(raw, Mapping):
         return None
-    return ModelPrice(**{name: _rate(raw.get(name)) for name in _RATE_FIELDS})
+    billing_model = raw.get("billing_model")
+    if billing_model is not None and not isinstance(billing_model, str):
+        return None
+    return ModelPrice(
+        **{name: _rate(raw.get(name)) for name in _RATE_FIELDS}, billing_model=billing_model
+    )
 
 
 # The endpoint-rates API groups each model's costs by unit; the estimate is in dollars.
@@ -239,16 +264,34 @@ def price_cache_path(directory: Path, workspace: str) -> Path:
     return directory / f"model-prices-{workspace_digest(workspace)}.json"
 
 
+class _PriceEntry(NamedTuple):
+    price: ModelPrice | None
+    fetched_at: float
+    # Unlike an authoritative unpriced result, invalidation must allow a retry.
+    invalidated: bool = False
+
+
+def _dump_price_entry(entry: _PriceEntry) -> dict:
+    if entry.invalidated:
+        payload = {"invalidated": True}
+    elif entry.price is None:
+        payload = {"unpriced": True}
+    else:
+        payload = _dump_price(entry.price)
+    return {**payload, "fetched_at": entry.fetched_at}
+
+
 def _merge_price_entries(
     target: Path,
-    incoming: dict[str, tuple[ModelPrice | None, float]],
+    incoming: dict[str, _PriceEntry],
     *,
     newer_wins: bool = False,
 ) -> None:
     """Merge validated entries into a cache under its lock.
 
     A refresh replaces each model's entry; with ``newer_wins`` (the copy path)
-    an entry replaces the target's only when its fetch time is newer. The
+    an entry replaces the target's only when its fetch time is newer or an
+    invalidation wins a timestamp tie. The
     target is read inside the lock, so a concurrent writer's entries survive
     the replace. Errors propagate so a late refresh still reports failure.
     """
@@ -261,17 +304,14 @@ def _merge_price_entries(
                     merged[model] = entry
                     continue
                 existing = merged.get(model)
-                if existing is None or entry[1] > existing[1]:
+                if existing is None or (entry.fetched_at, entry.invalidated) > (
+                    existing.fetched_at,
+                    existing.invalidated,
+                ):
                     merged[model] = entry
             payload = {
                 "version": _PRICE_CACHE_VERSION,
-                "models": {
-                    model: {
-                        **(_dump_price(price) if price is not None else {"unpriced": True}),
-                        "fetched_at": fetched_at,
-                    }
-                    for model, (price, fetched_at) in merged.items()
-                },
+                "models": {model: _dump_price_entry(entry) for model, entry in merged.items()},
             }
             fd, temporary = tempfile.mkstemp(
                 dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
@@ -290,7 +330,8 @@ def _merge_price_entries(
 def copy_fresh_price_entries(source: Path, target: Path) -> None:
     """Copy another cache's fresh entries into this one, keeping the newer
     fetch time per model so stale source entries never overwrite fresh target
-    rates.
+    rates. Retryable invalidations travel with the entries so an older copy
+    cannot restore a price invalidated by a later refresh.
 
     Reading goes through the same validated entries every consumer uses, and
     writing through the one shared locked writer. A failed copy leaves the
@@ -309,6 +350,7 @@ def write_price_cache(
     prices: Mapping[str, ModelPrice],
     *,
     refreshed_models: Iterable[str] = (),
+    invalidated_models: Iterable[str] = (),
     now: float | None = None,
     create_parent: bool = True,
 ) -> None:
@@ -316,18 +358,24 @@ def write_price_cache(
 
     Models requested but absent from ``prices`` are recorded as unpriced until the same
     expiry as priced models. They remain absent from the prices returned to consumers.
+    Invalidated models retain a timestamped marker that prevents older copies from
+    restoring the price. Readers exclude them from fresh keys, allowing a retry.
     """
     if create_parent:
         path.parent.mkdir(parents=True, exist_ok=True)
     fetched_at = time.time() if now is None else now
-    entries: dict[str, tuple[ModelPrice | None, float]] = {
-        model_key(model): (None, fetched_at) for model in refreshed_models
+    entries = {
+        model_key(model): _PriceEntry(None, fetched_at, invalidated=True)
+        for model in invalidated_models
     }
-    entries.update({model_key(model): (price, fetched_at) for model, price in prices.items()})
+    entries.update({model_key(model): _PriceEntry(None, fetched_at) for model in refreshed_models})
+    entries.update(
+        {model_key(model): _PriceEntry(price, fetched_at) for model, price in prices.items()}
+    )
     _merge_price_entries(path, entries)
 
 
-def _read_price_entries(path: Path, *, now: float) -> dict[str, tuple[ModelPrice | None, float]]:
+def _read_price_entries(path: Path, *, now: float) -> dict[str, _PriceEntry]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -348,18 +396,21 @@ def _read_price_entries(path: Path, *, now: float) -> dict[str, tuple[ModelPrice
             or not 0 <= now - fetched_at < _PRICE_CACHE_MAX_AGE_SECONDS
         ):
             continue
-        if raw.get("unpriced") is True:
-            entries[key] = (None, fetched_at)
+        if raw.get("invalidated") is True:
+            entries[key] = _PriceEntry(None, fetched_at, invalidated=True)
+        elif raw.get("unpriced") is True:
+            entries[key] = _PriceEntry(None, fetched_at)
         else:
             price = load_price(raw)
             if price is not None and (price.input is not None or price.output is not None):
-                entries[key] = (price, fetched_at)
+                entries[key] = _PriceEntry(price, fetched_at)
     return entries
 
 
 def read_price_cache_keys(path: Path, *, now: float | None = None) -> set[str]:
     """Return fresh priced and explicitly unpriced model keys."""
-    return set(_read_price_entries(path, now=time.time() if now is None else now))
+    entries = _read_price_entries(path, now=time.time() if now is None else now)
+    return {key for key, entry in entries.items() if not entry.invalidated}
 
 
 def read_price_cache_with_expiry(
@@ -368,9 +419,9 @@ def read_price_cache_with_expiry(
     """Load unexpired prices and their Unix expiry times from the same cache snapshot."""
     entries = _read_price_entries(path, now=time.time() if now is None else now)
     return {
-        key: (price, fetched_at + _PRICE_CACHE_MAX_AGE_SECONDS)
-        for key, (price, fetched_at) in entries.items()
-        if price is not None
+        key: (entry.price, entry.fetched_at + _PRICE_CACHE_MAX_AGE_SECONDS)
+        for key, entry in entries.items()
+        if entry.price is not None
     } or None
 
 

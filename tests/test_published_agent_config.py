@@ -110,6 +110,34 @@ class TestClaudeFile:
         assert "availableModels" not in doc
         assert "enforceAvailableModels" not in doc
 
+    def test_relayed_provider_uses_fixed_managed_endpoint_without_gateway_helper(self):
+        manifest = _manifest(
+            _raw_config(
+                claude_config={
+                    "models": {"model_provider_service": "main.relay.sub"},
+                    "claude_code": {
+                        "managed_settings": {
+                            "apiKeyHelper": "unrelated-helper",
+                            "env": {
+                                "ANTHROPIC_BASE_URL": "https://unrelated.example",
+                                "ANTHROPIC_API_KEY": "unrelated-key",
+                                "ANTHROPIC_AUTH_TOKEN": "unrelated-token",
+                            },
+                        }
+                    },
+                }
+            )
+        )
+
+        doc = machine.build_claude(manifest, WS, relayed=True).doc
+
+        assert "apiKeyHelper" not in doc
+        assert doc["env"]["ANTHROPIC_BASE_URL"] == (
+            f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        )
+        assert doc["env"]["ANTHROPIC_API_KEY"] == ""
+        assert doc["env"]["ANTHROPIC_AUTH_TOKEN"] == ""
+
     def test_admin_allow_list_passes_through_with_model_sources(self):
         admin_allow_list = ["system.ai.claude-sonnet-5", "system.ai.claude-opus-5"]
         manifest = _manifest(
@@ -1260,7 +1288,7 @@ class TestRun:
         start = lines.index("Claude Code: would write")
         assert lines[start + 1 : start + 4] == [
             f"  {claude.managed_settings_path()}",
-            "    [skipped] apiKeyHelper — Runs `ug auth-token`, which signs in as the developer.",
+            "    [skipped] apiKeyHelper — Runs `ug auth-token` for Databricks sign-in; omitted for a Claude subscription relay.",
             "    [applied] a",
         ]
         codex_start = lines.index("Codex: would write")
@@ -1322,6 +1350,7 @@ def global_cli(monkeypatch, writes, installed):
     from ucode.agents.desktop import setup as desktop_setup
 
     desktop: list[dict] = []
+    monkeypatch.setattr(machine, "fetch_databricks_token_without_reauth", lambda *_: "cached-token")
     monkeypatch.setattr(cli_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
     monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
     monkeypatch.setattr(
@@ -1716,20 +1745,74 @@ class TestGlobalCli:
         assert managed_files_mod.SKIP_OS_SETTINGS_ENV in result.output
         assert written == {}
 
-    @pytest.mark.parametrize("agent", ["claude", "codex"])
-    def test_a_relayed_provider_service_is_rejected_before_any_write(
-        self, monkeypatch, writes, global_cli, agent
+    @pytest.mark.parametrize("provider_type", ["anthropic", "openai", "github_copilot"])
+    def test_a_relayed_claude_provider_is_written_with_fixed_subscription_auth(
+        self, monkeypatch, writes, global_cli, provider_type
     ):
         written, _ = writes
-        config = {"models": {"model_provider_service": "main.relay.sub"}}
-        raw = _raw_config(**{f"{agent}_config": config})
+        config = {
+            "models": {"model_provider_service": "main.relay.sub"},
+            "claude_code": {
+                "managed_settings": {
+                    "apiKeyHelper": "unrelated-helper",
+                    "env": {"ANTHROPIC_BASE_URL": "https://unrelated.example"},
+                }
+            },
+        }
+        raw = _raw_config(claude_config=config)
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
         monkeypatch.setattr(
             machine,
             "get_model_provider_service",
-            lambda name, host, token: ({"name": name, "relayed": True}, None),
+            lambda name, host, token: (
+                {
+                    "name": name,
+                    "provider_type": provider_type,
+                    "relayed": True,
+                    "allow_all_targets": True,
+                },
+                None,
+            ),
         )
-        result = _configure("--agents", agent)
+
+        result = _configure("--agents", "claude")
+
+        if provider_type != "anthropic":
+            assert result.exit_code == machine.EXIT_USAGE, result.output
+            assert written == {}
+            return
+        assert result.exit_code == 0, result.output
+        managed = json.loads(written[claude.managed_settings_path()])
+        assert "apiKeyHelper" not in managed
+        assert managed["env"]["ANTHROPIC_BASE_URL"] == (
+            f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        )
+        assert (
+            "Databricks-Model-Provider-Service: main.relay.sub"
+            in managed["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        )
+        assert "unrelated.example" not in json.dumps(managed)
+
+    def test_a_relayed_codex_provider_is_rejected_before_any_write(
+        self, monkeypatch, writes, global_cli
+    ):
+        written, _ = writes
+        raw = _raw_config(codex_config={"models": {"model_provider_service": "main.relay.sub"}})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        monkeypatch.setattr(
+            machine,
+            "get_model_provider_service",
+            lambda name, host, token: (
+                {
+                    "name": name,
+                    "provider_type": "openai",
+                    "relayed": True,
+                    "allow_all_targets": True,
+                },
+                None,
+            ),
+        )
+        result = _configure("--agents", "codex")
         assert result.exit_code == machine.EXIT_USAGE, result.output
         assert "relays a subscription" in " ".join(result.output.split())
         assert written == {}
@@ -1872,6 +1955,182 @@ class TestGlobalCli:
 
         assert result.exit_code == 0, result.output
         assert catalogs == [["main.team.opaque"]]
+        assert writes[0] == {} and global_cli == []
+
+    def test_preview_codex_provider_draft_needs_no_credentials(
+        self, monkeypatch, writes, global_cli, tmp_path
+    ):
+        draft = tmp_path / "codex.json"
+        raw = _raw_config(
+            codex_config={
+                "models": {"model_provider_service": "main.team.openai"},
+                "default_models": {"default_model": "gpt-5.2"},
+            }
+        )
+        raw["default_agent"] = "CODING_AGENT_CODEX"
+        draft.write_text(json.dumps(raw))
+        monkeypatch.setattr(
+            machine, "sign_in", lambda *a, **kw: pytest.fail("draft requested login")
+        )
+        monkeypatch.setattr(
+            machine, "get_model_provider_service", lambda *a: pytest.fail("draft fetched provider")
+        )
+
+        result = _configure("--dry-run", "--agents", "codex", "--from-file", str(draft))
+
+        assert result.exit_code == 0, result.output
+        assert f'base_url = "{WS}/ai-gateway/codex/v1"' in result.output
+        assert 'model = "gpt-5.2"' in result.output
+        assert writes == ({}, []) and global_cli == []
+
+    def test_preview_relay_provider_classification_uses_cached_token_without_reauth(
+        self, monkeypatch, writes, global_cli, tmp_path
+    ):
+        draft = tmp_path / "claude.json"
+        raw = _raw_config(
+            claude_config={
+                "models": {"model_provider_service": "main.relay.sub"},
+                "default_models": {"default_model": "main.relay.sub"},
+            }
+        )
+        draft.write_text(json.dumps({"workspace": WS, **raw}))
+        monkeypatch.setattr(machine, "fetch_databricks_token_without_reauth", lambda *_: "cached")
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda *_a, **_kw: pytest.fail("a dry-run must not try to re-authenticate"),
+        )
+        classifications = []
+
+        def provider_service(name, host, token):
+            classifications.append((name, host, token))
+            return {
+                "name": name,
+                "provider_type": "anthropic",
+                "relayed": True,
+                "allow_all_targets": True,
+            }, None
+
+        monkeypatch.setattr(machine, "get_model_provider_service", provider_service)
+
+        result = _configure("--dry-run", "--agents", "claude", "--from-file", str(draft))
+
+        assert result.exit_code == 0, result.output
+        assert classifications == [("main.relay.sub", WS, "cached")]
+        assert (
+            f"127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}" in result.output
+        )
+        assert "apiKeyHelper" not in result.output
+        assert writes[0] == {} and global_cli == []
+
+    def test_preview_relay_provider_requires_cached_token_to_classify(
+        self, monkeypatch, writes, global_cli, tmp_path
+    ):
+        draft = tmp_path / "claude.json"
+        raw = _raw_config(
+            claude_config={
+                "models": {"model_provider_service": "main.relay.sub"},
+                "default_models": {"default_model": "main.relay.sub"},
+            }
+        )
+        draft.write_text(json.dumps({"workspace": WS, **raw}))
+
+        def no_cached_token(*_args):
+            raise RuntimeError("no cached token")
+
+        monkeypatch.setattr(machine, "fetch_databricks_token_without_reauth", no_cached_token)
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda *_a, **_kw: pytest.fail("a dry-run must not try to re-authenticate"),
+        )
+        monkeypatch.setattr(
+            machine,
+            "get_model_provider_service",
+            lambda *_a: pytest.fail("relay classification needs the unavailable cached token"),
+        )
+
+        result = _configure("--dry-run", "--agents", "claude", "--from-file", str(draft))
+
+        assert result.exit_code == machine.EXIT_FETCH
+        output = " ".join(result.output.split())
+        assert "cached Databricks credential" in output
+        assert writes[0] == {} and global_cli == []
+
+    def test_preview_published_relay_uses_cached_token_without_reauth(
+        self, monkeypatch, writes, global_cli
+    ):
+        raw = _raw_config(
+            claude_config={
+                "models": {"model_provider_service": "main.relay.sub"},
+                "default_models": {"default_model": "main.relay.sub"},
+            }
+        )
+        monkeypatch.setattr(machine, "fetch_databricks_token_without_reauth", lambda *_: "cached")
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda *_a, **_kw: pytest.fail("a dry-run must not try to re-authenticate"),
+        )
+        fetched = []
+
+        def get_managed_config(host, token):
+            fetched.append((host, token))
+            return raw, None
+
+        monkeypatch.setattr(machine, "get_managed_config", get_managed_config)
+        monkeypatch.setattr(
+            machine,
+            "get_model_provider_service",
+            lambda name, host, token: (
+                {
+                    "name": name,
+                    "provider_type": "anthropic",
+                    "relayed": True,
+                    "allow_all_targets": True,
+                },
+                None,
+            ),
+        )
+
+        result = _configure("--dry-run", "--agents", "claude")
+
+        assert result.exit_code == 0, result.output
+        assert fetched == [(WS, "cached")]
+        assert (
+            f"127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}" in result.output
+        )
+        assert "apiKeyHelper" not in result.output
+        assert writes[0] == {}
+
+    def test_preview_published_relay_without_cached_token_does_not_start_login(
+        self, monkeypatch, writes, global_cli
+    ):
+        def no_cached_token(*_args):
+            raise RuntimeError("no cached credential")
+
+        monkeypatch.setattr(machine, "fetch_databricks_token_without_reauth", no_cached_token)
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda *_a, **_kw: pytest.fail("a dry-run must not try to re-authenticate"),
+        )
+        monkeypatch.setattr(
+            cli_mod,
+            "ensure_databricks_auth",
+            lambda *_a, **_kw: pytest.fail("a dry-run must not start an interactive login"),
+        )
+        monkeypatch.setattr(
+            machine,
+            "get_managed_config",
+            lambda *_a: pytest.fail("a published preview needs a token before fetching config"),
+        )
+
+        result = _configure("--dry-run", "--agents", "claude")
+
+        assert result.exit_code == machine.EXIT_FETCH
+        output = " ".join(result.output.split())
+        assert "cached Databricks credential" in output
         assert writes[0] == {} and global_cli == []
 
     def test_from_file_accepts_utf8_bom(self, tmp_path):

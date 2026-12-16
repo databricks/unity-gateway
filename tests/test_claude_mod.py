@@ -39,6 +39,18 @@ def test_plugin_contains_mod_entry_point(tmp_path):
     setters = set(re.findall(r"\$\.env\.set\('([^']+)'", (mods / "register.ts").read_text()))
     # The revision flag must reach the mod, so its setter set is the config-key set.
     assert set(SMART_ROUTING_CONFIG_KEYS) <= setters
+    constants_source = (mods / "constants.ts").read_text()
+    definitions = dict(re.findall(r"export const (\w+) = '([^']*)';", constants_source))
+    control_keys = re.search(
+        r"export const ROUTING_CONTROL_KEYS[^=]*=\s*\[(.*?)\];",
+        constants_source,
+        re.DOTALL,
+    )
+    assert control_keys is not None
+    keys = [key.strip() for key in control_keys[1].split(",") if key.strip()]
+    assert {key[1:-1] if key.startswith("'") else definitions[key] for key in keys} == set(
+        SMART_ROUTING_CONFIG_KEYS
+    )
     assert {path.name for path in (tmp_path / "hooks").iterdir()} == {*filenames, "hooks.json"}
     settings = json.loads((tmp_path / "settings.json").read_text())
     assert settings == {

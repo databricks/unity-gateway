@@ -433,10 +433,18 @@ and its tests.
 Claude Desktop third-party profiles live under `Claude-3p/configLibrary` in
 `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on current Windows releases,
 and `~/.config` on Linux. Windows can initialize the directory before first launch when Claude's registered MSIX package and executable are present. Linux requires Desktop to have opened once.
-UG reserves UUID `5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6` for its fully owned profile.
-Configure replaces the profile, updates its metadata entry, and selects it, retaining
-same-workspace connectors until MCP reconciliation succeeds. Changing workspaces
-replaces the same profile without retaining its connectors. Revert deletes that file and entry.
+UG reserves UUID `5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6` for its generated profile.
+Configure refreshes UG-owned connection, authentication, workspace, model, MCP, and tracing
+fields, updates the metadata entry, and selects it. It retains these local preferences on repeat
+configure for the same workspace identity: `coworkEgressAllowedHosts`, `allowedWorkspaceFolders`,
+`disabledBuiltinTools`, `builtinBrowserAllowedDomains`, and `egressProxyUrl`. Workspace identity
+includes the gateway URL and workspace selector headers. On workspace or selector changes,
+network preferences (`coworkEgressAllowedHosts`, `builtinBrowserAllowedDomains`, and
+`egressProxyUrl`) are reset; folder and disabled-tool choices remain. An empty egress-host list
+remains empty. Malformed preference values are skipped with a warning so configure can continue.
+Other profile fields, including unknown and legacy workspace-specific fields, are dropped.
+Same-workspace connectors are retained until MCP reconciliation succeeds; changing workspaces
+drops them. Revert deletes that file and entry.
 The generated profile enables the manual import wizard with `claudeAiImport.enabled: true`.
 Unrelated profiles and metadata are preserved. Only the previous selection is saved
 in `~/.ucode/claude-desktop.json`; profile contents are not restored on revert.
@@ -587,6 +595,28 @@ unrelated plugins.
 Code and Cowork skill templates live in `src/ucode/agents/desktop/connector_skills/`;
 the generator inserts connector names and bounds each description.
 See `docs/claude-desktop.md` for native validation limits and revert behavior.
+
+<details>
+<summary>Genie Code CLI</summary>
+
+Fields live in `~/.genie/config.toml` or `$GENIE_HOME/config.toml`. Genie is a user-only
+integration. Explicit `ug configure --agents genie` registers workspace MCP servers through
+`ug mcp-proxy`, and makes downloaded home skills available
+in Genie's user skills directory. Project downloads use `.agents/skills`. `--global` skips Genie.
+Genie selects its own workspace and models and may require onboarding or OAuth sign-in. UG cannot
+set or verify Genie's model workspace. MCP servers use UG's saved workspace.
+Managed MCP delivery excludes `system.ai.genie_one_mcp` for Genie only, leaving it to
+Genie's native integration. Older Genie versions without native support do not receive
+Genie One through managed setup. Reconfigure removes unchanged UG-owned duplicates.
+
+| Field | Behavior | Notes |
+|-------|----------|-------|
+| Workspace and model settings | Ignore | Genie controls its own model workspace. |
+| `GENIE_LAUNCHER` | Launch-only | Set to `ug` in the Genie process for future native attribution support. |
+| `mcp_servers` | Merge | Add and remove only UG's entries, preserving other servers and settings. |
+| `skills` directory | Merge | Copy tracked home downloads when no same-named Genie skill exists. Their existing download records include the copy so skill removal cleans it up. User-authored skills are preserved. |
+
+</details>
 
 <details>
 <summary>Codex</summary>

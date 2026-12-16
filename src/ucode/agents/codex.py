@@ -12,6 +12,7 @@ import signal
 import tempfile
 import threading
 import time
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -24,6 +25,7 @@ from tomlkit.exceptions import ParseError
 from ucode import agents, background_service, config_io, databricks, metrics
 from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
+    ModelVisibility,
     catalog_slugs,
     codex_config_args,
     codex_managed_config_path,
@@ -113,6 +115,7 @@ from ucode.managed_files import (
     _reconcile_managed_file as reconcile_managed_file,
 )
 from ucode.os_compatibility import subprocess_cross_os
+from ucode.smart_routing import routing
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.codex_hooks import (
     remove_smart_routing_hooks,
@@ -121,6 +124,7 @@ from ucode.smart_routing.codex_hooks import (
 )
 from ucode.smart_routing.codex_routing import codex_model_id, prioritize_gpt_models
 from ucode.smart_routing.routing import configured_router_name
+from ucode.smart_routing.session_env import SESSION_DIRECTORY_PREFIX
 from ucode.state import (
     get_provider_service,
     is_tool_managed,
@@ -139,7 +143,7 @@ from ucode.workspace import (
 )
 from ucode.workspace_key import workspace_key
 
-from .args import LaunchOptions
+from .args import CodexConfigCatalog, LaunchOptions
 from .codex_catalog import prepare_codex_catalog, validate_codex_catalog
 from .request_tags import request_tags_header_value
 
@@ -2372,11 +2376,24 @@ def _set_routing_header(config: dict, header: str, value: str | None) -> None:
         headers.pop(header, None)
 
 
+_CATALOG_SCOPE_DIGEST_LENGTH = 16
+
+
 def _model_catalog_path(workspace: str, scope: str) -> Path:
     key = f"{workspace.rstrip('/')}\0{scope}".encode()
-    digest = hashlib.sha256(key).hexdigest()[:16]
+    digest = hashlib.sha256(key).hexdigest()[:_CATALOG_SCOPE_DIGEST_LENGTH]
     base = CODEX_MODEL_CATALOG_PATH
     return base.with_name(f"{base.stem}-{digest}{base.suffix}")
+
+
+def _is_scoped_model_catalog_path(path: Path) -> bool:
+    base = CODEX_MODEL_CATALOG_PATH.resolve()
+    return path.parent == base.parent and bool(
+        re.fullmatch(
+            rf"{re.escape(base.stem)}-[0-9a-f]{{{_CATALOG_SCOPE_DIGEST_LENGTH}}}{re.escape(base.suffix)}",
+            path.name,
+        )
+    )
 
 
 def _write_model_catalog(path: Path, catalog: dict) -> None:
@@ -2426,23 +2443,152 @@ def _is_ug_owned_catalog_reference(value: object) -> bool:
     return _is_ucode_catalog_reference(value) or _is_desktop_relay_catalog_reference(value)
 
 
+def accepts_config_catalog(
+    managed: dict | None, provider: str | None, parent_schema: str | None
+) -> bool:
+    return managed is None and not (provider or parent_schema)
+
+
+def _codex_config_override(
+    tool_args: list[str], key: str, *, stop_at_separator: bool
+) -> tuple[bool, str | None]:
+    args = iter(tool_args)
+    found = False
+    value = None
+    for arg in args:
+        if arg == "--" and stop_at_separator:
+            break
+        if arg in ("-c", "--config"):
+            entry = next(args, "")
+        elif arg.startswith("--config="):
+            entry = arg[len("--config=") :]
+        elif arg.startswith("-c"):
+            entry = arg[2:].removeprefix("=")
+        else:
+            continue
+        override_key, separator, override_value = entry.partition("=")
+        if separator and override_key.strip() == key:
+            found = True
+            value = override_value
+    return found, value
+
+
+def _has_codex_project_model_override(config: Path) -> bool:
+    try:
+        for directory in (Path.cwd(), *Path.cwd().parents):
+            project = directory / ".codex" / "config.toml"
+            if project.resolve() != config.resolve():
+                project_doc = read_toml_safe(project)
+                if "model_catalog_json" in project_doc or "model_provider" in project_doc:
+                    return True
+    except (OSError, ValueError, RuntimeError):
+        return True
+    return False
+
+
+def _external_catalog_is_ug_owned(path: Path) -> bool:
+    try:
+        machine = _managed_catalog_path()
+        return (
+            _is_ug_owned_catalog_reference(str(path))
+            or path == CODEX_MODEL_CATALOG_PATH.resolve()
+            or path == _desktop_relay_catalog_path().resolve()
+            or _is_scoped_model_catalog_path(path)
+            or (machine is not None and path == machine.resolve())
+            or (
+                path.name == routing.session_catalog_path("env.json").name
+                and path.parent.name.startswith(SESSION_DIRECTORY_PREFIX)
+            )
+        )
+    except (OSError, ValueError, RuntimeError):
+        return True
+
+
+def _external_catalog_models(path: Path) -> list[str] | None:
+    catalog = read_json_safe(path)
+    rows = catalog.get("models")
+    if (
+        not isinstance(rows, list)
+        or not rows
+        or not all(
+            isinstance(row, dict) and isinstance(row.get("slug"), str) and row["slug"].strip()
+            for row in rows
+        )
+    ):
+        return None
+    models = list(
+        dict.fromkeys(
+            row["slug"].strip()
+            for row in rows
+            if row.get("visibility", ModelVisibility.LIST) == ModelVisibility.LIST
+        )
+    )
+    return models or None
+
+
+def configured_external_catalog(tool_args: list[str]) -> CodexConfigCatalog | None:
+    args_before_separator = tool_args
+    if "--" in tool_args:
+        args_before_separator = tool_args[: tool_args.index("--")]
+    if any(
+        arg in ("-p", "--profile", "-C", "--cd")
+        or arg.startswith(("--profile=", "--cd=", "-p", "-C"))
+        for arg in args_before_separator
+    ):
+        return None
+    if _codex_config_override(tool_args, "model_catalog_json", stop_at_separator=True)[0]:
+        return None
+    _, cli_provider_value = _codex_config_override(
+        tool_args, "model_provider", stop_at_separator=True
+    )
+    cli_provider = None
+    if cli_provider_value is not None:
+        try:
+            cli_provider = tomllib.loads(f"value = {cli_provider_value}")["value"]
+        except tomllib.TOMLDecodeError:
+            cli_provider = cli_provider_value.strip()
+
+    config = user_mcp_config_path()
+    if _has_codex_project_model_override(config):
+        return None
+    managed = codex_managed_config_path()
+    managed_doc = read_toml_safe(managed) if managed else {}
+    if "model_catalog_json" in managed_doc:
+        return None
+    profile_doc = read_toml_safe(CODEX_CONFIG_PATH)
+    if "model_catalog_json" in profile_doc:
+        return None
+    doc = read_toml_safe(config)
+    provider = (
+        managed_doc.get("model_provider")
+        or cli_provider
+        or profile_doc.get("model_provider")
+        or doc.get("model_provider")
+    )
+    if provider and provider not in (
+        CODEX_MODEL_PROVIDER_NAME,
+        LEGACY_CODEX_MODEL_PROVIDER_NAME,
+    ):
+        return None
+    value = doc.get("model_catalog_json")
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        path = Path(value).expanduser()
+        path = (path if path.is_absolute() else config.parent / path).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if _external_catalog_is_ug_owned(path):
+        return None
+    models = _external_catalog_models(path)
+    return CodexConfigCatalog(path, models) if models else None
+
+
 def _catalog_supplied_below_launch(tool_args: list[str]) -> bool:
     """Whether an explicit caller/user override or ug's matching machine-wide catalog already
     supplies Codex's model catalog so ug's per-launch ``-c`` can step aside."""
-    args = iter(tool_args)
-    for arg in args:
-        if arg == "--":
-            break
-        if arg in ("-c", "--config"):
-            arg_value = next(args, "")
-        elif arg.startswith("--config="):
-            arg_value = arg[len("--config=") :]
-        elif arg.startswith("-c"):
-            arg_value = arg[2:].removeprefix("=")
-        else:
-            continue
-        if arg_value.partition("=")[0].strip() == "model_catalog_json":
-            return True
+    if _codex_config_override(tool_args, "model_catalog_json", stop_at_separator=True)[0]:
+        return True
     user_value = read_toml_safe(user_mcp_config_path()).get("model_catalog_json")
     if user_value and not _is_ug_owned_catalog_reference(user_value):
         return True
@@ -2932,7 +3078,11 @@ def launch(
     if not (provider or parent_schema or state.get("_codex_launch_model_service")):
         provider = get_provider_service(state, AGENT_CODEX)
     if options.launch_smart_routing and not (provider or parent_schema):
-        _launch_smart_routing(state, tool_args)
+        _launch_smart_routing(
+            state,
+            tool_args,
+            configured_catalog=options.codex_config_catalog,
+        )
         return
     if workspace and (provider or parent_schema):
         _reject_managed_model_catalog()
@@ -3085,10 +3235,13 @@ def _launch_smart_routing(
     *,
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
+    configured_catalog: CodexConfigCatalog | None = None,
 ) -> None:
     """Launch the Codex TUI through the smart-routing interposer."""
     binary = SPEC["binary"]
     settings_model = settings_default_model(state)
+    if configured_catalog is not None:
+        available_models = configured_catalog.models or routing_models(state)
     catalog_path = custom_catalog_path() if available_models is None else None
     desktop_catalog = catalog_path is not None and catalog_path == _desktop_catalog_path()
     machine_catalog = (
@@ -3133,8 +3286,11 @@ def _launch_smart_routing(
         start_model=start_model,
         configured_model=settings_model or None,
         render_overlay=_render_launch_overlay,
-        **({"launch_config": launch_config} if launch_config is not None else {}),
-        **({"available_models": models} if launch_config is not None or generated_catalog else {}),
+        launch_config=launch_config,
+        available_models=(
+            models if launch_config is not None or configured_catalog or generated_catalog else None
+        ),
+        configured_catalog_path=configured_catalog.path if configured_catalog else None,
         **({"workspace_catalog": True} if machine_catalog else {}),
     )
 
