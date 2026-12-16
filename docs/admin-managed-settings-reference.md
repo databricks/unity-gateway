@@ -129,7 +129,7 @@ machine-wide files when the workspace publishes no agent configuration.
 | Exit | Meaning | Files |
 | --- | --- | --- |
 | 0 | Written, already current, or removed | Updated |
-| 2 | Usage or setup error, such as a `ug` installation that other users can't run, or a model provider service that relays a subscription | Unchanged |
+| 2 | Usage or setup error, such as a `ug` installation that other users can't run | Unchanged |
 | 3 | Not root, `sudo -n` fails, and no terminal can approve a sudo prompt (or not elevated on Windows) | Unchanged |
 | 4 | The agent configuration or its MCP servers couldn't be read, including an unsupported `spec_version`. Before the first managed run, a transient read failure warns and merges instead; an unsupported spec fails | Unchanged |
 | 5 | No agent configuration is published, or coding agent configs are off, on a machine with the marker file | Unchanged |
@@ -186,7 +186,7 @@ Check the tables for the `ug` version that your fleet runs.
 | Key | Class | Feature | Written by Unity Gateway | Value | Note |
 | --- | --- | --- | --- | --- | --- |
 | `apiKeyHelper` | Reserved |  | Yes |  | Runs `ug auth-token` for Databricks sign-in; omitted for a Claude subscription relay. |
-| `env.ANTHROPIC_BASE_URL` | Reserved |  | Yes |  | The AI Gateway endpoint, or the fixed loopback endpoint served by `ug claude` for a subscription relay. |
+| `env.ANTHROPIC_BASE_URL` | Reserved |  | Yes |  | The AI Gateway endpoint, or the fixed loopback endpoint shared by overlapping managed `ug claude` subscription sessions. The on-demand helper stops after the last launcher disconnects. |
 | `env.ANTHROPIC_CUSTOM_HEADERS` | Reserved |  | Yes |  | Use `http_headers` in the agent configuration. |
 | `env.CLAUDE_CODE_USE_GATEWAY` | Reserved |  | Yes |  | Routes Claude Code through the gateway. |
 | `env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS` | Reserved |  | Yes |  | It matches the token lifetime. |

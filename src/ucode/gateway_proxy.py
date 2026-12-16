@@ -795,6 +795,8 @@ class _RelayProxyHandler(_ProxyHandler):
 
 
 class _ManagedClaudeRelayHandler(_RelayProxyHandler):
+    managed_lease: Callable[[BaseHTTPRequestHandler], None] | None = None
+
     def _handle(self) -> None:
         from ucode.os_compatibility.loopback_peer_cross_os import same_user
 
@@ -805,6 +807,9 @@ class _ManagedClaudeRelayHandler(_RelayProxyHandler):
             self.client_address[1], cast(ThreadingHTTPServer, self.server).server_port
         ):
             self._reject(403, "Forbidden")
+            return
+        if self.path == CLAUDE_RELAY_PATH + "/_ug/lease" and self.managed_lease:
+            self.managed_lease(self)
             return
         self.path = self.path.removeprefix(CLAUDE_RELAY_PATH)
         super()._handle()
@@ -1253,6 +1258,7 @@ def start_relay_proxy(
     *,
     agent: str = AGENT_CLAUDE,
     managed_claude_relay: bool = False,
+    managed_lease: Callable[[BaseHTTPRequestHandler], None] | None = None,
     fallback_on_bind_error: bool = True,
     routes_to_subscription_relay: Callable[[str, str], bool] | None = None,
     bind: bool = True,
@@ -1266,6 +1272,8 @@ def start_relay_proxy(
         handler_type = _ManagedClaudeRelayHandler
         fallback_on_bind_error = False
     handler_attrs: dict[str, object] = {"allowed_path_prefixes": ("/v1/",)}
+    if managed_lease:
+        handler_attrs["managed_lease"] = staticmethod(managed_lease)
     if routes_to_subscription_relay:
         handler_attrs["routes_to_subscription_relay"] = staticmethod(routes_to_subscription_relay)
     if agent == AGENT_CODEX and routes_to_subscription_relay:

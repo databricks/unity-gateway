@@ -1,5 +1,17 @@
 # Integration tests
 
+Managed Claude relay overlap has real subprocess/loopback component coverage in
+`tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
+contexts join one helper; A/B tagged streaming requests preserve their own synthetic
+subscription auth before and after A exits or is killed. Final release (including
+last-wrapper kill), simultaneous joins, repeated shutdown/join handoffs, identity
+mismatch, unrelated-port refusal, bounded credential-free ownership probes and
+failed-bind recovery are covered. Subscription login is bypassed only in these
+component wrapper processes; upstream responses and Databricks credentials are
+synthetic. This does not establish live interactive Claude or native macOS/Windows
+validation. Ordinary dynamic relay coverage remains in `test_agent_claude.py`.
+
+
 Headless inactivity-policy and savings-accounting component coverage is described in
 [the test index](../README.md).
 No live waiting-policy CI journey is claimed.

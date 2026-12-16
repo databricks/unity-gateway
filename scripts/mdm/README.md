@@ -26,9 +26,13 @@ MCP servers and skills as well. Use a dedicated OAuth secret with the `ai-gatewa
 For an Anthropic subscription relay, `ug configure --global` sets Claude's managed base URL to
 `http://127.0.0.1:24863/claude-subscription-relay`, omits the gateway `apiKeyHelper`, and clears
 Anthropic API-key settings. Developers run `ug claude` (or the installed `claude` alias). It
-prompts for Claude subscription sign-in when needed, starts the local relay on that port, and
-stops it when Claude exits. The relay forwards Claude's subscription credential and refreshes
-the developer's Databricks token. If the port is occupied, the launch reports an error.
+prompts for Claude subscription sign-in when needed and lazily starts or joins one local
+relay for the same user, workspace and provider. Overlapping sessions survive the first
+launcher closing or being killed. The last launcher disconnect stops the helper and frees
+the port; no always-on service is installed. Requests retain their own subscription
+credentials and tags, and the helper refreshes the developer's Databricks token. UG verifies
+helper ownership before joining and refuses unrelated port owners without sending credentials.
+Close existing sessions before switching workspace, profile or provider.
 
 ## 2. Choose your platform
 

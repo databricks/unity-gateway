@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import errno
 import functools
 import json
 import os
@@ -3770,6 +3769,13 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
     if not isinstance(port, int):
         raise RuntimeError("Relayed proxy port was not configured; re-run `ug claude`.")
 
+    if fixed_relay:
+        from ucode.managed_claude_relay import session
+
+        with session(state):
+            yield
+        return
+
     profile = state_cli_profile(state)
 
     def token_provider(force_refresh: bool) -> str:
@@ -3781,18 +3787,13 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
     def routes_to_subscription_relay(model: str, token: str) -> bool:
         return model_services_need_subscription_relay(workspace, token, [model])
 
-    try:
-        server, cache, client = gateway_proxy.start_relay_proxy(
-            workspace,
-            token_provider,
-            port,
-            managed_claude_relay=fixed_relay,
-            routes_to_subscription_relay=routes_to_subscription_relay,
-        )
-    except OSError as exc:
-        if fixed_relay and exc.errno == errno.EADDRINUSE:
-            raise RuntimeError(f"Claude's managed relay port {port} is already in use.") from exc
-        raise
+    server, cache, client = gateway_proxy.start_relay_proxy(
+        workspace,
+        token_provider,
+        port,
+        managed_claude_relay=False,
+        routes_to_subscription_relay=routes_to_subscription_relay,
+    )
     # start_relay_proxy falls back to an OS-assigned port when the cached one is taken
     # (stale proxy from a killed session). Reconcile settings + state to whatever
     # it actually bound, so Claude Code connects to the live port.

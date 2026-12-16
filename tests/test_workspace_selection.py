@@ -234,6 +234,31 @@ class TestHttpChokepoints:
 
 
 class TestHelperArgv:
+    def test_managed_claude_helper_pins_stdin_workspace_selection(self, monkeypatch, tmp_path):
+        from ucode import managed_claude_relay
+
+        monkeypatch.setattr(workspace_mod, "_pinned", False)
+        captured = []
+
+        def start(workspace, token, port, **kwargs):
+            captured.append((workspace, workspace_headers(workspace), token(False)))
+            raise OSError("occupied")
+
+        monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start)
+        monkeypatch.setattr(db_mod, "get_databricks_token", lambda *args, **kwargs: "synthetic")
+        try:
+            managed_claude_relay._serve(
+                {
+                    "identity": {"workspace": SHARED, "workspace_id": WSID, "profile": "p"},
+                    "key": "synthetic-key",
+                    "port": 24863,
+                    "directory": str(tmp_path),
+                }
+            )
+            assert captured == [(SHARED, SELECTOR, "synthetic")]
+        finally:
+            activate(None, None)
+
     def test_cowork_router_hook(self, selected):
         from ucode.agents.desktop.cowork_routing import hook_argv
 
