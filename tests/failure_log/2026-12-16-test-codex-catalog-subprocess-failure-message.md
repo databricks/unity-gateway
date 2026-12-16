@@ -1,7 +1,7 @@
 - date: 2026-12-16
 - test: `tests/test_codex_catalog.py::test_subprocess_failure_never_falls_back`
 - kind: change detector
-- PR: pending
+- PR: #2457
 
 The test matched one message ("Upgrade the active Codex") for every subprocess
 failure, including `FileNotFoundError`. `--skip-installs` machines provision
