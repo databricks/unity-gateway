@@ -29,7 +29,7 @@ def _is_stable(value: str) -> bool:
     return bool(_STABLE_VERSION_RE.fullmatch(value.strip()))
 
 
-def published_versions(package: str) -> list[str]:
+def published_versions(package: str, *, _timeout: float = 15) -> list[str]:
     """Return every published version of an npm package, in npm's ascending
     order, or an empty list if the registry can't be reached."""
     logger = logging.getLogger(__name__)
@@ -42,19 +42,23 @@ def published_versions(package: str) -> list[str]:
                 ["npm", "view", package, "versions", "--json"],
                 capture_output=True,
                 text=True,
-                timeout=15,
+                timeout=_timeout,
                 check=False,
             )
             break
         except subprocess.TimeoutExpired:
-            logger.warning("npm version lookup timed out (attempt %d of 2)", attempt + 1)
+            logger.warning(
+                "npm version lookup timed out (attempt %d of 2); check registry access", attempt + 1
+            )
         except OSError as exc:
             logger.warning("npm version lookup failed to start: %s", type(exc).__name__)
             return []
     else:
         return []
     if result.returncode != 0:
-        logger.warning("npm version lookup exited with status %d", result.returncode)
+        logger.warning(
+            "npm version lookup exited with status %d; check registry access", result.returncode
+        )
         return []
     if not result.stdout.strip():
         logger.warning("npm version lookup returned empty output")
