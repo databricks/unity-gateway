@@ -289,8 +289,9 @@ jobs:
       - &unit-run
         name: Run this shard
         shell: bash
-        # Ends a hung shard before the job timeout so the hang-stack upload below still runs.
-        timeout-minutes: 8
+        # Ends a hung shard with setup time to spare before the 10-minute job timeout, so the
+        # hang-stack upload below still runs.
+        timeout-minutes: 7
         # Only this shard's files, so it imports and collects only what it runs.
         run: |
           mapfile -t files < "$RUNNER_TEMP/files.txt"

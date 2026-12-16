@@ -4,9 +4,14 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tests import hang_dump
 
 
-def run_plugin(tmp_path, test_body, hang_dir):
+def run_plugin(tmp_path, test_body, hang_dir, seconds="0.3"):
     tests_dir = Path(__file__).resolve().parent
     module = tmp_path / "test_case.py"
     module.write_text("import time\n\ndef test_case():\n" + test_body, encoding="utf-8")
@@ -27,7 +32,7 @@ def run_plugin(tmp_path, test_body, hang_dir):
         env.pop("UG_TEST_HANG_DIR", None)
     else:
         env["UG_TEST_HANG_DIR"] = str(hang_dir)
-    env["UG_TEST_HANG_SECONDS"] = "0.3"
+    env["UG_TEST_HANG_SECONDS"] = seconds
     return subprocess.run(
         [
             sys.executable,
@@ -73,7 +78,7 @@ def test_slow_test_dumps_its_stack_and_still_passes(tmp_path):
 
 def test_fast_test_records_only_its_start(tmp_path):
     hang_dir = tmp_path / "hang"
-    result = run_plugin(tmp_path, "    pass\n", hang_dir)
+    result = run_plugin(tmp_path, "    pass\n", hang_dir, seconds="30")
     assert result.returncode == 0, result.stdout + result.stderr
     log = read_only_log(hang_dir)
     assert "start test_case.py::test_case" in log
@@ -81,9 +86,11 @@ def test_fast_test_records_only_its_start(tmp_path):
 
 
 def test_failure_is_reported_unchanged(tmp_path):
-    result = run_plugin(tmp_path, "    time.sleep(0.6)\n    assert False\n", tmp_path / "hang")
+    hang_dir = tmp_path / "hang"
+    result = run_plugin(tmp_path, "    time.sleep(1.2)\n    assert False\n", hang_dir)
     assert result.returncode == 1
     assert "1 failed" in result.stdout
+    assert "most recent call first" in read_only_log(hang_dir)
 
 
 def test_disabled_without_directory(tmp_path):
@@ -98,3 +105,25 @@ def test_unusable_directory_leaves_the_test_running(tmp_path):
     result = run_plugin(tmp_path, "    pass\n", taken)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 passed" in result.stdout
+
+
+@pytest.mark.parametrize("value", ["", "soon", "0", "-1", "nan", "inf"])
+def test_invalid_threshold_uses_the_default(monkeypatch, value):
+    monkeypatch.setenv("UG_TEST_HANG_SECONDS", value)
+    assert hang_dump._threshold() == hang_dump.DEFAULT_SECONDS
+
+
+def test_log_write_failure_leaves_the_test_running(monkeypatch, tmp_path):
+    class FullDisk:
+        def write(self, text):
+            raise OSError("no space left on device")
+
+    monkeypatch.setenv("UG_TEST_HANG_DIR", str(tmp_path))
+    monkeypatch.setattr(hang_dump, "_log", FullDisk())
+    # Drive the hook wrapper directly; the session's own instance keeps observing this test.
+    hook = hang_dump.pytest_runtest_protocol(SimpleNamespace(nodeid="test_case"), None)
+    next(hook)
+    with pytest.raises(StopIteration) as finished:
+        hook.send("protocol result")
+    assert finished.value.value == "protocol result"
+    assert hang_dump._log is False
