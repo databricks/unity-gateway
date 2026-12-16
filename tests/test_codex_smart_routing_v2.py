@@ -302,6 +302,9 @@ class TestLaunchCodex:
                     "start_model": "gpt-start",
                     "configured_model": "gpt-start",
                     "render_overlay": codex._render_launch_overlay,
+                    "launch_config": None,
+                    "available_models": None,
+                    "configured_catalog_path": None,
                 },
             )
         ]
@@ -454,6 +457,30 @@ class TestLaunchCodex:
             )
 
         assert calls[0]["start_model"] == "gpt-5.6-luna"
+
+    def test_configured_catalog_reaches_routing_with_its_candidates(self, tmp_path, monkeypatch):
+        source = tmp_path / "external.json"
+        calls = []
+        monkeypatch.setattr(codex, "agent_version", lambda _: "0.171.0")
+        monkeypatch.setattr(codex, "settings_default_model", lambda _state: None)
+        monkeypatch.setattr(codex, "clear_model_preferences", lambda _state: False)
+        monkeypatch.setattr(agents, "ensure_minimum_version", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(v2, "launch_codex", lambda *args, **kwargs: calls.append(kwargs))
+
+        codex.launch(
+            {"workspace": WS},
+            ["app-server"],
+            options=LaunchOptions(
+                launch_smart_routing=True,
+                codex_config_catalog=codex.CodexConfigCatalog(
+                    source, ["external-model", "second-model"]
+                ),
+            ),
+        )
+
+        assert calls[0]["configured_catalog_path"] == source
+        assert calls[0]["available_models"] == ["external-model", "second-model"]
+        assert calls[0]["start_model"] == "external-model"
 
     @pytest.mark.parametrize("custom_home", [False, True])
     @pytest.mark.parametrize(
@@ -3212,7 +3239,15 @@ def test_config_catalog_is_enriched_for_routing_without_changing_source(monkeypa
     monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
     source = tmp_path / "catalog.json"
     original = json.dumps(
-        {"models": [{"slug": "configured-model", "multi_agent_tools_in_code_mode": False}]}
+        {
+            "models": [
+                {
+                    "slug": "configured-model",
+                    "multi_agent_tools_in_code_mode": False,
+                    "source": "external-config",
+                }
+            ]
+        }
     )
     source.write_text(original)
     received = []
@@ -3236,4 +3271,5 @@ def test_config_catalog_is_enriched_for_routing_without_changing_source(monkeypa
         )
 
     assert received[0]["models"][0]["multi_agent_tools_in_code_mode"] is True
+    assert received[0]["models"][0]["source"] == "external-config"
     assert source.read_text() == original

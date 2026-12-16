@@ -5135,15 +5135,16 @@ def _launch_tool(
         ):
             overriding_relay_service = selected_service
             provider = None
-        if not codex_agent.accepts_config_catalog(managed, provider, parent_schema):
+        can_reuse_config_catalog = codex_agent.accepts_config_catalog(
+            managed, provider, parent_schema
+        )
+        deferred_catalog_discovery = (
+            deferred_first_codex_discovery
+            and not can_reuse_config_catalog
+            and not state.get("codex_models")
+        )
+        if not can_reuse_config_catalog:
             config_catalog = None
-            if deferred_first_codex_discovery and not state.get("codex_models"):
-                state = configure_shared_state(
-                    state["workspace"],
-                    profile=state.get("profile"),
-                    tools=[tool],
-                    **configure_kwargs,
-                )
         # Managed smart routing overrides individual routing env vars, but not the flag or a known
         # version. Its version is applied right before launch, after the launch options below.
         managed_smart_routing_applies = (
@@ -5246,12 +5247,15 @@ def _launch_tool(
                 state, state_cli_profile(state), **picker_catalog_scope
             )
 
-        skip_model_discovery = bool(config_catalog) or _skip_model_discovery(
-            managed,
-            tool,
-            provider=provider,
-            managed_parent_schema=managed_parent_schema,
-            family_defaults=family_defaults,
+        skip_model_discovery = not deferred_catalog_discovery and (
+            bool(config_catalog)
+            or _skip_model_discovery(
+                managed,
+                tool,
+                provider=provider,
+                managed_parent_schema=managed_parent_schema,
+                family_defaults=family_defaults,
+            )
         )
         server_side_search = tool == AGENT_CLAUDE and claude_agent.use_server_side_web_search(
             state, warn=False
