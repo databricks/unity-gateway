@@ -534,10 +534,12 @@ def _savings_model_service(model: str) -> str | None:
 
 
 def _savings_model_services(models: list[str | None], settings: dict) -> list[str]:
-    """The ``system.ai`` model services a session's responses can be priced against.
+    """The model sources a session's responses can be priced against.
 
     Covers the routable models plus the main model, which the baseline prices every token at and
-    which can come from a pinned ``--model`` or Claude's default-model env rather than the catalog.
+    which can come from a pinned ``--model`` or Claude's default-model env rather than the
+    catalog: hosted ``system.ai`` services, custom UC model services, and MPS sources, like the
+    Codex launch path.
     """
     env = settings.get("env")
     env = env if isinstance(env, dict) else {}
@@ -546,8 +548,7 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
     for model in candidates:
         if not isinstance(model, str) or not model:
             continue
-        name = _savings_model_service(model)
-        if name and name.startswith("system.ai."):
+        if name := _savings_model_service(model):
             services.add(name)
     return sorted(services)
 

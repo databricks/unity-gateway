@@ -1543,7 +1543,12 @@ class TestV2Launch:
             v2,
             "list_anthropic_model_catalog",
             lambda *_args, provider=None: AnthropicModelCatalog(
-                model_ids=["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"],
+                model_ids=[
+                    "system.ai.claude-opus-4-8",
+                    "system.ai.claude-sonnet-5",
+                    "team.models.worker",
+                    "main.bugbash.bedrock_mps.us.anthropic.claude-opus-5-5",
+                ],
                 model_id_to_display_name={"system.ai.claude-sonnet-5": "Claude Sonnet 5"},
             ),
         )
@@ -1578,6 +1583,11 @@ class TestV2Launch:
         assert call.kwargs["persistent_cache"] == pricing.price_cache_path(
             v2.APP_DIR / "price-cache", workspace.state_workspace_key(state)
         )
+        # Custom UC services and MPS sources travel to the query endpoint like hosted ones.
+        services = call.args[2]
+        assert "system.ai.claude-opus-4-8" in services
+        assert "team.models.worker" in services
+        assert "main.bugbash.bedrock_mps.us.anthropic.claude-opus-5-5" in services
 
     @requires_pty
     @pytest.mark.parametrize("savings_enabled", [False, True])
@@ -1592,6 +1602,9 @@ class TestV2Launch:
         monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1" if savings_enabled else "0")
         parent_estimate = '{"session_id":"parent-session","amount":"$99.00"}'
         monkeypatch.setenv("UCODE_CLAUDE_SAVINGS", parent_estimate)
+        # The shell's model defaults would add its custom services to the priced list.
+        for key in v2._MAIN_MODEL_ENV_KEYS:
+            monkeypatch.delenv(key, raising=False)
         # Launch wiring is local; fetching workspace prices is a separate transport boundary.
         refresh_prices = Mock()
         monkeypatch.setattr(v2, "_start_savings_price_refresh", refresh_prices)
@@ -2382,6 +2395,23 @@ class TestSavingsModelServices:
             "system.ai.claude-sonnet-5",
             "system.ai.glm-5-2",
             "system.ai.gpt-6.1-sol",
+        ]
+
+    def test_prices_custom_and_mps_sources_by_their_own_names(self):
+        services = v2._savings_model_services(
+            [
+                "team.models.worker",
+                "main.bugbash.bedrock_mps.us.anthropic.claude-opus-5-5",
+                None,
+            ],
+            {"env": {"ANTHROPIC_MODEL": "catalog.schema.svc[1m]"}},
+        )
+        # Like the Codex path, the query endpoint prices custom services and MPS sources
+        # (whose model part may contain dots) from their own rates.
+        assert services == [
+            "catalog.schema.svc",
+            "main.bugbash.bedrock_mps.us.anthropic.claude-opus-5-5",
+            "team.models.worker",
         ]
 
 
