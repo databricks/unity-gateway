@@ -112,6 +112,7 @@ from ucode.managed_files import (
     _reconcile_managed_file as reconcile_managed_file,
 )
 from ucode.os_compatibility import subprocess_cross_os
+from ucode.smart_routing import routing
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.codex_hooks import (
     remove_smart_routing_hooks,
@@ -120,6 +121,7 @@ from ucode.smart_routing.codex_hooks import (
 )
 from ucode.smart_routing.codex_routing import codex_model_id, prioritize_gpt_models
 from ucode.smart_routing.routing import configured_router_name
+from ucode.smart_routing.session_env import SESSION_DIRECTORY_PREFIX
 from ucode.state import (
     get_provider_service,
     is_tool_managed,
@@ -138,7 +140,7 @@ from ucode.workspace import (
 )
 from ucode.workspace_key import workspace_key
 
-from .args import LaunchOptions
+from .args import CodexConfigCatalog, LaunchOptions
 from .codex_catalog import prepare_codex_catalog, validate_codex_catalog
 from .request_tags import request_tags_header_value
 
@@ -2330,7 +2332,7 @@ def _is_ug_owned_catalog_reference(value: object) -> bool:
     return _is_ucode_catalog_reference(value) or _is_desktop_relay_catalog_reference(value)
 
 
-def configured_external_catalog(tool_args: list[str]) -> tuple[Path, list[str]] | None:
+def configured_external_catalog(tool_args: list[str]) -> CodexConfigCatalog | None:
     try:
         args = iter(tool_args)
         cli_provider = None
@@ -2395,10 +2397,15 @@ def configured_external_catalog(tool_args: list[str]) -> tuple[Path, list[str]] 
             or path == base
             or (
                 path.parent == base.parent
-                and re.fullmatch(r"codex-model-catalog-[0-9a-f]{16}\.json", path.name)
+                and re.fullmatch(
+                    rf"{re.escape(base.stem)}-[0-9a-f]{{16}}{re.escape(base.suffix)}", path.name
+                )
             )
             or (machine and path == machine.resolve())
-            or (path.name == "env.models.json" and path.parent.name.startswith("ug-session-env-"))
+            or (
+                path.name == routing.session_catalog_path("env.json").name
+                and path.parent.name.startswith(SESSION_DIRECTORY_PREFIX)
+            )
         ):
             return None
         catalog = read_json_safe(path)
@@ -2412,7 +2419,7 @@ def configured_external_catalog(tool_args: list[str]) -> tuple[Path, list[str]] 
             )
         ):
             return None
-        return path, catalog_slugs(catalog)
+        return CodexConfigCatalog(path, catalog_slugs(catalog))
     except (OSError, ValueError, RuntimeError):
         return None
 
@@ -3069,19 +3076,17 @@ def _launch_smart_routing(
     *,
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
-    configured_catalog: tuple[Path, list[str]] | None = None,
+    configured_catalog: CodexConfigCatalog | None = None,
 ) -> None:
     """Launch the Codex TUI through the smart-routing interposer."""
     binary = SPEC["binary"]
     settings_model = settings_default_model(state)
     # Prefer the custom catalog if it exists.
-    models = (
-        configured_catalog[1]
-        if configured_catalog
-        else available_models
-        if available_models is not None
-        else custom_catalog_models() or routing_models(state)
-    )
+    models = available_models
+    if configured_catalog:
+        models = configured_catalog.models
+    if models is None:
+        models = custom_catalog_models() or routing_models(state)
     configured_model = settings_model
     if launch_config is not None:
         configured_model = (
@@ -3092,6 +3097,11 @@ def _launch_smart_routing(
         or (codex_model_id(models[0]) if models else None)
         or APP_SERVER_SMART_ROUTING_STARTING_MODEL
     )
+    routing_kwargs = {}
+    if launch_config is not None:
+        routing_kwargs = {"launch_config": launch_config, "available_models": models}
+    elif configured_catalog:
+        routing_kwargs = {"available_models": models}
     smart_routing_v2.launch_codex(
         state,
         tool_args,
@@ -3099,14 +3109,8 @@ def _launch_smart_routing(
         start_model=start_model,
         configured_model=settings_model or None,
         render_overlay=_render_launch_overlay,
-        **({"configured_catalog_path": configured_catalog[0]} if configured_catalog else {}),
-        **(
-            {"launch_config": launch_config, "available_models": models}
-            if launch_config is not None
-            else {"available_models": models}
-            if configured_catalog
-            else {}
-        ),
+        **({"configured_catalog_path": configured_catalog.path} if configured_catalog else {}),
+        **routing_kwargs,
     )
 
 

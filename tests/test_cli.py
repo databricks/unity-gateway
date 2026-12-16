@@ -14526,15 +14526,11 @@ class TestExternalCodexConfigCatalog:
                 else json.dumps({"models": [] if case == "empty" else [{"slug": "model"}]})
             )
         (tmp_path / "config.toml").write_text(f"model_catalog_json = {json.dumps(str(catalog))}\n")
-        args = (
-            ["-c", "model_catalog_json=other.json"]
-            if case == "cli"
-            else ["-c", 'model_provider="Other"']
-            if case == "provider"
-            else ["--profile=other"]
-            if case == "profile"
-            else []
-        )
+        args = {
+            "cli": ["-c", "model_catalog_json=other.json"],
+            "provider": ["-c", 'model_provider="Other"'],
+            "profile": ["--profile=other"],
+        }.get(case, [])
         result = runner.invoke(app, ["codex", "--", *args])
         assert result.exit_code == 0, result.output
         assert gateway.probes() and len(gateway.requests) > len(gateway.probes())

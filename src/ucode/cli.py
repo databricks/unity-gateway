@@ -5556,10 +5556,10 @@ def _launch_tool(
                 launch_model=model or forwarded_model or route_root_model,
                 discovered_catalog=picker_catalog,
             )
-        if first_codex_launch and not (provider or parent_schema or relayed):
+        if first_codex_launch and not (provider or parent_schema or relayed or config_catalog):
             with spinner("Checking Codex availability..."):
                 ok = check_gateway_endpoint(state, tool)
-            if not ok and not config_catalog:
+            if not ok:
                 detail = _availability_failure_detail(tool, state)
                 raise RuntimeError(f"Codex is not available on this workspace.{detail}")
         with (
