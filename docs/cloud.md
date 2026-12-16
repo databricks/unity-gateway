@@ -253,3 +253,11 @@ launch fails), for example `Timings: resolve 0.1s · create 12.3s · ... · tota
 
 Not in this preview: live resize, detached or background runs, disconnect survival, shared-host
 workspace routing, automatic project sync, and Windows.
+
+## Live integration tests
+
+`tests/cloud_integration/` drives the installed `ug cloud` against a real Sandbox: list, headless
+Claude and Codex round trips, cleanup after success and failure, `--ug-version` selection, config
+parity with the workspace, and a kept Sandbox's `--id` reuse and `delete`. They are skipped unless
+`UG_CLOUD_IT_PROFILE` names a Databricks CLI profile, create billable Sandboxes (about five per
+run), and delete only the Sandboxes they created. See `tests/cloud_integration/README.md`.
