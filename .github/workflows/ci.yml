@@ -309,8 +309,8 @@ jobs:
           path: |
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/shard-report.json
+      # A timed-out shard leaves no log; tests/hang_dump.py names its stuck test and stacks.
       - &unit-hang
-        # A timed-out shard leaves no log; tests/hang_dump.py names its stuck test and stacks.
         name: Upload this shard's hang stacks
         if: ${{ failure() || cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
