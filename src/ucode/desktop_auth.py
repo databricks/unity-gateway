@@ -279,7 +279,8 @@ def _fetch_token(
         command.append("--force-refresh")
     started = time.monotonic()
     try:
-        with token_refresh_lock(host, profile, budget=timeout):
+        # Waiting at most half the budget leaves the CLI a slice if the wait times out.
+        with token_refresh_lock(host, profile, budget=timeout / 2):
             result = subprocess_cross_os.run(
                 command,
                 check=False,
