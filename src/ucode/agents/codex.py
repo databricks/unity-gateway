@@ -2282,11 +2282,24 @@ def _set_routing_header(config: dict, header: str, value: str | None) -> None:
         headers.pop(header, None)
 
 
+_CATALOG_SCOPE_DIGEST_LENGTH = 16
+
+
 def _model_catalog_path(workspace: str, scope: str) -> Path:
     key = f"{workspace.rstrip('/')}\0{scope}".encode()
-    digest = hashlib.sha256(key).hexdigest()[:16]
+    digest = hashlib.sha256(key).hexdigest()[:_CATALOG_SCOPE_DIGEST_LENGTH]
     base = CODEX_MODEL_CATALOG_PATH
     return base.with_name(f"{base.stem}-{digest}{base.suffix}")
+
+
+def _is_scoped_model_catalog_path(path: Path) -> bool:
+    base = CODEX_MODEL_CATALOG_PATH.resolve()
+    return path.parent == base.parent and bool(
+        re.fullmatch(
+            rf"{re.escape(base.stem)}-[0-9a-f]{{{_CATALOG_SCOPE_DIGEST_LENGTH}}}{re.escape(base.suffix)}",
+            path.name,
+        )
+    )
 
 
 def _write_model_catalog(path: Path, catalog: dict) -> None:
@@ -2403,12 +2416,7 @@ def configured_external_catalog(tool_args: list[str]) -> CodexConfigCatalog | No
             _is_ug_owned_catalog_reference(str(path))
             or path == base
             or path == _desktop_relay_catalog_path().resolve()
-            or (
-                path.parent == base.parent
-                and re.fullmatch(
-                    rf"{re.escape(base.stem)}-[0-9a-f]{{16}}{re.escape(base.suffix)}", path.name
-                )
-            )
+            or _is_scoped_model_catalog_path(path)
             or (machine and path == machine.resolve())
             or (
                 path.name == routing.session_catalog_path("env.json").name
