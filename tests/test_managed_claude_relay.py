@@ -222,8 +222,17 @@ def test_unrelated_port_refused_without_credentials_and_startup_cleanup(tmp_path
         with pytest.raises(TimeoutError):
             other.accept()
     # A failed bind must not prevent a subsequent successful launch.
+    invocations = []
+    popen = relay.subprocess_cross_os.popen
+
+    def record_popen(args, **kwargs):
+        invocations.append(args)
+        return popen(args, **kwargs)
+
+    monkeypatch.setattr(relay.subprocess_cross_os, "popen", record_popen)
     with relay.session(_state("http://localhost", port), directory=tmp_path, port=port):
         pass
+    assert invocations == [[sys.executable, "-P", "-m", "ucode.managed_claude_relay"]]
     _wait(lambda: _port_free(port))
 
 

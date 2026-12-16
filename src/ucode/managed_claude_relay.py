@@ -135,7 +135,7 @@ def session(
                     else {"start_new_session": True}
                 )
                 process = subprocess_cross_os.popen(
-                    [sys.executable, "-m", "ucode.managed_claude_relay"],
+                    [sys.executable, "-P", "-m", "ucode.managed_claude_relay"],
                     stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
