@@ -23,15 +23,12 @@ that the provisioning service principal can access. Grant it the required access
 MCP servers and skills as well. Use a dedicated OAuth secret with the `ai-gateway:read` and
 `unity-catalog:read` scopes for provisioning, not a developer's credentials.
 
-For a Claude Model Provider Service that uses a Claude subscription relay, `ug configure --global`
-writes `http://127.0.0.1:24863/claude-subscription-relay` into the managed Claude settings and omits
-the ordinary `apiKeyHelper`. Developers launch with `ug claude` (the installed `claude` alias does
-this too). That command starts or reuses the developer's shared per-user background service on the
-fixed loopback port. It refreshes the Databricks token for relay requests; closing one Claude session
-does not stop the listener or interrupt another. If another program owns the fixed port, `ug claude`
-fails closed before starting Claude. The per-user listener is pinned to its workspace identity and
-refuses a later launch whose saved workspace or published MDM marker differs. API-key providers and
-non-relay MDM configuration keep their existing gateway settings.
+For an Anthropic subscription relay, `ug configure --global` sets Claude's managed base URL to
+`http://127.0.0.1:24863/claude-subscription-relay`, omits the gateway `apiKeyHelper`, and clears
+Anthropic API-key settings. Developers run `ug claude` (or the installed `claude` alias). It
+prompts for Claude subscription sign-in when needed, starts the local relay on that port, and
+stops it when Claude exits. The relay forwards Claude's subscription credential and refreshes
+the developer's Databricks token. If the port is occupied, the launch reports an error.
 
 ## 2. Choose your platform
 

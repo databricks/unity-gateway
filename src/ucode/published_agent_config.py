@@ -31,7 +31,7 @@ from pathlib import Path
 import tomlkit
 from rich.markup import escape
 
-from ucode import background_service, managed_files, ownership
+from ucode import managed_files, ownership
 from ucode.agents import claude as claude_agent
 from ucode.agents import codex as codex_agent
 from ucode.agents.codex_catalog import prepare_codex_catalog
@@ -40,6 +40,7 @@ from ucode.databricks import (
     fetch_databricks_token_without_reauth,
     get_databricks_token,
     get_model_provider_service,
+    service_usable_for_tool,
 )
 from ucode.managed_config import (
     ManagedConfigTargetError,
@@ -209,14 +210,7 @@ def claude_ug_values(
         provider=provider,
         provider_models=pins if provider else None,
         relayed=relayed,
-        relayed_base_url=(
-            background_service.url(
-                claude_agent.CLAUDE_RELAY_PATH,
-                port_number=claude_agent.CLAUDE_RELAY_FIXED_PORT,
-            )
-            if relayed
-            else None
-        ),
+        relayed_base_url=claude_agent.CLAUDE_RELAY_BASE_URL if relayed else None,
         parent_schema=location,
         static_models=managed_static_models(manifest, "claude"),
         otel_tracing=managed_otel_tracing_enabled(manifest, "claude"),
@@ -834,7 +828,7 @@ def plan_agents(
     *,
     claude_mcp_names: set[str] | None = None,
     get_token: Callable[[], str] | None = None,
-    relayed_agents: set[str] | None = None,
+    relayed_claude: bool = False,
 ) -> list[AgentPlan]:
     previously_written = set(((previous_state or {}).get("agents") or {}).keys())
     enabled = manifest.get("enabled_agents") or {}
@@ -860,7 +854,7 @@ def plan_agents(
                 workspace,
                 mcp_entries.get("claude"),
                 claude_mcp_names,
-                relayed="claude" in (relayed_agents or set()),
+                relayed=relayed_claude,
             )
             path = agent_paths("claude")[0]
             # The recipe mod's files, installed before the settings that name them: the managed
@@ -1258,15 +1252,13 @@ def run(
             agents = list(MANAGED_AGENTS)
 
     enabled = manifest.get("enabled_agents") or {}
-    relayed_agents = set()
     provider_agents = [
         agent for agent in agents if agent in enabled and managed_provider_service(manifest, agent)
     ]
+    relayed_claude = False
     if provider_agents:
         token = token if token is not None else sign_in(host, profile, require_existing=dry_run)
-        relayed_agents = _reject_relayed_services(
-            manifest, [a for a in agents if a in enabled], host, token
-        )
+        relayed_claude = _uses_claude_subscription_relay(manifest, provider_agents, host, token)
     mcp_entries: dict[str, dict[str, dict]] = {"claude": {}, "codex": {}}
     claude_mcp_names: set[str] = set()
     if any(agent in enabled for agent in agents):
@@ -1300,7 +1292,7 @@ def run(
             previous,
             claude_mcp_names=claude_mcp_names,
             get_token=(lambda: token) if token is not None else None,
-            relayed_agents=relayed_agents,
+            relayed_claude=relayed_claude,
         )
     except ValueError as exc:
         raise ManagedRunError(EXIT_USAGE, str(exc)) from exc
@@ -1358,9 +1350,10 @@ def run(
     print_report(plans, dry_run=False)
 
 
-def _reject_relayed_services(manifest: dict, agents: list[str], host: str, token: str) -> set[str]:
-    """Resolve subscription-relay providers, keeping unsupported agents fail-closed."""
-    relayed_agents = set()
+def _uses_claude_subscription_relay(
+    manifest: dict, agents: list[str], host: str, token: str
+) -> bool:
+    relayed_claude = False
     for agent in agents:
         service_name = managed_provider_service(manifest, agent)
         if not service_name:
@@ -1372,16 +1365,23 @@ def _reject_relayed_services(manifest: dict, agents: list[str], host: str, token
                 f"Could not verify whether model provider service '{service_name}' relays a "
                 f"subscription: {reason or 'the service was not returned'}.",
             )
-        if service is not None and service.get("relayed") and agent == "claude":
-            relayed_agents.add(agent)
-        elif service is not None and service.get("relayed"):
+        if service is None or not service.get("relayed"):
+            continue
+        if agent == "claude":
+            if not service_usable_for_tool(agent, service):
+                raise ManagedRunError(
+                    EXIT_USAGE,
+                    f"Claude cannot use subscription relay provider '{service_name}'. Select an Anthropic provider with compatible targets.",
+                )
+            relayed_claude = True
+        else:
             raise ManagedRunError(
                 EXIT_USAGE,
                 f"Model provider service '{service_name}' relays a subscription, which each "
                 "developer signs in to themselves, and this agent has no supported fixed-port "
                 "subscription relay. Use a provider with an API key.",
             )
-    return relayed_agents
+    return relayed_claude
 
 
 def _snapshot(actions: dict[Path, str]) -> dict[Path, str | None]:

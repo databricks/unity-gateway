@@ -757,9 +757,9 @@ override caller values while preferences survive, normal launches remain unchang
 settings conflicts remain rejected. Subscription-status argv uses the fixed credential blanks.
 Fixed-port subscription relay coverage checks fresh launches after managed-file touches, rewrites,
 and unrelated edits; a changed enterprise base URL remains authoritative. Unmanaged `--user` and
-`UG_SKIP_OS_SETTINGS` launches remain dynamic. Revert removes Claude's listener while preserving
-other listeners and retains retry state when stopping the service fails. These component checks do
-not establish native or live subscription/gateway behavior.
+`UG_SKIP_OS_SETTINGS` launches remain dynamic. `test_gateway_proxy_integration.py` checks the managed
+URL and credential forwarding over local sockets, refresh after an upstream 401, refusal of an
+occupied port, and relay shutdown on session exit. These checks use a local test upstream.
 
 `test_budget.py` covers the workspace-authenticated spend-status client in
 `src/ucode/budget.py`:

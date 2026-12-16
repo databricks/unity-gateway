@@ -105,11 +105,10 @@ version**: releases ship daily and the script installs as SYSTEM — pass `-UgVe
 rather than a PyPI release, pass `-UgRef <ref>` and package the script from that ref; the ref must
 include `windows-provision.ps1`.
 
-For a Claude subscription relay provider, MDM writes the fixed loopback URL
-`http://127.0.0.1:24863/claude-subscription-relay` and leaves Claude's subscription sign-in in place.
-Developers start sessions with `ug claude` or the installed `claude` alias. Sessions for one Windows
-user share the per-user listener, which stays available when one session exits and is restarted by
-Task Scheduler after a crash. A port collision makes `ug claude` stop before launching.
+For an Anthropic subscription relay, MDM pins Claude's base URL to
+`http://127.0.0.1:24863/claude-subscription-relay`. Launch with `ug claude` or the installed
+`claude` alias. It prompts for subscription sign-in when needed and runs the relay until
+Claude exits. If the port is occupied, close the process using it and retry.
 
 For **Uninstall command**, use:
 

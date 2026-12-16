@@ -10,7 +10,6 @@ import re
 import socket
 import socketserver
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from subprocess import CalledProcessError
@@ -334,9 +333,7 @@ def units(monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        background_service,
-        "remove",
-        lambda service, **_kwargs: calls.append(("remove", service.unit)) or True,
+        background_service, "remove", lambda service: calls.append(("remove", service.unit)) or True
     )
     monkeypatch.setattr(
         background_service, "installed", lambda service: service is background_service.SERVICE
@@ -349,6 +346,7 @@ def test_enable_picks_a_port_once_and_runs_one_service(units):
     port = background_service.enable(background_service.Listener("alpha", "/alpha/", "ucode.x:a"))
     assert port in background_service.PORT_RANGE
     assert port not in background_service._services_ports()
+    assert port != background_service.CLAUDE_RELAY_FIXED_PORT
     assert (
         background_service.enable(background_service.Listener("beta", "/beta/", "ucode.x:b"))
         == port
@@ -362,190 +360,10 @@ def test_enable_picks_a_port_once_and_runs_one_service(units):
     assert ("remove", "ug-codex-otel.service") not in units
 
 
-def test_fixed_claude_listener_shares_service_without_moving_existing_port(monkeypatch):
-    monkeypatch.setattr(
-        background_service,
-        "_start_route",
-        lambda entry, port: _unbound("claude", port),
-    )
-    ports = []
-    for _ in range(2):
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            ports.append(sock.getsockname()[1])
-    main_port, fixed_port = ports
-    entry = background_service.Listener(
-        "claude",
-        "/claude-subscription-relay/",
-        "ucode.x:claude",
-        strip_prefix=True,
-        fixed_port=fixed_port,
-    )
-    main = background_service.start([entry], main_port, "key", caller_allowed=lambda *_: True)
-    fixed = background_service.start([entry], fixed_port, "key", caller_allowed=lambda *_: True)
-    threads = [
-        threading.Thread(target=server.serve_forever, daemon=True) for server in (main, fixed)
-    ]
-    for thread in threads:
-        thread.start()
-    try:
-        assert main.routes == {}
-        assert sorted(fixed.routes) == ["claude"]
-        first = http.client.HTTPConnection("127.0.0.1", fixed_port, timeout=5)
-        second = http.client.HTTPConnection("127.0.0.1", fixed_port, timeout=5)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            one = pool.submit(_get, first, "/claude-subscription-relay/v1/messages")
-            two = pool.submit(_get, second, "/claude-subscription-relay/v1/messages")
-            assert one.result() == (200, "claude /v1/messages")
-            assert two.result() == (200, "claude /v1/messages")
-        first.close()
-        assert _get(second, "/claude-subscription-relay/v1/messages") == (
-            200,
-            "claude /v1/messages",
-        )
-        second.close()
-        assert main.server_address[1] == main_port
-    finally:
-        for server in (main, fixed):
-            server.shutdown()
-            server.server_close()
-
-
-def test_fixed_port_collision_is_refused_before_listener_registration(units, tmp_path, monkeypatch):
-    monkeypatch.setattr(background_service.config_io, "APP_DIR", tmp_path)
-    holder = socketserver.TCPServer(("127.0.0.1", 0), _Echo)
-    thread = threading.Thread(target=holder.serve_forever, daemon=True)
-    thread.start()
-    fixed_port = holder.server_address[1]
-    entry = background_service.Listener(
-        "claude",
-        "/claude-subscription-relay/",
-        "ucode.x:claude",
-        fixed_port=fixed_port,
-    )
-    try:
-        with pytest.raises(RuntimeError, match="fixed endpoint"):
-            background_service.enable(entry)
-        assert background_service.listener("claude") is None
-        assert units == []
-    finally:
-        holder.shutdown()
-        holder.server_close()
-
-
-@pytest.mark.parametrize(
-    ("replacement_host", "replacement_workspace_id"),
-    [("https://workspace-a", "99"), ("https://workspace-b", "42")],
-)
-def test_fixed_listener_cannot_retarget_existing_clients_to_another_workspace(
-    tmp_path, monkeypatch, replacement_host, replacement_workspace_id
-):
-    monkeypatch.setattr(background_service.config_io, "APP_DIR", tmp_path)
-    registered = background_service.Listener(
-        "claude",
-        "/claude-subscription-relay/",
-        "ucode.x:claude",
-        args={"host": "https://workspace-a", "workspace_id": "42"},
-        host="https://workspace-a",
-        workspace_id="42",
-        fixed_port=background_service.CLAUDE_RELAY_FIXED_PORT,
-    )
-    background_service._save(
-        {
-            "port": 24681,
-            "key": "private-test-key",
-            "listeners": {registered.name: background_service.asdict(registered)},
-        }
-    )
-    replacement = background_service.Listener(
-        **{
-            **background_service.asdict(registered),
-            "args": {"host": replacement_host, "workspace_id": replacement_workspace_id},
-            "host": replacement_host,
-            "workspace_id": replacement_workspace_id,
-        }
-    )
-
-    with pytest.raises(RuntimeError, match="another workspace"):
-        background_service.enable(replacement)
-
-    assert background_service.listener("claude") == registered
-
-
-def test_simultaneous_fixed_listener_registration_is_serialized(units, tmp_path, monkeypatch):
-    monkeypatch.setattr(background_service.config_io, "APP_DIR", tmp_path)
-    entry = background_service.Listener(
-        "claude",
-        "/claude-subscription-relay/",
-        "ucode.x:claude",
-        fixed_port=background_service.CLAUDE_RELAY_FIXED_PORT,
-    )
-    service_up = False
-    ensure_calls = []
-
-    def probe_port(*_args, **_kwargs):
-        return ("ours", frozenset({"claude"})) if service_up else ("down", frozenset())
-
-    def ensure(*_args, **_kwargs):
-        nonlocal service_up
-        ensure_calls.append(1)
-        service_up = True
-
-    monkeypatch.setattr(background_service, "probe_port", probe_port)
-    monkeypatch.setattr(background_service, "ensure", ensure)
-    monkeypatch.setattr(background_service, "wait_until_up", lambda *_a, **_k: "ours")
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(lambda _: background_service.enable(entry), range(8)))
-
-    assert len(set(results)) == 1
-    assert background_service.listener("claude") == entry
-    assert len(ensure_calls) == 1
-
-
-@pytest.mark.parametrize(("initial_state", "restart"), [("down", False), ("stale", True)])
-def test_fixed_listener_recovers_after_service_crash_or_stale_version(
-    units, tmp_path, monkeypatch, initial_state, restart
-):
-    monkeypatch.setattr(background_service.config_io, "APP_DIR", tmp_path)
-    entry = background_service.Listener(
-        "claude",
-        "/claude-subscription-relay/",
-        "ucode.x:claude",
-        fixed_port=background_service.CLAUDE_RELAY_FIXED_PORT,
-    )
-    background_service._save(
-        {
-            "port": 24681,
-            "key": "private-test-key",
-            "listeners": {entry.name: background_service.asdict(entry)},
-        }
-    )
-    service_up = False
-    ensure_calls = []
-
-    def probe_port(*_args, **_kwargs):
-        if service_up:
-            return "ours", frozenset({"claude"})
-        return initial_state, frozenset()
-
-    def ensure(*_args, **kwargs):
-        nonlocal service_up
-        ensure_calls.append(kwargs["restart"])
-        service_up = True
-
-    monkeypatch.setattr(background_service, "probe_port", probe_port)
-    monkeypatch.setattr(background_service, "ensure", ensure)
-
-    assert background_service.ensure_running("claude") == "ours"
-    assert ensure_calls == [restart]
-
-
 def test_an_unchanged_listener_starts_a_stopped_service_without_a_restart(units, monkeypatch):
     entry = background_service.Listener("alpha", "/alpha/", "ucode.x:a")
     background_service.enable(entry)
-    monkeypatch.setattr(
-        background_service, "probe_port", lambda *_a, **_k: ("ours", frozenset({"alpha"}))
-    )
+    monkeypatch.setattr(background_service, "probe", lambda **_: ("ours", frozenset({"alpha"})))
     units.clear()
     background_service.enable(entry)
     assert units[0] == ("ensure", "ug-background.service", False)
@@ -583,13 +401,12 @@ def test_listener_paths_never_overlap(units, prefix, entrypoint, message):
 
 
 def test_a_port_held_by_another_program_is_refused(units, monkeypatch):
-    monkeypatch.setattr(background_service, "probe_port", lambda *_a, **_k: ("other", frozenset()))
+    monkeypatch.setattr(background_service, "probe", lambda **_: ("other", frozenset()))
     with pytest.raises(RuntimeError, match="Another program holds"):
         background_service.enable(background_service.Listener("alpha", "/alpha/", "ucode.x:a"))
 
 
-def test_disable_stops_the_service_with_its_last_listener(units, monkeypatch):
-    monkeypatch.setattr(background_service, "probe_port", lambda *_a, **_k: ("down", frozenset()))
+def test_disable_stops_the_service_with_its_last_listener(units):
     background_service.enable(background_service.Listener("alpha", "/alpha/", "ucode.x:a"))
     background_service.enable(background_service.Listener("beta", "/beta/", "ucode.x:b"))
     units.clear()
@@ -599,111 +416,6 @@ def test_disable_stops_the_service_with_its_last_listener(units, monkeypatch):
     assert units[-1] == ("remove", "ug-background.service")
     assert not background_service.config_path().exists()
     assert not background_service.disable("beta")
-
-
-def test_disabling_last_listener_keeps_registry_when_service_stop_fails(tmp_path, monkeypatch):
-    _os(monkeypatch, managed_files.OS.LINUX)
-    monkeypatch.setattr(background_service.config_io, "APP_DIR", tmp_path / "app")
-    entry = background_service.Listener("claude", "/claude/", "ucode.x:claude")
-    background_service._save(
-        {
-            "port": 24681,
-            "key": "test-key",
-            "listeners": {entry.name: background_service.asdict(entry)},
-        }
-    )
-    unit_path = background_service.service_path(background_service.SERVICE)
-    unit_path.parent.mkdir(parents=True, exist_ok=True)
-    unit_path.write_text(background_service.MARKER, encoding="utf-8")
-    monkeypatch.setattr(
-        background_service.subprocess_cross_os,
-        "run",
-        Mock(side_effect=CalledProcessError(1, ["systemctl"], stderr="stop failed")),
-    )
-
-    with pytest.raises(RuntimeError, match="stop failed"):
-        background_service.disable(entry.name)
-
-    assert background_service.listener(entry.name) == entry
-    assert unit_path.exists()
-    assert background_service.config_path().exists()
-
-
-@pytest.mark.parametrize(
-    "os_value", [managed_files.OS.LINUX, managed_files.OS.MACOS, managed_files.OS.WINDOWS]
-)
-def test_verified_remove_is_idempotent_and_checks_platform_stop(tmp_path, monkeypatch, os_value):
-    _os(monkeypatch, os_value)
-    if os_value is managed_files.OS.MACOS:
-        monkeypatch.setattr(background_service.os, "getuid", lambda: 501, raising=False)
-    monkeypatch.setattr(background_service.config_io, "APP_DIR", tmp_path / "app")
-    path = background_service.service_path(background_service.SERVICE)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(background_service.MARKER, encoding="utf-8")
-    monkeypatch.setattr(
-        background_service,
-        "installed",
-        lambda service: service is background_service.SERVICE and path.is_file(),
-    )
-    commands = []
-    loaded = True
-
-    def run(argv, **_kwargs):
-        nonlocal loaded
-        commands.append(argv)
-        if argv[:2] == ["launchctl", "print"] and not loaded:
-            raise CalledProcessError(113, argv, stderr="Could not find service")
-        if argv[:2] == ["launchctl", "bootout"]:
-            loaded = False
-        return Mock(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(background_service.subprocess_cross_os, "run", run)
-
-    assert background_service.remove(background_service.SERVICE, require_stopped=True)
-    assert not path.exists()
-    assert not background_service.remove(background_service.SERVICE, require_stopped=True)
-    if os_value is managed_files.OS.LINUX:
-        assert [argv[-1] for argv in commands] == ["ug-background.service", "daemon-reload"]
-    elif os_value is managed_files.OS.MACOS:
-        assert [argv[1] for argv in commands] == ["print", "bootout", "print", "print"]
-    else:
-        assert [argv[1] for argv in commands] == ["/Query", "/End", "/Delete"]
-
-
-def test_disabling_claude_relay_keeps_other_listeners_running(units, monkeypatch):
-    monkeypatch.setattr(background_service, "probe_port", lambda *_a, **_k: ("down", frozenset()))
-    monkeypatch.setattr(background_service, "wait_until_up", lambda *_a, **_k: "ours")
-    claude = background_service.Listener(
-        "claude-subscription-relay", "/claude-relay/", "ucode.x:claude", fixed_port=24161
-    )
-    codex = background_service.Listener("codex-relay", "/codex-relay/", "ucode.x:codex")
-    background_service.enable(claude)
-    background_service.enable(codex)
-    units.clear()
-
-    assert background_service.disable(claude.name)
-
-    assert set(background_service.listeners()) == {codex.name}
-    assert set(json.loads(background_service.config_path().read_text())["listeners"]) == {
-        codex.name
-    }
-    assert units == [("ensure", "ug-background.service", True)]
-
-
-def test_disabling_listener_restores_registry_when_service_restart_fails(units, monkeypatch):
-    background_service.enable(background_service.Listener("claude", "/claude/", "ucode.x:a"))
-    background_service.enable(background_service.Listener("codex", "/codex/", "ucode.x:b"))
-    before = background_service._load()
-
-    def fail_restart(*_args, **_kwargs):
-        raise RuntimeError("service manager is unavailable")
-
-    monkeypatch.setattr(background_service, "ensure", fail_restart)
-    with pytest.raises(RuntimeError, match="service manager is unavailable"):
-        background_service.disable("claude")
-
-    assert background_service._load() == before
-    assert set(background_service.listeners()) == {"claude", "codex"}
 
 
 def test_move_to_restarts_on_the_new_port(units):
@@ -717,13 +429,11 @@ def test_move_to_restarts_on_the_new_port(units):
 def test_describe_names_each_listener(units, monkeypatch):
     background_service.enable(background_service.Listener("alpha", "/alpha/", "ucode.x:a"))
     background_service.enable(background_service.Listener("beta", "/beta/", "ucode.x:b"))
-    monkeypatch.setattr(
-        background_service, "probe_port", lambda *_a, **_k: ("ours", frozenset({"alpha"}))
-    )
+    monkeypatch.setattr(background_service, "probe", lambda **_: ("ours", frozenset({"alpha"})))
     rows = dict(background_service.describe())
     assert rows["alpha"].startswith("running on 127.0.0.1:")
     assert rows["beta"].startswith("not running")
-    monkeypatch.setattr(background_service, "probe_port", lambda *_a, **_k: ("other", frozenset()))
+    monkeypatch.setattr(background_service, "probe", lambda **_: ("other", frozenset()))
     assert "another program" in dict(background_service.describe())["alpha"]
 
 
@@ -880,9 +590,7 @@ def test_describe_uses_each_listeners_display_name(units, monkeypatch):
     background_service.enable(
         background_service.Listener("alpha", "/alpha/", "ucode.x:a", display="Alpha relay")
     )
-    monkeypatch.setattr(
-        background_service, "probe_port", lambda *_a, **_k: ("ours", frozenset({"alpha"}))
-    )
+    monkeypatch.setattr(background_service, "probe", lambda **_: ("ours", frozenset({"alpha"})))
     assert [row[0] for row in background_service.describe()] == ["Alpha relay"]
 
 
@@ -933,11 +641,11 @@ def _renamed_install(monkeypatch, units, *, comes_up: bool) -> int:
             service is background_service.SERVICE or (service is old and old.unit not in removed)
         ),
     )
-    unit_remove = background_service.remove
+    real_remove = background_service.remove
 
-    def remove(service, **kwargs):
+    def remove(service):
         removed.add(service.unit)
-        return unit_remove(service, **kwargs)
+        return real_remove(service)
 
     monkeypatch.setattr(background_service, "remove", remove)
     monkeypatch.setattr(
@@ -989,7 +697,6 @@ def test_a_new_service_that_doesnt_answer_keeps_the_renamed_one(units, monkeypat
 
 def test_revert_removes_the_renamed_service_and_config(units, monkeypatch):
     _renamed_install(monkeypatch, units, comes_up=True)
-    monkeypatch.setattr(background_service, "probe_port", lambda *_a, **_k: ("down", frozenset()))
 
     assert background_service.disable("alpha")
 

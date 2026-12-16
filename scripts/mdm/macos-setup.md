@@ -95,11 +95,10 @@ Mode helper symlinks. A nonzero configure exit fails the policy.
 Existing agent versions are subject to Unity Gateway's compatibility checks; the script does not
 otherwise update Node.js, the agents or the Databricks CLI.
 
-For a Claude subscription relay provider, MDM writes the fixed loopback URL
-`http://127.0.0.1:24863/claude-subscription-relay` and leaves Claude's subscription sign-in in place.
-Developers start sessions with `ug claude` or the installed `claude` alias. Sessions for one macOS
-user share the per-user listener, which stays available when one session exits and is restarted by
-the OS service manager after a crash. A port collision makes `ug claude` stop before launching.
+For an Anthropic subscription relay, MDM pins Claude's base URL to
+`http://127.0.0.1:24863/claude-subscription-relay`. Launch with `ug claude` or the installed
+`claude` alias. It prompts for subscription sign-in when needed and runs the relay until
+Claude exits. If the port is occupied, close the process using it and retry.
 
 Macs provisioned by the older script keep their native agent installations; this is not an automatic
 migration to npm. Before moving those Macs to npm, remove the old native installations through your

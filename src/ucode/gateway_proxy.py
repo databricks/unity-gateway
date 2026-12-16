@@ -46,7 +46,7 @@ from urllib.parse import unquote
 import httpx
 
 from ucode import metrics
-from ucode.constants import AGENT_CLAUDE, AGENT_CODEX
+from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, CLAUDE_RELAY_PATH
 from ucode.env import env_bool
 from ucode.workspace import workspace_headers
 
@@ -143,16 +143,6 @@ def log_token_refresh_failure(exc: BaseException) -> None:
     )
 
 
-class _TokenUnavailableError(RuntimeError):
-    """A relay has no cached credential and its current fetch did not succeed."""
-
-
-_TOKEN_UNAVAILABLE_MESSAGE = (
-    "Databricks credentials for this relay are temporarily unavailable. "
-    "Restore the saved profile's authentication and retry."
-)
-
-
 class TokenCache:
     """Holds the current Databricks token and its expiry, refreshing lazily as it
     nears expiry.
@@ -170,7 +160,6 @@ class TokenCache:
         token_provider: Callable[[bool], str],
         *,
         force_refresh_near_expiry: bool = False,
-        defer_initial_token_failure: bool = False,
         on_refresh_failure: Callable[[BaseException], None] = log_token_refresh_failure,
     ) -> None:
         # token_provider(force_refresh) mints a fresh token from the same source the
@@ -178,7 +167,6 @@ class TokenCache:
         # a per-user custom-OAuth token, not the default CLI profile).
         self._token_provider = token_provider
         self._force_refresh_near_expiry = force_refresh_near_expiry
-        self._defer_initial_token_failure = defer_initial_token_failure
         # Agents that own the terminal (a TUI) need failures kept off stderr.
         self._on_refresh_failure = on_refresh_failure
         self._state_lock = threading.Lock()  # guards _token / _expiry (brief)
@@ -189,11 +177,7 @@ class TokenCache:
         self._generation = 0
         # Preserve the existing non-forced relayed-auth fetch. Gateway discovery
         # opts into a forced fetch so its static client token starts with a full TTL.
-        try:
-            self._refresh(force=force_refresh_near_expiry)
-        except Exception:
-            if not defer_initial_token_failure:
-                raise
+        self._refresh(force=force_refresh_near_expiry)
 
     def _refresh(self, *, force: bool) -> None:
         """Mint a token and record its expiry."""
@@ -218,20 +202,10 @@ class TokenCache:
                 return
             try:
                 self._refresh(force=self._force_refresh_near_expiry)
-            except Exception as exc:
-                with self._state_lock:
-                    token_available = bool(self._token)
-                if self._defer_initial_token_failure and not token_available:
-                    raise _TokenUnavailableError(_TOKEN_UNAVAILABLE_MESSAGE) from None
-                if not isinstance(exc, RuntimeError):
-                    raise
+            except RuntimeError as exc:
                 # Keep serving the current token; a request that then 401s triggers
                 # a forced refresh + retry (see _ProxyHandler._handle).
                 self._on_refresh_failure(exc)
-            if self._defer_initial_token_failure:
-                with self._state_lock:
-                    if not self._token:
-                        raise _TokenUnavailableError(_TOKEN_UNAVAILABLE_MESSAGE)
 
     @property
     def token(self) -> str:
@@ -381,11 +355,6 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self.send_error(code, message)
         except OSError:
             pass
-
-    def _respond_token_unavailable(self, exc: _TokenUnavailableError) -> None:
-        self._metric_error = exc
-        self._metric_labels["http_status_code"] = 503
-        self._safe_send_error(503, str(exc))
 
     def _forward_target(self, body: bytes | None) -> tuple[str, frozenset[str], str]:
         return self.token_header, frozenset(), "forward"
@@ -554,11 +523,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0) or 0)
         body = self._request_body(self.rfile.read(length) if length else None)
         url = str(url)
-        try:
-            token_header, extra_strip, route_label = self._forward_target(body)
-        except _TokenUnavailableError as exc:
-            self._respond_token_unavailable(exc)
-            return
+        token_header, extra_strip, route_label = self._forward_target(body)
         added = self._added_headers(body)
         added_names = {name.lower() for name in added}
         log_proxy_diagnostic(
@@ -686,8 +651,6 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                     elapsed_ms=round((time.monotonic() - started) * 1000),
                 )
                 self._relay_response(resp, diagnostic_id=diagnostic_id, started=started)
-        except _TokenUnavailableError as exc:
-            self._respond_token_unavailable(exc)
         except (BrokenPipeError, ConnectionResetError):
             self._metric_disconnected = True
             # Client closed before/while we relayed headers — routine on cancel.
@@ -829,6 +792,22 @@ class _RelayProxyHandler(_ProxyHandler):
         if self._use_provider_relay(model):
             return self.token_header, frozenset(), "relay"
         return AUTHORIZATION_HEADER, self.gateway_strip, "databricks"
+
+
+class _ManagedClaudeRelayHandler(_RelayProxyHandler):
+    def _handle(self) -> None:
+        from ucode.os_compatibility.loopback_peer_cross_os import same_user
+
+        if not self.path.startswith(CLAUDE_RELAY_PATH + "/"):
+            self._reject(404, "Not found")
+            return
+        if not same_user(
+            self.client_address[1], cast(ThreadingHTTPServer, self.server).server_port
+        ):
+            self._reject(403, "Forbidden")
+            return
+        self.path = self.path.removeprefix(CLAUDE_RELAY_PATH)
+        super()._handle()
 
 
 # Gateway model routes a gateway-auth proxy session may reach. Everything else
@@ -1188,7 +1167,6 @@ def _start_proxy(
     fallback_on_bind_error: bool = True,
     handler_attrs: Mapping[str, object] | None = None,
     metrics_proxy_mode: str = "gateway_auth",
-    defer_initial_token_failure: bool = False,
     on_refresh_failure: Callable[[BaseException], None] = log_token_refresh_failure,
     bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
@@ -1211,7 +1189,6 @@ def _start_proxy(
     cache = TokenCache(
         token_provider,
         force_refresh_near_expiry=force_refresh_near_expiry,
-        defer_initial_token_failure=defer_initial_token_failure,
         on_refresh_failure=on_refresh_failure,
     )
     # One pooled, keep-alive client shared across handler threads: reuses TCP+TLS
@@ -1275,9 +1252,9 @@ def start_relay_proxy(
     port: int,
     *,
     agent: str = AGENT_CLAUDE,
+    managed_claude_relay: bool = False,
     fallback_on_bind_error: bool = True,
     routes_to_subscription_relay: Callable[[str, str], bool] | None = None,
-    defer_initial_token_failure: bool = False,
     bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start ``agent``'s subscription relay proxy (see ``_RELAY_ROUTES``).
@@ -1285,6 +1262,9 @@ def start_relay_proxy(
     ``routes_to_subscription_relay(model, databricks_token)`` tells the relay which UC model
     services keep the relay credentials."""
     upstream_path, handler_type = _RELAY_ROUTES[agent]
+    if managed_claude_relay:
+        handler_type = _ManagedClaudeRelayHandler
+        fallback_on_bind_error = False
     handler_attrs: dict[str, object] = {"allowed_path_prefixes": ("/v1/",)}
     if routes_to_subscription_relay:
         handler_attrs["routes_to_subscription_relay"] = staticmethod(routes_to_subscription_relay)
@@ -1310,7 +1290,6 @@ def start_relay_proxy(
         fallback_on_bind_error=fallback_on_bind_error,
         handler_attrs=handler_attrs,
         metrics_proxy_mode="relay",
-        defer_initial_token_failure=defer_initial_token_failure,
         bind=bind,
     )
 

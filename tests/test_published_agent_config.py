@@ -1579,8 +1579,9 @@ class TestGlobalCli:
         assert managed_files_mod.SKIP_OS_SETTINGS_ENV in result.output
         assert written == {}
 
+    @pytest.mark.parametrize("provider_type", ["anthropic", "openai", "github_copilot"])
     def test_a_relayed_claude_provider_is_written_with_fixed_subscription_auth(
-        self, monkeypatch, writes, global_cli
+        self, monkeypatch, writes, global_cli, provider_type
     ):
         written, _ = writes
         config = {
@@ -1597,11 +1598,23 @@ class TestGlobalCli:
         monkeypatch.setattr(
             machine,
             "get_model_provider_service",
-            lambda name, host, token: ({"name": name, "relayed": True}, None),
+            lambda name, host, token: (
+                {
+                    "name": name,
+                    "provider_type": provider_type,
+                    "relayed": True,
+                    "allow_all_targets": True,
+                },
+                None,
+            ),
         )
 
         result = _configure("--agents", "claude")
 
+        if provider_type != "anthropic":
+            assert result.exit_code == machine.EXIT_USAGE, result.output
+            assert written == {}
+            return
         assert result.exit_code == 0, result.output
         managed = json.loads(written[claude.managed_settings_path()])
         assert "apiKeyHelper" not in managed
@@ -1623,7 +1636,15 @@ class TestGlobalCli:
         monkeypatch.setattr(
             machine,
             "get_model_provider_service",
-            lambda name, host, token: ({"name": name, "relayed": True}, None),
+            lambda name, host, token: (
+                {
+                    "name": name,
+                    "provider_type": "openai",
+                    "relayed": True,
+                    "allow_all_targets": True,
+                },
+                None,
+            ),
         )
         result = _configure("--agents", "codex")
         assert result.exit_code == machine.EXIT_USAGE, result.output
@@ -1791,7 +1812,12 @@ class TestGlobalCli:
 
         def provider_service(name, host, token):
             classifications.append((name, host, token))
-            return {"name": name, "relayed": True}, None
+            return {
+                "name": name,
+                "provider_type": "anthropic",
+                "relayed": True,
+                "allow_all_targets": True,
+            }, None
 
         monkeypatch.setattr(machine, "get_model_provider_service", provider_service)
 
@@ -1864,7 +1890,15 @@ class TestGlobalCli:
         monkeypatch.setattr(
             machine,
             "get_model_provider_service",
-            lambda name, host, token: ({"name": name, "relayed": True}, None),
+            lambda name, host, token: (
+                {
+                    "name": name,
+                    "provider_type": "anthropic",
+                    "relayed": True,
+                    "allow_all_targets": True,
+                },
+                None,
+            ),
         )
 
         result = _configure("--dry-run", "--agents", "claude")

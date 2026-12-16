@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 import functools
 import json
 import os
@@ -26,7 +27,7 @@ from urllib.parse import urlparse
 
 from rich.markup import escape
 
-from ucode import background_service, managed_resolve, metrics
+from ucode import managed_resolve, metrics
 from ucode.config_io import (
     APP_DIR,
     ToolSpec,
@@ -42,6 +43,8 @@ from ucode.config_io import (
 from ucode.constants import (
     AGENT_CLAUDE,
     AI_GATEWAY_REQUEST_TAGS_HEADER,
+    CLAUDE_RELAY_FIXED_PORT,
+    CLAUDE_RELAY_PATH,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
     CLOUD_HEADLESS_AUTO_ENV_VAR,
     LOOPBACK_HOST,
@@ -75,7 +78,6 @@ from ucode.databricks import (
     maybe_add_gpt_1m_suffix,
     model_service_relay_lookup,
     model_services_need_subscription_relay,
-    resolve_pat_token,
     subscription_relay_candidates,
     ug_binary,
 )
@@ -104,7 +106,6 @@ from ucode.managed_files import (
     managed_writes_allowed,
     mark_managed_file_verified,
     plan_settings_passthrough,
-    published_agent_config_marker,
     published_agent_config_used,
     read_managed_file,
     reconcile_managed_file,
@@ -151,7 +152,6 @@ from ucode.state import (
     CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY,
     MANAGED_OVERLAY_KEY,
     is_tool_managed,
-    load_full_state,
     mark_tool_managed,
     save_state,
 )
@@ -163,12 +163,8 @@ from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     WORKSPACE_ID_ENV_VAR,
     mcp_entry_matches_workspace,
-    pin,
-    split_workspace_key,
-    state_workspace_key,
     workspace_headers,
     workspace_id_args,
-    workspace_key,
 )
 
 from .args import LaunchOptions, has_explicit_model_arg
@@ -177,9 +173,7 @@ from .request_tags import request_tags_header_value
 GATEWAY_MODEL_DISCOVERY_ENV_VAR = "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY"
 # If set, Claude Code launches in headless mode instead of the interactive login flow.
 CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
-CLAUDE_RELAY_LISTENER = "claude-subscription-relay"
-CLAUDE_RELAY_PATH = "/claude-subscription-relay"
-CLAUDE_RELAY_FIXED_PORT = background_service.CLAUDE_RELAY_FIXED_PORT
+CLAUDE_RELAY_BASE_URL = f"http://{LOOPBACK_HOST}:{CLAUDE_RELAY_FIXED_PORT}{CLAUDE_RELAY_PATH}"
 # The session's configured default model, empty when none resolves: the recipe mod reads it
 # to tell a ug launch from a foreign one and to report `default_model` for it.
 CLAUDE_DEFAULT_MODEL_ENV_VAR = "UG_CLAUDE_DEFAULT_MODEL"
@@ -725,7 +719,9 @@ def _managed_prepend_plugins() -> list:
     return prepend if isinstance(prepend, list) else []
 
 
-def _managed_relayed_conflicts(path: Path) -> list[str]:
+def _managed_relayed_conflicts(
+    path: Path, *, fixed_relay: bool = False, expected_headers: str | None = None
+) -> list[str]:
     """Return managed settings that would override Claude subscription relay auth."""
     text = read_managed_file(path)
     if text is None:
@@ -749,86 +745,48 @@ def _managed_relayed_conflicts(path: Path) -> list[str]:
         for key in CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS:
             if env.get(key):
                 conflicts.append(f"env.{key}")
+    if fixed_relay and conflicts:
+        return _fixed_relay_conflicts(path, settings, conflicts, expected_headers)
     return conflicts
 
 
-def _relay_conflicts_not_written_by_ug(
-    path: Path, conflicts: list[str], expected_headers: str | None = None
+def _fixed_relay_conflicts(
+    path: Path, existing: dict, conflicts: list[str], expected_headers: str | None
 ) -> list[str]:
-    """Keep relay auth conflicts unless the live value is still ug's last managed write."""
-    trusted_fixed_relay = _machine_managed_fixed_relay_url(path)
-    if "env.ANTHROPIC_BASE_URL" in conflicts and trusted_fixed_relay:
-        conflicts = [conflict for conflict in conflicts if conflict != "env.ANTHROPIC_BASE_URL"]
-    if "env.ANTHROPIC_CUSTOM_HEADERS" in conflicts and expected_headers is not None:
-        if _machine_managed_fixed_relay_headers(path, expected_headers):
-            conflicts = [
-                conflict for conflict in conflicts if conflict != "env.ANTHROPIC_CUSTOM_HEADERS"
-            ]
-        elif trusted_fixed_relay:
-            return conflicts
+    env = existing.get("env")
+    if (
+        isinstance(env, dict)
+        and env.get("ANTHROPIC_BASE_URL") == CLAUDE_RELAY_BASE_URL
+        and machine_managed_file_is_trusted(path)
+    ):
+        conflicts = [key for key in conflicts if key != "env.ANTHROPIC_BASE_URL"]
+        if "env.ANTHROPIC_CUSTOM_HEADERS" in conflicts:
+            headers = _required_custom_headers(env.get(ANTHROPIC_CUSTOM_HEADERS_ENV_KEY))
+            if (
+                headers is None
+                or headers != _required_custom_headers(expected_headers)
+                or CLAUDE_RELAY_CREDENTIAL_HEADER_NAMES.intersection(headers)
+            ):
+                return conflicts
+            conflicts.remove("env.ANTHROPIC_CUSTOM_HEADERS")
     if not conflicts:
-        return conflicts
-    snapshots = managed_file_snapshots("claude", _parse_managed_settings)
-    last_applied = snapshots.last_applied_by_ug
+        return []
+    last_applied = managed_file_snapshots("claude", _parse_managed_settings).last_applied_by_ug
     if last_applied is None:
         return conflicts
-    text = read_managed_file(path)
-    if text is None:
-        return conflicts
-    try:
-        existing = _parse_managed_settings(text)
-    except RuntimeError:
-        return conflicts
     return [
-        conflict
-        for conflict in conflicts
-        if _settings_path_value(existing, conflict.split("."))
-        != _settings_path_value(last_applied, conflict.split("."))
+        key
+        for key in conflicts
+        if _settings_path_value(existing, key.split("."))
+        != _settings_path_value(last_applied, key.split("."))
     ]
-
-
-def _machine_managed_fixed_relay_headers(path: Path, expected_headers: str | None) -> bool:
-    """Recognize generated headers in a trusted fixed-relay file without user snapshots."""
-    if not machine_managed_file_is_trusted(path) or not isinstance(expected_headers, str):
-        return False
-    try:
-        text = read_managed_file(path)
-        settings = _parse_managed_settings(text) if text is not None else {}
-    except (RuntimeError, UnicodeError):
-        return False
-    env = settings.get("env")
-    if not isinstance(env, dict):
-        return False
-    fixed_url = background_service.url(CLAUDE_RELAY_PATH, port_number=CLAUDE_RELAY_FIXED_PORT)
-    if env.get("ANTHROPIC_BASE_URL") != fixed_url:
-        return False
-    live_headers = _required_custom_headers(env.get(ANTHROPIC_CUSTOM_HEADERS_ENV_KEY))
-    expected = _required_custom_headers(expected_headers)
-    if live_headers is None or expected is None:
-        return False
-    if CLAUDE_RELAY_CREDENTIAL_HEADER_NAMES.intersection(live_headers):
-        return False
-    return live_headers == expected
-
-
-def _machine_managed_fixed_relay_url(path: Path) -> bool:
-    if not machine_managed_file_is_trusted(path):
-        return False
-    try:
-        text = read_managed_file(path)
-        settings = _parse_managed_settings(text) if text is not None else {}
-    except (RuntimeError, UnicodeError):
-        return False
-    env = settings.get("env")
-    fixed_url = background_service.url(CLAUDE_RELAY_PATH, port_number=CLAUDE_RELAY_FIXED_PORT)
-    return isinstance(env, dict) and env.get("ANTHROPIC_BASE_URL") == fixed_url
 
 
 def relayed_proxy_base_url(state: dict) -> str:
     """Loopback base URL for the relayed refresh proxy, allocating a free port
     on first call and caching it in state so config and launch agree."""
     if state.get("claude_relay_fixed_port") == CLAUDE_RELAY_FIXED_PORT:
-        return background_service.url(CLAUDE_RELAY_PATH, port_number=CLAUDE_RELAY_FIXED_PORT)
+        return CLAUDE_RELAY_BASE_URL
     port = state.get("relayed_proxy_port")
     if not isinstance(port, int):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -838,30 +796,14 @@ def relayed_proxy_base_url(state: dict) -> str:
     return f"http://{LOOPBACK_HOST}:{port}"
 
 
-def _fixed_relay_required(state: dict) -> bool:
-    if machine_wide_only() or published_agent_config_used():
+def _fixed_relay_required() -> bool:
+    if machine_wide_only():
         return True
     path = _managed_settings_path()
-    if path is None:
+    if path is None or not machine_managed_file_is_trusted(path):
         return False
-    if _machine_managed_fixed_relay_url(path):
-        return True
-    if state.get("claude_relay_fixed_port") != CLAUDE_RELAY_FIXED_PORT:
-        return False
-    try:
-        text = read_managed_file(path)
-        settings = _parse_managed_settings(text) if text is not None else {}
-    except RuntimeError:
-        return False
-    env = settings.get("env")
-    fixed_url = background_service.url(CLAUDE_RELAY_PATH, port_number=CLAUDE_RELAY_FIXED_PORT)
-    if not isinstance(env, dict) or env.get("ANTHROPIC_BASE_URL") != fixed_url:
-        return False
-    if managed_file_is_verified(state, "claude", path):
-        return True
-    last_applied = managed_file_snapshots("claude", _parse_managed_settings).last_applied_by_ug
-    applied_env = last_applied.get("env") if isinstance(last_applied, dict) else None
-    return isinstance(applied_env, dict) and applied_env.get("ANTHROPIC_BASE_URL") == fixed_url
+    env = (_managed_settings_doc() or {}).get("env")
+    return isinstance(env, dict) and env.get("ANTHROPIC_BASE_URL") == CLAUDE_RELAY_BASE_URL
 
 
 def _web_search_mcp_entry(
@@ -2077,7 +2019,7 @@ def write_tool_config(
     passes them explicitly (see ``managed_model_inputs``).
     """
     external_search = external_provider_selected()
-    fixed_relay = relayed and _fixed_relay_required(state)
+    fixed_relay = relayed and _fixed_relay_required()
     if fixed_relay:
         state["claude_relay_fixed_port"] = CLAUDE_RELAY_FIXED_PORT
         state.pop("relayed_proxy_port", None)
@@ -3000,10 +2942,9 @@ def _reconcile_managed_settings(
     for a static managed list and removes the picker keys it previously wrote when it no longer
     manages one, leaving an administrator's own picker untouched.
 
-    Dynamic relayed launches are skipped because their loopback proxy only runs during
-    `ucode claude`. A fixed relay is safe to publish because the per-user background service owns
-    its endpoint independently of any one Claude session. Returns True when the managed file was
-    created or updated.
+    Machine provisioning pins the relay URL so `ug claude` can serve it at launch.
+    Unmanaged relays keep their per-session URL out of machine policy.
+    Returns True when the managed file was created or updated.
     """
     if managed_settings_skipped():
         # Opted out: trust whatever OS-managed file exists and leave it untouched.
@@ -3025,13 +2966,11 @@ def _reconcile_managed_settings(
             f"Refusing to use Claude Code managed settings through symlink {path}. Replace it "
             "with a regular file or contact your administrator."
         )
-    fixed_relay = _fixed_relay_required(state)
     if relayed:
-        conflicts = _managed_relayed_conflicts(path)
-        if fixed_relay:
-            conflicts = _relay_conflicts_not_written_by_ug(
-                path, conflicts, expected_headers=expected_relay_headers
-            )
+        fixed_relay = state.get("claude_relay_fixed_port") == CLAUDE_RELAY_FIXED_PORT
+        conflicts = _managed_relayed_conflicts(
+            path, fixed_relay=fixed_relay, expected_headers=expected_relay_headers
+        )
         if conflicts:
             raise RuntimeError(
                 "Claude subscription relay cannot start because enterprise managed settings "
@@ -3818,38 +3757,11 @@ def _refresh_gateway_models_cache(
 
 @contextmanager
 def _relayed_proxy(state: dict) -> Iterator[None]:
-    """Keep a session relay alive, or register the shared MDM listener."""
-    if state.get("claude_relay_fixed_port") == CLAUDE_RELAY_FIXED_PORT:
-        _require_fixed_relay_profile_auth(state)
-        workspace_key_value = state_workspace_key(state)
-        if not workspace_key_value:
-            raise RuntimeError("Claude subscription relay has no configured workspace.")
-        marker = published_agent_config_marker()
-        if marker is not None and marker.get("workspace") != workspace_key_value:
-            raise RuntimeError(
-                "Claude subscription relay workspace does not match the machine-managed "
-                "configuration; re-run `ug configure --global` for this workspace."
-            )
-        _ensure_subscription_login()
-        host, workspace_id = split_workspace_key(workspace_key_value)
-        entry = background_service.Listener(
-            CLAUDE_RELAY_LISTENER,
-            f"{CLAUDE_RELAY_PATH}/",
-            "ucode.agents.claude:claude_relay_route",
-            {"host": host, "workspace_id": workspace_id},
-            strip_prefix=True,
-            host=host,
-            workspace_id=workspace_id,
-            display="Claude subscription relay",
-            fixed_port=CLAUDE_RELAY_FIXED_PORT,
-        )
-        background_service.enable(entry)
-        yield
-        return
-
+    """Run the subscription relay for the lifetime of this Claude session."""
     _ensure_subscription_login()
     workspace = state["workspace"]
-    port = state.get("relayed_proxy_port")
+    fixed_relay = state.get("claude_relay_fixed_port") == CLAUDE_RELAY_FIXED_PORT
+    port = CLAUDE_RELAY_FIXED_PORT if fixed_relay else state.get("relayed_proxy_port")
     if not isinstance(port, int):
         raise RuntimeError("Relayed proxy port was not configured; re-run `ug claude`.")
 
@@ -3864,9 +3776,18 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
     def routes_to_subscription_relay(model: str, token: str) -> bool:
         return model_services_need_subscription_relay(workspace, token, [model])
 
-    server, cache, client = gateway_proxy.start_relay_proxy(
-        workspace, token_provider, port, routes_to_subscription_relay=routes_to_subscription_relay
-    )
+    try:
+        server, cache, client = gateway_proxy.start_relay_proxy(
+            workspace,
+            token_provider,
+            port,
+            managed_claude_relay=fixed_relay,
+            routes_to_subscription_relay=routes_to_subscription_relay,
+        )
+    except OSError as exc:
+        if fixed_relay and exc.errno == errno.EADDRINUSE:
+            raise RuntimeError(f"Claude's managed relay port {port} is already in use.") from exc
+        raise
     # start_relay_proxy falls back to an OS-assigned port when the cached one is taken
     # (stale proxy from a killed session). Reconcile settings + state to whatever
     # it actually bound, so Claude Code connects to the live port.
@@ -3884,92 +3805,6 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
         server.shutdown()
         server.server_close()
         client.close()
-
-
-_FIXED_RELAY_SHELL_AUTH_ENV_VARS = (
-    "DATABRICKS_BEARER",
-    "DATABRICKS_BEARER_COMMAND",
-    "DATABRICKS_TOKEN",
-    "DATABRICKS_CLIENT_ID",
-    "DATABRICKS_CLIENT_SECRET",
-    "DATABRICKS_AUTH_TYPE",
-)
-
-
-def _require_fixed_relay_profile_auth(state: dict) -> None:
-    overrides = [
-        name for name in _FIXED_RELAY_SHELL_AUTH_ENV_VARS if os.environ.get(name, "").strip()
-    ]
-    if not overrides:
-        return
-
-    if state.get("use_pat"):
-        saved_pat = resolve_pat_token(state_cli_profile(state))
-        if saved_pat and os.environ.get("DATABRICKS_BEARER", "").strip() == saved_pat:
-            return
-
-    names = ", ".join(overrides)
-    raise RuntimeError(
-        "The fixed managed Claude relay cannot use shell-provided Databricks authentication "
-        f"({names}) because its OS service does not inherit it. Configure a saved Databricks "
-        "CLI OAuth or PAT profile, including custom OAuth, or use the unmanaged per-session relay."
-    )
-
-
-def revert_subscription_relay() -> bool:
-    """Remove Claude's shared relay listener during an explicit ``ug revert``."""
-    return background_service.disable(CLAUDE_RELAY_LISTENER)
-
-
-def claude_relay_route(args: dict, port: int) -> object:
-    """Build Claude's shared MDM relay from this user's saved workspace credentials."""
-    host, workspace_id = args.get("host"), args.get("workspace_id")
-    if not isinstance(host, str) or not host:
-        raise RuntimeError("Claude subscription relay workspace settings are unreadable.")
-    key = workspace_key(host, workspace_id if isinstance(workspace_id, str) else None)
-
-    def saved_state() -> dict:
-        workspaces = load_full_state().get("workspaces")
-        state = workspaces.get(key) if isinstance(workspaces, dict) else None
-        if not isinstance(state, dict) or state.get("workspace") != host:
-            raise RuntimeError(
-                "Claude subscription relay has no saved configuration for this workspace."
-            )
-        if state_workspace_key(state) != key:
-            raise RuntimeError(
-                "Claude subscription relay workspace selection changed; re-run `ug claude`."
-            )
-        return state
-
-    state = saved_state()
-    workspace = state["workspace"]
-    if workspace_id:
-        pin(host, workspace_id)
-
-    def token_provider(force_refresh: bool) -> str:
-        current_state = saved_state()
-        profile = state_cli_profile(current_state)
-
-        def profile_token(refresh: bool) -> str:
-            return get_databricks_token(workspace, profile, force_refresh=refresh)
-
-        return background_service.listener_token(current_state, profile_token)(force_refresh)
-
-    from ucode import gateway_proxy
-
-    def routes_to_subscription_relay(model: str, token: str) -> bool:
-        return model_services_need_subscription_relay(workspace, token, [model])
-
-    server, _cache, _client = gateway_proxy.start_relay_proxy(
-        workspace,
-        token_provider,
-        port,
-        fallback_on_bind_error=False,
-        routes_to_subscription_relay=routes_to_subscription_relay,
-        defer_initial_token_failure=True,
-        bind=False,
-    )
-    return server
 
 
 def _launch_relayed(
@@ -4140,8 +3975,6 @@ def launch(
     *,
     options: LaunchOptions,
 ) -> None:
-    if state.get("claude_relay_fixed_port") == CLAUDE_RELAY_FIXED_PORT:
-        _require_fixed_relay_profile_auth(state)
     # Read and removed here, so the agent this launch starts never inherits the request.
     headless_auto = os.environ.pop(CLOUD_HEADLESS_AUTO_ENV_VAR, None) == "1"
     tool_args = _external_web_search_args(state, tool_args)

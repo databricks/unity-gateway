@@ -28,6 +28,7 @@ import httpx
 import pytest
 
 from ucode import gateway_proxy, metrics
+from ucode.agents import claude
 
 
 class _CapturedRequest:
@@ -247,6 +248,50 @@ class TestRelayedProxyEndToEnd:
             and event["elapsed_ms"] >= 0
             for event in transport
         )
+
+    def test_managed_claude_relay_binds_only_the_provisioned_port_for_the_session(
+        self, make_gateway, monkeypatch
+    ):
+        gateway = make_gateway(statuses=[401, 200])
+        monkeypatch.setattr(claude, "_ensure_subscription_login", lambda: None)
+        monkeypatch.setattr(
+            claude,
+            "get_databricks_token",
+            lambda workspace, profile, *, force_refresh: "fresh" if force_refresh else "initial",
+        )
+        with socket.socket() as occupied:
+            occupied.bind(("127.0.0.1", 0))
+            occupied.listen()
+            port = occupied.getsockname()[1]
+            monkeypatch.setattr(claude, "CLAUDE_RELAY_FIXED_PORT", port)
+            state = {
+                "workspace": gateway.base_url,
+                "profile": "developer",
+                "claude_relay_fixed_port": port,
+            }
+            with pytest.raises(RuntimeError, match=f"port {port} is already in use"):
+                with claude._relayed_proxy(state):
+                    pytest.fail("a managed launch must not fall back to a different port")
+
+        with claude._relayed_proxy(state):
+            response = httpx.post(
+                f"http://127.0.0.1:{port}{claude.CLAUDE_RELAY_PATH}/v1/messages",
+                headers={"Authorization": "Bearer native-claude"},
+                json={"model": "claude-sonnet"},
+                timeout=5,
+            )
+            assert response.status_code == 200
+        assert [req.path for req in gateway.requests] == ["/ai-gateway/anthropic/v1/messages"] * 2
+        assert [req.header("Authorization") for req in gateway.requests] == [
+            "Bearer native-claude"
+        ] * 2
+        assert [req.header("X-Databricks-AI-Gateway-Token") for req in gateway.requests] == [
+            "Bearer initial",
+            "Bearer fresh",
+        ]
+        with socket.socket() as client:
+            client.settimeout(2)
+            assert client.connect_ex(("127.0.0.1", port)) != 0
 
     def test_forwards_request_with_swap_header_and_passthrough(self, make_gateway):
         # The whole relayed data-plane over real sockets: the proxy injects a fresh

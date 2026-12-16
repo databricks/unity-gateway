@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import http.client
-import http.server
 import json
 import multiprocessing
 import os
 import re
 import select
 import shlex
-import socket
 import subprocess
 import sys
 import threading
@@ -52,14 +49,6 @@ def _capture_claude_launch(calls: list[list[str]], argv: list[str]) -> None:
 
 
 WS = "https://example.databricks.com"
-FIXED_RELAY_AUTH_ENV_VARS = (
-    "DATABRICKS_BEARER",
-    "DATABRICKS_BEARER_COMMAND",
-    "DATABRICKS_TOKEN",
-    "DATABRICKS_CLIENT_ID",
-    "DATABRICKS_CLIENT_SECRET",
-    "DATABRICKS_AUTH_TYPE",
-)
 # A connection MCP proxy argv, used by the Claude MCP-registration helper tests.
 # The leading element is the resolved `ug` binary path, so tests assert the tail.
 GH_URL = f"{WS}/api/2.0/mcp/external/github"
@@ -1520,15 +1509,6 @@ class TestWriteToolConfigManagedSettings:
         )
         assert state["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
 
-        monkeypatch.setattr(claude, "_ensure_subscription_login", lambda: None)
-        entries = []
-        monkeypatch.setattr(
-            claude.background_service, "enable", lambda entry: entries.append(entry) or 24863
-        )
-        with claude._relayed_proxy(state):
-            pass
-        assert entries[0].fixed_port == claude.CLAUDE_RELAY_FIXED_PORT
-
         managed_writes.clear()
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
         with pytest.raises(RuntimeError, match="no machine-wide Claude Code settings"):
@@ -1677,7 +1657,7 @@ class TestWriteToolConfigManagedSettings:
         )
         assert not managed_files.managed_file_is_verified(fresh_state, "claude", managed_path)
         monkeypatch.setattr(managed_files, "_machine_wide_only", False)
-        assert claude._fixed_relay_required(fresh_state) is fixed_required
+        assert claude._fixed_relay_required() is fixed_required
         if launch_succeeds:
             claude.write_tool_config(fresh_state, None, provider="main.relay.sub", relayed=True)
         else:
@@ -1727,9 +1707,7 @@ class TestWriteToolConfigManagedSettings:
         assert managed_writes == []
 
     @pytest.mark.parametrize("skip_os_settings", [False, True], ids=["normal", "skip-os-settings"])
-    def test_fresh_user_state_adopts_the_machine_fixed_relay_and_uses_its_own_profile(
-        self, monkeypatch, skip_os_settings
-    ):
+    def test_fresh_user_state_adopts_the_machine_fixed_relay(self, monkeypatch, skip_os_settings):
         fixed_url = f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
         private_writes: list = []
         managed_writes: list = []
@@ -1762,47 +1740,6 @@ class TestWriteToolConfigManagedSettings:
         assert state["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
         assert private_writes[0][1]["env"]["ANTHROPIC_BASE_URL"] == fixed_url
         assert "apiKeyHelper" not in private_writes[0][1]
-
-        entries = []
-        monkeypatch.setattr(claude, "_ensure_subscription_login", lambda: None)
-        monkeypatch.setattr(claude, "published_agent_config_marker", lambda: None)
-        monkeypatch.setattr(
-            claude.background_service, "enable", lambda entry: entries.append(entry) or 24863
-        )
-        with claude._relayed_proxy(state):
-            pass
-        assert entries[0].fixed_port == claude.CLAUDE_RELAY_FIXED_PORT
-        assert entries[0].args == {"host": WS, "workspace_id": "42"}
-        assert "token" not in json.dumps(entries[0].args).lower()
-
-        from ucode import gateway_proxy
-
-        key = claude.workspace_key(WS, "42")
-        monkeypatch.setattr(claude, "load_full_state", lambda: {"workspaces": {key: state}})
-        monkeypatch.setattr(claude, "pin", lambda *_: None)
-        monkeypatch.setattr(
-            claude.background_service, "listener_token", lambda _state, provider: provider
-        )
-        token_calls = []
-
-        def get_developer_token(workspace, profile, *, force_refresh=False):
-            token_calls.append((workspace, profile, force_refresh))
-            return f"token:{profile}:{force_refresh}"
-
-        monkeypatch.setattr(claude, "get_databricks_token", get_developer_token)
-        captured = {}
-
-        def start_relay_proxy(workspace, token_provider, port, **kwargs):
-            captured.update(workspace=workspace, token_provider=token_provider, port=port)
-            return "server", "cache", "client"
-
-        monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start_relay_proxy)
-        assert (
-            claude.claude_relay_route(entries[0].args, claude.CLAUDE_RELAY_FIXED_PORT) == "server"
-        )
-        assert captured["workspace"] == WS
-        assert captured["token_provider"](True) == "token:developer:True"
-        assert token_calls == [(WS, "developer", True)]
 
     @pytest.mark.parametrize("opt_out", ["user", "skip-os-settings"])
     def test_unmanaged_opt_out_keeps_relay_dynamic_when_fixed_port_is_occupied(
@@ -3889,7 +3826,6 @@ class TestWriteToolConfigManagedSettings:
         self._patch(monkeypatch, private_writes, managed_writes)
         monkeypatch.setattr(claude, "print_warning", lambda msg: warns.append(msg))
         monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
-        monkeypatch.setattr(claude, "_managed_relayed_conflicts", lambda path: [])
         state = {"workspace": WS, "codex_models": []}
         claude.write_tool_config(state, "databricks-claude-sonnet-4", relayed=True)
         assert managed_writes == []
@@ -3900,7 +3836,6 @@ class TestWriteToolConfigManagedSettings:
         # auth; a later non-relayed configure clears the marker.
         self._patch(monkeypatch, [], [])
         monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
-        monkeypatch.setattr(claude, "_managed_relayed_conflicts", lambda path: [])
         state = {"workspace": WS, "codex_models": []}
         state = claude.write_tool_config(state, "main.default.relayed-sonnet", relayed=True)
         assert state[CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY] is True
@@ -4856,393 +4791,6 @@ class TestClaudeLaunch:
         monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", tmp_path / "settings.json")
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: tmp_path / "managed.json")
 
-    def test_fixed_relay_launch_registers_shared_listener_without_session_cleanup(
-        self, monkeypatch
-    ):
-        for name in FIXED_RELAY_AUTH_ENV_VARS:
-            monkeypatch.delenv(name, raising=False)
-        monkeypatch.setenv("DATABRICKS_BEARER", "")
-        monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", "")
-        entries = []
-        monkeypatch.setattr(claude, "_ensure_subscription_login", lambda: None)
-        monkeypatch.setattr(
-            claude,
-            "published_agent_config_marker",
-            lambda: {"workspace": claude.workspace_key(WS, None)},
-        )
-        monkeypatch.setattr(
-            claude.background_service, "enable", lambda entry: entries.append(entry) or 24567
-        )
-        monkeypatch.setattr(
-            claude.background_service,
-            "disable",
-            lambda *_a: pytest.fail("Claude session exit must not stop the shared relay"),
-        )
-        state = {
-            "workspace": WS,
-            "claude_relay_fixed_port": claude.CLAUDE_RELAY_FIXED_PORT,
-        }
-
-        for _ in range(2):
-            with claude._relayed_proxy(state):
-                pass
-
-        assert len(entries) == 2
-        assert entries[0] == entries[1]
-        assert entries[0].name == claude.CLAUDE_RELAY_LISTENER
-        assert entries[0].fixed_port == claude.CLAUDE_RELAY_FIXED_PORT
-        assert entries[0].args == {"host": WS, "workspace_id": None}
-        assert "token" not in json.dumps(entries[0].args).lower()
-
-    def test_fixed_relay_route_uses_saved_workspace_and_refreshable_profile(self, monkeypatch):
-        state = {"workspace": WS, "profile": "developer", "workspace_id": "42"}
-        key = claude.workspace_key(WS, "42")
-        monkeypatch.setattr(
-            claude,
-            "load_full_state",
-            lambda: {"workspaces": {key: state}},
-        )
-        pinned = []
-        monkeypatch.setattr(
-            claude, "pin", lambda host, workspace_id: pinned.append((host, workspace_id))
-        )
-        monkeypatch.setattr(
-            claude.background_service, "listener_token", lambda state, provider: provider
-        )
-        tokens = []
-
-        def get_token(workspace, profile, *, force_refresh=False):
-            tokens.append((workspace, profile, force_refresh))
-            return f"token:{profile}:{force_refresh}"
-
-        monkeypatch.setattr(claude, "get_databricks_token", get_token)
-        monkeypatch.setattr(
-            claude,
-            "model_services_need_subscription_relay",
-            lambda workspace, token, models: (
-                workspace == WS and token.startswith("token:") and models
-            ),
-        )
-        captured = {}
-
-        def start_relay_proxy(workspace, token_provider, port, **kwargs):
-            captured.update(
-                workspace=workspace,
-                token_provider=token_provider,
-                port=port,
-                kwargs=kwargs,
-            )
-            return "server", "cache", "client"
-
-        monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start_relay_proxy)
-
-        assert (
-            claude.claude_relay_route(
-                {"host": WS, "workspace_id": "42"}, claude.CLAUDE_RELAY_FIXED_PORT
-            )
-            == "server"
-        )
-
-        assert captured["workspace"] == WS
-        assert captured["port"] == claude.CLAUDE_RELAY_FIXED_PORT
-        assert captured["kwargs"]["bind"] is False
-        assert captured["kwargs"]["fallback_on_bind_error"] is False
-        assert captured["token_provider"](True) == "token:developer:True"
-        assert captured["kwargs"]["routes_to_subscription_relay"](
-            "main.relay.model", "token:developer:True"
-        )
-        assert tokens == [(WS, "developer", True)]
-        state["profile"] = "rotated-profile"
-        assert captured["token_provider"](False) == "token:rotated-profile:False"
-        assert tokens[-1] == (WS, "rotated-profile", False)
-        assert pinned == [(WS, "42")]
-
-    def test_fixed_relay_route_refuses_a_workspace_identity_mismatch(self, monkeypatch):
-        key = claude.workspace_key(WS, "42")
-        monkeypatch.setattr(
-            claude,
-            "load_full_state",
-            lambda: {"workspaces": {key: {"workspace": WS, "workspace_id": "99"}}},
-        )
-        monkeypatch.setattr(
-            gateway_proxy,
-            "start_relay_proxy",
-            lambda *_a, **_k: pytest.fail("must not start with mismatched workspace credentials"),
-        )
-
-        with pytest.raises(RuntimeError, match="workspace selection changed"):
-            claude.claude_relay_route(
-                {"host": WS, "workspace_id": "42"}, claude.CLAUDE_RELAY_FIXED_PORT
-            )
-
-    def test_fixed_relay_launch_refuses_marker_for_another_workspace(self, monkeypatch):
-        state = {
-            "workspace": WS,
-            "workspace_id": "42",
-            "claude_relay_fixed_port": claude.CLAUDE_RELAY_FIXED_PORT,
-        }
-        marker_workspace = claude.workspace_key(WS, "99")
-        monkeypatch.setattr(
-            claude, "published_agent_config_marker", lambda: {"workspace": marker_workspace}
-        )
-        monkeypatch.setattr(
-            claude,
-            "_ensure_subscription_login",
-            lambda: pytest.fail("workspace mismatch must fail before login or listener startup"),
-        )
-        monkeypatch.setattr(
-            claude.background_service,
-            "enable",
-            lambda *_a, **_k: pytest.fail("must not retarget the managed relay"),
-        )
-
-        with pytest.raises(RuntimeError, match="does not match the machine-managed configuration"):
-            with claude._relayed_proxy(state):
-                pytest.fail("workspace mismatch must fail before entering the session")
-
-    @pytest.mark.parametrize(
-        "overrides",
-        [
-            {"DATABRICKS_BEARER": "shell-token"},
-            {"DATABRICKS_BEARER_COMMAND": "mint-token"},
-            {"DATABRICKS_TOKEN": "cli-token"},
-            {"DATABRICKS_CLIENT_ID": "client", "DATABRICKS_CLIENT_SECRET": "secret"},
-        ],
-        ids=["bearer", "bearer-command", "cli-token", "oauth-client-credentials"],
-    )
-    def test_fixed_relay_rejects_shell_auth_before_login_or_service_registration(
-        self, monkeypatch, overrides
-    ):
-        for name in (
-            "DATABRICKS_BEARER",
-            "DATABRICKS_BEARER_COMMAND",
-            "DATABRICKS_TOKEN",
-            "DATABRICKS_CLIENT_ID",
-            "DATABRICKS_CLIENT_SECRET",
-            "DATABRICKS_AUTH_TYPE",
-        ):
-            monkeypatch.delenv(name, raising=False)
-        for name, value in overrides.items():
-            monkeypatch.setenv(name, value)
-        assert not set(overrides).intersection(claude.background_service.service_env())
-
-        state = {
-            "workspace": WS,
-            "profile": "developer",
-            "claude_relayed": True,
-            "claude_relay_fixed_port": claude.CLAUDE_RELAY_FIXED_PORT,
-        }
-        monkeypatch.setattr(
-            claude,
-            "_ensure_subscription_login",
-            lambda: pytest.fail("shell auth must be rejected before Claude login"),
-        )
-        monkeypatch.setattr(
-            claude.background_service,
-            "enable",
-            lambda *_a, **_k: pytest.fail(
-                "shell auth must be rejected before service registration"
-            ),
-        )
-        monkeypatch.setattr(
-            claude,
-            "get_databricks_token",
-            lambda *_a, **_k: pytest.fail("shell auth must not trigger a fallback token lookup"),
-        )
-
-        names = ", ".join(overrides)
-        with pytest.raises(
-            RuntimeError, match=names.replace("(", "\\(").replace(")", "\\)")
-        ) as exc:
-            with claude._relayed_proxy(state):
-                pytest.fail("the fixed relay must reject shell-provided authentication")
-
-        assert all(value not in str(exc.value) for value in overrides.values())
-
-    def test_fixed_relay_allows_the_matching_saved_pat_bearer(self, monkeypatch):
-        entries = []
-        for name in FIXED_RELAY_AUTH_ENV_VARS:
-            monkeypatch.delenv(name, raising=False)
-        monkeypatch.setenv("DATABRICKS_BEARER", "saved-profile-pat")
-        monkeypatch.setattr(claude, "resolve_pat_token", lambda _profile: "saved-profile-pat")
-        monkeypatch.setattr(claude, "_ensure_subscription_login", lambda: None)
-        monkeypatch.setattr(
-            claude.background_service, "enable", lambda entry: entries.append(entry) or 24863
-        )
-        state = {
-            "workspace": WS,
-            "profile": "developer-pat",
-            "use_pat": True,
-            "claude_relay_fixed_port": claude.CLAUDE_RELAY_FIXED_PORT,
-        }
-
-        with claude._relayed_proxy(state):
-            pass
-
-        assert entries[0].fixed_port == claude.CLAUDE_RELAY_FIXED_PORT
-
-    def test_fixed_relay_rejects_a_bearer_that_differs_from_the_saved_pat(self, monkeypatch):
-        for name in FIXED_RELAY_AUTH_ENV_VARS:
-            monkeypatch.delenv(name, raising=False)
-        monkeypatch.setenv("DATABRICKS_BEARER", "shell-token")
-        monkeypatch.setattr(claude, "resolve_pat_token", lambda _profile: "saved-profile-pat")
-        monkeypatch.setattr(
-            claude.background_service,
-            "enable",
-            lambda *_a, **_k: pytest.fail("a different shell principal must not start the relay"),
-        )
-        state = {
-            "workspace": WS,
-            "profile": "developer-pat",
-            "use_pat": True,
-            "claude_relay_fixed_port": claude.CLAUDE_RELAY_FIXED_PORT,
-        }
-
-        with pytest.raises(RuntimeError, match="DATABRICKS_BEARER") as exc:
-            with claude._relayed_proxy(state):
-                pytest.fail("a shell token for another principal must be rejected")
-
-        assert "shell-token" not in str(exc.value)
-
-    def test_claude_launch_rejects_shell_auth_before_launch_setup(self, monkeypatch):
-        for name in FIXED_RELAY_AUTH_ENV_VARS:
-            monkeypatch.delenv(name, raising=False)
-        monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", "mint-token")
-        monkeypatch.setattr(
-            claude,
-            "ensure_hooks_modules_gate",
-            lambda: pytest.fail("auth override must be rejected before launch setup"),
-        )
-        state = {
-            "workspace": WS,
-            "claude_relayed": True,
-            "claude_relay_fixed_port": claude.CLAUDE_RELAY_FIXED_PORT,
-        }
-
-        with pytest.raises(RuntimeError, match="DATABRICKS_BEARER_COMMAND"):
-            claude.launch(state, [], options=LaunchOptions())
-
-    def test_unmanaged_relay_keeps_external_bearer_command_support(self, monkeypatch):
-        monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", "mint-token")
-        monkeypatch.setattr(claude, "_ensure_subscription_login", lambda: None)
-        monkeypatch.setattr(
-            gateway_proxy,
-            "start_relay_proxy",
-            lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("dynamic relay path reached")),
-        )
-
-        with pytest.raises(RuntimeError, match="dynamic relay path reached"):
-            with claude._relayed_proxy({"workspace": WS, "relayed_proxy_port": 12345}):
-                pass
-
-    def test_fixed_relay_route_survives_initial_token_failure_and_recovers_in_place(
-        self, monkeypatch, capsys
-    ):
-        upstream_requests = []
-
-        class Upstream(http.server.BaseHTTPRequestHandler):
-            def log_message(self, _format, *_args):
-                return
-
-            def do_POST(self):
-                upstream_requests.append(
-                    (self.path, self.headers.get("X-Databricks-AI-Gateway-Token"))
-                )
-                body = b'{"ok":true}'
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-        upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
-        upstream_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
-        upstream_thread.start()
-        workspace = f"http://127.0.0.1:{upstream.server_port}"
-        saved = {"workspace": workspace, "profile": "developer"}
-        key = claude.workspace_key(workspace, None)
-        monkeypatch.setattr(claude, "load_full_state", lambda: {"workspaces": {key: saved}})
-        monkeypatch.setattr(
-            claude.background_service, "listener_token", lambda _state, provider: provider
-        )
-        monkeypatch.setattr(gateway_proxy.metrics, "start_periodic", lambda: None)
-        auth = {"available": False}
-        token_calls = []
-        private_failure = "synthetic-private-auth-detail"
-
-        def get_token(_workspace, _profile, *, force_refresh=False):
-            token_calls.append(force_refresh)
-            if not auth["available"]:
-                raise RuntimeError(private_failure)
-            return "synthetic-workspace-token"
-
-        monkeypatch.setattr(claude, "get_databricks_token", get_token)
-        monkeypatch.setattr(claude, "model_services_need_subscription_relay", lambda *_args: True)
-        port_sock = socket.socket()
-        port_sock.bind(("127.0.0.1", 0))
-        service_port = port_sock.getsockname()[1]
-        port_sock.close()
-        entry = claude.background_service.Listener(
-            claude.CLAUDE_RELAY_LISTENER,
-            f"{claude.CLAUDE_RELAY_PATH}/",
-            "ucode.agents.claude:claude_relay_route",
-            {"host": workspace, "workspace_id": None},
-            strip_prefix=True,
-            host=workspace,
-            fixed_port=service_port,
-        )
-        service = claude.background_service.start(
-            [entry], service_port, "test-key", caller_allowed=lambda *_: True
-        )
-        service_thread = threading.Thread(target=service.serve_forever, daemon=True)
-        service_thread.start()
-        route = service.routes.get(claude.CLAUDE_RELAY_LISTENER)
-
-        def request(model="main.relay.model"):
-            connection = http.client.HTTPConnection("127.0.0.1", service_port, timeout=5)
-            body = json.dumps({"model": model, "messages": []})
-            connection.request(
-                "POST",
-                f"{claude.CLAUDE_RELAY_PATH}/v1/messages",
-                body=body,
-                headers={"Content-Type": "application/json"},
-            )
-            response = connection.getresponse()
-            result = response.status, response.read().decode("utf-8", errors="replace")
-            connection.close()
-            return result
-
-        try:
-            assert route is not None
-            assert private_failure not in "\n".join(capsys.readouterr().err.splitlines())
-            failed_status, failed_body = request()
-            assert failed_status == 503
-            assert "temporarily unavailable" in failed_body.lower()
-            assert private_failure not in failed_body
-            auth["available"] = True
-            recovered_status, recovered_body = request()
-            assert recovered_status == 200
-            assert json.loads(recovered_body) == {"ok": True}
-            assert service.routes[claude.CLAUDE_RELAY_LISTENER] is route
-            assert upstream_requests == [
-                (
-                    "/ai-gateway/anthropic/v1/messages",
-                    "Bearer synthetic-workspace-token",
-                )
-            ]
-            assert len(token_calls) >= 3
-            assert private_failure not in capsys.readouterr().err
-        finally:
-            service.shutdown()
-            service.server_close()
-            service_thread.join(timeout=5)
-            if route is not None:
-                route.server.RequestHandlerClass.cache.stop()
-                route.server.RequestHandlerClass.client.close()
-            upstream.shutdown()
-            upstream.server_close()
-            upstream_thread.join(timeout=5)
-
     @pytest.fixture(autouse=True)
     def _claude_on_windows_path(self, monkeypatch):
         if sys.platform != "win32":
@@ -5495,7 +5043,10 @@ class TestClaudeLaunch:
             def wait(self):
                 return 0
 
-        def start_relay_proxy(workspace, token_provider, port, *, routes_to_subscription_relay):
+        def start_relay_proxy(
+            workspace, token_provider, port, *, managed_claude_relay, routes_to_subscription_relay
+        ):
+            assert not managed_claude_relay
             assert callable(routes_to_subscription_relay)
             calls.append(("proxy", workspace, port, token_provider(False)))
             return Server(), Cache(), Client()
