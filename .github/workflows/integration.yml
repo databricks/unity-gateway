@@ -796,10 +796,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/copilot-app
           key: copilot-app-${{ matrix.app_sha256 }}
-      # The app has no setting outside its signed-in UI to turn its updater off, and it installs a
-      # newer release on its next launch. Its update manifest and builds are release assets, so the
-      # pinned build is downloaded first and the release-asset hosts are blocked after.
-      - name: Download the pinned GitHub Copilot app and block its self-update
+      - name: Download the pinned GitHub Copilot app
         shell: bash
         env:
           APP_ASSET: ${{ matrix.app_asset }}
@@ -814,19 +811,6 @@ jobs:
             echo "$APP_SHA256  $file" | sha256sum -c
           else
             echo "$APP_SHA256  $file" | shasum -a 256 -c
-          fi
-          entries=$'0.0.0.0 release-assets.githubusercontent.com\n0.0.0.0 objects.githubusercontent.com\n'
-          if [ "$RUNNER_OS" = Windows ]; then
-            printf '%s' "$entries" >> "$SYSTEMROOT/System32/drivers/etc/hosts"
-            ipconfig //flushdns > /dev/null
-          else
-            printf '%s' "$entries" | sudo tee -a /etc/hosts > /dev/null
-            sudo dscacheutil -flushcache
-            sudo killall -HUP mDNSResponder
-          fi
-          if curl -fsS --max-time 20 -o /dev/null https://github.com/github/app/releases/download/v1.7.0/latest.json; then
-            echo "::error::The app's release assets are still reachable"
-            exit 1
           fi
       - *live-steps-checkout
       - uses: ./.ug-ci-trusted/.github/actions/live-steps

@@ -1172,12 +1172,15 @@ def test_copilot_app_ci_is_its_own_non_blocking_desktop_lane(monkeypatch):
             f"            app_sha256: {sha256.group(1)}\n"
         ) in app
     assert "key: copilot-app-${{ matrix.app_sha256 }}" in app
-    assert "Download the pinned GitHub Copilot app and block its self-update" in app
+    assert "Download the pinned GitHub Copilot app" in app
     assert "UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app" in app
     assert LIVE_STEPS_USE in app
     live_steps = LIVE_STEPS.read_text()
     assert (
         'if [[ "${DESKTOP_APP:-}" == true ]]; then\n          args+=(--desktop-app)' in live_steps
+    )
+    assert live_steps.index("Block the GitHub Copilot app's self-update") < live_steps.index(
+        "Run the selected live cases"
     )
     app_cases = _collect_integration_cases(_ci_marker_expression(app, "copilot"))
     assert app_cases == {
