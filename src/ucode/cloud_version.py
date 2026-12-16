@@ -475,9 +475,12 @@ def _upload(remote: Remote, plan: InstallPlan) -> str:
     return target
 
 
+_NO_UV_MESSAGE = "uv is not installed in this Sandbox."
+
+
 def _install_script(requirement: str) -> str:
     return (
-        "command -v uv >/dev/null || { echo 'uv is not installed in this Sandbox.' >&2; exit 127; }; "
+        f"command -v uv >/dev/null || {{ echo '{_NO_UV_MESSAGE}' >&2; exit 127; }}; "
         f'export UV_TOOL_BIN_DIR="{MANAGED_BIN_DIR}"; '
         f'rm -f "{MARKER_PATH}"; '
         f"uv tool install --force --reinstall-package {DIST_NAME} {requirement} >&2 && "
@@ -511,6 +514,12 @@ def _install(remote: Remote, plan: InstallPlan) -> str:
             "Sandbox image's ug."
         ) from None
     except RuntimeError as exc:
+        if _NO_UV_MESSAGE in str(exc):
+            raise RuntimeError(
+                "This Sandbox image has no uv, which ug cloud uses to install ug "
+                f"({plan.label}). Use an image based on the default agent image or one that "
+                "includes uv. If the image already has a working ug, pass --ug-version image."
+            ) from None
         raise _install_failure(plan, str(exc)) from None
     lines = [line.strip() for line in output.splitlines() if line.strip()]
     reported = lines[-1] if lines else ""
