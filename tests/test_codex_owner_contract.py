@@ -512,6 +512,31 @@ def test_subagent_only_codex_prompt_gets_the_delegate_instruction(monkeypatch):
     assert not orchestrator._delegation_marker(payload).exists()
 
 
+def test_routed_codex_followup_keeps_its_verdict_without_repeating_workflow(monkeypatch, tmp_path):
+    from tests.test_skills import _codex_injected, _record
+
+    _prompt_routing_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CODEX)
+    calls = _stub_router(monkeypatch, AGENT_CODEX, _routed_pick(AGENT_CODEX))
+    transcript = tmp_path / "rollout.jsonl"
+    payload = {**_prompt_event(), "transcript_path": str(transcript)}
+    launch = _routing_launch(AGENT_CODEX)
+    first = orchestrator.hook_output(payload, agent=AGENT_CODEX, launch=launch)
+    context = first["hookSpecificOutput"]["additionalContext"]
+    assert _delivered_skill() in context
+    _record(transcript, _codex_injected(context))
+
+    followup = {**payload, "turn_id": "turn2", "prompt": "ask a subagent to compute 1+1"}
+    second = orchestrator.hook_output(followup, agent=AGENT_CODEX, launch=launch)
+    reminder = second["hookSpecificOutput"]["additionalContext"]
+    assert calls == [payload["prompt"], followup["prompt"]]
+    assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] in reminder
+    assert orchestrator.CONTEXT_REMINDER in reminder
+    assert _delivered_skill() not in reminder
+    pick = json.loads(orchestrator._session_file(followup, "pick").read_text())
+    assert pick["model"] == _routed_pick(AGENT_CODEX)
+
+
 def test_routing_disabled_with_the_orchestrator_flag_gets_no_instruction(monkeypatch):
     """A session whose routing is off entirely gets no instruction, flag or not.
 

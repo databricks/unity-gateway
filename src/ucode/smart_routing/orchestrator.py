@@ -84,7 +84,7 @@ DISABLED_CONTEXT = (
 )
 CONTEXT_ID_PREFIX = "[ug-orchestrator-context "
 REMINDER_ID_PREFIX = "[ug-orchestrator-reminder "
-CLAUDE_REMINDER = "Smart Router Orchestrator is still on; follow the workflow delivered earlier."
+CONTEXT_REMINDER = "Smart Router Orchestrator is still on; follow the workflow delivered earlier."
 # Large enough that one long turn of tool output does not push the previous prompt out of the tail.
 TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024
 _CONTEXT_ID_PATTERN = re.compile(re.escape(CONTEXT_ID_PREFIX) + r"([0-9a-f]{12})\]")
@@ -1583,8 +1583,8 @@ def prompt_route_output(
         return None
     if child >= root_cost * PROMPT_ROUTE_MIN_SHARE:
         return _native_turn_output(honors_request=prompt_route_revision)
-    # The turn's context carries the workflow with its bound owner contract, so
-    # the root can put the contract in every child brief without waiting for a compaction.
+    # Deliver the workflow before the first delegated turn so the root can put its
+    # owner contract in each child's brief; later Codex turns reuse that delivery.
     if agent == AGENT_CLAUDE:
         # Claude's delegate context never uses the full standing text (its cap is already
         # filled), so only the skill's readability is checked instead of building and
@@ -1640,6 +1640,8 @@ def prompt_route_output(
         if agent == AGENT_CLAUDE and brief_attachment_available(agent=agent)
         else PROMPT_FULL_BRIEF_CONTEXT[agent]
     )
+    if agent == AGENT_CODEX:
+        workflow = _codex_context(payload, workflow, remind=True)
     return {
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
@@ -1656,13 +1658,13 @@ def prompt_route_output(
     }
 
 
-def unrouted_delegate_output() -> dict | None:
+def unrouted_delegate_output(payload: dict) -> dict | None:
     """The forced delegation instruction for a Codex prompt that never routes.
 
     A subagent-only session publishes no pick and pins no spawn, so the instruction
     carries no route of its own: the owner's model is chosen when the root spawns,
-    and the standing workflow rides along exactly as a routed delegate turn's does,
-    so the root can brief the owner with the contract. An unreadable or corrupt
+    and the standing workflow (or its reminder) rides along as on a routed delegate
+    turn, so the root can brief the owner with the contract. An unreadable or corrupt
     skill never activates a half-trusted workflow, so the turn falls back to the
     standing hook's own answer.
     """
@@ -1673,7 +1675,10 @@ def unrouted_delegate_output() -> dict | None:
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": "\n\n".join(
-                (UNROUTED_DELEGATE_CONTEXT + CODEX_ONE_OWNER_NOTE, workflow)
+                (
+                    UNROUTED_DELEGATE_CONTEXT + CODEX_ONE_OWNER_NOTE,
+                    _codex_context(payload, workflow, remind=True),
+                )
             ),
         }
     }
@@ -1718,7 +1723,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             # and the root often does the whole task itself. The same gate as the
             # standing context's, so a session whose routing is off entirely —
             # flag or not — never activates it.
-            return unrouted_delegate_output()
+            return unrouted_delegate_output(payload)
         # Everywhere else — the orchestrator or the session's routing off, or a
         # Claude root — this prompt never routes and makes no router call here;
         # the orchestrator hook supplies the standing context instead.
@@ -2564,7 +2569,44 @@ def hook_output(payload: object, *, agent: str, launch: dict | None = None) -> d
             context = f"{_answer_delivery_context()}\n\n{context}"
     if agent == AGENT_CLAUDE:
         return claude_hook_output(payload, f"{note}{context}", remind=remind)
+    context = _codex_context(payload, context, remind=remind)
+    if not context:
+        return None
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
+
+
+def _codex_context(payload: dict, context: str, *, remind: bool) -> str:
+    """Send the workflow once per delivered version, preserving per-turn route instructions."""
+    context_id = hashlib.sha256(context.encode("utf-8")).hexdigest()[:12]
+    if payload.get("hook_event_name") == "UserPromptSubmit" and context_id == (
+        _codex_delivered_context_id(payload.get("transcript_path"))
+    ):
+        return f"{REMINDER_ID_PREFIX}{context_id}] {CONTEXT_REMINDER}" if remind else ""
+    return f"{CONTEXT_ID_PREFIX}{context_id}]\n{context}"
+
+
+def _codex_delivered_context_id(transcript_path: object) -> str | None:
+    """Read trusted developer deliveries from Codex's rollout, never user/tool quotations."""
+    for entry in claude_transcript.recent_entries(transcript_path, TRANSCRIPT_TAIL_BYTES):
+        item = entry.get("payload")
+        if entry.get("type") == "compacted":
+            return None
+        if not isinstance(item, dict):
+            continue
+        # A rollback can discard an earlier delivery. Reinject after it rather than
+        # trusting an abandoned turn still present in the append-only rollout.
+        if entry.get("type") == "event_msg" and item.get("type") == "thread_rolled_back":
+            return None
+        if entry.get("type") != "response_item" or item.get("role") != "developer":
+            continue
+        content = item.get("content")
+        for part in content if isinstance(content, list) else []:
+            if not isinstance(part, dict) or part.get("type") != "input_text":
+                continue
+            text = part.get("text")
+            if isinstance(text, str) and (match := _CONTEXT_ID_PATTERN.search(text)):
+                return match.group(1)
+    return None
 
 
 def claude_hook_output(payload: dict, context: str, *, remind: bool = False) -> dict | None:
@@ -2583,7 +2625,7 @@ def claude_hook_output(payload: dict, context: str, *, remind: bool = False) -> 
     ):
         if not remind:
             return None
-        context = f"{REMINDER_ID_PREFIX}{context_id}] {CLAUDE_REMINDER}"
+        context = f"{REMINDER_ID_PREFIX}{context_id}] {CONTEXT_REMINDER}"
     else:
         context = f"{CONTEXT_ID_PREFIX}{context_id}]\n{context}"
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}

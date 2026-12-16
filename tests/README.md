@@ -2129,6 +2129,11 @@ commands, substitutions, other variables, and different conditions remain reject
 and matching prompt/compaction hook content for Claude and Codex. It also checks the
 installed Codex discovery instruction requires both coverage and validation, and covers
 shared `SKILL.md` bundles. These are component checks, not live agent execution.
+Codex transcript cases cover a single full workflow delivery followed by short reminders,
+including a trivial subagent follow-up, compaction/rollback recovery, on/off/on controls,
+changed skills, untrusted quotations, and missing/unreadable transcripts.
+`test_codex_owner_contract.py` also checks that routed follow-ups retain their fresh
+route verdict and pinned model without repeating the workflow.
 
 `test_smart_routing_config.py` checks unset, disabled, enabled, and conflicting routing,
 orchestration, display, and savings flags against the supported presets for both agents. It uses the named
