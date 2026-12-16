@@ -910,6 +910,84 @@ def test_hook_write_failure_preserves_original_and_retry_works(device, monkeypat
     assert config_io.atomic_write_json is original
 
 
+@pytest.mark.parametrize("with_binding", [False, True], ids=["model-flags", "binding"])
+def test_revert_removes_legacy_handler_and_allows_fresh_on(device, monkeypatch, with_binding):
+    from ucode.agents.desktop import setup
+
+    for name in ("revert_claude_code_plugin", "revert_claude_cowork", "revert_claude_desktop_mdm"):
+        monkeypatch.setattr(setup, name, lambda: "unchanged")
+    monkeypatch.setattr(setup, "claude_desktop_directory", lambda: None)
+    python = str(device.root / "old install" / "python")
+    argv = [
+        python,
+        "-m",
+        "ucode.cli",
+        "codex-router-hook",
+        "route-subagent",
+        "--desktop-routing-v1",
+    ]
+    if with_binding:
+        binding = {
+            "python": python,
+            "workspace": WS,
+            "profile": "eng",
+            "tools": ["spawn_agent", "multi_agent_v1.spawn_agent"],
+        }
+        argv.extend(["--desktop-binding", json.dumps(binding, separators=(",", ":"))])
+    argv.extend(["--host", WS, "--profile", "eng"])
+    if not with_binding:
+        argv.extend(["--workspace-id", "123", "--use-pat", "--model", CHILD])
+    windows_command = subprocess.list2cmdline(argv)
+    if with_binding:
+        powershell = (
+            desktop.windows_system32_dir() / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        )
+        script = (
+            "& "
+            + " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
+            + "; exit $LASTEXITCODE"
+        )
+        windows_command = subprocess.list2cmdline(
+            [
+                str(powershell),
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                base64.b64encode(script.encode("utf-16-le")).decode(),
+            ]
+        )
+    handler = {
+        "type": "command",
+        "command": shlex.join(argv),
+        "command_windows": windows_command,
+        "timeout": 35,
+        "statusMessage": "Routing subagent model",
+    }
+    foreign = {"type": "command", "command": "echo user"}
+    group = {"matcher": r"^spawn_agent$|^multi_agent_v1\.spawn_agent$", "hooks": [handler, foreign]}
+    path = desktop.hooks_path()
+    path.write_text(json.dumps({"hooks": {"PreToolUse": [group], "SessionStart": [group]}}))
+    assert command("on").exit_code == 1
+    assert command("off").exit_code == 0 and read_hooks()["hooks"]["PreToolUse"] == [group]
+
+    assert setup.revert_desktop(device.state) == "removed"
+    assert read_hooks()["hooks"] == {
+        "PreToolUse": [{**group, "hooks": [foreign]}],
+        "SessionStart": [group],
+    }
+    assert setup.revert_desktop(device.state) == "unchanged"
+    assert command("on").exit_code == 0
+    assert desktop.status(device.state).enabled
+
+    edited = {**handler, "command_windows": "echo user"}
+    lookalike = {**handler, "command": "echo --desktop-routing-v1"}
+    group["hooks"] = [edited, lookalike]
+    path.write_text(json.dumps({"hooks": {"PreToolUse": [group]}}))
+    before = path.read_bytes()
+    assert setup.revert_desktop(device.state) == "unchanged"
+    assert path.read_bytes() == before
+
+
 def test_revert_removes_owned_hook(device, routed, monkeypatch):
     from ucode.agents.desktop import setup
 

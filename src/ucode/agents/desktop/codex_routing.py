@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import BinaryIO, NamedTuple
 
 import tomlkit
@@ -357,7 +357,7 @@ def _configuration(
     }
 
 
-def _hook_group(binding: dict) -> dict:
+def _hook_argv(binding: dict) -> list[str]:
     argv = [
         binding["python"],
         *(["-I"] if binding.get("managed") is True else ["-P"]),
@@ -375,13 +375,26 @@ def _hook_group(binding: dict) -> dict:
         argv += ["--profile", binding["profile"]]
     if binding.get("workspace_id"):
         argv += ["--workspace-id", binding["workspace_id"]]
+    return argv
+
+
+def _hook_group(binding: dict) -> dict:
+    argv = _hook_argv(binding)
+    return _command_group(argv, binding["tools"], _windows_binding_command(argv))
+
+
+def _windows_binding_command(argv: list[str]) -> str:
     windows_argv = argv.copy()
     index = windows_argv.index("--desktop-binding") + 1
     windows_argv[index] = "base64:" + base64.b64encode(argv[index].encode()).decode("ascii")
-    script = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in windows_argv)
+    return _powershell_command(windows_argv)
+
+
+def _powershell_command(argv: list[str]) -> str:
+    script = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
     script += "; exit $LASTEXITCODE"
     powershell = windows_system32_dir() / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    windows_command = subprocess.list2cmdline(
+    return subprocess.list2cmdline(
         [
             str(powershell),
             "-NoProfile",
@@ -390,8 +403,11 @@ def _hook_group(binding: dict) -> dict:
             base64.b64encode(script.encode("utf-16-le")).decode("ascii"),
         ]
     )
+
+
+def _command_group(argv: list[str], tools: list[str], windows_command: str) -> dict:
     return {
-        "matcher": "|".join(f"^{re.escape(name)}$" for name in binding["tools"]),
+        "matcher": "|".join(f"^{re.escape(name)}$" for name in tools),
         "hooks": [
             {
                 "type": "command",
@@ -424,8 +440,62 @@ def _owned_binding(group: dict) -> dict | None:
             return None
         binding = json.loads(argv[7])
         return binding if binding["python"] == argv[0] and group == _hook_group(binding) else None
-    except (KeyError, IndexError, TypeError, ValueError):
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
         return None
+
+
+def _legacy_user_group(group: dict) -> bool:
+    try:
+        handler = group["hooks"][0]
+        argv = shlex.split(handler["command"])
+        if not (Path(argv[0]).is_absolute() or PureWindowsPath(argv[0]).is_absolute()):
+            return False
+        if argv[1:6] != ["-m", "ucode.cli", "codex-router-hook", "route-subagent", HOOK_MARKER]:
+            return False
+        if argv[6] == "--desktop-binding":
+            binding = json.loads(argv[7])
+            if not isinstance(binding, dict) or binding.get("managed"):
+                return False
+            if _hook_argv(binding) != [argv[0], "-P", *argv[1:]]:
+                return False
+            tools = binding["tools"]
+            # Historical Windows launchers passed raw, argv-escaped, then base64 binding JSON.
+            escaped = [subprocess.list2cmdline([arg]) for arg in argv[1:]]
+            escaped = [arg[1:-1] if arg.startswith('"') else arg for arg in escaped]
+            windows_commands = (
+                subprocess.list2cmdline(argv),
+                _powershell_command(argv),
+                _powershell_command([argv[0], *escaped]),
+                _windows_binding_command(argv),
+            )
+        else:
+            match argv[6:]:
+                case ["--host", _, "--profile", _, *models]:
+                    if models[:1] == ["--workspace-id"]:
+                        models = models[2:]
+                    if models[:1] == ["--use-pat"]:
+                        models = models[1:]
+                    if (
+                        not models
+                        or len(models) % 2
+                        or any(flag != "--model" for flag in models[::2])
+                    ):
+                        return False
+                case _:
+                    return False
+            tools = ["spawn_agent", "multi_agent_v1.spawn_agent"]
+            matchers = group["matcher"].split("|")
+            if len(matchers) == 3:
+                name = matchers[2].removeprefix("^").removesuffix("$").replace("\\-", "-")
+                if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}spawn_agent", name):
+                    return False
+                tools.append(name)
+            windows_commands = (subprocess.list2cmdline(argv),)
+        return handler["command_windows"] in windows_commands and group == _command_group(
+            argv, tools, handler["command_windows"]
+        )
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+        return False
 
 
 def _installed_binding() -> dict | None:
@@ -556,7 +626,8 @@ def _install_binding_locked(
     previous = _owned_binding(marked[0]) if len(marked) == 1 else None
     if marked and previous is None:
         raise RuntimeError(
-            "An edited or older UG hook was preserved. Remove it manually before enabling routing."
+            "An edited or older UG hook was preserved. For an older hook, run ug revert, "
+            "then reconfigure Codex. Remove edited hooks manually."
         )
     configuration = _binding_configuration(
         _configuration(
@@ -647,7 +718,7 @@ def configure_from_policy(state: dict, *, explicit: bool = False) -> None:
         print_warning("Codex Desktop routing hook needs approval in Codex Settings > Hooks.")
 
 
-def remove(state: dict | None = None) -> bool:
+def remove(state: dict | None = None, *, include_legacy: bool = False) -> bool:
     if config_io.is_dry_run() or machine_wide_only():
         return False
     with _locked():
@@ -659,7 +730,7 @@ def remove(state: dict | None = None) -> bool:
             except (OSError, RuntimeError, ValueError) as exc:
                 enabled = False
                 preference_error = exc
-            _migrate_user_hook_locked()
+            removed = _migrate_user_hook_locked(include_legacy=include_legacy)
             if preference_error is None:
                 try:
                     _set_managed_enabled(managed, False)
@@ -674,12 +745,12 @@ def remove(state: dict | None = None) -> bool:
                 raise RuntimeError(
                     f"Could not save the managed off preference: {preference_error}. {consequence}"
                 ) from preference_error
-            return enabled
+            return enabled or removed
         try:
             installed = _installed_binding()
         except (OSError, RuntimeError, ValueError):
             installed = None
-        removed = _migrate_user_hook_locked()
+        removed = _migrate_user_hook_locked(include_legacy=include_legacy)
         targets = {
             workspace.workspace_key(target["workspace"], target.get("workspace_id")): target
             for target in (state, installed)
@@ -697,16 +768,30 @@ def remove(state: dict | None = None) -> bool:
         return removed
 
 
-def _migrate_user_hook_locked() -> bool:
+def _migrate_user_hook_locked(*, include_legacy: bool = False) -> bool:
     try:
         document, before = _read_hooks()
     except (RuntimeError, ValueError) as exc:
         print_warning(f"Codex hooks were preserved: {exc} Remove any UG handler manually.")
         return False
     groups = _groups(document)
-    kept = [
-        group for group in groups if not isinstance(group, dict) or _owned_binding(group) is None
-    ]
+    kept = []
+    for group in groups:
+        if not isinstance(group, dict) or not _mentions_routing(group):
+            kept.append(group)
+            continue
+        if _owned_binding(group) is not None:
+            continue
+        if include_legacy and isinstance(handlers := group.get("hooks"), list):
+            remaining = [
+                handler
+                for handler in handlers
+                if not _legacy_user_group({**group, "hooks": [handler]})
+            ]
+            if handlers and not remaining:
+                continue
+            group = {**group, "hooks": remaining}
+        kept.append(group)
     if any(_mentions_routing(group) for group in kept):
         print_warning(
             "Edited UG hooks were preserved and cannot route. Remove them manually if no longer needed."

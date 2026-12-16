@@ -88,7 +88,8 @@ ug codex-desktop-smart-routing off
 
 For a user installation, on records a workspace-scoped opt-in. Off records an override and removes it while preserving other
 hooks. Edited handlers remain on disk but cannot route. On refuses conflicting edits
-or older handlers; remove those manually before enabling again. There is no separate
+or older handlers. To remove an older UG handler as part of undoing setup, run
+`ug revert`, then configure Codex again. Edited handlers need manual cleanup. There is no separate
 catalog backup. Status checks
 hook presence and stale configuration, not native trust or inference. Routing commands
 are user-only and accept neither `--user` nor `--global`; root `ug --dry-run ...` makes
