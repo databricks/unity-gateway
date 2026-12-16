@@ -46,7 +46,7 @@ from urllib.parse import unquote
 import httpx
 
 from ucode import metrics
-from ucode.constants import AGENT_CLAUDE, AGENT_CODEX
+from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, CLAUDE_RELAY_PATH
 from ucode.env import env_bool
 from ucode.workspace import workspace_headers
 
@@ -794,6 +794,27 @@ class _RelayProxyHandler(_ProxyHandler):
         return AUTHORIZATION_HEADER, self.gateway_strip, "databricks"
 
 
+class _ManagedClaudeRelayHandler(_RelayProxyHandler):
+    managed_lease: Callable[[BaseHTTPRequestHandler], None] | None = None
+
+    def _handle(self) -> None:
+        from ucode.os_compatibility.loopback_peer_cross_os import same_user
+
+        if not self.path.startswith(CLAUDE_RELAY_PATH + "/"):
+            self._reject(404, "Not found")
+            return
+        if not same_user(
+            self.client_address[1], cast(ThreadingHTTPServer, self.server).server_port
+        ):
+            self._reject(403, "Forbidden")
+            return
+        if self.path == CLAUDE_RELAY_PATH + "/_ug/lease" and self.managed_lease:
+            self.managed_lease(self)
+            return
+        self.path = self.path.removeprefix(CLAUDE_RELAY_PATH)
+        super()._handle()
+
+
 # Gateway model routes a gateway-auth proxy session may reach. Everything else
 # (workspace REST APIs included) is refused, so the session secret only buys inference.
 GATEWAY_MODEL_PATH_PREFIXES = (
@@ -1236,6 +1257,7 @@ def start_relay_proxy(
     port: int,
     *,
     agent: str = AGENT_CLAUDE,
+    managed_lease: Callable[[BaseHTTPRequestHandler], None] | None = None,
     fallback_on_bind_error: bool = True,
     routes_to_subscription_relay: Callable[[str, str], bool] | None = None,
     bind: bool = True,
@@ -1246,6 +1268,10 @@ def start_relay_proxy(
     services keep the relay credentials."""
     upstream_path, handler_type = _RELAY_ROUTES[agent]
     handler_attrs: dict[str, object] = {"allowed_path_prefixes": ("/v1/",)}
+    if managed_lease is not None:
+        handler_type = _ManagedClaudeRelayHandler
+        fallback_on_bind_error = False
+        handler_attrs["managed_lease"] = staticmethod(managed_lease)
     if routes_to_subscription_relay:
         handler_attrs["routes_to_subscription_relay"] = staticmethod(routes_to_subscription_relay)
     if agent == AGENT_CODEX and routes_to_subscription_relay:

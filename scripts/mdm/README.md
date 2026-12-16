@@ -23,6 +23,22 @@ that the provisioning service principal can access. Grant it the required access
 MCP servers and skills as well. Use a dedicated OAuth secret with the `ai-gateway:read` and
 `unity-catalog:read` scopes for provisioning, not a developer's credentials.
 
+For an Anthropic subscription relay, `ug configure --global` sets Claude's managed base URL to
+`http://127.0.0.1:24863/claude-subscription-relay`, omits the gateway `apiKeyHelper`, and clears
+Anthropic API-key settings. Developers run `ug claude` (or the installed `claude` alias). It
+prompts for Claude subscription sign-in when needed and lazily starts or joins one local
+relay for the same user, workspace and provider. Overlapping sessions survive the first
+launcher closing or being killed. The last launcher disconnect stops the helper and frees
+the port; no always-on service is installed. Requests retain their own subscription
+credentials and tags, and the helper refreshes the developer's Databricks token. UG verifies
+helper ownership before joining and refuses unrelated port owners without sending credentials.
+Close existing sessions before switching workspace, profile or provider.
+
+Machines with this relay policy reserve port `24863` for Claude. If an older UG background
+service has clients on that port, close those clients and run `ug revert` as the affected user.
+Unset `UG_BACKGROUND_SERVICE_PORT` and its older name `UG_LOGIN_SERVICE_PORT`, or choose
+a different port, then rerun `ug configure` to write the new client URLs.
+
 ## 2. Choose your platform
 
 | Platform | Provisioning script | Uninstall script | Deployment instructions |
