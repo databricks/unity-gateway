@@ -1526,6 +1526,7 @@ class TestWriteToolConfigManagedSettings:
             ("changed-base-url", False, False),
             ("changed-provider-header", True, False),
             ("changed-workspace-header", True, False),
+            ("request-tags-added-after-provisioning", True, True),
             ("authorization-header", True, False),
             ("x-api-key-header", True, False),
             ("swap-token-header", True, False),
@@ -1535,6 +1536,7 @@ class TestWriteToolConfigManagedSettings:
         self, monkeypatch, tmp_path, managed_edit, fixed_required, launch_succeeds
     ):
         managed_path = tmp_path / "managed-settings.json"
+        written_settings: list[dict] = []
         monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
         monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", tmp_path / "user-settings.json")
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed_path)
@@ -1543,7 +1545,9 @@ class TestWriteToolConfigManagedSettings:
             claude, "refresh_managed_config", lambda _state: _managed_config_result(None)
         )
         monkeypatch.setattr(claude, "save_state", lambda _state: None)
-        monkeypatch.setattr(claude, "write_json_file", lambda *a, **k: None)
+        monkeypatch.setattr(
+            claude, "write_json_file", lambda _path, settings: written_settings.append(settings)
+        )
         monkeypatch.setattr(claude, "managed_writes_allowed", lambda: True)
         monkeypatch.setattr(claude, "ug_version", lambda: "1.0")
         monkeypatch.setattr(claude, "agent_version", lambda _binary: "2.1.300")
@@ -1621,6 +1625,8 @@ class TestWriteToolConfigManagedSettings:
         elif managed_edit == "unknown-user-agent-version":
             monkeypatch.setattr(claude, "ug_version", lambda: "unknown")
             monkeypatch.setattr(claude, "agent_version", lambda _binary: "unknown")
+        elif managed_edit == "request-tags-added-after-provisioning":
+            monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", '{"team":"infra"}')
         elif managed_edit in (
             "changed-provider-header",
             "changed-workspace-header",
@@ -1660,6 +1666,12 @@ class TestWriteToolConfigManagedSettings:
         assert claude._fixed_relay_required() is fixed_required
         if launch_succeeds:
             claude.write_tool_config(fresh_state, None, provider="main.relay.sub", relayed=True)
+            if managed_edit == "request-tags-added-after-provisioning":
+                assert any(
+                    'Databricks-Ai-Gateway-Request-Tags: {"team":"infra"}'
+                    in settings["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+                    for settings in written_settings
+                )
         else:
             with pytest.raises(
                 RuntimeError,

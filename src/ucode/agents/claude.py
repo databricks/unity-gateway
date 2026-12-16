@@ -392,9 +392,14 @@ CLAUDE_MANAGED_CUSTOM_HEADER_NAMES = frozenset(
 # ug replaces these only when it emits them (e.g. AI_GATEWAY_REQUEST_TAGS is set); otherwise an
 # existing line, such as Isaac's own request tags, is preserved.
 CLAUDE_OPTIONAL_CUSTOM_HEADER_NAMES = frozenset({AI_GATEWAY_REQUEST_TAGS_HEADER.casefold()})
-# These attribute inference traffic; neither selects the gateway or provider.
+# These attribute inference traffic; neither selects the gateway or provider. Request tags can
+# change per launch without changing the fixed relay's provider identity.
 CLAUDE_OPTIONAL_ATTRIBUTION_HEADER_NAMES = frozenset(
-    {"user-agent", SMART_ROUTER_RECIPE_HEADER.casefold()}
+    {
+        "user-agent",
+        SMART_ROUTER_RECIPE_HEADER.casefold(),
+        AI_GATEWAY_REQUEST_TAGS_HEADER.casefold(),
+    }
 )
 CLAUDE_RELAY_CREDENTIAL_HEADER_NAMES = frozenset(
     {
