@@ -1,9 +1,10 @@
 """Dump every thread's stack when one unit test runs too long, without stopping it.
 
 A unit shard that hangs is cancelled at the job timeout with no log, JUnit or shard report, so
-the stuck test is unknown. Under ``UG_TEST_HANG_DIR``, each xdist worker writes the node id of
-every test it starts to its own file there, and faulthandler appends all stacks to that file
-after the test has run ``UG_TEST_HANG_SECONDS`` (default 120; the slowest Windows unit test has
+the stuck test is unknown. Under ``UG_TEST_HANG_DIR``, each pytest process writes the node id of
+every test it starts to its own file there (named by xdist worker and pid, so a child pytest that
+a test starts cannot write into its parent's file), and faulthandler appends all stacks to that
+file after the test has run ``UG_TEST_HANG_SECONDS`` (default 120; the slowest Windows unit test has
 taken 80 s), repeating at that interval. CI uploads the directory when a shard fails or is
 cancelled. Test results, timeouts and retries are unchanged.
 """
@@ -28,7 +29,7 @@ def pytest_runtest_protocol(item, nextitem):
         worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
         Path(directory).mkdir(parents=True, exist_ok=True)
         # faulthandler writes to the descriptor, so the file stays open for the session.
-        _log = open(Path(directory) / f"hang-{worker}.log", "a", encoding="utf-8")
+        _log = open(Path(directory) / f"hang-{worker}-{os.getpid()}.log", "a", encoding="utf-8")
     _log.write(f"{time.strftime('%H:%M:%S')} start {item.nodeid}\n")
     _log.flush()
     faulthandler.dump_traceback_later(

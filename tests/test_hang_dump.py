@@ -56,11 +56,16 @@ def run_plugin(tmp_path, test_body, hang_dir):
     )
 
 
+def read_only_log(hang_dir):
+    (path,) = hang_dir.glob("hang-main-*.log")
+    return path.read_text(encoding="utf-8")
+
+
 def test_slow_test_dumps_its_stack_and_still_passes(tmp_path):
     hang_dir = tmp_path / "hang"
     result = run_plugin(tmp_path, "    time.sleep(1.2)\n", hang_dir)
     assert result.returncode == 0, result.stdout + result.stderr
-    log = (hang_dir / "hang-main.log").read_text(encoding="utf-8")
+    log = read_only_log(hang_dir)
     assert "start test_case.py::test_case" in log
     # The dump repeats while the test is still stuck and points at the blocking line.
     assert log.count('test_case.py", line 4 in test_case') >= 2, log
@@ -70,7 +75,7 @@ def test_fast_test_records_only_its_start(tmp_path):
     hang_dir = tmp_path / "hang"
     result = run_plugin(tmp_path, "    pass\n", hang_dir)
     assert result.returncode == 0, result.stdout + result.stderr
-    log = (hang_dir / "hang-main.log").read_text(encoding="utf-8")
+    log = read_only_log(hang_dir)
     assert "start test_case.py::test_case" in log
     assert "most recent call first" not in log
 
