@@ -142,6 +142,25 @@ def test_managed_hook_routes_without_user_setup_and_honors_off(managed_device, r
     assert len(routed) == 1
 
 
+@pytest.mark.parametrize(
+    ("originator", "should_route"),
+    [("Codex Desktop", True), ("codex_work_desktop", True), ("Codex CLI", False)],
+)
+def test_managed_hook_routes_only_desktop_spawns(managed_device, routed, originator, should_route):
+    device, install = managed_device
+    group = install()
+    request = payload(
+        device, version="v1", tool="multi_agent_v1.spawn_agent", originator=originator
+    )
+    result = invoke(request, shlex.split(group["hooks"][0]["command"]))
+    assert result.exit_code == 0, result.output
+    if should_route:
+        assert routed
+        assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["model"] == CHILD
+    else:
+        assert not routed and result.stdout == ""
+
+
 def test_managed_generated_requirements_route_and_reject_active_source(
     managed_device, routed, monkeypatch
 ):
@@ -284,7 +303,14 @@ def test_encoded_windows_binding_routes_through_existing_hook(device, routed):
     assert len(routed) == 1
 
 
-def payload(device, *, parent="gpt-6.1-sol", version="v2", tool="collaborationspawn_agent"):
+def payload(
+    device,
+    *,
+    parent="gpt-6.1-sol",
+    version="v2",
+    tool="collaborationspawn_agent",
+    originator="Codex Desktop",
+):
     path = device.home / "sessions" / "rollout.jsonl"
     path.parent.mkdir(exist_ok=True)
     records = [
@@ -293,7 +319,7 @@ def payload(device, *, parent="gpt-6.1-sol", version="v2", tool="collaborationsp
             "payload": {
                 "id": "session",
                 "timestamp": datetime.now(UTC).isoformat(),
-                "originator": "Codex Desktop",
+                "originator": originator,
                 "model_provider": "Databricks",
             },
         },

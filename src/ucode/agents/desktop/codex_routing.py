@@ -830,8 +830,8 @@ def _session_context(payload: dict, home: Path) -> tuple[dict, dict]:
         metadata = record.get("payload")
         if not isinstance(metadata, dict) or metadata.get("id") != payload.get("session_id"):
             return {}, {}
-        if metadata.get("originator") != "Codex Desktop":
-            return metadata, {}
+        if metadata.get("originator") not in ("Codex Desktop", "codex_work_desktop"):
+            return {}, {}
         end = source.seek(0, os.SEEK_END)
         start = max(0, end - TRANSCRIPT_TAIL_LIMIT)
         source.seek(start)
@@ -860,7 +860,7 @@ def runtime_configuration(payload: dict, state: dict, binding: dict | None = Non
             return None
         state = _managed_state(state, binding)
     metadata, context = _session_context(payload, hooks_path().parent)
-    if metadata.get("originator") != "Codex Desktop":
+    if not context:
         return None
     configuration = _configuration(state, managed=managed)
     if not managed and any(

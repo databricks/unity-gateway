@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 import tomllib
+from collections.abc import Iterable
 from pathlib import Path
 
 from .agents.codex import completed_task_models
@@ -385,14 +386,22 @@ def write_search_skill(home: Path, query: str, marker: str) -> Path:
     return skill
 
 
-def assert_skill_mcp_turn(records: list[dict], query: str, marker: str, model: str) -> None:
-    """Tie the hidden skill values and successful MCP receipts to the app's completed turn."""
+def assert_desktop_gateway_origin(records: Iterable[dict]) -> None:
     origins = [
         (row["payload"].get("originator"), row["payload"].get("model_provider"))
         for row in records
         if row.get("type") == "session_meta"
     ]
-    assert origins == [("Codex Desktop", "Databricks")], origins
+    assert len(origins) == 1, origins
+    originator, provider = origins[0]
+    assert originator in ("Codex Desktop", "codex_work_desktop") and provider == "Databricks", (
+        origins
+    )
+
+
+def assert_skill_mcp_turn(records: list[dict], query: str, marker: str, model: str) -> None:
+    """Tie the hidden skill values and successful MCP receipts to the app's completed turn."""
+    assert_desktop_gateway_origin(records)
     assert completed_task_models(records, marker) == {model}
     turns = [
         row["payload"]["turn_id"]

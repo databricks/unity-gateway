@@ -3295,6 +3295,9 @@ precedence have component regressions in `../test_cloud.py` and
 
 ## Codex Desktop routing component boundary
 
+The managed-hook component test exercises both known Desktop originators (`Codex Desktop`
+and `codex_work_desktop`); the GUI journeys accept either when verifying Databricks turns.
+
 Local component tests cover configure/on/shared-router/off, v1/v2 payloads, native catalog
 metadata, workspace isolation, user edits, and graceful fallback. Configure owns catalog
 preparation; routing controls only own their hook. Managed and foreign references are preserved.

@@ -9,6 +9,7 @@ from utils.agents.codex import completed_task_models as completed_native_task_mo
 from utils.codex_desktop import (
     MCP_SERVICE,
     SKILL_NAME,
+    assert_desktop_gateway_origin,
     assert_desktop_routing_hook_trusted,
     assert_desktop_skill_mcp_session,
     configure_databricks_token_profile,
@@ -206,13 +207,7 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         start_desktop(app)
         complete_desktop_prompt(app, session, marker, DESKTOP_V1_PARENT_MODEL)
         sessions = agent_sessions(session, "codex").values()
-        origins = [
-            (record["payload"]["originator"], record["payload"]["model_provider"])
-            for records in sessions
-            for record in records
-            if record.get("type") == "session_meta"
-        ]
-        assert origins == [("Codex Desktop", "Databricks")], origins
+        assert_desktop_gateway_origin(record for records in sessions for record in records)
         answers = [answer for records in sessions for answer in assistant_answers("codex", records)]
         assert [answer.strip() for answer in answers] == [marker], answers
         assert_completed_task_model(session, "codex", marker, DESKTOP_V1_PARENT_MODEL)
