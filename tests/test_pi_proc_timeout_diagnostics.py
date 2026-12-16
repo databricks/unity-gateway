@@ -8,16 +8,11 @@ import socket
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from tests.pi_timeout_diagnostics import (
-    _linux_timeout_state,
-    _record,
-    _snapshot,
-    _socket_ids,
-    run_pi,
-)
+from tests.pi_timeout_diagnostics import _linux_timeout_state, _socket_ids, run_pi
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux procfs diagnostics")
@@ -27,11 +22,12 @@ def test_timeout_retains_bounded_process_and_socket_state(tmp_path, connected):
     listener.bind(("127.0.0.1", 0))
     listener.listen()
     script = (
-        "import socket, subprocess, sys, time\n"
+        "import pathlib, socket, subprocess, sys, time\n"
         "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        "pathlib.Path(sys.argv[2]).write_text(str(child.pid))\n"
         "sock = socket.socket() if sys.argv[1] != '0' else None\n"
         "if sock: sock.connect(('127.0.0.1', int(sys.argv[1])))\n"
-        "print(child.pid, flush=True)\n"
+        "pathlib.Path(sys.argv[3]).touch()\n"
         "time.sleep(30)\n"
     )
     env = {
@@ -42,28 +38,22 @@ def test_timeout_retains_bounded_process_and_socket_state(tmp_path, connected):
         "AI_GATEWAY_REQUEST_TAGS": json.dumps({"ug_ci_case": "a" * 24}),
     }
     port = listener.getsockname()[1] if connected else 0
-    started = time.monotonic()
-    process = subprocess.Popen(
-        [sys.executable, "-c", script, str(port)],
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
+    child_pid = tmp_path / "child-pid"
+    ready = tmp_path / "ready"
+    command = [sys.executable, "-c", script, str(port), str(child_pid), str(ready)]
     try:
-        assert select.select([process.stdout], [], [], 10)[0], "process did not become ready"
-        assert int(process.stdout.readline()) > 0
-        with pytest.raises(subprocess.TimeoutExpired):
-            process.communicate(timeout=0.2)
-        snapshot = _snapshot(started, process)
-        snapshot["linux_process_state"] = _linux_timeout_state(process.pid)
-        _record(
-            env, "timeout", started, "codex", "system.ai.gpt-oss-120b", process, snapshot=snapshot
-        )
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(run_pi, command, env, 10, "codex", "system.ai.gpt-oss-120b")
+            deadline = time.monotonic() + 8
+            while not ready.exists() and not future.done() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert ready.exists(), "process did not become ready before its timeout"
+            with pytest.raises(subprocess.TimeoutExpired):
+                future.result(timeout=12)
         artifact = (tmp_path / "pi-launch-diagnostics.jsonl").read_text()
-        timeout = json.loads(artifact)
+        rows = [json.loads(line) for line in artifact.splitlines()]
+        assert [row["event"] for row in rows] == ["spawn", "timeout", "exit"]
+        timeout = rows[1]
         state = timeout["linux_process_state"]
         assert timeout["case_id"] == "a" * 24
         assert state["descendants"] == 1 and not state["partial"]
@@ -74,15 +64,15 @@ def test_timeout_retains_bounded_process_and_socket_state(tmp_path, connected):
         assert str(tmp_path) not in artifact
     finally:
         listener.close()
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.communicate(timeout=10)
+        if child_pid.exists():
+            try:
+                os.kill(int(child_pid.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux procfs diagnostics")
-def test_run_pi_retains_state_without_changing_timeout(tmp_path):
+def test_run_pi_records_linux_timeout_state(tmp_path):
     env = {**os.environ, "GITHUB_ACTIONS": "true", "RUNNER_TEMP": str(tmp_path)}
     with pytest.raises(subprocess.TimeoutExpired):
         run_pi(
@@ -98,15 +88,16 @@ def test_run_pi_retains_state_without_changing_timeout(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux procfs diagnostics")
-def test_process_exceeding_fd_limit_has_no_snapshot():
+@pytest.mark.parametrize("fd_count", [10, 300])
+def test_snapshot_is_bounded_by_fd_limit(fd_count):
     script = (
-        "import time\n"
-        "files = [open('/dev/null') for _ in range(300)]\n"
+        "import sys, time\n"
+        "files = [open('/dev/null') for _ in range(int(sys.argv[1]))]\n"
         "print('ready', flush=True)\n"
         "time.sleep(30)\n"
     )
     process = subprocess.Popen(
-        [sys.executable, "-c", script],
+        [sys.executable, "-c", script, str(fd_count)],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -115,7 +106,11 @@ def test_process_exceeding_fd_limit_has_no_snapshot():
     try:
         assert select.select([process.stdout], [], [], 10)[0], "process did not become ready"
         assert process.stdout.readline().strip() == "ready"
-        assert _linux_timeout_state(process.pid) is None
+        state = _linux_timeout_state(process.pid)
+        if fd_count > 256:
+            assert state is None
+        else:
+            assert state is not None and not state["partial"]
     finally:
         if process.poll() is None:
             process.kill()
