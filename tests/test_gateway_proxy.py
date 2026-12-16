@@ -409,6 +409,9 @@ class TestTokenCache:
         _ = cache.token
         assert state["forces"] == [False, False]
 
+    def test_refresh_buffer_stays_inside_the_token_memo_margin(self):
+        assert gateway_proxy._REFRESH_BUFFER_S < databricks._TOKEN_MEMO_EXPIRY_MARGIN_S
+
     def test_rejected_token_refresh_is_forced(self):
         state, provider = _fake_token_provider([5000, 5000])
         cache = gateway_proxy.TokenCache(provider)

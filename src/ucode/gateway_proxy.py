@@ -83,9 +83,10 @@ UPSTREAM_CONNECT_ATTEMPTS = 3
 UPSTREAM_CONNECT_RETRY_BACKOFF_S = 0.5
 
 
-# Refresh once the token has less than this many seconds of life left. Databricks
-# access tokens live ~1h; a 10-min buffer leaves ample headroom for a retry.
-_REFRESH_BUFFER_S = 600
+# Refresh once the token has less than this many seconds of life left. It must stay below
+# databricks' token memo margin, so a lookup inside the buffer misses the memo and reaches the
+# CLI refresh instead of getting back the same near-expiry token.
+_REFRESH_BUFFER_S = 240
 # How often the background thread re-checks freshness. Cheap: it only shells out
 # to the CLI when actually within the buffer, otherwise it's a bare clock compare.
 _REFRESHER_POLL_S = 120
