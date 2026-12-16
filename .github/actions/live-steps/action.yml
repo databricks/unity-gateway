@@ -48,14 +48,6 @@ runs:
       if: ${{ env.AGENT == 'vscode' && runner.os == 'Linux' }}
       shell: bash
       run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb
-    - name: Install a desktop session for the GitHub Copilot app
-      if: ${{ env.DESKTOP_APP == 'true' && env.AGENT == 'copilot' && runner.os == 'Linux' }}
-      shell: bash
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y --no-install-recommends xvfb openbox dbus dbus-x11 \
-          gnome-keyring at-spi2-core python3-gi gir1.2-atspi-2.0 xdotool imagemagick \
-          libsecret-tools
     - name: Prepare OpenCode plugin dependencies
       if: ${{ env.AGENT == 'opencode' }}
       id: opencode-dependencies

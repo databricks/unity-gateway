@@ -1,7 +1,6 @@
 """CUJ: configure Copilot through ug, then use the Databricks models in the GitHub Copilot app."""
 
 import configparser
-import os
 import re
 import time
 
@@ -9,7 +8,6 @@ import pytest
 from utils.codex_desktop import configure_databricks_token_profile
 from utils.constants import CLAUDE_TEST_MODEL, COPILOT_GPT_TEST_MODEL
 from utils.copilot_app import (
-    APP,
     APP_LABEL_SUFFIX,
     PINNED_VERSION,
     app_rows,
@@ -77,10 +75,9 @@ def _assert_turn(session, desktop, recorder, label, model, route):
     assert marker in turn["text"], turn
 
 
-def test_ug_configure_copilot_app_adds_databricks_models(
-    live_session, workspace, copilot_app, copilot_app_login
-):
-    """Scenario: a developer signed in to the GitHub Copilot app (Linux, the pinned build) opens it,
+def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace, copilot_app):
+    """Scenario: a developer signed in to the GitHub Copilot app (macOS or Windows, the pinned
+    build) opens it,
     finishes onboarding, runs `ug configure --agents copilot` with a saved token profile, then quits
     and reopens the app as configure tells them. The profile is user-owned input: saved with
     `databricks configure` for the workspace, then pointed at a recording forwarder by editing its
@@ -88,7 +85,8 @@ def test_ug_configure_copilot_app_adds_databricks_models(
     on the GPT test model, and finally run `ug revert` with the app open.
 
     Expected: onboarding goes through its visible "Continue as" and Skip buttons; nothing is seeded
-    but the fixture's restored sign-in (the app's keyring item and account row). After the reopen,
+    but the fixture's restored sign-in (the app's Keychain item or Windows credential, and its
+    account row), restored after a first signed-out launch showed the sign-in wall. After the reopen,
     ug's plugin restarts the app once by itself (its restart log says relaunched and the app's pid
     changes), and the running app is the pinned package. `ug status` reports the plugin installed
     and the models registered for that app version. The picker's Model submenu lists both test
@@ -98,9 +96,9 @@ def test_ug_configure_copilot_app_adds_databricks_models(
     record the turn on that model with an API call id and no error. `ug revert` removes the rows
     from the open app, and after a reopen the picker lists no Databricks row. No file under the home
     holds the Databricks bearer, except the developer's own ~/.databrickscfg profile, or the GitHub
-    token. Input is AT-SPI actions and xdotool keys; quitting sends SIGTERM, as ug's restart does.
-    Not covered: GitHub sign-in itself, macOS and Windows, a Copilot seat, provider services, MCP
-    and tracing in the app.
+    token. Input is the OS accessibility API: AX mouse clicks and System Events keys on macOS, UI
+    Automation Invoke/focus and SendInput keys on Windows. Not covered: GitHub sign-in itself,
+    Linux, a Copilot seat, provider services, MCP and tracing in the app.
     """
     session = live_session
     desktop = copilot_app
@@ -136,11 +134,11 @@ def test_ug_configure_copilot_app_adds_databricks_models(
 
         desktop.quit()
         reopened = desktop.launch()
-        desktop.wait("entry", r"^Message$", 120, showing=True)
+        desktop.wait("entry", r"^Message$", 120)
         pid = wait_for_restart(desktop, reopened)
-        assert os.readlink(f"/proc/{pid}/exe") == str(APP)
+        assert pid in desktop.app_pids(), (pid, desktop.app_pids())
         assert installed_version() == PINNED_VERSION
-        desktop.wait("entry", r"^Message$", 120, showing=True)
+        desktop.wait("entry", r"^Message$", 120)
 
         deadline = time.monotonic() + 120
         while f"models registered (app {PINNED_VERSION})" not in (status := _ug_status(session)):
@@ -168,8 +166,8 @@ def test_ug_configure_copilot_app_adds_databricks_models(
         assert re.search(r"GitHub Copilot app\W+removed", reverted.stdout), reverted.stdout
         desktop.quit()
         desktop.launch()
-        desktop.wait("entry", r"^Message$", 120, showing=True)
-        desktop.press("push button", r"^New$")
+        desktop.wait("entry", r"^Message$", 120)
+        desktop.press("button", r"^New$")
         after = open_model_rows(desktop, r".", empty=True)
         desktop.key("Escape", "Escape")
         session.record("copilot-app-rows-after-revert.json", after)
@@ -179,6 +177,6 @@ def test_ug_configure_copilot_app_adds_databricks_models(
     desktop.quit()
     assert_no_credentials_on_disk(
         session,
-        {"Databricks bearer": bearer, "GitHub token": copilot_app_login["token"]},
+        {"Databricks bearer": bearer, "GitHub token": desktop.login["token"]},
         {"Databricks bearer": session.home / ".databrickscfg"},
     )

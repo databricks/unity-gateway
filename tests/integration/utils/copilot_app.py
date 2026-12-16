@@ -1,5 +1,5 @@
-"""Drive the GitHub Copilot desktop app on Linux: the pinned build, a private desktop session with
-an unlocked keyring, a restored GitHub sign-in, and AT-SPI and xdotool input."""
+"""Drive the GitHub Copilot desktop app on macOS and Windows: the pinned build, a restored GitHub
+sign-in, and the OS accessibility API (AX on macOS, UI Automation on Windows)."""
 
 from __future__ import annotations
 
@@ -7,49 +7,63 @@ import contextlib
 import hashlib
 import json
 import os
+import plistlib
 import re
-import select
+import secrets
 import shutil
-import signal
 import sqlite3
 import subprocess
-import threading
+import sys
 import time
 import urllib.request
 from pathlib import Path
 
 from .evidence import agent_sessions
-from .harness import process_group_options, stop_process
+from .harness import process_group_options
+from .macos_app import AX_CLIENT_SOURCE, OSASCRIPT
+from .windows_app import UIA_CLIENT, WindowsUIAProcess
 
 PINNED_VERSION = "1.7.0"
-PINNED_SHA256 = "aabaabfda84c065174be5f8cfdfd6be89af8a676868cad4e5750989dd1c26beb"
-DEB_URL = (
-    f"https://github.com/github/app/releases/download/v{PINNED_VERSION}/"
-    "GitHub-Copilot-linux-x64.deb"
-)
-APP = Path("/usr/bin/github")
-SYSTEM_PYTHON = Path("/usr/bin/python3")
-ATSPI_CLIENT = Path(__file__).with_name("copilot_app_atspi.py")
+RELEASE = f"https://github.com/github/app/releases/download/v{PINNED_VERSION}"
+MACOS_ASSET = "GitHub-Copilot-darwin-arm64.zip"
+MACOS_SHA256 = "b2a7fd3e9cc394f05132bd7026214cd09e3a8e58b3d0f2f609630f94f0d5fd8f"
+WINDOWS_ASSET = "GitHub-Copilot-windows-x64-setup.exe"
+WINDOWS_SHA256 = "324026566410fab605110ac72d7f8314f5be0f775b07dd977dc92100541c88a6"
+MACOS_BUNDLE = Path("/Applications/GitHub Copilot.app")
 KEYRING_SERVICE = "github-copilot-app"
 LOGIN_FIELDS = ("token", "account_id", "login", "host", "client_id", "scope")
-DESKTOP_TOOLS = (
-    "Xvfb",
-    "openbox",
-    "dbus-daemon",
-    "gnome-keyring-daemon",
-    "secret-tool",
-    "xdotool",
-    "import",
-    "convert",
-    "dpkg-query",
-)
+LOGIN_ENV = "UG_INTEGRATION_COPILOT_APP_LOGIN"
 APP_LABEL_SUFFIX = " (Databricks)"
 STEP_TIMEOUT_S = 60
-# The sidebar footer that shows the signed-in account's avatar and name.
-ACCOUNT_LANDMARK = r"^User profile and settings$"
-# AT-SPI screen boxes are a few pixels off the window under openbox.
-REDACT_PAD = 24
-POLL_S = 0.5
+POLL_S = 1.0
+SIGN_IN_WALL = r"^Sign in to GitHub"
+PICKER = r"model and reasoning$"
+
+# The roles each OS's accessibility API gives the app's web controls: WebKit's AX roles on macOS,
+# and on Windows the MSAA roles UIA sees, because the app turns WebView2's UIA provider off.
+ROLES = {
+    "darwin": {
+        "button": ("AXButton",),
+        "entry": ("AXTextArea", "AXTextField"),
+        "picker": ("AXPopUpButton", "AXComboBox", "AXMenuButton", "AXButton"),
+        "menu item": ("AXMenuItem",),
+        "model row": ("AXMenuItem", "AXMenuItemRadio", "AXRadioButton", "AXCheckBox"),
+        "heading": ("AXHeading",),
+    },
+    "win32": {
+        "button": ("ControlType.Button",),
+        "entry": ("ControlType.Edit", "ControlType.Document"),
+        "picker": ("ControlType.ComboBox", "ControlType.Button", "ControlType.SplitButton"),
+        "menu item": ("ControlType.MenuItem",),
+        "model row": (
+            "ControlType.MenuItem",
+            "ControlType.RadioButton",
+            "ControlType.ListItem",
+            "ControlType.CheckBox",
+        ),
+        "heading": ("ControlType.Text", "ControlType.Header", "ControlType.Group"),
+    },
+}
 
 
 def parse_login(raw: str) -> dict[str, str]:
@@ -62,10 +76,20 @@ def parse_login(raw: str) -> dict[str, str]:
         not isinstance(login.get(field), str) or not login[field].strip() for field in LOGIN_FIELDS
     ):
         raise AssertionError(
-            "UG_INTEGRATION_COPILOT_APP_LOGIN must be a JSON object with the string fields "
-            + ", ".join(LOGIN_FIELDS)
+            f"{LOGIN_ENV} must be a JSON object with the string fields " + ", ".join(LOGIN_FIELDS)
         )
     return {field: login[field].strip() for field in LOGIN_FIELDS}
+
+
+def required_login() -> dict[str, str]:
+    raw = os.environ.get(LOGIN_ENV, "").strip()
+    if not raw:
+        raise AssertionError(
+            "Signing the GitHub Copilot app in needs the COPILOT_APP_LOGIN secret (passed as "
+            f"{LOGIN_ENV}): JSON with token, account_id, login, host, client_id and scope. "
+            "The steps before sign-in ran: install, launch and the signed-out wall."
+        )
+    return parse_login(raw)
 
 
 def _sha256(path: Path) -> str:
@@ -76,74 +100,98 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _download(cache: Path, asset: str, sha256: str) -> tuple[Path, bool]:
+    cache.mkdir(parents=True, exist_ok=True)
+    path = cache / f"{sha256}-{asset}"
+    downloaded = False
+    if not path.is_file():
+        partial = cache / f"{sha256}.part"
+        with urllib.request.urlopen(f"{RELEASE}/{asset}", timeout=60) as response:
+            with partial.open("wb") as out:
+                shutil.copyfileobj(response, out, 1 << 20)
+        partial.replace(path)
+        downloaded = True
+    digest = _sha256(path)
+    assert digest == sha256, f"{path} has sha256 {digest}, not the pinned {sha256}"
+    return path, downloaded
+
+
+def _windows_app() -> Path:
+    return Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/GitHub Copilot/github.exe"
+
+
+def app_executable() -> Path:
+    if sys.platform == "darwin":
+        return MACOS_BUNDLE / "Contents/MacOS/github"
+    return _windows_app()
+
+
 def installed_version() -> str | None:
+    if sys.platform == "darwin":
+        try:
+            info = plistlib.loads((MACOS_BUNDLE / "Contents/Info.plist").read_bytes())
+        except OSError:
+            return None
+        return info.get("CFBundleShortVersionString")
+    if not _windows_app().is_file():
+        return None
     result = subprocess.run(
-        ["dpkg-query", "-W", "-f=${Version}", "github"],
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Get-Item -LiteralPath $env:UG_APP).VersionInfo.ProductVersion",
+        ],
+        env={**os.environ, "UG_APP": str(_windows_app())},
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=60,
     )
-    return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
+    version = result.stdout.strip()
+    return re.sub(r"(\.0)+$", "", version) if version.count(".") > 2 else version or None
 
 
 def install_pinned_app(cache: Path) -> dict:
-    """Install the pinned app package, downloaded once into ``cache`` under its digest."""
-    cache.mkdir(parents=True, exist_ok=True)
-    deb = cache / f"{PINNED_SHA256}.deb"
-    downloaded = False
-    if not deb.is_file():
-        partial = cache / f"{PINNED_SHA256}.part"
-        with urllib.request.urlopen(DEB_URL, timeout=60) as response, partial.open("wb") as out:
-            shutil.copyfileobj(response, out, 1 << 20)
-        partial.replace(deb)
-        downloaded = True
-    digest = _sha256(deb)
-    assert digest == PINNED_SHA256, f"{deb} has sha256 {digest}, not the pinned {PINNED_SHA256}"
+    """Install the pinned app build, downloaded once into ``cache`` under its digest."""
     before = installed_version()
-    if before != PINNED_VERSION:
-        sudo = shutil.which("sudo")
-        assert sudo, "Installing the pinned GitHub Copilot app needs sudo"
-        result = subprocess.run(
-            [sudo, "-n", "apt-get", "install", "-y", "--allow-downgrades", str(deb)],
-            env={**os.environ, "DEBIAN_FRONTEND": "noninteractive"},
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=900,
-        )
-        assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
+    if sys.platform == "darwin":
+        archive, downloaded = _download(cache, MACOS_ASSET, MACOS_SHA256)
+        if before != PINNED_VERSION:
+            shutil.rmtree(MACOS_BUNDLE, ignore_errors=True)
+            subprocess.run(
+                ["/usr/bin/ditto", "-x", "-k", str(archive), "/Applications"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=True,
+                timeout=900,
+            )
+        digest = MACOS_SHA256
+    elif sys.platform == "win32":
+        installer, downloaded = _download(cache, WINDOWS_ASSET, WINDOWS_SHA256)
+        if before != PINNED_VERSION:
+            # The per-user NSIS installer, the build the app's own updater serves on Windows.
+            result = subprocess.run(
+                [str(installer), "/S"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=900,
+            )
+            assert result.returncode == 0, f"The app installer exited {result.returncode}"
+        digest = WINDOWS_SHA256
+    else:
+        raise AssertionError("The GitHub Copilot app journey runs on macOS and Windows")
     version = installed_version()
     assert version == PINNED_VERSION, f"The installed app is {version}, not {PINNED_VERSION}"
-    return {"version": version, "sha256": digest, "downloaded": downloaded, "before": before}
-
-
-def _environ(pid: int) -> list[bytes]:
-    try:
-        return Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
-    except OSError:
-        return []
-
-
-def _alive(pid: int) -> bool:
-    try:
-        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-    except (OSError, IndexError):
-        return False
-    return state != "Z"
-
-
-def home_processes(home: Path) -> list[int]:
-    """Every live process started with ``home`` as HOME, including ones that left our group."""
-    marker = f"HOME={home}".encode()
-    return [
-        int(entry.name)
-        for entry in Path("/proc").iterdir()
-        if entry.name.isdigit()
-        and int(entry.name) != os.getpid()
-        and marker in _environ(int(entry.name))
-        and _alive(int(entry.name))
-    ]
+    return {
+        "version": version,
+        "sha256": digest,
+        "downloaded": downloaded,
+        "before": before,
+        "executable": str(app_executable()),
+    }
 
 
 def _wait_until(check, timeout: float):
@@ -156,56 +204,186 @@ def _wait_until(check, timeout: float):
         time.sleep(POLL_S)
 
 
+def _windows_alive(pid: int) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def alive(pid: int) -> bool:
+    # os.kill on Windows terminates the process instead of probing it.
+    if sys.platform == "win32":
+        return _windows_alive(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _windows_image_pids(image: Path) -> list[int]:
+    import ctypes
+    from ctypes import wintypes
+
+    psapi = ctypes.WinDLL("psapi")
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    ids = (wintypes.DWORD * 4096)()
+    needed = wintypes.DWORD()
+    assert psapi.EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(needed))
+    wanted = os.path.normcase(str(image))
+    found = []
+    for pid in ids[: needed.value // ctypes.sizeof(wintypes.DWORD)]:
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            continue
+        try:
+            buffer = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(len(buffer))
+            if kernel.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                if os.path.normcase(buffer.value) == wanted:
+                    found.append(int(pid))
+        finally:
+            kernel.CloseHandle(handle)
+    return found
+
+
+def _windows_keys(*keys: str, text: str = "") -> None:
+    """Send real key presses to the foreground window: named keys, or ``text`` as characters."""
+    import ctypes
+    from ctypes import wintypes
+
+    class KeyboardInput(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class Union(ctypes.Union):
+        _fields_ = [("ki", KeyboardInput), ("padding", ctypes.c_byte * 32)]
+
+    class Input(ctypes.Structure):
+        _anonymous_ = ("u",)
+        _fields_ = [("type", wintypes.DWORD), ("u", Union)]
+
+    codes = {"Escape": 0x1B, "Return": 0x0D}
+    events = []
+    for key in keys:
+        events += [(codes[key], 0, 0), (codes[key], 0, 2)]
+    for char in text:
+        events += [(0, ord(char), 4), (0, ord(char), 4 | 2)]
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    for vk, scan, flags in events:
+        event = Input(type=1)
+        event.ki = KeyboardInput(vk, scan, flags, 0, 0)
+        assert user.SendInput(1, ctypes.byref(event), ctypes.sizeof(Input)) == 1
+        time.sleep(0.01)
+
+
+def _windows_credential(target: str, user: str | None = None, blob: bytes | None = None):
+    """Write (``blob``), delete (no ``user``) or read the shape of a generic Windows credential."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Credential(ctypes.Structure):
+        _fields_ = [
+            ("Flags", wintypes.DWORD),
+            ("Type", wintypes.DWORD),
+            ("TargetName", wintypes.LPWSTR),
+            ("Comment", wintypes.LPWSTR),
+            ("LastWritten", wintypes.FILETIME),
+            ("CredentialBlobSize", wintypes.DWORD),
+            ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
+            ("Persist", wintypes.DWORD),
+            ("AttributeCount", wintypes.DWORD),
+            ("Attributes", ctypes.c_void_p),
+            ("TargetAlias", wintypes.LPWSTR),
+            ("UserName", wintypes.LPWSTR),
+        ]
+
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    if blob is not None:
+        data = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
+        credential = Credential(
+            Type=1,
+            TargetName=target,
+            Comment="",
+            CredentialBlobSize=len(blob),
+            CredentialBlob=ctypes.cast(data, ctypes.POINTER(ctypes.c_ubyte)),
+            Persist=3,
+            TargetAlias="",
+            UserName=user,
+        )
+        if not advapi.CredWriteW(ctypes.byref(credential), 0):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return None
+    if user is None:
+        advapi.CredDeleteW(target, 1, 0)
+        return None
+    pointer = ctypes.POINTER(Credential)()
+    if not advapi.CredReadW(target, 1, 0, ctypes.byref(pointer)):
+        return None
+    try:
+        found = pointer.contents
+        return {"user": found.UserName, "persist": found.Persist, "size": found.CredentialBlobSize}
+    finally:
+        advapi.CredFree(pointer)
+
+
 class AppDesktop:
-    """A private X display, window manager, D-Bus session and unlocked keyring for the app, and
-    the AT-SPI and xdotool input that drives it."""
+    """The installed app, launched in the session environment, and the accessibility client that
+    drives it. Screenshots stop once a sign-in is restored, so none shows the account."""
 
     def __init__(self, session):
         self.session = session
         self.home = session.home
-        self.runtime = session.home.parent / "xdg-runtime"
+        self.platform = sys.platform
+        self.roles = ROLES.get(self.platform, {})
+        self.executable = app_executable()
         self.log_path = session.home.parent / "copilot-app.log"
-        self.procs: list[subprocess.Popen] = []
         self.launched: list[subprocess.Popen] = []
         self.actions: list[str] = []
-        # Screens before onboarding show the GitHub account, so screenshots wait for the composer.
-        self.screenshots = False
+        self.signed_in = False
         self.shots = 0
-        self.account = ""
+        self.keychain: Path | None = None
+        self.credential: str | None = None
+        self._uia: tuple[int, WindowsUIAProcess] | None = None
+        self.client = session.home.parent / "macos-ax"
 
     def __enter__(self):
-        missing = [tool for tool in DESKTOP_TOOLS if not shutil.which(tool)]
-        assert not missing, f"The desktop session needs these tools: {', '.join(missing)}"
-        assert SYSTEM_PYTHON.is_file(), f"{SYSTEM_PYTHON} (with python3-gi) is missing"
-        try:
-            self.runtime.mkdir(mode=0o700)
-            self.session.env.pop("DBUS_SESSION_BUS_ADDRESS", None)
-            self.session.env["XDG_RUNTIME_DIR"] = str(self.runtime)
-            self.session.env["DISPLAY"] = self._read_fd(
-                [shutil.which("Xvfb"), "-screen", "0", "1600x1000x24", "-nolisten", "tcp"],
-                "-displayfd",
-                lambda line: f":{line}" if line.isdigit() else "",
+        if self.platform == "darwin":
+            self.session.run(
+                "swiftc",
+                "-O",
+                "-o",
+                str(self.client),
+                str(AX_CLIENT_SOURCE),
+                binary=Path("/usr/bin/xcrun"),
+                timeout=600,
             )
-            self.session.env["DBUS_SESSION_BUS_ADDRESS"] = self._read_fd(
-                [shutil.which("dbus-daemon"), "--session", "--nofork", "--nopidfile"],
-                "--print-address=",
-                lambda line: line if line.startswith("unix:") else "",
-            )
-            self.procs.append(self._popen([shutil.which("openbox")]))
-            # An empty password, given as a newline, creates and unlocks the login collection.
-            keyring = subprocess.run(
-                [shutil.which("gnome-keyring-daemon"), "--unlock", "--components=secrets"],
-                input="\n",
-                env=self.session.env,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            assert keyring.returncode == 0, keyring.stderr
-            self.log = self.log_path.open("a")
-        except BaseException:
-            self._stop()
-            raise
+            self._create_keychain()
+        self.log = self.log_path.open("a", encoding="utf-8")
         return self
 
     def __exit__(self, kind, value, traceback):
@@ -216,73 +394,114 @@ class AppDesktop:
             self.session.record("copilot-app-actions.json", self.actions)
             self._stop()
 
-    def _popen(self, argv, **options) -> subprocess.Popen:
-        return subprocess.Popen(
-            argv,
-            env=self.session.env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            **process_group_options(),
-            **options,
-        )
-
-    def _read_fd(self, argv, flag: str, parse) -> str:
-        """Start a server that reports its address on a pipe, and return the parsed address."""
-        read, write = os.pipe()
-        option = f"{flag}{write}" if flag.endswith("=") else None
-        argv = [*argv, option] if option else [*argv, flag, str(write)]
-        self.procs.append(self._popen(argv, pass_fds=(write,)))
-        os.close(write)
-        with os.fdopen(read) as pipe:
-            ready, _, _ = select.select([pipe], [], [], STEP_TIMEOUT_S)
-            value = parse(pipe.readline().strip()) if ready else ""
-        assert value, f"{Path(argv[0]).name} reported no address within {STEP_TIMEOUT_S}s"
-        return value
-
     def _stop(self) -> None:
         with contextlib.suppress(Exception):
             self.quit()
-        for proc in [*self.launched, *reversed(self.procs)]:
+        self._close_uia()
+        if self.credential:
             with contextlib.suppress(Exception):
-                stop_process(proc)
-        # The app ug relaunched and the keyring daemon run in their own sessions.
-        for pid in home_processes(self.home):
-            with contextlib.suppress(OSError):
-                os.kill(pid, signal.SIGKILL)
-        self._unmount_runtime()
+                _windows_credential(self.credential)
+        if self.keychain:
+            with contextlib.suppress(Exception):
+                self._security("delete-keychain", str(self.keychain))
+            with contextlib.suppress(Exception):
+                self._restore_keychains()
         if log := getattr(self, "log", None):
             log.close()
             text = self.session.redact(self.log_path.read_text(errors="replace"))
             self.session.record("copilot-app-log.json", {"log": text[-20000:]})
 
-    def _unmount_runtime(self) -> None:
-        # The app's document portal mounts a FUSE filesystem in the runtime directory. Its daemon
-        # is killed above, and the dead mount would break removing the case directory.
-        fusermount = shutil.which("fusermount3") or shutil.which("fusermount")
-        if not fusermount:
+    # The macOS keychain
+
+    def _security(self, *args: str, input_text: str | None = None, ok: bool = True):
+        return self.session.run(
+            *args, binary=Path("/usr/bin/security"), input_text=input_text, ok=ok, timeout=60
+        )
+
+    def _create_keychain(self) -> None:
+        """A scratch keychain, unlocked and never locking, as the user domain's default.
+
+        The app keeps its GitHub token and provider secrets in the default keychain; a locked or
+        missing one shows a dialog that would hang the job."""
+        self.keychain = self.session.home.parent / "copilot-app.keychain-db"
+        self.keychain_password = secrets.token_hex(16)
+        self.previous_keychains = {
+            setting: re.findall(r'"([^"]+)"', self._security(setting, "-d", "user").stdout)
+            for setting in ("default-keychain", "list-keychains")
+        }
+        self._security("create-keychain", "-p", self.keychain_password, str(self.keychain))
+        self._security("set-keychain-settings", str(self.keychain))
+        self._security("unlock-keychain", "-p", self.keychain_password, str(self.keychain))
+        self._security("list-keychains", "-d", "user", "-s", str(self.keychain))
+        self._security("default-keychain", "-d", "user", "-s", str(self.keychain))
+        default = self._security("default-keychain", "-d", "user").stdout
+        assert str(self.keychain) in default, default
+
+    def _restore_keychains(self) -> None:
+        if searched := self.previous_keychains["list-keychains"]:
+            self._security("list-keychains", "-d", "user", "-s", *searched)
+        if default := self.previous_keychains["default-keychain"]:
+            self._security("default-keychain", "-d", "user", "-s", default[0])
+
+    def _team_id(self) -> str:
+        signed = self.session.run(
+            "-dv", "--verbose=2", str(MACOS_BUNDLE), binary=Path("/usr/bin/codesign"), timeout=60
+        )
+        team = re.search(r"(?m)^TeamIdentifier=(\w+)$", signed.stderr)
+        assert team, "The app bundle has no TeamIdentifier"
+        return team.group(1)
+
+    def store_token(self, account: str, token: str) -> None:
+        """Store the GitHub token where the app's keyring store reads it for ``account``."""
+        if self.platform == "win32":
+            target = f"{account}.{KEYRING_SERVICE}"
+            _windows_credential(target, account, token.encode("utf-16-le"))
+            self.credential = target
             return
-        roots = {str(self.runtime), str(self.runtime.resolve())}
-        try:
-            mounts = Path("/proc/self/mounts").read_text().splitlines()
-        except OSError:
-            return
-        for line in mounts:
-            point = line.split()[1].encode().decode("unicode_escape")
-            if any(point == root or point.startswith(root + "/") for root in roots):
-                subprocess.run(
-                    [fusermount, "-u", "-z", point],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    timeout=30,
-                )
+        # `security -i` reads its commands from stdin, which keeps the token off every argv and
+        # out of the recorded commands. The partition list lets the app's team read the item
+        # without a prompt.
+        team = self._team_id()
+        commands = (
+            f"add-generic-password -s {KEYRING_SERVICE} -a {account} -A -w {token} "
+            f"{self.keychain}\n"
+            f"set-generic-password-partition-list -S apple-tool:,apple:,teamid:{team} "
+            f"-s {KEYRING_SERVICE} -a {account} -k {self.keychain_password} {self.keychain}\n"
+        )
+        stored = subprocess.run(
+            ["/usr/bin/security", "-i"],
+            input=commands,
+            env=self.session.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert stored.returncode == 0, self.session.redact(stored.stderr[-2000:])
+        assert self.stored_token(account) == {"found": True}, "The keychain item was not stored"
+
+    def stored_token(self, account: str) -> dict | None:
+        """The stored credential's shape, without its secret."""
+        if self.platform == "win32":
+            return _windows_credential(f"{account}.{KEYRING_SERVICE}", account)
+        found = self._security(
+            "find-generic-password",
+            "-s",
+            KEYRING_SERVICE,
+            "-a",
+            account,
+            str(self.keychain),
+            ok=False,
+        )
+        return {"found": found.returncode == 0}
 
     # The app
 
     def launch(self) -> int:
+        version = installed_version()
+        assert version == PINNED_VERSION, f"The installed app is {version}, not {PINNED_VERSION}"
         self.actions.append("launch the app")
         proc = subprocess.Popen(
-            [str(APP)],
+            [str(self.executable)],
             cwd=self.home,
             env=self.session.env,
             stdin=subprocess.DEVNULL,
@@ -291,17 +510,23 @@ class AppDesktop:
             **process_group_options(),
         )
         self.launched.append(proc)
-        # ug's restart waits for the pid it signals to exit, which an unreaped child never does.
-        threading.Thread(target=proc.wait, daemon=True).start()
         return proc.pid
 
     def app_pids(self) -> list[int]:
-        pids = []
-        for pid in home_processes(self.home):
-            with contextlib.suppress(OSError):
-                if os.readlink(f"/proc/{pid}/exe") == str(APP):
-                    pids.append(pid)
-        return pids
+        if self.platform == "win32":
+            return _windows_image_pids(self.executable)
+        listed = subprocess.run(
+            ["/bin/ps", "-axo", "pid=,comm="],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout
+        return [
+            int(pid)
+            for pid, _, command in (line.strip().partition(" ") for line in listed.splitlines())
+            if command.strip() == str(self.executable)
+        ]
 
     def owner_pid(self) -> int | None:
         """The pid the running app wrote, if that process is alive."""
@@ -309,172 +534,197 @@ class AppDesktop:
             pid = int((self.home / ".copilot/run/app-owner.pid").read_text().split()[0])
         except (OSError, ValueError, IndexError):
             return None
-        return pid if _alive(pid) else None
+        return pid if alive(pid) else None
+
+    def ui_pid(self) -> int:
+        """The app process that owns the window."""
+        for pid in (self.owner_pid(), *(proc.pid for proc in reversed(self.launched))):
+            if pid and alive(pid):
+                return pid
+        pids = self.app_pids()
+        assert pids, "The app is not running"
+        return pids[0]
 
     def quit(self) -> None:
-        """Quit the app the way ug's restart does, and wait until no app process is left."""
+        """Quit every app process and wait until none is left."""
         pids = self.app_pids()
         if not pids:
             return
-        self.actions.append(f"quit the app (SIGTERM {pids})")
+        self.actions.append(f"quit the app ({pids})")
+        self._close_uia()
         for pid in pids:
-            with contextlib.suppress(OSError):
-                os.kill(pid, signal.SIGTERM)
+            if self.platform == "win32":
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=30,
+                )
+            else:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, 15)
         for proc in self.launched:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=0)
-        gone = _wait_until(lambda: not self.app_pids() and all(not _alive(p) for p in pids), 30)
+        gone = _wait_until(lambda: not self.app_pids() and not any(map(alive, pids)), 30)
         assert gone, f"The app did not exit within 30s: {self.app_pids()}"
 
-    # AT-SPI and xdotool input
+    # Accessibility
 
-    def _atspi(self, request: dict):
-        try:
-            result = subprocess.run(
-                [str(SYSTEM_PYTHON), "-I", str(ATSPI_CLIENT), json.dumps(request)],
-                env=self.session.env,
+    def _close_uia(self) -> None:
+        if self._uia:
+            with contextlib.suppress(Exception):
+                self._uia[1].close()
+            self._uia = None
+
+    def _uia_request(self, command: str, *args: str) -> str:
+        pid = self.ui_pid()
+        if not self._uia or self._uia[0] != pid or self._uia[1].broken:
+            self._close_uia()
+            powershell = shutil.which("powershell.exe") or "powershell.exe"
+            argv = [powershell, "-NoProfile", "-NonInteractive", "-STA", "-File"]
+            self._uia = (pid, WindowsUIAProcess([*argv, str(UIA_CLIENT), "session", str(pid)]))
+        return self._uia[1].request(command, *args)
+
+    def tree(self) -> list[list[str]]:
+        """Each element's role and labels: title, description and value on macOS, name and value
+        on Windows."""
+        if self.platform == "win32":
+            try:
+                output = self._uia_request("tree")
+            except AssertionError as error:
+                if "has no window" in str(error):
+                    return []
+                raise
+        else:
+            output = subprocess.run(
+                [str(self.client), "tree", str(self.ui_pid())],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
-            )
-        except subprocess.TimeoutExpired as error:
-            raise AssertionError(f"The AT-SPI client hung for 60s on {request['op']}") from error
-        if result.returncode not in (0, 3, 4):
-            raise AssertionError(
-                f"The AT-SPI client failed ({result.returncode}): "
-                + self.session.redact(result.stderr[-4000:])
-            )
-        return result.returncode, json.loads(result.stdout)
+            ).stdout
+        return [line.split("\t") for line in output.splitlines() if line]
 
-    def find(self, role: str, name: str, *, showing: bool = False) -> list[dict]:
-        return self._atspi({"op": "find", "role": role, "name": name, "showing": showing})[1]
+    def find(self, kind: str, name: str) -> list[dict]:
+        roles = self.roles[kind]
+        pattern = re.compile(name)
+        found = []
+        for row in self.tree():
+            if row[0] not in roles:
+                continue
+            label = next((label for label in row[1:] if label and pattern.search(label)), None)
+            if label is not None:
+                found.append({"role": row[0], "name": label, "labels": row[1:]})
+        return found
 
-    def poll(self, role: str, name: str, timeout: float, *, showing: bool = False) -> list[dict]:
-        return _wait_until(lambda: self.find(role, name, showing=showing), timeout) or []
+    def poll(self, kind: str, name: str, timeout: float) -> list[dict]:
+        return _wait_until(lambda: self.find(kind, name), timeout) or []
 
     def fail(self, message: str):
-        """Record the accessibility tree and a screenshot, then fail with ``message``."""
+        """Record the accessibility tree (and a screenshot while signed out), then fail."""
         # Element names can carry the signed-in account, and the failure text reaches the job log.
         message = self.session.redact(message)
         try:
-            tree = self._atspi({"op": "tree"})[1]
-        except AssertionError as error:
-            tree = str(error)
+            tree = self.tree()
+        except Exception as error:  # noqa: BLE001 (the tree is evidence for the real failure)
+            tree = repr(error)
         self.session.record(
             f"copilot-app-tree-{len(self.actions)}.json", {"failure": message, "tree": tree}
         )
-        self.screenshot("failure-" + str(len(self.actions)))
+        self.screenshot(f"failure-{len(self.actions)}")
         raise AssertionError(message)
 
-    def wait(
-        self, role: str, name: str, timeout: float = STEP_TIMEOUT_S, *, showing: bool = False
-    ) -> list[dict]:
-        found = self.poll(role, name, timeout, showing=showing)
+    def wait(self, kind: str, name: str, timeout: float = STEP_TIMEOUT_S) -> list[dict]:
+        found = self.poll(kind, name, timeout)
         if not found:
-            self.fail(f"The app never showed a {role} matching {name!r} within {timeout}s")
+            self.fail(f"The app never showed a {kind} matching {name!r} within {timeout}s")
         return found
 
-    def press(
-        self, role: str, name: str, timeout: float = STEP_TIMEOUT_S, *, showing: bool = False
-    ) -> dict:
-        """Press the first matching element with its own accessible action, a trusted click."""
-        self.wait(role, name, timeout, showing=showing)
-        code, result = self._atspi({"op": "press", "role": role, "name": name, "showing": showing})
-        if code:
-            self.fail(f"Pressing the {role} {name!r} failed: {result}")
-        self.actions.append(f"press {role} {result['name']!r}")
-        return result
+    def press(self, kind: str, name: str, timeout: float = STEP_TIMEOUT_S) -> dict:
+        """Click the first matching element: a mouse click on its frame on macOS, UIA Invoke (or
+        focus, for a text box) on Windows."""
+        target = self.wait(kind, name, timeout)[0]
+        try:
+            if self.platform == "win32":
+                self._uia_request("click", target["role"], target["name"], "10")
+            else:
+                self.session.run(
+                    "click",
+                    str(self.ui_pid()),
+                    target["role"],
+                    target["name"],
+                    "10",
+                    binary=self.client,
+                    timeout=60,
+                )
+        except AssertionError as error:
+            self.fail(f"Clicking the {kind} {target['name']!r} failed: {error}")
+        self.actions.append(f"press {kind} {target['name']!r}")
+        return target
 
-    def focus(self, role: str, name: str, *, showing: bool = False) -> None:
-        self.wait(role, name, showing=showing)
-        code, result = self._atspi({"op": "focus", "role": role, "name": name, "showing": showing})
-        if code:
-            self.fail(f"Focusing the {role} {name!r} failed: {result}")
-        self.actions.append(f"focus {role} {result['name']!r}")
-
-    def _xdotool(self, *args: str) -> None:
-        subprocess.run(
-            [shutil.which("xdotool"), *args],
-            env=self.session.env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            check=True,
-            timeout=60,
+    def _osascript(self, body: str, *args: str) -> None:
+        script = (
+            "on run argv\n"
+            'tell application "System Events"\n'
+            "set frontmost of (first process whose unix id is (item 1 of argv as integer)) to true\n"
+            f"{body}"
+            "end tell\n"
+            "end run"
         )
+        self.session.run("-e", script, str(self.ui_pid()), *args, binary=OSASCRIPT, timeout=60)
 
     def type_text(self, text: str) -> None:
         self.actions.append(f"type {text!r}")
-        self._xdotool("type", "--delay", "15", "--", text)
+        if self.platform == "win32":
+            _windows_keys(text=text)
+        else:
+            self._osascript("keystroke (item 2 of argv)\n", text)
 
     def key(self, *keys: str) -> None:
         self.actions.append(f"key {' '.join(keys)}")
-        self._xdotool("key", *keys)
+        if self.platform == "win32":
+            _windows_keys(*keys)
+        else:
+            codes = {"Escape": 53, "Return": 36}
+            self._osascript("".join(f"key code {codes[key]}\n" for key in keys))
 
     def screenshot(self, name: str) -> None:
-        """Save the screen with every element that shows the signed-in account painted over. A
-        screen whose account footer can't be found is not saved."""
-        if not self.screenshots or "DISPLAY" not in self.session.env:
+        if self.signed_in or not self.app_pids():
             return
         self.shots += 1
         path = self.session.artifacts / f"copilot-app-{self.shots:02d}-{name}.png"
-        try:
-            boxes = self._atspi({"op": "extents", "name": ACCOUNT_LANDMARK, "showing": True})[1]
-            if not boxes:
-                return
-            if self.account:
-                boxes += self._atspi(
-                    {"op": "extents", "name": re.escape(self.account), "showing": True}
-                )[1]
-            draw = []
-            for x, y, width, height in boxes:
-                left, top = x - REDACT_PAD, y - REDACT_PAD
-                right, bottom = x + width + REDACT_PAD, y + height + REDACT_PAD
-                draw += ["-draw", f"rectangle {left},{top} {right},{bottom}"]
-            for argv in (
-                [shutil.which("import"), "-window", "root", str(path)],
-                [shutil.which("convert"), str(path), "-fill", "black", *draw, str(path)],
-            ):
+        with contextlib.suppress(Exception):
+            if self.platform == "win32":
+                self._uia_request("screenshot", str(path))
+            else:
                 subprocess.run(
-                    argv,
-                    env=self.session.env,
+                    ["/usr/sbin/screencapture", "-x", str(path)],
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
-                    check=True,
                     timeout=30,
                 )
-        except Exception:
-            path.unlink(missing_ok=True)
+
+
+def open_signed_out(desktop: AppDesktop) -> None:
+    """Launch the app signed out, wait for its sign-in wall, and quit it again."""
+    desktop.launch()
+    desktop.wait("button", SIGN_IN_WALL, 120)
+    desktop.session.record("copilot-app-signed-out-tree.json", desktop.tree())
+    desktop.screenshot("signed-out")
+    desktop.quit()
 
 
 def restore_login(desktop: AppDesktop, login: dict[str, str]) -> None:
-    """Sign the app in with a captured login: its keyring item and its account row.
+    """Sign the app in with a captured login: its stored token and its account row.
 
     The app creates and migrates its own database on a first, signed-out launch; the restore then
     adds only what a device-flow sign-in stores for the account. Onboarding is not seeded."""
-    desktop.launch()
-    desktop.wait("push button", r"^Sign in to GitHub", 120)
-    desktop.quit()
     database = desktop.home / ".copilot/data.db"
     assert database.is_file(), "The signed-out app created no data.db"
     account = login["account_id"]
-    stored = subprocess.run(
-        [
-            shutil.which("secret-tool"),
-            "store",
-            f"--label=keyring:{account}@{KEYRING_SERVICE}",
-            "service",
-            KEYRING_SERVICE,
-            "username",
-            account,
-        ],
-        input=login["token"],
-        env=desktop.session.env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert stored.returncode == 0, desktop.session.redact(stored.stderr)
+    desktop.signed_in = True
+    desktop.store_token(account, login["token"])
     settings = {"tokenType": "bearer", "scope": login["scope"], "clientId": login["client_id"]}
     with contextlib.closing(sqlite3.connect(database, timeout=30)) as connection, connection:
         connection.execute(
@@ -482,16 +732,14 @@ def restore_login(desktop: AppDesktop, login: dict[str, str]) -> None:
             "values (?, ?, ?, 'github', 1, ?)",
             (account, login["login"], login["host"], json.dumps(settings)),
         )
-    desktop.account = login["login"]
     desktop.actions.append("restored the captured sign-in")
 
 
 def finish_onboarding(desktop: AppDesktop) -> None:
     """Continue as the signed-in account, skip connecting a folder, and wait for the composer."""
-    desktop.press("push button", r"^Continue as @", 120)
-    desktop.press("push button", r"^Skip$")
-    desktop.wait("entry", r"^Message$", showing=True)
-    desktop.screenshots = True
+    desktop.press("button", r"^Continue as @", 120)
+    desktop.press("button", r"^Skip$")
+    desktop.wait("entry", r"^Message$")
 
 
 def plugin_dir(session) -> Path:
@@ -544,44 +792,40 @@ def open_model_rows(
     opened again then."""
 
     def listed():
-        found = desktop.find("radio menu item", rows)
+        found = desktop.find("model row", rows)
         if found or not empty:
             return found
         return desktop.find("menu item", r"^No models available$")
 
     for _ in range(4):
-        desktop.press("combo box", r"model and reasoning$", showing=True)
+        desktop.press("picker", PICKER)
         if not desktop.poll("menu item", r"^Model, ", 3):
             continue
         desktop.press("menu item", r"^Model, ")
         if _wait_until(listed, 5):
-            return desktop.find("radio menu item", r".")
+            return desktop.find("model row", r".")
     desktop.fail("The model picker never listed its Model submenu")
     raise AssertionError  # unreachable
 
 
+def _chip_shows(desktop: AppDesktop, model: str) -> bool:
+    return any(model in chip["name"] for chip in desktop.find("picker", PICKER))
+
+
 def pick_model(desktop: AppDesktop, label: str) -> None:
-    """Pick the picker row named ``label`` in a new chat and wait for the chip to show it."""
-    desktop.press("push button", r"^New$")
-    desktop.wait("entry", r"^Message$", showing=True)
+    """Pick the picker row named ``label`` in a new chat and wait for the composer to show it."""
+    desktop.press("button", r"^New$")
+    desktop.wait("entry", r"^Message$")
+    model = label.removesuffix(APP_LABEL_SUFFIX)
+    # A new chat starts on the last model used, and picking that row again returns it to Default.
+    if _chip_shows(desktop, model):
+        return
     rows = open_model_rows(desktop)
     desktop.session.record(f"copilot-app-rows-{len(desktop.actions)}.json", rows)
-    row = next((row for row in rows if row_label(row) == label), None)
-    if row is None:
+    if not any(row_label(row) == label for row in rows):
         desktop.fail(f"The picker has no row {label!r}")
-    # A new chat starts on the last model used, and pressing a checked row returns it to Default.
-    if "checked" in row["states"]:
-        desktop.key("Escape", "Escape")
-    else:
-        desktop.press("radio menu item", f"^{re.escape(label)}(, [^,]+)?$")
-    model = label.removesuffix(APP_LABEL_SUFFIX)
-    if not _wait_until(
-        lambda: any(
-            model in chip["name"]
-            for chip in desktop.find("combo box", r"model and reasoning$", showing=True)
-        ),
-        10,
-    ):
+    desktop.press("model row", f"^{re.escape(label)}(, [^,]+)?$")
+    if not _wait_until(lambda: _chip_shows(desktop, model), 10):
         desktop.fail(f"The composer never showed {model!r} as its model")
 
 
@@ -591,7 +835,7 @@ def send(desktop: AppDesktop, prompt: str, expect: str, timeout: float = 180) ->
 
     The model can say something before a tool call, such as renaming the chat, and answer after."""
     before = len(desktop.find("heading", r"^Copilot said: "))
-    desktop.focus("entry", r"^Message$", showing=True)
+    desktop.press("entry", r"^Message$")
     desktop.type_text(prompt)
     desktop.key("Return")
     replies: list[str] = []
@@ -646,12 +890,17 @@ def saved_turn(session, prompt: str, expect: str, timeout: float = 60) -> dict:
     return turn
 
 
-def assert_no_credentials_on_disk(session, secrets: dict[str, str], allowed: dict[str, Path]):
-    """No file under the home holds any of ``secrets``, except each one's own ``allowed`` file."""
+def assert_no_credentials_on_disk(session, values: dict[str, str], allowed: dict[str, Path]):
+    """No file under the home holds any of ``values``, in UTF-8 or UTF-16, except each one's own
+    ``allowed`` file."""
     for path in session.home.rglob("*"):
         if not path.is_file() or path.is_symlink():
             continue
-        data = path.read_bytes()
-        for name, value in secrets.items():
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        for name, value in values.items():
             if path != allowed.get(name):
-                assert value.encode() not in data, f"{path} holds the {name}"
+                for encoded in (value.encode(), value.encode("utf-16-le")):
+                    assert encoded not in data, f"{path} holds the {name}"
